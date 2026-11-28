@@ -18,6 +18,8 @@ The [bulk transfer experiment](../../experiments/peer-connectivity/examples/cont
 
 A direct-only WAN run paired a WSL dialer on Wi-Fi with a public Ubuntu listener bound to the designated UDP port. Both endpoints timed out at the 30-second exchange deadline, yielding zero latency samples. An independent datagram check on the same port then sent a single nonce from WSL. The bound Ubuntu socket received no matching datagram within seven seconds, and the dialer received no echo within four seconds. This topology did not establish UDP reachability. The observations do not identify where packets were lost.
 
+Windows on the same Wi-Fi network received a TCP echo from the same server and port. The UDP listener passed a server-local loopback control. In a subsequent nine-second inbound capture on the server network interface, the TCP exchange produced four matching packets. The three UDP probes produced zero matching packets. Both capture filters reported zero kernel drops. This places the observed loss before delivery to the server socket. The cloud ingress policy and the client network remain possible causes.
+
 ## Evidence required for acceptance
 
 On separate residential and cellular networks, record selected paths before and after switching interfaces during an accepted task. Recover the receipt by Request ID and count worker starts. Exercise forced private relay with official discovery and relay endpoints blocked. Retain failed direct attempts and record which topology produced each result. Review those observations before accepting the transport choice.
