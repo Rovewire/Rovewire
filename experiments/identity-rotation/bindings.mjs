@@ -1,5 +1,7 @@
 import { verify } from "node:crypto";
 
+import { DatabaseSync } from "node:sqlite";
+
 const publicKeyPattern = /^[a-f0-9]{64}$/;
 
 function isKey(value) {
@@ -20,32 +22,73 @@ export function bindingBytes({ nodeId, revision, previousKey, nextKey }) {
 // owner key out of band. Callers supply peer keys from authenticated connections.
 export class OwnerBindings {
   #owner;
-  #nodes = new Map();
+  #db;
 
-  constructor(ownerPublicKey) {
+  constructor(ownerPublicKey, filename = ":memory:") {
     if (ownerPublicKey.type !== "public" || ownerPublicKey.asymmetricKeyType !== "ed25519") {
       throw new Error("Expected a paired Ed25519 owner public key");
     }
     this.#owner = ownerPublicKey;
+    this.#db = new DatabaseSync(filename);
+    const owner = ownerPublicKey.export({ format: "jwk" }).x;
+    try {
+      this.#db.exec("PRAGMA busy_timeout = 5000");
+      this.#transaction(() => {
+        this.#db.exec(`
+          CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK (id = 1), key TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS bindings (
+            node TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, key TEXT UNIQUE NOT NULL
+          );
+        `);
+        this.#db.prepare("INSERT INTO owner VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(owner);
+        if (this.#db.prepare("SELECT key FROM owner WHERE id = 1").get().key !== owner) {
+          throw new Error("Store belongs to a different owner");
+        }
+      });
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  #transaction(action) {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      action();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  close() {
+    this.#db.close();
   }
 
   apply(binding, signature) {
     const bytes = bindingBytes(binding);
     if (!verify(null, bytes, this.#owner, signature)) throw new Error("Invalid owner signature");
     const { nodeId, revision, previousKey, nextKey } = binding;
-    const current = this.#nodes.get(nodeId);
-    if (revision !== (current?.revision ?? 0) + 1 || previousKey !== (current?.key ?? null)) {
-      throw new Error("Binding does not extend current revision");
-    }
-    if (previousKey === nextKey) throw new Error("Replacement key is unchanged");
-    for (const entry of this.#nodes.values()) {
-      if (entry.key === nextKey) throw new Error("Transport key already bound");
-    }
-    this.#nodes.set(nodeId, { revision, key: nextKey });
+    this.#transaction(() => {
+      const current = this.#db.prepare("SELECT revision, key FROM bindings WHERE node = ?").get(nodeId);
+      if (revision !== (current?.revision ?? 0) + 1 || previousKey !== (current?.key ?? null)) {
+        throw new Error("Binding does not extend current revision");
+      }
+      if (previousKey === nextKey) throw new Error("Replacement key is unchanged");
+      if (this.#db.prepare("SELECT 1 FROM bindings WHERE key = ?").get(nextKey)) {
+        throw new Error("Transport key already bound");
+      }
+      this.#db.prepare(`
+        INSERT INTO bindings (node, revision, key) VALUES (?, ?, ?)
+        ON CONFLICT(node) DO UPDATE SET revision = excluded.revision, key = excluded.key
+      `).run(nodeId, revision, nextKey);
+    });
   }
 
   matchesPeer(nodeId, authenticatedKey) {
-    const current = this.#nodes.get(nodeId);
-    return current !== undefined && current.key === authenticatedKey;
+    if (!isKey(nodeId) || !isKey(authenticatedKey)) return false;
+    return !!this.#db.prepare("SELECT 1 FROM bindings WHERE node = ? AND key = ?")
+      .get(nodeId, authenticatedKey);
   }
 }
