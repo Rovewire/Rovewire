@@ -7,11 +7,11 @@ import sys
 
 
 if __name__ == "__main__":
-    task, = sys.argv[1:]
+    task, attempt = sys.argv[1:]
     with Path("starts").open("a", encoding="utf-8") as starts:
         print(task, file=starts)
     with Path(f"{task}.json").open("x", encoding="utf-8") as report:
-        json.dump({"task": task, "capability": "project.test"}, report)
+        json.dump({"task": task, "attempt": attempt, "capability": "project.test"}, report)
         if os.environ.get("ROVEWIRE_LARGE_REPORT") == "1":
             remaining = 4 * 1024 * 1024 - report.tell()
             while remaining:
