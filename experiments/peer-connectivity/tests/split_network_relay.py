@@ -42,9 +42,11 @@ def exercise(relay, probe):
     configure_peer("peer-b", 2)
     run("ip", "-n", "peer-b", "route", "add", "10.77.1.1/32", "via", "10.77.2.1")
     for peer, other in [("peer-a", "10.77.2.2"), ("peer-b", "10.77.1.2")]:
-        route = subprocess.run(["ip", "-n", peer, "route", "get", other], capture_output=True)
-        if route.returncode == 0 or b"Network is unreachable" not in route.stderr:
-            raise RuntimeError(f"invalid isolation for {peer}: {route}")
+        # Local relay access must work without a route to the other peer or the Internet.
+        for destination in (other, "192.0.2.1", "2001:db8::1"):
+            route = subprocess.run(["ip", "-n", peer, "route", "get", destination], capture_output=True)
+            if route.returncode == 0 or b"Network is unreachable" not in route.stderr:
+                raise RuntimeError(f"unexpected route from {peer} to {destination}: {route}")
 
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         config = Path(tmp) / "relay.toml"
