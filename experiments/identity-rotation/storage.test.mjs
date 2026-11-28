@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { bindingBytes, OwnerBindings } from "./bindings.mjs";
+import { bindingBytes, removalBytes, OwnerBindings } from "./bindings.mjs";
 
 test("reopening preserves the owner and the last committed rotation", t => {
   const dir = mkdtempSync(join(tmpdir(), "rovewire-bindings-"));
@@ -30,5 +30,39 @@ test("reopening preserves the owner and the last committed rotation", t => {
     assert.equal(reopened.matchesPeer(first.nodeId, second.nextKey), true);
   } finally {
     reopened.close();
+  }
+});
+
+test("owner removal persists across reopen and dominates late enrollment", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-removal-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, "bindings.sqlite");
+  const owner = generateKeyPairSync("ed25519");
+  const outsider = generateKeyPairSync("ed25519");
+  const id = () => randomBytes(32).toString("hex");
+  const enroll = () => ({ nodeId: id(), revision: 1, previousKey: null, nextKey: id() });
+  const [a, b, late] = [enroll(), enroll(), enroll()];
+  const signed = record => sign(null, bindingBytes(record), owner.privateKey);
+  const removal = node => sign(null, removalBytes(node), owner.privateKey);
+  const store = new OwnerBindings(owner.publicKey, filename);
+  try {
+    for (const record of [a, b]) store.apply(record, signed(record));
+    assert.throws(() => store.recordRemoval(b.nodeId, sign(null, removalBytes(b.nodeId), outsider.privateKey)), /signature/);
+    assert.equal(store.matchesPeer(b.nodeId, b.nextKey), true);
+    store.recordRemoval(b.nodeId, removal(b.nodeId));
+    store.recordRemoval(late.nodeId, removal(late.nodeId));
+  } finally {
+    store.close();
+  }
+  const restored = new OwnerBindings(owner.publicKey, filename);
+  try {
+    restored.recordRemoval(b.nodeId, removal(b.nodeId));
+    assert.equal(restored.matchesPeer(a.nodeId, a.nextKey), true);
+    assert.equal(restored.matchesPeer(b.nodeId, b.nextKey), false);
+    assert.throws(() => restored.apply(late, signed(late)), /membership removed/);
+    const rotate = { ...b, previousKey: b.nextKey, revision: 2, nextKey: id() };
+    assert.throws(() => restored.apply(rotate, signed(rotate)), /membership removed/);
+  } finally {
+    restored.close();
   }
 });
