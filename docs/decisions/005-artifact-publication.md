@@ -1,6 +1,6 @@
 # 005. Artifact verification, resumption and publication
 
-Status — proposed. Receiver-side restart and integrity checks have local evidence. Cross-peer resumption and binding the verified output to a terminal receipt remain open.
+Status — proposed. Receiver-side restart and integrity checks have local evidence. Rovewire-authenticated peer resumption and binding the verified output to a terminal receipt remain open.
 
 ## Publication contract
 
@@ -11,6 +11,8 @@ Publishing directly at the final path would expose partial bytes. Accepting rang
 ## Observed behavior
 
 The [receiver fixture](../../experiments/artifacts/test_resume.py) reopens a 262,144-byte transfer at byte 70,001, checks the final bytes and rejects a corrupt suffix. This covers reopening a private directory on the same filesystem. The [relay load probe](../../experiments/peer-connectivity/examples/control_under_load.rs) verifies 32 MiB in transit and measures an independent status exchange and stream cancellation. These two experiments exercise separate paths.
+
+A Windows receiver and a remote Linux sender ran the [range fixture](../../experiments/artifacts/test_connection_resume.py) over TCP forwarded through SSH. For both a valid and a corrupted 4 MiB output, the sender observed offsets 0 and 70,001 on separate connections. The reopened receiver requested the remaining 4,124,303 bytes. The valid output matched the original bytes and SHA-256 digest. Changing the final byte prevented publication and removed the partial file. This run exercised SSH transport authentication and a receiver-supplied manifest.
 
 ## Evidence required for acceptance
 
