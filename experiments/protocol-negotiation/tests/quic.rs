@@ -33,6 +33,14 @@ async fn run() -> Result<()> {
     let receive = async {
         let conn = server.accept().await.ok_or("listener closed")?.await?;
         assert_eq!(conn.remote_id(), client.id());
+        // A malformed stream must leave the connection available for the next hello.
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let malformed = recv.read_to_end(16 * 1024 + 4).await?;
+        let mut rejected = Vec::new();
+        let error = exchange(malformed.as_slice(), &mut rejected, &["query"]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(rejected.is_empty());
+        send.finish()?;
         for _ in &cases {
             let (mut send, mut recv) = conn.accept_bi().await?;
             let frame = recv.read_to_end(16 * 1024 + 4).await?;
@@ -46,6 +54,14 @@ async fn run() -> Result<()> {
     };
     let request = async {
         let conn = client.connect(server.addr(), ALPN).await?;
+        let payload = serde_json::to_vec(&cases[0].0)?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        send.write_all(&(payload.len() as u32).to_be_bytes())
+            .await?;
+        send.write_all(&payload).await?;
+        send.write_all(&[0]).await?;
+        send.finish()?;
+        assert!(recv.read_to_end(1024).await?.is_empty());
         for (hello, expected) in &cases {
             let payload = serde_json::to_vec(hello)?;
             let (mut send, mut recv) = conn.open_bi().await?;

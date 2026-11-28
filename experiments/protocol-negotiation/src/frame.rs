@@ -20,6 +20,13 @@ pub fn exchange(
     }
     let mut payload = vec![0; size];
     reader.read_exact(&mut payload)?;
+    // Each input carries exactly one hello and ends before the peer awaits its reply.
+    if reader.bytes().next().transpose()?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "trailing hello data",
+        ));
+    }
     let decision = serde_json::from_slice(&payload)
         .map(|hello| negotiate(&hello, features))
         .unwrap_or(Decision::InvalidHello);
