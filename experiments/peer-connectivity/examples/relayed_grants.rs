@@ -209,6 +209,22 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         request(&new_client, request_id),
         dispatch(&new_server, &recovery_dir)
     )?;
+    let (retired_lookup, ()) = tokio::try_join!(
+        send_request(&reconnected, 1, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(
+        retired_lookup == "denied",
+        "retired key retained read access"
+    );
+    let (successor_lookup, ()) = tokio::try_join!(
+        send_request(&new_client, 1, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        successor_lookup == original,
+        "successor lookup lost the receipt"
+    );
     ensure!(
         new_reply == original && fs::read_to_string(recovery_dir.join("starts"))? == starts,
         "rotated node lost its receipt or repeated execution"
