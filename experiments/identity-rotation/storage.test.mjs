@@ -1,3 +1,4 @@
+import { restoreBindings } from './restore.mjs';
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -120,7 +121,7 @@ test("a pre-removal backup requires independently retained removal evidence", t 
   }
 });
 
-test("a restored store remains unavailable until it matches a fresh owner checkpoint", t => {
+test("a restored store remains unavailable until it matches a fresh owner checkpoint", async t => {
   let source;
   const dir = mkdtempSync(join(tmpdir(), "rovewire-checkpoint-"));
   t.after(() => {
@@ -143,16 +144,19 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
   source = new OwnerBindings(publicKey, db);
   const removal = sign(null, removalBytes(b.nodeId), privateKey);
   source.recordRemoval(b.nodeId, removal);
-  const restored = new OwnerBindings(publicKey, backup);
-  let challenge;
+  const destination = join(dir, "imported.sqlite");
+  const challenge = await restoreBindings(publicKey, backup, destination);
+  await assert.rejects(restoreBindings(publicKey, backup, destination), { code: "EEXIST" });
+  const restored = new OwnerBindings(publicKey, destination);
+
   try {
-    challenge = restored.beginRecovery();
+
     assert.equal(restored.matchesPeer(a.nodeId, a.nextKey), false);
     assert.throws(() => restored.checkpointBytes(challenge), /awaiting recovery/);
   } finally {
     restored.close();
   }
-  const reopened = new OwnerBindings(publicKey, backup);
+  const reopened = new OwnerBindings(publicKey, destination);
   try {
     assert.equal(reopened.matchesPeer(b.nodeId, b.nextKey), false);
     const proof = sign(null, source.checkpointBytes(challenge), privateKey);
