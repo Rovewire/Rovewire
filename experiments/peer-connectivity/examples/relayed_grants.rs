@@ -13,9 +13,9 @@ use std::{
 const ALPN: &[u8] = b"rovewire/experiments/project-test/1";
 
 fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../authorization/relay_worker.py");
-    let result = Command::new("python3")
-        .arg("-B")
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs");
+    let result = Command::new("node")
         .arg(script)
         .arg(dir)
         .arg(op)
@@ -174,6 +174,40 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "unexpected recovery path"
     );
     println!("reconnected=relay original_reply_lost=true recovered_receipt=true total_starts=1");
+    let replacement = builder().bind().await?;
+    replacement.online().await;
+    worker(
+        &recovery_dir,
+        "rotate",
+        replacement.id(),
+        &[a.id().to_string()],
+    )?;
+    let (old_reply, ()) = tokio::try_join!(
+        request(&reconnected, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(old_reply == "denied", "rotated key retrieved a receipt");
+    let (new_client, new_server) = connect(&replacement, &b).await?;
+    let (new_reply, ()) = tokio::try_join!(
+        request(&new_client, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        new_reply == original && fs::read_to_string(recovery_dir.join("starts"))? == starts,
+        "rotated node lost its receipt or repeated execution"
+    );
+    ensure!(
+        new_client
+            .paths()
+            .iter()
+            .any(|p| p.is_selected() && p.is_relay()),
+        "expected relayed successor"
+    );
+    println!(
+        "rotation=relay old_connection_denied=true successor_receipt_recovered=true total_starts=1"
+    );
+    new_client.close(0u8.into(), b"verified");
+    replacement.close().await;
     reconnected.close(0u8.into(), b"verified");
     tokio::join!(a.close(), b.close());
     Ok(())
