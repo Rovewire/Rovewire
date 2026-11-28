@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bindingBytes, OwnerBindings } from "./bindings.mjs";
+import { backup, DatabaseSync } from "node:sqlite";
+import { restoreBindings } from "./restore.mjs";
+import { bindingBytes, OwnerBindings, removalBytes } from "./bindings.mjs";
 
 const [dir, operation, peerKey, arg] = process.argv.slice(2);
 const file = name => join(dir, name);
@@ -13,12 +15,16 @@ const worker = (action, node, ...args) => execFileSync("python3",
 
 // Administrative operations are invoked by the test harness outside the QUIC connection.
 if (operation === "init") {
+  writeFileSync(file("active-store"), "identity.sqlite", { flag: "wx" });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   writeFileSync(file("owner.pem"), privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
   writeFileSync(file("owner.pub"), publicKey.export({ type: "spki", format: "pem" }), { flag: "wx" });
   writeFileSync(file("node-id"), randomBytes(32).toString("hex"), { flag: "wx" });
 }
-const store = new OwnerBindings(createPublicKey(readFileSync(file("owner.pub"))), file("identity.sqlite"));
+const owner = createPublicKey(readFileSync(file("owner.pub")));
+const active = readFileSync(file("active-store"), "utf8");
+if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
+const store = new OwnerBindings(owner, file(operation === "submit" ? active : "identity.sqlite"));
 try {
   if (operation === "submit") {
     try {
@@ -29,7 +35,32 @@ try {
     }
   } else {
     const node = readFileSync(file("node-id"), "utf8");
-    if (operation === "grant") {
+    if (operation === "snapshot") {
+      const source = new DatabaseSync(file("identity.sqlite"), { readOnly: true });
+      try {
+        await backup(source, file("snapshot.sqlite"));
+      } finally {
+        source.close();
+      }
+    } else if (operation === "remove") {
+      const signature = sign(null, removalBytes(node), createPrivateKey(readFileSync(file("owner.pem"))));
+      store.recordRemoval(node, signature);
+      writeFileSync(file("removal.sig"), signature, { flag: "wx" });
+    } else if (operation === "restore") {
+      const challenge = await restoreBindings(owner, file("snapshot.sqlite"), file("restored.sqlite"));
+      writeFileSync(file("challenge"), challenge, { flag: "wx" });
+      writeFileSync(file("next-store"), "restored.sqlite", { flag: "wx" });
+      renameSync(file("next-store"), file("active-store"));
+    } else if (operation === "reconcile") {
+      const restored = new OwnerBindings(owner, file("restored.sqlite"));
+      try {
+        restored.recordRemoval(node, readFileSync(file("removal.sig")));
+        const checkpoint = store.checkpointBytes(readFileSync(file("challenge"), "utf8"));
+        restored.completeRecovery(sign(null, checkpoint, createPrivateKey(readFileSync(file("owner.pem")))));
+      } finally {
+        restored.close();
+      }
+    } else if (operation === "grant") {
       worker("grant", node);
     } else if (operation === "init" || operation === "rotate") {
       const initial = operation === "init";

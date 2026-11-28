@@ -206,6 +206,23 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     println!(
         "rotation=relay old_connection_denied=true successor_receipt_recovered=true total_starts=1"
     );
+    worker(&recovery_dir, "snapshot", replacement.id(), &[])?;
+    for operation in ["remove", "restore", "reconcile"] {
+        worker(&recovery_dir, operation, replacement.id(), &[])?;
+        let (reply, ()) = tokio::try_join!(
+            request(&new_client, request_id),
+            dispatch(&new_server, &recovery_dir)
+        )?;
+        ensure!(
+            reply == "denied",
+            "removed peer retrieved receipt after {operation}"
+        );
+    }
+    ensure!(
+        fs::read_to_string(recovery_dir.join("starts"))? == starts,
+        "worker restarted the task"
+    );
+    println!("removal=denied stale_restore=denied reconciled=denied total_starts=1");
     new_client.close(0u8.into(), b"verified");
     replacement.close().await;
     reconnected.close(0u8.into(), b"verified");
