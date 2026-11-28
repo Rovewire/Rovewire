@@ -7,18 +7,21 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
     endpoint::{Connection, presets},
 };
 
 const PROTOCOL: &[u8] = b"rovewire/experiments/capabilities/1";
 
-async fn endpoint() -> Result<Endpoint> {
-    Ok(Endpoint::builder(presets::Minimal)
-        .alpns(vec![PROTOCOL.to_vec()])
-        .relay_mode(RelayMode::Disabled)
-        .bind()
-        .await?)
+async fn endpoint(relay: Option<&RelayUrl>) -> Result<Endpoint> {
+    let builder = Endpoint::builder(presets::Minimal);
+    let builder = match relay {
+        Some(url) => builder
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(url.clone().into())),
+        None => builder.relay_mode(RelayMode::Disabled),
+    };
+    Ok(builder.alpns(vec![PROTOCOL.to_vec()]).bind().await?)
 }
 
 async fn query(conn: &Connection, id: u8, expected: &[u8]) -> Result<()> {
@@ -48,10 +51,19 @@ async fn respond(conn: &Connection, capability: &[u8]) -> Result<()> {
     Ok(())
 }
 
-async fn dial(endpoint: &Endpoint, peer: EndpointAddr) -> Result<()> {
+async fn dial(endpoint: &Endpoint, peer: EndpointAddr, require_relay: bool) -> Result<()> {
     let conn = endpoint.connect(peer, PROTOCOL).await?;
     respond(&conn, b"fixture.report").await?;
     query(&conn, 2, b"fixture.test").await?;
+    if require_relay {
+        let paths = conn.paths();
+        let selected = paths
+            .iter()
+            .find(|path| path.is_selected())
+            .context("no selected path")?;
+        ensure!(selected.is_relay(), "active path bypassed the relay");
+        println!("route=relay");
+    }
     conn.close(0u8.into(), b"verified");
     Ok(())
 }
@@ -65,27 +77,38 @@ async fn accept(endpoint: &Endpoint, expected: EndpointId) -> Result<()> {
     Ok(())
 }
 
-async fn local_exchange() -> Result<()> {
-    let a = endpoint().await?;
-    let b = endpoint().await?;
-    tokio::try_join!(dial(&a, b.addr()), accept(&b, a.id()))?;
+async fn local_exchange(relay: Option<&RelayUrl>) -> Result<()> {
+    let a = endpoint(relay).await?;
+    let b = endpoint(relay).await?;
+    if relay.is_some() {
+        tokio::join!(a.online(), b.online());
+    }
+    tokio::try_join!(dial(&a, b.addr(), relay.is_some()), accept(&b, a.id()))?;
     tokio::join!(a.close(), b.close());
     Ok(())
 }
 
 async fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let [mode, url] = args.as_slice() {
+        if mode == "relay" {
+            let relay = url.parse()?;
+            return tokio::time::timeout(Duration::from_secs(30), local_exchange(Some(&relay)))
+                .await
+                .context("relay exchange timed out")?;
+        }
+    }
     if args.is_empty() {
-        return tokio::time::timeout(Duration::from_secs(30), local_exchange())
+        return tokio::time::timeout(Duration::from_secs(30), local_exchange(None))
             .await
             .context("local exchange timed out")?;
     }
     let destination: Option<SocketAddr> = match args.as_slice() {
         [mode] if mode == "listen" => None,
         [mode, address] if mode == "connect" => Some(address.parse()?),
-        _ => anyhow::bail!("usage: peer-connectivity [listen | connect IP:PORT]"),
+        _ => anyhow::bail!("usage: peer-connectivity [listen | connect IP:PORT | relay URL]"),
     };
-    let ep = endpoint().await?;
+    let ep = endpoint(None).await?;
     let bound = ep
         .bound_sockets()
         .into_iter()
@@ -102,7 +125,14 @@ async fn run() -> Result<()> {
     .await??;
     let exchange = async {
         match destination {
-            Some(address) => dial(&ep, EndpointAddr::new(expected).with_ip_addr(address)).await,
+            Some(address) => {
+                dial(
+                    &ep,
+                    EndpointAddr::new(expected).with_ip_addr(address),
+                    false,
+                )
+                .await
+            }
             None => accept(&ep, expected).await,
         }
     };
