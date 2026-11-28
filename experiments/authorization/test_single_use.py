@@ -229,6 +229,25 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual(submit(workspace, "paired-peer", "first", payload), receipt)
             self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
 
+    def test_lookup_recovers_receipt_without_resubmission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            adapter = Path(__file__).with_name("relay_worker.py")
+
+            def lookup(peer):
+                return subprocess.check_output(
+                    [sys.executable, "-B", str(adapter), directory, "lookup", peer, "lost"],
+                    timeout=10, text=True).strip()
+
+            self.assertEqual(lookup("paired-peer"), "not_found")
+            self.assertFalse((workspace / "starts").exists())
+            task, code = submit(workspace, "paired-peer", "lost",
+                                {"grant": "one-test", "capability": "project.test"})
+            self.assertEqual(lookup("other"), "not_found")
+            self.assertEqual(lookup("paired-peer"), f"{task} {code}")
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
     def test_identical_concurrent_requests_share_one_task(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
