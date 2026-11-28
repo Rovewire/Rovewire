@@ -1,7 +1,7 @@
 use std::{
     env,
     io::{self, Write},
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4},
     time::{Duration, Instant},
 };
 
@@ -13,13 +13,21 @@ use iroh::{
 
 const PROTOCOL: &[u8] = b"rovewire/experiments/capabilities/1";
 
-async fn endpoint(relay: Option<&RelayUrl>, protocol: &[u8]) -> Result<Endpoint> {
+async fn endpoint(
+    relay: Option<&RelayUrl>,
+    protocol: &[u8],
+    bind: Option<SocketAddrV4>,
+) -> Result<Endpoint> {
     let builder = Endpoint::builder(presets::Minimal);
     let builder = match relay {
         Some(url) => builder
             .clear_ip_transports()
             .relay_mode(RelayMode::Custom(url.clone().into())),
         None => builder.relay_mode(RelayMode::Disabled),
+    };
+    let builder = match bind {
+        Some(addr) => builder.clear_ip_transports().bind_addr(addr)?,
+        None => builder,
     };
     Ok(builder.alpns(vec![protocol.to_vec()]).bind().await?)
 }
@@ -80,8 +88,8 @@ async fn accept(endpoint: &Endpoint, expected: EndpointId) -> Result<()> {
 }
 
 async fn local_exchange(relay: Option<&RelayUrl>) -> Result<()> {
-    let a = endpoint(relay, PROTOCOL).await?;
-    let b = endpoint(relay, PROTOCOL).await?;
+    let a = endpoint(relay, PROTOCOL, None).await?;
+    let b = endpoint(relay, PROTOCOL, None).await?;
     if relay.is_some() {
         tokio::join!(a.online(), b.online());
     }
@@ -127,8 +135,8 @@ async fn measure_benchmark(
 }
 
 async fn benchmark(relay: Option<&RelayUrl>) -> Result<()> {
-    let client = endpoint(relay, BENCHMARK_PROTOCOL).await?;
-    let server = endpoint(relay, BENCHMARK_PROTOCOL).await?;
+    let client = endpoint(relay, BENCHMARK_PROTOCOL, None).await?;
+    let server = endpoint(relay, BENCHMARK_PROTOCOL, None).await?;
     if relay.is_some() {
         tokio::join!(client.online(), server.online());
     }
@@ -167,6 +175,12 @@ async fn run() -> Result<()> {
             .await
             .context("local exchange timed out")?;
     }
+    let (args, bind) = match args {
+        [mode, flag, address] if mode == "listen" && flag == "--bind" => {
+            (&args[..1], Some(address.parse::<SocketAddrV4>()?))
+        }
+        _ => (args, None),
+    };
     let (listen, direct, relay): (bool, Option<SocketAddr>, Option<RelayUrl>) = match args {
         [mode] if mode == "listen" => (true, None, None),
         [mode, address] if mode == "connect" => (false, Some(address.parse()?), None),
@@ -174,7 +188,7 @@ async fn run() -> Result<()> {
             (mode == "listen", None, Some(url.parse()?))
         }
         _ => anyhow::bail!(
-            "usage: peer-connectivity [listen | connect IP:PORT | relay URL | (listen|connect) --relay URL]"
+            "usage: peer-connectivity [listen [--bind IPv4:PORT] | connect IP:PORT | relay URL | (listen|connect) --relay URL]"
         ),
     };
     let protocol = if measuring {
@@ -182,7 +196,7 @@ async fn run() -> Result<()> {
     } else {
         PROTOCOL
     };
-    let ep = endpoint(relay.as_ref(), protocol).await?;
+    let ep = endpoint(relay.as_ref(), protocol, bind).await?;
     if relay.is_some() {
         tokio::time::timeout(Duration::from_secs(30), ep.online())
             .await
