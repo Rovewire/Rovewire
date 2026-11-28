@@ -3,6 +3,7 @@
 import hashlib
 import json
 import multiprocessing
+import os
 import sqlite3
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -88,7 +90,43 @@ def initialize(workspace, granted_peer="paired-peer"):
             db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test')", (granted_peer,))
 
 
+def crash_after_child_exit(workspace, payload):
+    run_child = subprocess.run
+
+    def run_then_crash(*args, **kwargs):
+        result = run_child(*args, **kwargs)
+        if result.returncode != 0:
+            raise RuntimeError("fixture child failed")
+        os._exit(73)
+
+    with patch.object(subprocess, "run", run_then_crash):
+        submit(workspace, "paired-peer", "interrupted", payload)
+
+
 class SingleUseGrantTest(unittest.TestCase):
+    def test_worker_crash_after_effect_preserves_uncertain_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            initialize(workspace)
+            worker = multiprocessing.get_context("spawn").Process(
+                target=crash_after_child_exit, args=(workspace, payload))
+            worker.start()
+            try:
+                worker.join(timeout=15)
+                self.assertEqual(worker.exitcode, 73)
+            finally:
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join()
+                worker.close()
+
+            starts = workspace / "starts"
+            task, = starts.read_text().splitlines()
+            self.assertEqual(submit(workspace, "paired-peer", "interrupted", payload),
+                             (task, None))
+            self.assertEqual(starts.read_text().splitlines(), [task])
+
     def test_competing_requests_recover_one_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
