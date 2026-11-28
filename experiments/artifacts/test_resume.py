@@ -15,14 +15,14 @@ class Manifest:
     digest: str
 
     def __post_init__(self):
-        if self.size < 0 or not re.fullmatch("[0-9a-f]{64}", self.digest):
+        if type(self.size) is not int or not 0 <= self.size <= 2**63 - 1 or not re.fullmatch("[0-9a-f]{64}", self.digest):
             raise ValueError("invalid artifact manifest")
 
 
 class Receiver:
     def __init__(self, directory, manifest):
         self.manifest = manifest
-        self.partial = directory / (manifest.digest + ".partial")
+        self.partial = directory / f"{manifest.digest}.{manifest.size}.partial"
         self.complete = directory / manifest.digest
 
     def append(self, offset, data):
@@ -88,6 +88,17 @@ class ArtifactResumeTest(unittest.TestCase):
             reopened.publish()
         self.assertEqual(published.read_bytes(), self.data)
         self.assertFalse(reopened.partial.exists())
+
+    def test_conflicting_length_cannot_discard_another_prefix(self):
+        prefix = self.data[:1024]
+        self.receiver.append(0, prefix)
+        conflicting = Receiver(self.root, Manifest(len(prefix), self.manifest.digest))
+        conflicting.append(0, prefix)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            conflicting.publish()
+        self.assertEqual(self.receiver.partial.read_bytes(), prefix)
+        self.receiver.append(len(prefix), self.data[len(prefix):])
+        self.assertEqual(self.receiver.publish().read_bytes(), self.data)
 
     def test_gap_overlap_and_overflow_preserve_prefix(self):
         self.receiver.append(0, self.data[:8])
