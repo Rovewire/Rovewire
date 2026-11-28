@@ -1,0 +1,284 @@
+use anyhow::{Context, Result, ensure};
+use iroh::{
+    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
+    endpoint::{Connection, presets},
+};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+const ALPN: &[u8] = b"rovewire/experiments/project-test/1";
+
+fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs");
+    let result = Command::new("node")
+        .arg(script)
+        .arg(dir)
+        .arg(op)
+        .arg(peer.to_string())
+        .args(args)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "worker failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+}
+
+#[derive(Clone, Copy)]
+enum ReplyDelivery {
+    Send,
+    Disconnect,
+}
+
+async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let id = String::from_utf8(recv.read_to_end(64).await?)?;
+    let peer = conn.remote_id();
+    let dir = dir.to_owned();
+    let reply = tokio::task::spawn_blocking(move || worker(&dir, "submit", peer, &[id])).await??;
+    match delivery {
+        ReplyDelivery::Send => {
+            send.write_all(reply.as_bytes()).await?;
+            send.finish()?;
+        }
+        ReplyDelivery::Disconnect => conn.close(1u8.into(), b"receipt withheld"),
+    }
+    Ok(reply)
+}
+
+async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
+    handle(conn, dir, ReplyDelivery::Send).await?;
+    Ok(())
+}
+
+async fn request(conn: &Connection, id: &str) -> Result<String> {
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(id.as_bytes()).await?;
+    send.finish()?;
+    Ok(String::from_utf8(recv.read_to_end(128).await?)?)
+}
+
+async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)> {
+    let incoming =
+        async { Ok::<_, anyhow::Error>(b.accept().await.context("endpoint closed")?.await?) };
+    let outgoing = async { Ok::<_, anyhow::Error>(a.connect(b.addr(), ALPN).await?) };
+    let (client, server) = tokio::try_join!(outgoing, incoming)?;
+    ensure!(server.remote_id() == a.id(), "peer mismatch");
+    Ok((client, server))
+}
+
+async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
+    let keys = [(); 5].map(|_| SecretKey::generate());
+    let ids = keys.each_ref().map(|key| key.public().to_string());
+    println!("relay_allowlist={}", ids.join(","));
+    let [first, serving, foreign, successor, retained] = keys;
+    let builder = |key| {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(url.clone().into()))
+            .alpns(vec![ALPN.to_vec()])
+    };
+    let a = builder(first).bind().await?;
+    let b = builder(serving).bind().await?;
+    tokio::join!(a.online(), b.online());
+    let (client, server) = connect(&a, &b).await?;
+    worker(&dir, "init", a.id(), &[])?;
+    let (denied, ()) = tokio::try_join!(request(&client, "membership"), dispatch(&server, &dir))?;
+    ensure!(
+        denied == "denied" && !dir.join("starts").exists(),
+        "membership authorized a start"
+    );
+    worker(&dir, "grant", a.id(), &[])?;
+    let other = builder(foreign).bind().await?;
+    other.online().await;
+    let (other_client, other_server) = connect(&other, &b).await?;
+    let claimed_identity = a.id().to_string();
+    let (impersonation, ()) = tokio::try_join!(
+        request(&other_client, &claimed_identity),
+        dispatch(&other_server, &dir)
+    )?;
+    ensure!(
+        impersonation == "denied" && !dir.join("starts").exists(),
+        "request bytes conferred authority"
+    );
+    let (one, two, (), ()) = tokio::try_join!(
+        request(&client, "a"),
+        request(&client, "b"),
+        dispatch(&server, &dir),
+        dispatch(&server, &dir)
+    )?;
+    ensure!(
+        (one == "denied") != (two == "denied"),
+        "expected one accepted request"
+    );
+    let (id, receipt) = if one == "denied" {
+        ("b", two)
+    } else {
+        ("a", one)
+    };
+    let (foreign_receipt, ()) =
+        tokio::try_join!(request(&other_client, id), dispatch(&other_server, &dir))?;
+    ensure!(
+        foreign_receipt == "denied",
+        "receipt crossed authenticated peer identities"
+    );
+    println!("foreign_grant_denied=true foreign_receipt_denied=true");
+    other_client.close(0u8.into(), b"verified");
+    other.close().await;
+    let (retry, ()) = tokio::try_join!(request(&client, id), dispatch(&server, &dir))?;
+    let starts = fs::read_to_string(dir.join("starts"))?;
+    ensure!(
+        retry == receipt
+            && starts.lines().count() == 1
+            && receipt == format!("{} 0", starts.trim()),
+        "receipt or process count mismatch"
+    );
+    ensure!(
+        client
+            .paths()
+            .iter()
+            .any(|p| p.is_selected() && p.is_relay()),
+        "expected relay path"
+    );
+    println!("route=relay membership_starts=0 competing_starts=1 retry_starts=0");
+    let recovery_dir = dir.join("recovery");
+    fs::create_dir(&recovery_dir)?;
+    worker(&recovery_dir, "init", a.id(), &[])?;
+    worker(&recovery_dir, "grant", a.id(), &[])?;
+    let request_id = "lost-reply";
+    let (lost, persisted) = tokio::join!(
+        request(&client, request_id),
+        handle(&server, &recovery_dir, ReplyDelivery::Disconnect)
+    );
+    let original = persisted?;
+    ensure!(lost.is_err(), "client received the withheld receipt");
+    let (reconnected, serving) = connect(&a, &b).await?;
+    let (recovered, ()) = tokio::try_join!(
+        request(&reconnected, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let starts = fs::read_to_string(recovery_dir.join("starts"))?;
+    ensure!(
+        starts.lines().count() == 1
+            && recovered == original
+            && recovered == format!("{} 0", starts.trim()),
+        "lost-reply recovery mismatch"
+    );
+    ensure!(
+        reconnected
+            .paths()
+            .iter()
+            .any(|p| p.is_selected() && p.is_relay()),
+        "unexpected recovery path"
+    );
+    println!("reconnected=relay original_reply_lost=true recovered_receipt=true total_starts=1");
+    let replacement = builder(successor).bind().await?;
+    replacement.online().await;
+    worker(
+        &recovery_dir,
+        "rotate",
+        replacement.id(),
+        &[a.id().to_string()],
+    )?;
+    let (old_reply, ()) = tokio::try_join!(
+        request(&reconnected, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(old_reply == "denied", "rotated key retrieved a receipt");
+    let (new_client, new_server) = connect(&replacement, &b).await?;
+    let (new_reply, ()) = tokio::try_join!(
+        request(&new_client, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        new_reply == original && fs::read_to_string(recovery_dir.join("starts"))? == starts,
+        "rotated node lost its receipt or repeated execution"
+    );
+    ensure!(
+        new_client
+            .paths()
+            .iter()
+            .any(|p| p.is_selected() && p.is_relay()),
+        "expected relayed successor"
+    );
+    println!(
+        "rotation=relay old_connection_denied=true successor_receipt_recovered=true total_starts=1"
+    );
+    let control = builder(retained).bind().await?;
+    control.online().await;
+    worker(&recovery_dir, "enroll-control", control.id(), &[])?;
+    let (control_client, control_server) = connect(&control, &b).await?;
+    let (control_receipt, ()) = tokio::try_join!(
+        request(&control_client, request_id),
+        dispatch(&control_server, &recovery_dir)
+    )?;
+    let two_starts = fs::read_to_string(recovery_dir.join("starts"))?;
+    ensure!(
+        two_starts.starts_with(&starts)
+            && two_starts.lines().count() == 2
+            && control_receipt == format!("{} 0", two_starts.lines().last().unwrap())
+            && control_receipt != original,
+        "control peer did not receive its own task receipt"
+    );
+    worker(&recovery_dir, "snapshot", replacement.id(), &[])?;
+    for operation in ["remove", "restore", "reconcile"] {
+        worker(&recovery_dir, operation, replacement.id(), &[])?;
+        let (reply, ()) = tokio::try_join!(
+            request(&new_client, request_id),
+            dispatch(&new_server, &recovery_dir)
+        )?;
+        ensure!(
+            reply == "denied",
+            "removed peer retrieved receipt after {operation}"
+        );
+        let (control_reply, ()) = tokio::try_join!(
+            request(&control_client, request_id),
+            dispatch(&control_server, &recovery_dir)
+        )?;
+        let expected = if operation == "restore" {
+            "denied"
+        } else {
+            &control_receipt
+        };
+        ensure!(
+            control_reply == expected,
+            "unexpected control receipt after {operation}"
+        );
+    }
+    ensure!(
+        fs::read_to_string(recovery_dir.join("starts"))? == two_starts,
+        "worker restarted the task"
+    );
+    println!(
+        "removal=denied stale_restore=denied reconciled=denied control_receipt_recovered=true total_starts=2"
+    );
+    control_client.close(0u8.into(), b"verified");
+    control.close().await;
+    new_client.close(0u8.into(), b"verified");
+    replacement.close().await;
+    reconnected.close(0u8.into(), b"verified");
+    tokio::join!(a.close(), b.close());
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    ensure!(
+        args.len() == 2,
+        "usage: relayed_grants RELAY_URL EMPTY_DIRECTORY"
+    );
+    let dir = PathBuf::from(&args[1]);
+    ensure!(
+        fs::read_dir(&dir)?.next().is_none(),
+        "workspace must be empty"
+    );
+    tokio::time::timeout(Duration::from_secs(40), run(args[0].parse()?, dir)).await?
+}

@@ -1,0 +1,174 @@
+[
+  {
+    "name": "empty offer",
+    "hello": {
+      "revision": "1",
+      "required": [],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "accepted",
+      []
+    ]
+  },
+  {
+    "name": "accept required and supported optional",
+    "hello": {
+      "revision": "1",
+      "required": [
+        "query"
+      ],
+      "optional": [
+        "future",
+        "receipt"
+      ]
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "accepted",
+      [
+        "query",
+        "receipt"
+      ]
+    ]
+  },
+  {
+    "name": "reject first unsupported requirement",
+    "hello": {
+      "revision": "1",
+      "required": [
+        "future",
+        "later"
+      ],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "unsupported_feature",
+      "future"
+    ]
+  },
+  {
+    "name": "case sensitive feature names",
+    "hello": {
+      "revision": "1",
+      "required": [
+        "Query"
+      ],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "unsupported_feature",
+      "Query"
+    ]
+  },
+  {
+    "name": "unsupported revision",
+    "hello": {
+      "revision": "2",
+      "required": [],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "unsupported_revision"
+    ]
+  },
+  {
+    "name": "numeric revision",
+    "hello": {
+      "revision": 1,
+      "required": [],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "invalid_hello"
+    ]
+  },
+  {
+    "name": "empty revision",
+    "hello": {
+      "revision": "",
+      "required": [],
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "invalid_hello"
+    ]
+  },
+  {
+    "name": "overlapping feature lists",
+    "hello": {
+      "revision": "1",
+      "required": [
+        "query"
+      ],
+      "optional": [
+        "query"
+      ]
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "invalid_hello"
+    ]
+  },
+  {
+    "name": "malformed optional feature",
+    "hello": {
+      "revision": "1",
+      "required": [],
+      "optional": [
+        null
+      ]
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "invalid_hello"
+    ]
+  },
+  {
+    "name": "missing required list",
+    "hello": {
+      "revision": "1",
+      "optional": []
+    },
+    "supported": [
+      "query",
+      "receipt"
+    ],
+    "expect": [
+      "invalid_hello"
+    ]
+  }
+]
