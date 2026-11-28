@@ -229,6 +229,29 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual(submit(workspace, "paired-peer", "first", payload), receipt)
             self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
 
+    def test_identical_concurrent_requests_share_one_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            ready = threading.Barrier(2, timeout=10)
+
+            def retry():
+                ready.wait()
+                return submit(workspace, "paired-peer", "same", payload)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(retry) for _ in range(2)]
+                replies = [future.result(timeout=15) for future in futures]
+            terminal = submit(workspace, "paired-peer", "same", payload)
+            task, code = terminal
+            self.assertEqual(code, 0)
+            self.assertIn(terminal, replies)
+            for identifier, status in replies:
+                self.assertEqual(identifier, task)
+                self.assertIn(status, (None, 0))
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
     def test_competing_requests_recover_one_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
