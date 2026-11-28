@@ -91,6 +91,18 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "membership authorized a start"
     );
     worker(&dir, "grant", a.id(), &[])?;
+    let other = builder().bind().await?;
+    other.online().await;
+    let (other_client, other_server) = connect(&other, &b).await?;
+    let claimed_identity = a.id().to_string();
+    let (impersonation, ()) = tokio::try_join!(
+        request(&other_client, &claimed_identity),
+        dispatch(&other_server, &dir)
+    )?;
+    ensure!(
+        impersonation == "denied" && !dir.join("starts").exists(),
+        "request bytes conferred authority"
+    );
     let (one, two, (), ()) = tokio::try_join!(
         request(&client, "a"),
         request(&client, "b"),
@@ -106,6 +118,15 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     } else {
         ("a", one)
     };
+    let (foreign_receipt, ()) =
+        tokio::try_join!(request(&other_client, id), dispatch(&other_server, &dir))?;
+    ensure!(
+        foreign_receipt == "denied",
+        "receipt crossed authenticated peer identities"
+    );
+    println!("foreign_grant_denied=true foreign_receipt_denied=true");
+    other_client.close(0u8.into(), b"verified");
+    other.close().await;
     let (retry, ()) = tokio::try_join!(request(&client, id), dispatch(&server, &dir))?;
     let starts = fs::read_to_string(dir.join("starts"))?;
     ensure!(
