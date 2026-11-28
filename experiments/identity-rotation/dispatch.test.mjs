@@ -22,16 +22,16 @@ test("restored membership gates actual worker starts with independently valid gr
   const source = join(dir, "source.sqlite");
   const snapshot = join(dir, "snapshot.sqlite");
   const destination = join(dir, "worker.sqlite");
-  const manage = (node, operation, ...args) => execFileSync(python, [
-    "-B", worker, join(dir, node.nodeId), operation, node.nodeId, ...args,
+  const manage = (nodeId, operation, ...args) => execFileSync(python, [
+    "-B", worker, join(dir, nodeId), operation, nodeId, ...args,
   ], { encoding: "utf8", timeout: 15000 }).trim();
   const initial = new OwnerBindings(publicKey, source);
   try {
     for (const node of nodes) {
       initial.apply(node, sign(null, bindingBytes(node), privateKey));
       mkdirSync(join(dir, node.nodeId));
-      manage(node, "init");
-      manage(node, "grant");
+      manage(node.nodeId, "init");
+      manage(node.nodeId, "grant");
     }
   } finally {
     initial.close();
@@ -44,15 +44,18 @@ test("restored membership gates actual worker starts with independently valid gr
     const challenge = await restoreBindings(publicKey, snapshot, destination);
     const receiver = new OwnerBindings(publicKey, destination);
     try {
-      const dispatch = node => receiver.dispatchSync(node.nodeId, node.nextKey,
-        () => manage(node, "submit", "restore-check"));
+      const dispatch = node => receiver.dispatchSync(node.nextKey,
+        nodeId => manage(nodeId, "submit", "restore-check"));
       for (const node of nodes) assert.throws(() => dispatch(node), /membership unavailable/);
       receiver.recordRemoval(b.nodeId, removal);
       receiver.completeRecovery(sign(null, authority.checkpointBytes(challenge), privateKey));
       assert.throws(() => dispatch(b), /membership unavailable/);
       const receipt = dispatch(a);
       assert.match(receipt, /^[a-f0-9-]{36} 0$/);
-      assert.equal(dispatch(a), receipt);
+      const rotated = { ...a, previousKey: a.nextKey, nextKey: id(), revision: 2 };
+      receiver.apply(rotated, sign(null, bindingBytes(rotated), privateKey));
+      assert.throws(() => dispatch(a), /membership unavailable/);
+      assert.equal(dispatch(rotated), receipt);
       assert.deepEqual(readFileSync(join(dir, a.nodeId, "starts"), "utf8").trim().split(/\r?\n/),
         [receipt.split(" ")[0]]);
       assert.equal(existsSync(join(dir, b.nodeId, "starts")), false);

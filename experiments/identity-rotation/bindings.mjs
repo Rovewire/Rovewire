@@ -143,20 +143,24 @@ export class OwnerBindings {
   }
 
   // The synchronous fixture dispatch holds the local decision stable through child launch.
-  dispatchSync(nodeId, authenticatedKey, launch) {
+  dispatchSync(authenticatedKey, launch) {
     return this.#transaction(() => {
-      if (!this.matchesPeer(nodeId, authenticatedKey)) throw new Error("Peer membership unavailable");
-      return launch();
+      const nodeId = this.#resolvePeer(authenticatedKey);
+      if (!nodeId) throw new Error("Peer membership unavailable");
+      return launch(nodeId);
     });
   }
 
-  matchesPeer(nodeId, authenticatedKey) {
-    if (!isKey(nodeId) || !isKey(authenticatedKey)) return false;
-    return !!this.#db.prepare(`
-      SELECT 1 FROM bindings WHERE node = ? AND key = ?
+  #resolvePeer(authenticatedKey) {
+    if (!isKey(authenticatedKey)) return undefined;
+    return this.#db.prepare(`
+      SELECT node FROM bindings WHERE key = ?
       AND NOT EXISTS (SELECT 1 FROM recovery)
       AND NOT EXISTS (SELECT 1 FROM removed_nodes WHERE node = bindings.node)
-    `)
-      .get(nodeId, authenticatedKey);
+    `).get(authenticatedKey)?.node;
+  }
+
+  matchesPeer(nodeId, authenticatedKey) {
+    return isKey(nodeId) && this.#resolvePeer(authenticatedKey) === nodeId;
   }
 }
