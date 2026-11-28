@@ -5,8 +5,8 @@
 
 # Rovewire
 
-Rovewire is an open-source project for running tasks across devices. A phone can offer on-device capabilities, a workstation can offer its build tools, and each owner chooses which operations a peer may run. The protocol ties the inputs, the executing device and the result together in a receipt.
+Rovewire is an open-source project for communication between devices and the agents and tools they run. The protocol lets paired peers discover each other's capabilities, send requests and events in either direction, and exchange results. Each owner chooses which operations others may run on their device.
 
-The first workflow under design is a test run on a paired Linux workstation. A developer grants access to a project workspace, starts the run from another device, then disconnects. On reconnect, they can retrieve the original exit status and check the report against the digest in the receipt.
+The first workflow under design is a project test run. One peer offers its test runner and grants another peer access to a workspace. The requesting peer can disconnect while the tests run, then reconnect to retrieve the exit status and verify the report against the digest in the receipt.
 
 The monochrome symbol, wordmarks and icons are available in the [brand assets](assets/brand). Licensing is defined [by component](LICENSE.md).
