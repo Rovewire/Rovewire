@@ -137,6 +137,89 @@ async fn append_until(
     Ok(())
 }
 
+async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
+    ensure!(
+        fs::read_dir(dir)?.next().is_none(),
+        "workspace must be empty"
+    );
+    ensure!(
+        env::var("ROVEWIRE_WAIT_FOR_RELEASE").as_deref() == Ok("1"),
+        "live fixture requires a held worker"
+    );
+    let [client_key, server_key] = [(); 2].map(|_| SecretKey::generate());
+    println!(
+        "relay_allowlist={},{}",
+        client_key.public(),
+        server_key.public()
+    );
+    let endpoint = |key| {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(url.clone().into()))
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+    };
+    let (client, server) = tokio::try_join!(endpoint(client_key), endpoint(server_key))?;
+    tokio::join!(client.online(), server.online());
+    worker(dir, "init", client.id(), &[])?;
+    worker(dir, "grant", client.id(), &[])?;
+    let (submission, execution) = connect(&client, &server).await?;
+    let (observer, observation) = connect(&client, &server).await?;
+    let query = |cursor: u32| {
+        let frame = serde_json::to_string(&("live", cursor));
+        async {
+            let frame = frame?;
+            let (reply, ()) = tokio::try_join!(
+                send_request(&observer, 4, &frame),
+                dispatch(&observation, dir)
+            )?;
+            Ok::<Vec<serde_json::Value>, anyhow::Error>(serde_json::from_str(&reply)?)
+        }
+    };
+    let observe = async {
+        loop {
+            let events = query(0).await?;
+            if let [accepted, started] = events.as_slice() {
+                ensure!(
+                    accepted["kind"] == "accepted" && started["kind"] == "started",
+                    "unexpected live history"
+                );
+                let attempt = started["attempt"].as_str().context("missing attempt")?;
+                ensure!(
+                    attempt.len() == 36
+                        && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
+                    "invalid attempt"
+                );
+                fs::write(dir.join(format!("{attempt}.release")), [])?;
+                return Ok::<_, anyhow::Error>(started.clone());
+            }
+            ensure!(events.len() <= 1, "missed running attempt");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let (receipt, (), started) = tokio::try_join!(
+        request(&submission, "live"),
+        dispatch(&execution, dir),
+        observe
+    )?;
+    ensure!(
+        receipt == format!("{} 0", fs::read_to_string(dir.join("starts"))?.trim()),
+        "receipt mismatch"
+    );
+    let cursor = u32::try_from(started["cursor"].as_u64().context("missing cursor")?)?;
+    let replay = query(cursor).await?;
+    ensure!(
+        replay.len() == 1
+            && replay[0]["kind"] == "exited"
+            && replay[0]["attempt"] == started["attempt"],
+        "exit replay mismatch"
+    );
+    println!("live_events=accepted,started replay=exited starts=1");
+    tokio::join!(client.close(), server.close());
+    Ok(())
+}
+
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let keys = [(); 5].map(|_| SecretKey::generate());
     let ids = keys.each_ref().map(|key| key.public().to_string());
@@ -573,6 +656,13 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, url, dir] if mode == "observe-live" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                live_observation(url.parse()?, Path::new(dir)),
+            )
+            .await?;
+        }
         [mode, url] if mode == "query-peer" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
