@@ -66,3 +66,31 @@ test("restored membership gates actual worker starts with independently valid gr
     authority.close();
   }
 });
+
+test("an observer reads during dispatch and loses access after removal", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-observer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const filename = join(dir, "identity.sqlite");
+  const writer = new OwnerBindings(publicKey, filename);
+  const record = {
+    nodeId: randomBytes(32).toString("hex"), nextKey: randomBytes(32).toString("hex"),
+    previousKey: null, revision: 1,
+  };
+  const observe = () => {
+    const reader = new OwnerBindings(publicKey, filename, { readOnly: true });
+    try {
+      return reader.dispatchSync(record.nextKey, node => node);
+    } finally {
+      reader.close();
+    }
+  };
+  try {
+    writer.apply(record, sign(null, bindingBytes(record), privateKey));
+    writer.dispatchSync(record.nextKey, () => assert.equal(observe(), record.nodeId));
+    writer.recordRemoval(record.nodeId, sign(null, removalBytes(record.nodeId), privateKey));
+    assert.throws(observe, /membership unavailable/);
+  } finally {
+    writer.close();
+  }
+});
