@@ -8,6 +8,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
+from urllib.error import URLError
+
+from isolated_relay import counters
 
 
 def run(*args):
@@ -44,14 +48,24 @@ def exercise(relay, probe):
 
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         config = Path(tmp) / "relay.toml"
-        config.write_text('http_bind_addr="10.77.1.1:19091"\nenable_metrics=false\n')
+        config.write_text('http_bind_addr="10.77.1.1:19091"\n'
+                          'enable_metrics=true\nmetrics_bind_addr="127.0.0.1:19092"\n')
 
         def start(args, **kwargs):
             process = stack.enter_context(subprocess.Popen(args, **kwargs))
             stack.callback(process.kill)
             return process
 
-        start([relay, "--dev", "-c", config])
+        server = start([relay, "--dev", "-c", config])
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                before = counters()
+                break
+            except URLError:
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
 
         def peer(name, mode):
             args = ["ip", "netns", "exec", name, probe, mode, "--relay", "http://10.77.1.1:19091"]
@@ -63,6 +77,8 @@ def exercise(relay, probe):
 
         listener, listener_id = peer("peer-a", "listen")
         dialer, dialer_id = peer("peer-b", "connect")
+        if listener_id == dialer_id:
+            raise RuntimeError("expected distinct peer identities")
         listener.stdin.write(dialer_id + "\n")
         listener.stdin.flush()
         replies = dialer.communicate(listener_id + "\n", timeout=35)[0].splitlines()
@@ -73,7 +89,11 @@ def exercise(relay, probe):
             raise RuntimeError(f"unexpected listener transcript: {first}")
         if replies != [f"peer={listener_id} query=2 capability=fixture.test", "route=relay"]:
             raise RuntimeError(f"unexpected dialer transcript: {replies}")
-        print("Two peer networks, zero direct routes, two correlated replies over the private relay.")
+        after = counters()
+        traffic = {key: after[key] - before[key] for key in before}
+        if min(traffic.values()) <= 0:
+            raise RuntimeError(f"expected relay traffic in both directions: {traffic}")
+        print(f"Two isolated peer networks, two correlated replies, relay bytes: {traffic}")
 
 
 if __name__ == "__main__":
