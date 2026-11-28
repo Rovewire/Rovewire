@@ -1,0 +1,3 @@
+- insert:
+    - id: rovewire-peer-runtime-probe
+      name: '@rovewire/dsh-host-probe'
