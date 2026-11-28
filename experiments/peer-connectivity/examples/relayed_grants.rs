@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const ALPN: &[u8] = b"rovewire/experiments/project-test/1";
+const ALPN: &[u8] = b"rovewire/experiments/project-test/2";
 
 fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
     let script =
@@ -38,10 +38,17 @@ enum ReplyDelivery {
 
 async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let id = String::from_utf8(recv.read_to_end(64).await?)?;
+    let frame = recv.read_to_end(65).await?;
+    let (tag, id) = frame.split_first().context("missing operation")?;
+    let operation = match tag {
+        0 => "submit",
+        1 => "lookup",
+        _ => anyhow::bail!("unsupported operation"),
+    };
+    let id = std::str::from_utf8(id)?.to_owned();
     let peer = conn.remote_id();
     let dir = dir.to_owned();
-    let reply = tokio::task::spawn_blocking(move || worker(&dir, "submit", peer, &[id])).await??;
+    let reply = tokio::task::spawn_blocking(move || worker(&dir, operation, peer, &[id])).await??;
     match delivery {
         ReplyDelivery::Send => {
             send.write_all(reply.as_bytes()).await?;
@@ -58,7 +65,12 @@ async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
 }
 
 async fn request(conn: &Connection, id: &str) -> Result<String> {
+    send_request(conn, 0, id).await
+}
+
+async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<String> {
     let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&[operation]).await?;
     send.write_all(id.as_bytes()).await?;
     send.finish()?;
     Ok(String::from_utf8(recv.read_to_end(128).await?)?)
@@ -161,7 +173,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(lost.is_err(), "client received the withheld receipt");
     let (reconnected, serving) = connect(&a, &b).await?;
     let (recovered, ()) = tokio::try_join!(
-        request(&reconnected, request_id),
+        send_request(&reconnected, 1, request_id),
         dispatch(&serving, &recovery_dir)
     )?;
     let starts = fs::read_to_string(recovery_dir.join("starts"))?;
