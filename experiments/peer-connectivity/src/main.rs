@@ -13,7 +13,7 @@ use iroh::{
 
 const PROTOCOL: &[u8] = b"rovewire/experiments/capabilities/1";
 
-async fn endpoint(relay: Option<&RelayUrl>) -> Result<Endpoint> {
+async fn endpoint(relay: Option<&RelayUrl>, protocol: &[u8]) -> Result<Endpoint> {
     let builder = Endpoint::builder(presets::Minimal);
     let builder = match relay {
         Some(url) => builder
@@ -21,7 +21,7 @@ async fn endpoint(relay: Option<&RelayUrl>) -> Result<Endpoint> {
             .relay_mode(RelayMode::Custom(url.clone().into())),
         None => builder.relay_mode(RelayMode::Disabled),
     };
-    Ok(builder.alpns(vec![PROTOCOL.to_vec()]).bind().await?)
+    Ok(builder.alpns(vec![protocol.to_vec()]).bind().await?)
 }
 
 async fn query(conn: &Connection, id: u8, expected: &[u8]) -> Result<Duration> {
@@ -80,8 +80,8 @@ async fn accept(endpoint: &Endpoint, expected: EndpointId) -> Result<()> {
 }
 
 async fn local_exchange(relay: Option<&RelayUrl>) -> Result<()> {
-    let a = endpoint(relay).await?;
-    let b = endpoint(relay).await?;
+    let a = endpoint(relay, PROTOCOL).await?;
+    let b = endpoint(relay, PROTOCOL).await?;
     if relay.is_some() {
         tokio::join!(a.online(), b.online());
     }
@@ -90,59 +90,71 @@ async fn local_exchange(relay: Option<&RelayUrl>) -> Result<()> {
     Ok(())
 }
 
+const BENCHMARK_PROTOCOL: &[u8] = b"rovewire/experiments/query-benchmark/1";
+
+async fn serve_benchmark(server: &Endpoint, expected: EndpointId) -> Result<()> {
+    let conn = server.accept().await.context("endpoint closed")?.await?;
+    ensure!(conn.remote_id() == expected, "unexpected benchmark peer");
+    for _ in 0..=10 {
+        respond(&conn, b"fixture.report").await?;
+    }
+    conn.closed().await;
+    Ok(())
+}
+
+async fn measure_benchmark(
+    client: &Endpoint,
+    destination: EndpointAddr,
+    relayed: bool,
+) -> Result<()> {
+    let started = Instant::now();
+    let conn = client.connect(destination, BENCHMARK_PROTOCOL).await?;
+    println!("connect_us={}", started.elapsed().as_micros());
+    let warmup = query(&conn, 0, b"fixture.report").await?;
+    println!("first_query_us={}", warmup.as_micros());
+    for id in 1..=10 {
+        let elapsed = query(&conn, id, b"fixture.report").await?;
+        let paths = conn.paths();
+        let selected = paths
+            .iter()
+            .find(|path| path.is_selected())
+            .context("no active path")?;
+        ensure!(selected.is_relay() == relayed, "unexpected benchmark route");
+        println!("sample={id} elapsed_us={}", elapsed.as_micros());
+    }
+    conn.close(0u8.into(), b"verified");
+    Ok(())
+}
+
 async fn benchmark(relay: Option<&RelayUrl>) -> Result<()> {
-    let client = endpoint(relay).await?;
-    let server = endpoint(relay).await?;
+    let client = endpoint(relay, BENCHMARK_PROTOCOL).await?;
+    let server = endpoint(relay, BENCHMARK_PROTOCOL).await?;
     if relay.is_some() {
         tokio::join!(client.online(), server.online());
     }
-    let serve = async {
-        let conn = server.accept().await.context("endpoint closed")?.await?;
-        ensure!(conn.remote_id() == client.id(), "unexpected benchmark peer");
-        for _ in 0..=10 {
-            respond(&conn, b"fixture.report").await?;
-        }
-        conn.closed().await;
-        anyhow::Ok(())
-    };
-    let measure = async {
-        let conn = client.connect(server.addr(), PROTOCOL).await?;
-        let warmup = query(&conn, 0, b"fixture.report").await?;
-        println!("first_query_us={}", warmup.as_micros());
-        for id in 1..=10 {
-            let elapsed = query(&conn, id, b"fixture.report").await?;
-            let paths = conn.paths();
-            let selected = paths
-                .iter()
-                .find(|path| path.is_selected())
-                .context("no active path")?;
-            ensure!(
-                selected.is_relay() == relay.is_some(),
-                "unexpected benchmark route"
-            );
-            println!("sample={id} elapsed_us={}", elapsed.as_micros());
-        }
-        conn.close(0u8.into(), b"verified");
-        anyhow::Ok(())
-    };
-    tokio::try_join!(serve, measure)?;
+    tokio::try_join!(
+        serve_benchmark(&server, client.id()),
+        measure_benchmark(&client, server.addr(), relay.is_some())
+    )?;
     tokio::join!(client.close(), server.close());
     Ok(())
 }
 
 async fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.first().is_some_and(|mode| mode == "benchmark") {
-        let relay = match args.as_slice() {
-            [_] => None,
-            [_, flag, url] if flag == "--relay" => Some(url.parse()?),
+    let measuring = args.first().is_some_and(|mode| mode == "benchmark");
+    let args = if measuring { &args[1..] } else { &args[..] };
+    if measuring && (args.is_empty() || args.first().is_some_and(|s| s == "--relay")) {
+        let relay = match args {
+            [] => None,
+            [flag, url] if flag == "--relay" => Some(url.parse()?),
             _ => anyhow::bail!("usage: peer-connectivity benchmark [--relay URL]"),
         };
         return tokio::time::timeout(Duration::from_secs(30), benchmark(relay.as_ref()))
             .await
             .context("benchmark timed out")?;
     }
-    if let [mode, url] = args.as_slice() {
+    if let [mode, url] = args {
         if mode == "relay" {
             let relay = url.parse()?;
             return tokio::time::timeout(Duration::from_secs(30), local_exchange(Some(&relay)))
@@ -155,9 +167,7 @@ async fn run() -> Result<()> {
             .await
             .context("local exchange timed out")?;
     }
-    let (listen, direct, relay): (bool, Option<SocketAddr>, Option<RelayUrl>) = match args
-        .as_slice()
-    {
+    let (listen, direct, relay): (bool, Option<SocketAddr>, Option<RelayUrl>) = match args {
         [mode] if mode == "listen" => (true, None, None),
         [mode, address] if mode == "connect" => (false, Some(address.parse()?), None),
         [mode, flag, url] if (mode == "listen" || mode == "connect") && flag == "--relay" => {
@@ -167,7 +177,12 @@ async fn run() -> Result<()> {
             "usage: peer-connectivity [listen | connect IP:PORT | relay URL | (listen|connect) --relay URL]"
         ),
     };
-    let ep = endpoint(relay.as_ref()).await?;
+    let protocol = if measuring {
+        BENCHMARK_PROTOCOL
+    } else {
+        PROTOCOL
+    };
+    let ep = endpoint(relay.as_ref(), protocol).await?;
     if relay.is_some() {
         tokio::time::timeout(Duration::from_secs(30), ep.online())
             .await
@@ -191,7 +206,11 @@ async fn run() -> Result<()> {
     .await??;
     let exchange = async {
         if listen {
-            return accept(&ep, expected).await;
+            return if measuring {
+                serve_benchmark(&ep, expected).await
+            } else {
+                accept(&ep, expected).await
+            };
         }
         let mut destination = EndpointAddr::new(expected);
         if let Some(address) = direct {
@@ -200,7 +219,11 @@ async fn run() -> Result<()> {
         if let Some(url) = &relay {
             destination = destination.with_relay_url(url.clone());
         }
-        dial(&ep, destination, relay.is_some()).await
+        if measuring {
+            measure_benchmark(&ep, destination, relay.is_some()).await
+        } else {
+            dial(&ep, destination, relay.is_some()).await
+        }
     };
     let result = tokio::time::timeout(Duration::from_secs(30), exchange).await;
     ep.close().await;
