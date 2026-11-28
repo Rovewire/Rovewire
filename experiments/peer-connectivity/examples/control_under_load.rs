@@ -82,6 +82,47 @@ async fn run(url: RelayUrl) -> Result<()> {
         before * CHUNK,
         after * CHUNK
     );
+    // Cancel a second transfer on the same connection. The receiver initiates
+    // both the stop and the follow-up control exchange.
+    const CANCEL: u32 = 17;
+    let cancel_sender = async {
+        let mut data = client.open_uni().await?;
+        let stopped = data.stopped();
+        for _ in 0..CHUNKS {
+            if data.write_all(&[0x5a; CHUNK]).await.is_err() {
+                break;
+            }
+        }
+        ensure!(
+            stopped.await? == Some(CANCEL.into()),
+            "missing cancellation code"
+        );
+        let observed = Instant::now();
+        let (mut reply, mut request) = client.accept_bi().await?;
+        ensure!(request.read_to_end(8).await? == b"status");
+        reply.write_all(b"stopped").await?;
+        reply.finish()?;
+        Ok::<_, anyhow::Error>(observed)
+    };
+    let cancel_receiver = async {
+        let mut data = server.accept_uni().await?;
+        let mut prefix = vec![0; CHUNK];
+        data.read_exact(&mut prefix).await?;
+        ensure!(prefix.iter().all(|byte| *byte == 0x5a));
+        let issued = Instant::now();
+        data.stop(CANCEL.into())?;
+        let (mut request, mut reply) = server.open_bi().await?;
+        request.write_all(b"status").await?;
+        request.finish()?;
+        ensure!(reply.read_to_end(8).await? == b"stopped");
+        Ok((issued, issued.elapsed()))
+    };
+    let (observed, (issued, confirmed)) = tokio::try_join!(cancel_sender, cancel_receiver)?;
+    println!(
+        "cancel_prefix_bytes={CHUNK} stop_code={CANCEL} sender_observed_us={} confirmed_us={}",
+        observed.duration_since(issued).as_micros(),
+        confirmed.as_micros()
+    );
     tokio::join!(sender.close(), receiver.close());
     Ok(())
 }
