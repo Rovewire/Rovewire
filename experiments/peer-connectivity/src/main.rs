@@ -198,9 +198,6 @@ async fn run() -> Result<()> {
     };
     let ep = endpoint(relay.as_ref(), protocol, bind).await?;
     if relay.is_some() {
-        tokio::time::timeout(Duration::from_secs(30), ep.online())
-            .await
-            .context("relay unavailable")?;
         println!("id={}", ep.id());
     } else {
         let bound = ep
@@ -219,6 +216,9 @@ async fn run() -> Result<()> {
     })
     .await??;
     let exchange = async {
+        if relay.is_some() {
+            ep.online().await;
+        }
         if listen {
             return if measuring {
                 serve_benchmark(&ep, expected).await
