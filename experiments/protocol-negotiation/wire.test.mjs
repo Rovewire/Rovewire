@@ -5,7 +5,9 @@ import test from "node:test";
 
 const binary = process.env.ROVEWIRE_NEGOTIATOR;
 assert.ok(binary, "Set ROVEWIRE_NEGOTIATOR to the compiled protocol-negotiation executable");
-const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url)));
+const vectors = ["vectors.json", "unicode-offers.json"].flatMap(file =>
+  JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"))
+);
 
 function frame(payload) {
   const header = Buffer.alloc(4);
