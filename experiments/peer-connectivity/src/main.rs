@@ -103,18 +103,32 @@ async fn run() -> Result<()> {
             .await
             .context("local exchange timed out")?;
     }
-    let destination: Option<SocketAddr> = match args.as_slice() {
-        [mode] if mode == "listen" => None,
-        [mode, address] if mode == "connect" => Some(address.parse()?),
-        _ => anyhow::bail!("usage: peer-connectivity [listen | connect IP:PORT | relay URL]"),
+    let (listen, direct, relay): (bool, Option<SocketAddr>, Option<RelayUrl>) = match args
+        .as_slice()
+    {
+        [mode] if mode == "listen" => (true, None, None),
+        [mode, address] if mode == "connect" => (false, Some(address.parse()?), None),
+        [mode, flag, url] if (mode == "listen" || mode == "connect") && flag == "--relay" => {
+            (mode == "listen", None, Some(url.parse()?))
+        }
+        _ => anyhow::bail!(
+            "usage: peer-connectivity [listen | connect IP:PORT | relay URL | (listen|connect) --relay URL]"
+        ),
     };
-    let ep = endpoint(None).await?;
-    let bound = ep
-        .bound_sockets()
-        .into_iter()
-        .find(SocketAddr::is_ipv4)
-        .context("no IPv4 socket")?;
-    println!("id={} port={}", ep.id(), bound.port());
+    let ep = endpoint(relay.as_ref()).await?;
+    if relay.is_some() {
+        tokio::time::timeout(Duration::from_secs(30), ep.online())
+            .await
+            .context("relay unavailable")?;
+        println!("id={}", ep.id());
+    } else {
+        let bound = ep
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .context("no IPv4 socket")?;
+        println!("id={} port={}", ep.id(), bound.port());
+    }
     io::stdout().flush()?;
     // Pair out of band using the public ID supplied on standard input.
     let expected = tokio::task::spawn_blocking(|| -> Result<EndpointId> {
@@ -124,17 +138,17 @@ async fn run() -> Result<()> {
     })
     .await??;
     let exchange = async {
-        match destination {
-            Some(address) => {
-                dial(
-                    &ep,
-                    EndpointAddr::new(expected).with_ip_addr(address),
-                    false,
-                )
-                .await
-            }
-            None => accept(&ep, expected).await,
+        if listen {
+            return accept(&ep, expected).await;
         }
+        let mut destination = EndpointAddr::new(expected);
+        if let Some(address) = direct {
+            destination = destination.with_ip_addr(address);
+        }
+        if let Some(url) = &relay {
+            destination = destination.with_relay_url(url.clone());
+        }
+        dial(&ep, destination, relay.is_some()).await
     };
     let result = tokio::time::timeout(Duration::from_secs(30), exchange).await;
     ep.close().await;
