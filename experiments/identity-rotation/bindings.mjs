@@ -2,9 +2,13 @@ import { verify } from "node:crypto";
 
 const publicKeyPattern = /^[a-f0-9]{64}$/;
 
+function isKey(value) {
+  return typeof value === "string" && value.length === 64 && publicKeyPattern.test(value);
+}
+
 export function bindingBytes({ nodeId, revision, previousKey, nextKey }) {
-  if (!publicKeyPattern.test(nodeId) || !Number.isSafeInteger(revision) || revision < 1 ||
-      !publicKeyPattern.test(nextKey) || (previousKey !== null && !publicKeyPattern.test(previousKey))) {
+  if (!isKey(nodeId) || !Number.isSafeInteger(revision) || revision < 1 ||
+      !isKey(nextKey) || (previousKey !== null && !isKey(previousKey))) {
     throw new Error("Invalid binding fields");
   }
   return Buffer.from(JSON.stringify([

@@ -28,3 +28,11 @@ test("only an owner-authorized successor retains the paired node identity", () =
   const other = { ...first, nodeId: randomBytes(32).toString("hex"), nextKey: second.nextKey };
   assert.throws(() => bindings.apply(other, signature(other)), /already bound/);
 });
+
+test("binding fields require canonical scalar identifiers", () => {
+  const key = "a".repeat(64);
+  const binding = { nodeId: key, revision: 1, previousKey: null, nextKey: key };
+  for (const value of [[key], key + "\n", key.toUpperCase()]) {
+    assert.throws(() => bindingBytes({ ...binding, nodeId: value }), /Invalid binding/);
+  }
+});
