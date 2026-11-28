@@ -1,0 +1,90 @@
+"""Exercise two disconnected Linux peer networks through one private relay."""
+
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def configure_peer(name, subnet):
+    link = f"relay{subnet}"
+    run("ip", "netns", "add", name)
+    run("ip", "link", "add", link, "type", "veth", "peer", "name", "peer0", "netns", name)
+    run("ip", "addr", "add", f"10.77.{subnet}.1/30", "dev", link)
+    run("ip", "link", "set", link, "up")
+    run("ip", "-n", name, "addr", "add", f"10.77.{subnet}.2/30", "dev", "peer0")
+    run("ip", "-n", name, "link", "set", "peer0", "up")
+    run("ip", "-n", name, "link", "set", "lo", "up")
+
+
+def exercise(relay, probe):
+    if os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"):
+        raise RuntimeError("expected a private mount namespace")
+    if socket.if_nameindex() != [(1, "lo")]:
+        raise RuntimeError("expected a fresh network namespace")
+    # Keep named namespace handles and their mounts private to this invocation.
+    run("mount", "-t", "tmpfs", "tmpfs", "/run")
+    Path("/run/netns").mkdir()
+    run("ip", "link", "set", "lo", "up")
+    configure_peer("peer-a", 1)
+    configure_peer("peer-b", 2)
+    run("ip", "-n", "peer-b", "route", "add", "10.77.1.1/32", "via", "10.77.2.1")
+    for peer, other in [("peer-a", "10.77.2.2"), ("peer-b", "10.77.1.2")]:
+        route = subprocess.run(["ip", "-n", peer, "route", "get", other], capture_output=True)
+        if route.returncode == 0 or b"Network is unreachable" not in route.stderr:
+            raise RuntimeError(f"invalid isolation for {peer}: {route}")
+
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        config = Path(tmp) / "relay.toml"
+        config.write_text('http_bind_addr="10.77.1.1:19091"\nenable_metrics=false\n')
+
+        def start(args, **kwargs):
+            process = stack.enter_context(subprocess.Popen(args, **kwargs))
+            stack.callback(process.kill)
+            return process
+
+        start([relay, "--dev", "-c", config])
+
+        def peer(name, mode):
+            args = ["ip", "netns", "exec", name, probe, mode, "--relay", "http://10.77.1.1:19091"]
+            process = start(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            header = process.stdout.readline().strip()
+            if not header.startswith("id="):
+                raise RuntimeError(f"missing peer identity on {name}")
+            return process, header[3:]
+
+        listener, listener_id = peer("peer-a", "listen")
+        dialer, dialer_id = peer("peer-b", "connect")
+        listener.stdin.write(dialer_id + "\n")
+        listener.stdin.flush()
+        replies = dialer.communicate(listener_id + "\n", timeout=35)[0].splitlines()
+        first = listener.communicate(timeout=35)[0].splitlines()
+        if listener.returncode or dialer.returncode:
+            raise RuntimeError("peer exchange failed")
+        if first != [f"peer={dialer_id} query=1 capability=fixture.report"]:
+            raise RuntimeError(f"unexpected listener transcript: {first}")
+        if replies != [f"peer={listener_id} query=2 capability=fixture.test", "route=relay"]:
+            raise RuntimeError(f"unexpected dialer transcript: {replies}")
+        print("Two peer networks, zero direct routes, two correlated replies over the private relay.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("relay", type=Path)
+    parser.add_argument("probe", type=Path)
+    parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.isolated:
+        exercise(args.relay.resolve(), args.probe.resolve())
+    else:
+        os.environ["LC_ALL"] = "C"
+        run("unshare", "--mount", "--net", "--propagation", "private",
+            sys.executable, __file__, args.relay.resolve(), args.probe.resolve(), "--isolated")

@@ -25,3 +25,28 @@ unshare --net sh -ec 'ip link set lo up && exec python3 "$@"' sh \
 ```
 
 The fixture checks the relay's byte counters, stops the server and repeats the exchange from cold endpoints. The offline run must time out with zero replies.
+
+## Public relay measurements
+
+Probe revision `c79a541` ran against a temporary self-hosted relay. Both peers
+used the same relay URL. The relay accepted two pre-enrolled test identities
+and used its development HTTP transport. Each run comprised one connection,
+one initial capability query and ten sequential queries on the same connection.
+The dialer checked the selected path after every measured query. Both peers
+exited successfully in each run.
+
+| Peer placement | Connect (ms) | Initial query (ms) | Warm median (ms) | Warm samples in order (µs) |
+| --- | ---: | ---: | ---: | --- |
+| Two local processes, relay on a public Ubuntu server | 6097.854 | 36.116 | 26.159 | 32400, 22899, 26205, 23412, 28561, 23752, 26113, 26848, 25506, 27329 |
+| Local WSL dialer, Ubuntu peer colocated with the relay | 113.589 | 37.781 | 15.919 | 15951, 14724, 17288, 15887, 15035, 15623, 16246, 14960, 18005, 16548 |
+
+Connection timing begins after endpoint readiness. Each row contains a single
+connection sample. Comparing these rows cannot isolate the cause of the
+difference in setup time.
+
+In a separate exchange, Ubuntu dialed the WSL peer. WSL originated query 1
+for `fixture.report`, then Ubuntu originated query 2 for `fixture.test` on the
+same connection. Both replies matched the expected identity, query and
+capability. The dialer reported a selected relay path and both processes
+exited with status zero. Cellular handover, public UDP direct paths and
+production relay TLS require separate measurements.
