@@ -1,0 +1,52 @@
+# Peer connectivity probe
+
+Build the probe with `cargo build --locked -p peer-connectivity`. Run it without arguments to exchange two capability queries over a direct connection between ephemeral endpoints in one process. The endpoint that accepted the connection sends the first query. Each response must carry the expected request identifier and capability.
+
+## Connect two processes
+
+1. Start `peer-connectivity listen` on a host reachable over IPv4. Note the printed endpoint ID and UDP port.
+2. On the other host, start `peer-connectivity connect IP:PORT` using the listener's reachable IP address and printed port. It prints its own endpoint ID.
+3. Exchange the public IDs over a trusted channel. Enter the other process's ID on standard input at each terminal. Each invocation generates a new identity.
+4. Check both exit codes and replies. To exercise rejection, repeat with a different expected ID at the listener. Neither process should receive a capability reply.
+
+### Android emulator and Linux
+
+Run the Android build in an interactive ADB shell with `listen`. On the emulator host, map an available host UDP port to the printed guest port with `adb -s SERIAL emu redir add udp:HOST_PORT:GUEST_PORT`. From Linux with access to the host loopback, run `peer-connectivity connect 127.0.0.1:HOST_PORT`. Exchange endpoint IDs as above. Remove the mapping afterward with `adb -s SERIAL emu redir del udp:HOST_PORT`.
+
+On API 35 x86_64 with a WSL Linux peer, this topology delivered the Android-originated capability query followed by the Linux-originated query over the same QUIC connection. In the opposite dialing topology, the emulator's connection attempt to the WSL interface address timed out. Record the UDP forwarding setup alongside any latency measurement.
+
+## Force a private relay
+
+Run `peer-connectivity relay URL` to start both endpoints with IP transports disabled and one configured relay. The probe checks the selected connection path after both replies. For a reproducible isolated test, build the Iroh 1.5.0 relay server with its `server` feature, then run the following in a Linux network namespace with permission to create network namespaces. Supply absolute paths to the two binaries.
+
+```sh
+unshare --net sh -ec 'ip link set lo up && exec python3 "$@"' sh \
+  experiments/peer-connectivity/tests/isolated_relay.py "$RELAY_BINARY" "$PROBE_BINARY"
+```
+
+The fixture checks the relay's byte counters, stops the server and repeats the exchange from cold endpoints. The offline run must time out with zero replies.
+
+## Public relay measurements
+
+Probe revision `c79a541` ran against a temporary self-hosted relay. Both peers
+used the same relay URL. The relay accepted two pre-enrolled test identities
+and used its development HTTP transport. Each run comprised one connection,
+one initial capability query and ten sequential queries on the same connection.
+The dialer checked the selected path after every measured query. Both peers
+exited successfully in each run.
+
+| Peer placement | Connect (ms) | Initial query (ms) | Warm median (ms) | Warm samples in order (µs) |
+| --- | ---: | ---: | ---: | --- |
+| Two local processes, relay on a public Ubuntu server | 6097.854 | 36.116 | 26.159 | 32400, 22899, 26205, 23412, 28561, 23752, 26113, 26848, 25506, 27329 |
+| Local WSL dialer, Ubuntu peer colocated with the relay | 113.589 | 37.781 | 15.919 | 15951, 14724, 17288, 15887, 15035, 15623, 16246, 14960, 18005, 16548 |
+
+Connection timing begins after endpoint readiness. Each row contains a single
+connection sample. Comparing these rows cannot isolate the cause of the
+difference in setup time.
+
+In a separate exchange, Ubuntu dialed the WSL peer. WSL originated query 1
+for `fixture.report`, then Ubuntu originated query 2 for `fixture.test` on the
+same connection. Both replies matched the expected identity, query and
+capability. The dialer reported a selected relay path and both processes
+exited with status zero. Cellular handover, public UDP direct paths and
+production relay TLS require separate measurements.
