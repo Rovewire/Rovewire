@@ -101,6 +101,32 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
     Ok((client, server))
 }
 
+async fn append_until(
+    client: &Connection,
+    server: &Connection,
+    workspace: &Path,
+    partial: &Path,
+    request_id: &str,
+    end: u64,
+) -> Result<()> {
+    use std::io::Write;
+    let mut output = fs::OpenOptions::new().append(true).open(partial)?;
+    let mut position = output.metadata()?.len();
+    ensure!(position <= end, "invalid saved offset");
+    while position < end {
+        let length = (end - position).min(65536);
+        let range = serde_json::to_string(&(request_id, position, length))?;
+        let (reply, ()) =
+            tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
+        let bytes = data_encoding::HEXLOWER.decode(reply.as_bytes())?;
+        ensure!(bytes.len() as u64 == length, "incomplete report range");
+        output.write_all(&bytes)?;
+        position += length;
+    }
+    output.sync_data()?;
+    Ok(())
+}
+
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let keys = [(); 5].map(|_| SecretKey::generate());
     let ids = keys.each_ref().map(|key| key.public().to_string());
@@ -225,31 +251,49 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let size = report["artifact"]["size"]
         .as_u64()
         .context("missing report size")?;
-    let read_part = |offset, length| serde_json::to_string(&(request_id, offset, length));
-    let first_range = read_part(0, size / 2)?;
-    let (prefix, ()) = tokio::try_join!(
-        send_request(&reconnected, 3, &first_range),
-        dispatch(&serving, &recovery_dir)
-    )?;
-    fs::write(&partial, data_encoding::HEXLOWER.decode(prefix.as_bytes())?)?;
+    fs::File::create_new(&partial)?;
+    let cut = (size / 2).min(70001);
+    append_until(
+        &reconnected,
+        &serving,
+        &recovery_dir,
+        &partial,
+        request_id,
+        cut,
+    )
+    .await?;
     reconnected.close(0u8.into(), b"interrupt report transfer");
     let (reconnected, serving) = connect(&a, &b).await?;
-    let mut bytes = fs::read(&partial)?;
-    let offset = bytes.len() as u64;
-    ensure!(offset == size / 2, "unexpected prefix length");
-    let suffix_range = read_part(offset, size - offset)?;
-    let (suffix, ()) = tokio::try_join!(
-        send_request(&reconnected, 3, &suffix_range),
-        dispatch(&serving, &recovery_dir)
-    )?;
-    bytes.extend(data_encoding::HEXLOWER.decode(suffix.as_bytes())?);
+    let offset = fs::metadata(&partial)?.len();
+    ensure!(offset == cut, "unexpected prefix length");
+    append_until(
+        &reconnected,
+        &serving,
+        &recovery_dir,
+        &partial,
+        request_id,
+        size,
+    )
+    .await?;
     use sha2::{Digest, Sha256};
-    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes));
+    use std::io::Read;
+    let mut checksum = Sha256::new();
+    let mut input = fs::File::open(&partial)?;
+    ensure!(input.metadata()?.len() == size, "unexpected report length");
+    let mut block = [0u8; 65536];
+    loop {
+        let n = input.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        checksum.update(&block[..n]);
+    }
+    drop(input);
+    let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
     ensure!(
-        bytes.len() as u64 == size && report["artifact"]["sha256"] == digest,
+        report["artifact"]["sha256"] == digest,
         "report integrity mismatch"
     );
-    fs::write(&partial, &bytes)?;
     fs::rename(partial, dir.join(&digest))?;
     println!("verified_report_bytes={size} resumed_at={offset}");
     let replacement = builder(successor).bind().await?;
@@ -514,5 +558,5 @@ async fn main() -> Result<()> {
         fs::read_dir(&dir)?.next().is_none(),
         "workspace must be empty"
     );
-    tokio::time::timeout(Duration::from_secs(40), run(args[0].parse()?, dir)).await?
+    tokio::time::timeout(Duration::from_secs(180), run(args[0].parse()?, dir)).await?
 }
