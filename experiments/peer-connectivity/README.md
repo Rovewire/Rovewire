@@ -48,5 +48,20 @@ In a separate exchange, Ubuntu dialed the WSL peer. WSL originated query 1
 for `fixture.report`, then Ubuntu originated query 2 for `fixture.test` on the
 same connection. Both replies matched the expected identity, query and
 capability. The dialer reported a selected relay path and both processes
-exited with status zero. Cellular handover, public UDP direct paths and
-production relay TLS require separate measurements.
+exited with status zero.
+
+## Public UDP direct exchange
+
+A WSL peer dialed a public Ubuntu listener bound with `listen --bind 0.0.0.0:8765`.
+Both endpoints used direct mode, which disables relays. They exchanged ephemeral
+endpoint IDs over a separate channel before opening one QUIC connection.
+
+| Query | Initiator | Verified response |
+| --- | --- | --- |
+| 1 | Ubuntu listener | `fixture.report` |
+| 2 | WSL dialer | `fixture.test` |
+
+Both processes exited with status zero. This run covers one dialing direction
+and application requests in both directions on the established connection.
+Reverse dialing over public UDP, cellular handover and production relay TLS
+remain open validation cases.
