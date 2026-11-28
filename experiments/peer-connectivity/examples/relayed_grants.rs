@@ -296,11 +296,45 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
+const PAIRED_ALPN: &[u8] = b"rovewire/experiments/negotiated-project-test/1";
+const FEATURE: &str = "project.test";
+
+async fn admit_connection(conn: &Connection) -> Result<bool> {
+    use protocol_negotiation::{Decision, frame::exchange_decision};
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let offer = recv.read_to_end(16 * 1024 + 4).await?;
+    let mut response = Vec::new();
+    let decision = exchange_decision(offer.as_slice(), &mut response, &[FEATURE])?;
+    send.write_all(&response).await?;
+    send.finish()?;
+    send.stopped().await?;
+    Ok(matches!(decision, Decision::Accepted(features) if features.iter().any(|f| f == FEATURE)))
+}
+
+async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::Value> {
+    let hello = serde_json::to_vec(&serde_json::json!({
+        "revision": "1", "required": [feature], "optional": []
+    }))?;
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&(hello.len() as u32).to_be_bytes()).await?;
+    send.write_all(&hello).await?;
+    send.finish()?;
+    let reply = recv.read_to_end(1024).await?;
+    let (size, body) = reply
+        .split_at_checked(4)
+        .context("short negotiation reply")?;
+    ensure!(
+        u32::from_be_bytes(size.try_into()?) as usize == body.len(),
+        "invalid reply length"
+    );
+    Ok(serde_json::from_slice(body)?)
+}
+
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
         .relay_mode(RelayMode::Custom(url.clone().into()))
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![PAIRED_ALPN.to_vec()])
         .bind()
         .await?;
     println!("id={}", ep.id());
@@ -320,8 +354,17 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
             ensure!(connection.remote_id() == peer, "unexpected requester");
             Ok::<_, anyhow::Error>(connection)
         };
-        let original = handle(&accept().await?, dir, ReplyDelivery::Disconnect).await?;
-        let next = accept().await?;
+        let accept_admitted = || async {
+            loop {
+                let conn = accept().await?;
+                if admit_connection(&conn).await? {
+                    return Ok::<_, anyhow::Error>(conn);
+                }
+                conn.close(0u8.into(), b"feature unavailable");
+            }
+        };
+        let original = handle(&accept_admitted().await?, dir, ReplyDelivery::Disconnect).await?;
+        let next = accept_admitted().await?;
         let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
         next.closed().await;
         let starts = fs::read_to_string(dir.join("starts"))?;
@@ -334,12 +377,28 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
         println!("receipt_matched=true starts=1");
     } else {
         let address = EndpointAddr::new(peer).with_relay_url(url);
-        let first = ep.connect(address.clone(), ALPN).await?;
+        let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
+        ensure!(
+            offer_feature(&rejected, "unknown").await?
+                == serde_json::json!(["unsupported_feature", "unknown"]),
+            "missing feature rejection"
+        );
+        rejected.close(0u8.into(), b"rejection received");
+        let first = ep.connect(address.clone(), PAIRED_ALPN).await?;
+        let accepted = serde_json::json!(["accepted", [FEATURE]]);
+        ensure!(
+            offer_feature(&first, FEATURE).await? == accepted,
+            "submission negotiation failed"
+        );
         ensure!(
             request(&first, "paired-recovery").await.is_err(),
             "expected lost reply"
         );
-        let next = ep.connect(address, ALPN).await?;
+        let next = ep.connect(address, PAIRED_ALPN).await?;
+        ensure!(
+            offer_feature(&next, FEATURE).await? == accepted,
+            "lookup negotiation failed"
+        );
         let receipt = send_request(&next, 1, "paired-recovery").await?;
         ensure!(receipt.ends_with(" 0"), "missing successful receipt");
         println!("lookup_exit=0");
