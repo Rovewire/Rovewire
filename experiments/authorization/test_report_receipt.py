@@ -57,6 +57,13 @@ class ReportReceiptTest(unittest.TestCase):
             self.assertEqual(read_range("other", 0, 1), "not_found")
             for offset, length in [(-1, 1), (0, 0), (len(data), 1), (0, len(data) + 1)]:
                 self.assertEqual(read_range("owner", offset, length), "invalid_range")
+            events = json.loads(worker("events", "owner", "request", "0"))
+            self.assertEqual(events, [{"attempt": attempt, "cursor": i, "kind": kind}
+                                      for i, kind in enumerate(("accepted", "started", "exited"), 1)])
+            for cursor in (1, 2, 3):
+                self.assertEqual(json.loads(worker("events", "owner", "request", str(cursor))),
+                                 events[cursor:])
+            self.assertEqual(json.loads(worker("events", "other", "request", "0")), [])
             output.write_bytes(bytes([data[0] ^ 1]) + data[1:])
             self.assertEqual(read_range("owner", 0, 1), "artifact_unavailable")
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)

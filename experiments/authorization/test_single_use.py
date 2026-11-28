@@ -54,6 +54,9 @@ def submit(workspace, authenticated_peer, request_id, payload):
             db.execute("BEGIN IMMEDIATE")
             db.execute(REPORT_SCHEMA)
             db.execute("CREATE TABLE IF NOT EXISTS attempts(task TEXT PRIMARY KEY, attempt TEXT NOT NULL UNIQUE)")
+            db.execute("""CREATE TABLE IF NOT EXISTS events(
+                attempt TEXT NOT NULL, cursor INTEGER NOT NULL, kind TEXT NOT NULL,
+                PRIMARY KEY(attempt, cursor))""")
             prior = db.execute(
                 "SELECT digest, task, exit_code FROM tasks WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -78,6 +81,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
             if granted.rowcount == 1:
                 task = str(uuid.uuid4())
                 attempt = str(uuid.uuid4())
+                db.execute("INSERT INTO events VALUES (?, 1, 'accepted')", (attempt,))
                 db.execute("INSERT INTO attempts VALUES (?, ?)", (task, attempt))
                 db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                            (authenticated_peer, request_id, digest, task))
@@ -105,6 +109,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
                         size += len(block)
                 db.execute("INSERT INTO reports VALUES (?, ?, ?, ?)",
                            (task, "report.json", size, checksum.hexdigest()))
+            db.execute("INSERT INTO events VALUES (?, 3, 'exited')", (attempt,))
             db.execute("UPDATE tasks SET exit_code = ? WHERE task = ?", (child.returncode, task))
         return task, child.returncode
 
