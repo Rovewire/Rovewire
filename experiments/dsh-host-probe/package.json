@@ -1,0 +1,10 @@
+{
+  "name": "@rovewire/dsh-host-probe",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Runs a loopback peer exchange on host activation.",
+  "type": "module",
+  "exports": "./index.js",
+  "peerDependencies": { "@deepseek-ai/cordis": "~4.1.0" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
