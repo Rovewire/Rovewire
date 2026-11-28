@@ -62,7 +62,10 @@ def submit(workspace, authenticated_peer, request_id, payload):
             ).fetchone():
                 raise CancelledBeforeAcceptance(request_id)
             granted = db.execute(
-                "UPDATE grants SET consumed = 1 WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND expires_at > ?",
+                """UPDATE grants SET consumed = 1
+                   WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND expires_at > ?
+                     AND NOT EXISTS (SELECT 1 FROM revoked_grants AS r
+                                     WHERE r.peer = grants.peer AND r.id = grants.id)""",
                 (payload["grant"], authenticated_peer, payload["capability"], int(time.time())),
             )
             if granted.rowcount != 1:
@@ -87,6 +90,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
 def initialize(workspace, granted_peer="paired-peer"):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.executescript("""
+            CREATE TABLE revoked_grants(peer TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(peer, id));
             CREATE TABLE grants(id TEXT NOT NULL, peer TEXT NOT NULL, capability TEXT,
                                 expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
                                 PRIMARY KEY(peer, id));
@@ -153,6 +157,25 @@ class SingleUseGrantTest(unittest.TestCase):
                 with patch.object(time, "time", return_value=101):
                     self.assertEqual(submit(workspace, "paired-peer", "deadline", payload), receipt)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
+
+    def test_revocation_survives_restart_and_reordered_delivery(self):
+        adapter = Path(__file__).with_name("relay_worker.py")
+        for ordering in (("grant", "revoke"), ("revoke", "grant")):
+            with self.subTest(ordering=ordering), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                initialize(workspace, granted_peer=None)
+                for action in (*ordering, "revoke", "grant"):
+                    subprocess.run([sys.executable, "-B", str(adapter), directory, action, "peer"],
+                                   check=True, timeout=10)
+                payload = {"grant": "one-test", "capability": "project.test"}
+                with self.assertRaises(PermissionError):
+                    submit(workspace, "peer", "queued", payload)
+                self.assertFalse((workspace / "starts").exists())
+                subprocess.run([sys.executable, "-B", str(adapter), directory, "grant", "other"],
+                               check=True, timeout=10)
+                task, code = submit(workspace, "other", "queued", payload)
+                self.assertEqual(code, 0)
+                self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
 
     def test_redelivery_cannot_rearm_consumed_grant(self):
         from relay_worker import main as deliver
