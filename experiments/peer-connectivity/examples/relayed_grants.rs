@@ -30,14 +30,30 @@ fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<Str
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 
-async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
+#[derive(Clone, Copy)]
+enum ReplyDelivery {
+    Send,
+    Disconnect,
+}
+
+async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let id = String::from_utf8(recv.read_to_end(64).await?)?;
     let peer = conn.remote_id();
     let dir = dir.to_owned();
     let reply = tokio::task::spawn_blocking(move || worker(&dir, "submit", peer, &[id])).await??;
-    send.write_all(reply.as_bytes()).await?;
-    send.finish()?;
+    match delivery {
+        ReplyDelivery::Send => {
+            send.write_all(reply.as_bytes()).await?;
+            send.finish()?;
+        }
+        ReplyDelivery::Disconnect => conn.close(1u8.into(), b"receipt withheld"),
+    }
+    Ok(reply)
+}
+
+async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
+    handle(conn, dir, ReplyDelivery::Send).await?;
     Ok(())
 }
 
@@ -46,6 +62,15 @@ async fn request(conn: &Connection, id: &str) -> Result<String> {
     send.write_all(id.as_bytes()).await?;
     send.finish()?;
     Ok(String::from_utf8(recv.read_to_end(128).await?)?)
+}
+
+async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)> {
+    let incoming =
+        async { Ok::<_, anyhow::Error>(b.accept().await.context("endpoint closed")?.await?) };
+    let outgoing = async { Ok::<_, anyhow::Error>(a.connect(b.addr(), ALPN).await?) };
+    let (client, server) = tokio::try_join!(outgoing, incoming)?;
+    ensure!(server.remote_id() == a.id(), "peer mismatch");
+    Ok((client, server))
 }
 
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
@@ -58,11 +83,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let a = builder().bind().await?;
     let b = builder().bind().await?;
     tokio::join!(a.online(), b.online());
-    let incoming =
-        async { Ok::<_, anyhow::Error>(b.accept().await.context("endpoint closed")?.await?) };
-    let outgoing = async { Ok::<_, anyhow::Error>(a.connect(b.addr(), ALPN).await?) };
-    let (client, server) = tokio::try_join!(outgoing, incoming)?;
-    ensure!(server.remote_id() == a.id(), "peer mismatch");
+    let (client, server) = connect(&a, &b).await?;
     worker(&dir, "init", a.id(), &[])?;
     let (denied, ()) = tokio::try_join!(request(&client, "membership"), dispatch(&server, &dir))?;
     ensure!(
@@ -101,7 +122,38 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "expected relay path"
     );
     println!("route=relay membership_starts=0 competing_starts=1 retry_starts=0");
-    client.close(0u8.into(), b"verified");
+    let recovery_dir = dir.join("recovery");
+    fs::create_dir(&recovery_dir)?;
+    worker(&recovery_dir, "init", a.id(), &[])?;
+    worker(&recovery_dir, "grant", a.id(), &[])?;
+    let request_id = "lost-reply";
+    let (lost, persisted) = tokio::join!(
+        request(&client, request_id),
+        handle(&server, &recovery_dir, ReplyDelivery::Disconnect)
+    );
+    let original = persisted?;
+    ensure!(lost.is_err(), "client received the withheld receipt");
+    let (reconnected, serving) = connect(&a, &b).await?;
+    let (recovered, ()) = tokio::try_join!(
+        request(&reconnected, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let starts = fs::read_to_string(recovery_dir.join("starts"))?;
+    ensure!(
+        starts.lines().count() == 1
+            && recovered == original
+            && recovered == format!("{} 0", starts.trim()),
+        "lost-reply recovery mismatch"
+    );
+    ensure!(
+        reconnected
+            .paths()
+            .iter()
+            .any(|p| p.is_selected() && p.is_relay()),
+        "unexpected recovery path"
+    );
+    println!("reconnected=relay original_reply_lost=true recovered_receipt=true total_starts=1");
+    reconnected.close(0u8.into(), b"verified");
     tokio::join!(a.close(), b.close());
     Ok(())
 }
