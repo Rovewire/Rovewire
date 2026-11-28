@@ -1,0 +1,17 @@
+# 005. Artifact verification, resumption and publication
+
+Status — proposed. Receiver-side restart and integrity checks have local evidence. Cross-peer resumption and binding the verified output to a terminal receipt remain open.
+
+## Publication contract
+
+The executor should attach a logical output name, byte length and digest to the authenticated task receipt. The receiver selects a private staging location using the digest and resumes at its own contiguous byte count. A sender-provided filename conveys display metadata only. Publishing a verified artifact makes it available under its content digest.
+
+Publishing directly at the final path would expose partial bytes. Accepting ranges out of order requires a durable record of verified extents. The first single-writer receiver uses a contiguous prefix and rejects overlapping, gapped and oversized writes. It rereads the full file to check length and SHA-256 before replacing the destination. A digest mismatch discards the partial file and permits a clean download.
+
+## Observed behavior
+
+The [receiver fixture](../../experiments/artifacts/test_resume.py) reopens a 262,144-byte transfer at byte 70,001, checks the final bytes and rejects a corrupt suffix. This covers reopening a private directory on the same filesystem. The [relay load probe](../../experiments/peer-connectivity/examples/control_under_load.rs) verifies 32 MiB in transit and measures an independent status exchange and stream cancellation. These two experiments exercise separate paths.
+
+## Evidence required for acceptance
+
+Transfer a receipt-identified output between separate peers. Interrupt the connection after a persisted prefix, reconnect and record the requested offset and total bytes resent. Compare the published output digest with the executor receipt. Repeat with an altered suffix and a conflicting manifest. Check that failed publication leaves existing verified content accessible. Establish storage and transfer limits, concurrent writer behavior, cleanup policy and power-loss durability before qualifying a production receiver.
