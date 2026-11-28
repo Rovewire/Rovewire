@@ -1,4 +1,4 @@
-import { verify } from "node:crypto";
+import { createHash, randomBytes, verify } from "node:crypto";
 
 import { DatabaseSync } from "node:sqlite";
 
@@ -42,6 +42,7 @@ export class OwnerBindings {
       this.#transaction(() => {
         this.#db.exec(`
           CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK (id = 1), key TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS recovery (id INTEGER PRIMARY KEY CHECK (id = 1), challenge TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS removed_nodes (node TEXT PRIMARY KEY NOT NULL);
           CREATE TABLE IF NOT EXISTS bindings (
             node TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, key TEXT UNIQUE NOT NULL
@@ -103,10 +104,48 @@ export class OwnerBindings {
     this.#db.prepare("INSERT INTO removed_nodes VALUES (?) ON CONFLICT(node) DO NOTHING").run(nodeId);
   }
 
+  beginRecovery() {
+    const challenge = randomBytes(32).toString("hex");
+    this.#db.prepare("INSERT OR REPLACE INTO recovery VALUES (1, ?)").run(challenge);
+    return challenge;
+  }
+
+  #checkpoint(challenge) {
+    if (!isKey(challenge)) throw new Error("Invalid recovery challenge");
+    const bindings = this.#db.prepare("SELECT node, revision, key FROM bindings ORDER BY node").all()
+      .map(({ node, revision, key }) => [node, revision, key]);
+    const removed = this.#db.prepare("SELECT node FROM removed_nodes ORDER BY node").all()
+      .map(({ node }) => node);
+    const digest = createHash("sha256").update(JSON.stringify([bindings, removed])).digest("hex");
+    return Buffer.from(JSON.stringify(["rovewire.experimental.restore-checkpoint.v1", challenge, digest]));
+  }
+
+  // The owner signs this projection from its current authoritative store.
+  checkpointBytes(challenge) {
+    let bytes;
+    this.#transaction(() => {
+      if (this.#db.prepare("SELECT 1 FROM recovery").get()) throw new Error("Store awaiting recovery");
+      bytes = this.#checkpoint(challenge);
+    });
+    return bytes;
+  }
+
+  completeRecovery(signature) {
+    this.#transaction(() => {
+      const pending = this.#db.prepare("SELECT challenge FROM recovery WHERE id = 1").get();
+      if (!pending) throw new Error("No pending recovery");
+      if (!verify(null, this.#checkpoint(pending.challenge), this.#owner, signature)) {
+        throw new Error("Recovery checkpoint mismatch");
+      }
+      this.#db.exec("DELETE FROM recovery WHERE id = 1");
+    });
+  }
+
   matchesPeer(nodeId, authenticatedKey) {
     if (!isKey(nodeId) || !isKey(authenticatedKey)) return false;
     return !!this.#db.prepare(`
       SELECT 1 FROM bindings WHERE node = ? AND key = ?
+      AND NOT EXISTS (SELECT 1 FROM recovery)
       AND NOT EXISTS (SELECT 1 FROM removed_nodes WHERE node = bindings.node)
     `)
       .get(nodeId, authenticatedKey);

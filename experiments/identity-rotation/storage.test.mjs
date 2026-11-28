@@ -119,3 +119,52 @@ test("a pre-removal backup requires independently retained removal evidence", t 
     verified.close();
   }
 });
+
+test("a restored store remains unavailable until it matches a fresh owner checkpoint", t => {
+  let source;
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-checkpoint-"));
+  t.after(() => {
+    source?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const db = join(dir, "owner.sqlite");
+  const backup = join(dir, "restored.sqlite");
+  const id = () => randomBytes(32).toString("hex");
+  const enroll = () => ({ nodeId: id(), revision: 1, previousKey: null, nextKey: id() });
+  const [a, b] = [enroll(), enroll()];
+  const initial = new OwnerBindings(publicKey, db);
+  try {
+    for (const item of [a, b]) initial.apply(item, sign(null, bindingBytes(item), privateKey));
+  } finally {
+    initial.close();
+  }
+  copyFileSync(db, backup);
+  source = new OwnerBindings(publicKey, db);
+  const removal = sign(null, removalBytes(b.nodeId), privateKey);
+  source.recordRemoval(b.nodeId, removal);
+  const restored = new OwnerBindings(publicKey, backup);
+  let challenge;
+  try {
+    challenge = restored.beginRecovery();
+    assert.equal(restored.matchesPeer(a.nodeId, a.nextKey), false);
+    assert.throws(() => restored.checkpointBytes(challenge), /awaiting recovery/);
+  } finally {
+    restored.close();
+  }
+  const reopened = new OwnerBindings(publicKey, backup);
+  try {
+    assert.equal(reopened.matchesPeer(b.nodeId, b.nextKey), false);
+    const proof = sign(null, source.checkpointBytes(challenge), privateKey);
+    assert.throws(() => reopened.completeRecovery(proof), /checkpoint mismatch/);
+    reopened.recordRemoval(b.nodeId, removal);
+    assert.throws(() => reopened.completeRecovery(sign(null, source.checkpointBytes(id()), privateKey)), /mismatch/);
+    assert.equal(reopened.matchesPeer(a.nodeId, a.nextKey), false);
+    reopened.completeRecovery(proof);
+    assert.equal(reopened.matchesPeer(a.nodeId, a.nextKey), true);
+    assert.equal(reopened.matchesPeer(b.nodeId, b.nextKey), false);
+    assert.throws(() => reopened.completeRecovery(proof), /No pending recovery/);
+  } finally {
+    reopened.close();
+  }
+});
