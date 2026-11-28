@@ -1,0 +1,90 @@
+"""Single-writer receiver fixture for an artifact in a private download directory."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import os
+import re
+import tempfile
+import unittest
+
+
+@dataclass(frozen=True)
+class Manifest:
+    size: int
+    digest: str
+
+    def __post_init__(self):
+        if self.size < 0 or not re.fullmatch("[0-9a-f]{64}", self.digest):
+            raise ValueError("invalid artifact manifest")
+
+
+class Receiver:
+    def __init__(self, directory, manifest):
+        self.manifest = manifest
+        self.partial = directory / (manifest.digest + ".partial")
+        self.complete = directory / manifest.digest
+
+    def append(self, offset, data):
+        with self.partial.open("ab") as stream:
+            if stream.tell() != offset or offset + len(data) > self.manifest.size:
+                raise ValueError("invalid artifact range")
+            stream.write(data)
+
+    def publish(self):
+        with self.partial.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size != self.manifest.size:
+                raise ValueError("incomplete artifact")
+            digest = sha256()
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+        if digest.hexdigest() != self.manifest.digest:
+            self.partial.unlink()
+            raise ValueError("artifact digest mismatch")
+        self.partial.replace(self.complete)
+        return self.complete
+
+
+class ArtifactResumeTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        self.data = bytes(range(256)) * 1024
+        self.manifest = Manifest(len(self.data), sha256(self.data).hexdigest())
+        self.receiver = Receiver(self.root, self.manifest)
+
+    def test_resume_after_reopening_directory(self):
+        cut = 70001
+        self.receiver.append(0, self.data[:cut])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.receiver.publish()
+        self.assertFalse(self.receiver.complete.exists())
+        resumed = Receiver(self.root, self.manifest)
+        offset = resumed.partial.stat().st_size
+        self.assertEqual(offset, cut)
+        resumed.append(offset, self.data[offset:])
+        self.assertEqual(resumed.publish().read_bytes(), self.data)
+        self.assertFalse(resumed.partial.exists())
+
+    def test_corrupt_resume_is_discarded_and_can_restart(self):
+        self.receiver.append(0, self.data[:-1])
+        self.receiver.append(len(self.data) - 1, b"X")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.receiver.publish()
+        self.assertFalse(self.receiver.complete.exists())
+        self.assertFalse(self.receiver.partial.exists())
+        self.receiver.append(0, self.data)
+        self.assertEqual(self.receiver.publish().read_bytes(), self.data)
+
+    def test_gap_overlap_and_overflow_preserve_prefix(self):
+        self.receiver.append(0, self.data[:8])
+        for offset, block in [(9, b"x"), (7, b"x"), (8, self.data)]:
+            with self.assertRaisesRegex(ValueError, "range"):
+                self.receiver.append(offset, block)
+        self.assertEqual(self.receiver.partial.read_bytes(), self.data[:8])
+        self.assertFalse(self.receiver.complete.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
