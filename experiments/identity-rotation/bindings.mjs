@@ -62,8 +62,9 @@ export class OwnerBindings {
   #transaction(action) {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      action();
+      const result = action();
       this.#db.exec("COMMIT");
+      return result;
     } catch (error) {
       this.#db.exec("ROLLBACK");
       throw error;
@@ -138,6 +139,14 @@ export class OwnerBindings {
         throw new Error("Recovery checkpoint mismatch");
       }
       this.#db.exec("DELETE FROM recovery WHERE id = 1");
+    });
+  }
+
+  // The synchronous fixture dispatch holds the local decision stable through child launch.
+  dispatchSync(nodeId, authenticatedKey, launch) {
+    return this.#transaction(() => {
+      if (!this.matchesPeer(nodeId, authenticatedKey)) throw new Error("Peer membership unavailable");
+      return launch();
     });
   }
 
