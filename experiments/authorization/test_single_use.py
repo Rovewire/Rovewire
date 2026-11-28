@@ -64,10 +64,10 @@ def submit(workspace, authenticated_peer, request_id, payload):
             now = int(time.time())
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
-                   WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND expires_at > ?
+                   WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND ? >= issued_at AND expires_at > ?
                      AND NOT EXISTS (SELECT 1 FROM revoked_grants AS r
                                      WHERE r.peer = grants.peer AND r.id = grants.id)""",
-                (payload["grant"], authenticated_peer, payload["capability"], now),
+                (payload["grant"], authenticated_peer, payload["capability"], now, now),
             )
             if granted.rowcount == 1:
                 task = str(uuid.uuid4())
@@ -100,14 +100,15 @@ def initialize(workspace, granted_peer="paired-peer"):
         db.executescript("""
             CREATE TABLE revoked_grants(peer TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(peer, id));
             CREATE TABLE grants(id TEXT NOT NULL, peer TEXT NOT NULL, capability TEXT,
-                                expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
+                                issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL CHECK(expires_at > issued_at),
+                                consumed INTEGER NOT NULL DEFAULT 0,
                                 PRIMARY KEY(peer, id));
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)
         if granted_peer is not None:
-            db.execute("INSERT INTO grants(id, peer, capability, expires_at) VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300)", (granted_peer,))
+            db.execute("INSERT INTO grants(id, peer, capability, issued_at, expires_at) VALUES ('one-test', ?, 'project.test', strftime('%s', 'now'), strftime('%s', 'now') + 300)", (granted_peer,))
 
 
 def crash_after_child_exit(workspace, payload):
@@ -154,7 +155,7 @@ class SingleUseGrantTest(unittest.TestCase):
                 workspace = Path(directory)
                 initialize(workspace)
                 with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
-                    db.execute("UPDATE grants SET expires_at = 100")
+                    db.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
                 with patch.object(time, "time", return_value=now):
                     if now >= 100:
                         with self.assertRaises(PermissionError):
@@ -185,12 +186,28 @@ class SingleUseGrantTest(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
 
+    def test_pre_issue_clock_denial_preserves_unused_grant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                issued, = db.execute("SELECT issued_at FROM grants").fetchone()
+            payload = {"grant": "one-test", "capability": "project.test"}
+            with patch.object(time, "time", return_value=issued - 1):
+                with self.assertRaises(PermissionError):
+                    submit(workspace, "paired-peer", "queued", payload)
+            self.assertFalse((workspace / "starts").exists())
+            with patch.object(time, "time", return_value=issued):
+                task, code = submit(workspace, "paired-peer", "queued", payload)
+            self.assertEqual(code, 0)
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
     def test_observed_expiry_survives_clock_rollback(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             initialize(workspace)
             with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
-                db.execute("UPDATE grants SET expires_at = 100")
+                db.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
             payload = {"grant": "one-test", "capability": "project.test"}
             for now in (100, 99):
                 with patch.object(time, "time", return_value=now):
