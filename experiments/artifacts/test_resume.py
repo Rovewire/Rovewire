@@ -77,6 +77,18 @@ class ArtifactResumeTest(unittest.TestCase):
         self.receiver.append(0, self.data)
         self.assertEqual(self.receiver.publish().read_bytes(), self.data)
 
+    def test_corrupt_replacement_preserves_published_content(self):
+        self.receiver.append(0, self.data)
+        published = self.receiver.publish()
+        retry = Receiver(self.root, self.manifest)
+        retry.append(0, self.data[:-1])
+        reopened = Receiver(self.root, self.manifest)
+        reopened.append(reopened.partial.stat().st_size, b"X")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            reopened.publish()
+        self.assertEqual(published.read_bytes(), self.data)
+        self.assertFalse(reopened.partial.exists())
+
     def test_gap_overlap_and_overflow_preserve_prefix(self):
         self.receiver.append(0, self.data[:8])
         for offset, block in [(9, b"x"), (7, b"x"), (8, self.data)]:
