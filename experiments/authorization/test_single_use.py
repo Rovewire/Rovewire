@@ -62,7 +62,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
             ).fetchone():
                 raise CancelledBeforeAcceptance(request_id)
             granted = db.execute(
-                "DELETE FROM grants WHERE id = ? AND peer = ? AND capability = ? AND expires_at > ?",
+                "UPDATE grants SET consumed = 1 WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND expires_at > ?",
                 (payload["grant"], authenticated_peer, payload["capability"], int(time.time())),
             )
             if granted.rowcount != 1:
@@ -87,13 +87,15 @@ def submit(workspace, authenticated_peer, request_id, payload):
 def initialize(workspace, granted_peer="paired-peer"):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.executescript("""
-            CREATE TABLE grants(id TEXT PRIMARY KEY, peer TEXT, capability TEXT, expires_at INTEGER NOT NULL);
+            CREATE TABLE grants(id TEXT NOT NULL, peer TEXT NOT NULL, capability TEXT,
+                                expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
+                                PRIMARY KEY(peer, id));
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)
         if granted_peer is not None:
-            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300)", (granted_peer,))
+            db.execute("INSERT INTO grants(id, peer, capability, expires_at) VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300)", (granted_peer,))
 
 
 def crash_after_child_exit(workspace, payload):
@@ -151,6 +153,20 @@ class SingleUseGrantTest(unittest.TestCase):
                 with patch.object(time, "time", return_value=101):
                     self.assertEqual(submit(workspace, "paired-peer", "deadline", payload), receipt)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
+
+    def test_redelivery_cannot_rearm_consumed_grant(self):
+        from relay_worker import main as deliver
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            receipt = submit(workspace, "paired-peer", "first", payload)
+            deliver(workspace, "grant", "paired-peer")
+            with self.assertRaises(PermissionError):
+                submit(workspace, "paired-peer", "second", payload)
+            self.assertEqual(submit(workspace, "paired-peer", "first", payload), receipt)
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
 
     def test_competing_requests_recover_one_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
