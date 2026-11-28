@@ -1,0 +1,49 @@
+"""Read events from a live worker and resume the cursor after completion."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from uuid import UUID
+
+
+class LiveEventTest(unittest.TestCase):
+    def test_running_attempt_replays_only_exit_after_release(self):
+        adapter = Path(__file__).with_name("relay_worker.py")
+        with tempfile.TemporaryDirectory() as directory:
+            command = [sys.executable, "-B", adapter, directory]
+
+            def invoke(operation, *arguments):
+                return subprocess.check_output(command + [operation, "owner", *arguments],
+                                               text=True, timeout=5).strip()
+
+            invoke("init")
+            invoke("grant")
+            with subprocess.Popen(command + ["submit", "owner", "request"], stdout=subprocess.PIPE,
+                                  text=True, env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1"}) as worker:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    events = json.loads(invoke("events", "request", "0"))
+                    if len(events) >= 2:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual([e["kind"] for e in events], ["accepted", "started"])
+                attempt = str(UUID(events[1]["attempt"]))
+                cursor = str(events[1]["cursor"])
+                self.assertIsNone(worker.poll())
+                self.assertEqual(invoke("manifest", "request"), "not_found")
+                self.assertEqual(json.loads(invoke("events", "request", cursor)), [])
+                Path(directory, f"{attempt}.release").touch()
+                receipt, _ = worker.communicate(timeout=5)
+                self.assertEqual(worker.returncode, 0)
+
+            self.assertEqual(json.loads(invoke("events", "request", cursor)),
+                             [{"attempt": attempt, "cursor": 3, "kind": "exited"}])
+            task, code = receipt.split()
+            self.assertEqual(code, "0")
+            self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
+            self.assertEqual(json.loads(invoke("manifest", "request"))["attempt"], attempt)
