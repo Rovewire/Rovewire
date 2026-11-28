@@ -17,6 +17,8 @@ On API 35 x86_64 with a WSL Linux peer, this topology delivered the Android-orig
 
 ## Force a private relay
 
+For an HTTPS relay using a private certificate authority, set `ROVEWIRE_RELAY_CA_DER` to its DER-encoded root certificate. The probe then trusts only that root for relay TLS and verifies the hostname in the URL. Omit the variable to use the default roots.
+
 Run `peer-connectivity relay URL` to start both endpoints with IP transports disabled and one configured relay. The probe checks the selected connection path after both replies. For a reproducible isolated test, build the Iroh 1.5.0 relay server with its `server` feature, then run the following in a Linux network namespace with permission to create network namespaces. Supply absolute paths to the two binaries.
 
 ```sh
