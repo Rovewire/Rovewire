@@ -186,6 +186,44 @@ class SingleUseGrantTest(unittest.TestCase):
                     self.assertEqual(submit(workspace, "paired-peer", "deadline", payload), receipt)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
 
+    def test_queued_request_checks_expiry_after_acquiring_the_writer_lock(self):
+        workspace_payload = {"grant": "one-test", "capability": "project.test"}
+        for release_time in (99, 100):
+            with self.subTest(release_time=release_time), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                initialize(workspace)
+                connect = sqlite3.connect
+                queued = threading.Event()
+
+                def observe_connection(*args, **kwargs):
+                    connection = connect(*args, **kwargs)
+                    connection.set_trace_callback(
+                        lambda statement: queued.set() if statement == "BEGIN IMMEDIATE" else None)
+                    return connection
+
+                with closing(connect(workspace / "worker.sqlite")) as holder:
+                    with holder:
+                        holder.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
+                    holder.execute("BEGIN IMMEDIATE")
+                    with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+                            sqlite3, "connect", observe_connection), patch.object(time, "time", return_value=98) as clock:
+                        future = pool.submit(submit, workspace, "paired-peer", "queued", workspace_payload)
+                        try:
+                            self.assertTrue(queued.wait(timeout=3))
+                            self.assertFalse(future.done())
+                            clock.return_value = release_time
+                        finally:
+                            holder.rollback()
+                        if release_time == 100:
+                            with self.assertRaises(PermissionError):
+                                future.result(timeout=5)
+                            self.assertFalse((workspace / "starts").exists())
+                            self.assertEqual(holder.execute("SELECT COUNT(*) FROM tasks").fetchone(), (0,))
+                        else:
+                            task, code = future.result(timeout=5)
+                            self.assertEqual(code, 0)
+                            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
     def test_revocation_survives_restart_and_reordered_delivery(self):
         adapter = Path(__file__).with_name("relay_worker.py")
         for ordering in (("grant", "revoke"), ("revoke", "grant")):
