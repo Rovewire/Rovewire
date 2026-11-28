@@ -1857,6 +1857,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "iroh",
+ "protocol-negotiation",
+ "serde_json",
  "tokio",
 ]
 
