@@ -76,15 +76,16 @@ def submit(workspace, authenticated_peer, request_id, payload):
         return task, child.returncode
 
 
-def initialize(workspace):
+def initialize(workspace, granted_peer="paired-peer"):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.executescript("""
             CREATE TABLE grants(id TEXT PRIMARY KEY, peer TEXT, capability TEXT);
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
-            INSERT INTO grants VALUES ('one-test', 'paired-peer', 'project.test');
         """)
+        if granted_peer is not None:
+            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test')", (granted_peer,))
 
 
 class SingleUseGrantTest(unittest.TestCase):

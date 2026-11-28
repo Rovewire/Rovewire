@@ -1,0 +1,31 @@
+"""Local adapter for the relayed project.test fixture."""
+
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+from test_single_use import initialize, submit
+
+
+def main(workspace, operation, peer, *arguments):
+    if operation == "init":
+        initialize(workspace, granted_peer=None)
+    elif operation == "grant":
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test')", (peer,))
+    elif operation == "submit":
+        request_id, = arguments
+        try:
+            task, code = submit(workspace, peer, request_id,
+                                {"grant": "one-test", "capability": "project.test"})
+        except PermissionError:
+            print("denied")
+        else:
+            print(f"{task} {code}")
+    else:
+        raise ValueError(operation)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), *sys.argv[2:])
