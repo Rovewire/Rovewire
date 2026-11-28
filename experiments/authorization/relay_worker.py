@@ -10,6 +10,26 @@ from pathlib import Path
 from test_single_use import initialize, submit
 
 
+def verified_range(source, size, digest, offset, length):
+    """Hash the snapshot being read and retain only the requested bytes."""
+    checksum = sha256()
+    selected = bytearray()
+    position = 0
+    while position < size:
+        block = source.read(min(65536, size - position))
+        if not block:
+            return None
+        checksum.update(block)
+        start = max(position, offset)
+        end = min(position + len(block), offset + length)
+        if start < end:
+            selected.extend(block[start - position:end - position])
+        position += len(block)
+    if source.read(1) or checksum.hexdigest() != digest:
+        return None
+    return bytes(selected)
+
+
 def main(workspace, operation, peer, *arguments):
     if operation == "init":
         initialize(workspace, granted_peer=None)
@@ -41,20 +61,16 @@ def main(workspace, operation, peer, *arguments):
             if not (0 <= offset < size and 1 <= length <= min(65536, size - offset)):
                 print("invalid_range")
                 return
-            # Fixture reports are small. Verify the exact bytes used for the reply.
-            if size > 65536:
-                print("report_too_large")
-                return
             try:
                 with (workspace / f"{task}.json").open("rb") as source:
-                    data = source.read(size + 1)
+                    data = verified_range(source, size, digest, offset, length)
             except FileNotFoundError:
                 print("artifact_unavailable")
                 return
-            if len(data) != size or sha256(data).hexdigest() != digest:
+            if data is None:
                 print("artifact_unavailable")
                 return
-            print(data[offset:offset + length].hex())
+            print(data.hex())
         else:
             task, name, size, digest = report
             print(json.dumps({"task": task, "exit_code": 0, "artifact":

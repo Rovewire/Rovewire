@@ -94,9 +94,14 @@ def submit(workspace, authenticated_peer, request_id, payload):
         )
         with db:
             if child.returncode == 0:
-                report = (workspace / f"{task}.json").read_bytes()
+                checksum = hashlib.sha256()
+                size = 0
+                with (workspace / f"{task}.json").open("rb") as report:
+                    while block := report.read(65536):
+                        checksum.update(block)
+                        size += len(block)
                 db.execute("INSERT INTO reports VALUES (?, ?, ?, ?)",
-                           (task, "report.json", len(report), hashlib.sha256(report).hexdigest()))
+                           (task, "report.json", size, checksum.hexdigest()))
             db.execute("UPDATE tasks SET exit_code = ? WHERE task = ?", (child.returncode, task))
         return task, child.returncode
 

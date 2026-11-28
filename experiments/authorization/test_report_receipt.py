@@ -1,6 +1,7 @@
 """Verify artifact identity survives worker restart and later file changes."""
 
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,20 @@ import tempfile
 import unittest
 
 
+from relay_worker import verified_range
+
+
 class ReportReceiptTest(unittest.TestCase):
+    def test_large_report_cross_block_range(self):
+        data = bytes(range(256)) * 16384
+        digest = sha256(data).hexdigest()
+        offset, length = 65535, 65536
+        self.assertEqual(verified_range(BytesIO(data), len(data), digest, offset, length),
+                         data[offset:offset + length])
+        for invalid in (data[:-1], data + b"x", data[:-1] + b"x"):
+            with self.subTest(length=len(invalid)):
+                self.assertIsNone(verified_range(BytesIO(invalid), len(data), digest, offset, length))
+
     def test_scoped_manifest_survives_file_changes(self):
         adapter = Path(__file__).with_name("relay_worker.py")
         with tempfile.TemporaryDirectory() as directory:
