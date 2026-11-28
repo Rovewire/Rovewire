@@ -29,7 +29,18 @@ class ReportReceiptTest(unittest.TestCase):
             expected = {"task": task, "exit_code": 0, "artifact": {
                 "name": "report.json", "size": len(data), "sha256": sha256(data).hexdigest()}}
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)
-            output.write_bytes(b"altered")
+            def read_range(peer, offset, length):
+                return worker("range", peer, "request", str(offset), str(length))
+
+            cut = len(data) // 2
+            prefix = bytes.fromhex(read_range("owner", 0, cut))
+            suffix = bytes.fromhex(read_range("owner", cut, len(data) - cut))
+            self.assertEqual(sha256(prefix + suffix).hexdigest(), expected["artifact"]["sha256"])
+            self.assertEqual(read_range("other", 0, 1), "not_found")
+            for offset, length in [(-1, 1), (0, 0), (len(data), 1), (0, len(data) + 1)]:
+                self.assertEqual(read_range("owner", offset, length), "invalid_range")
+            output.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+            self.assertEqual(read_range("owner", 0, 1), "artifact_unavailable")
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)
             self.assertEqual(worker("manifest", "other", "request"), "not_found")
             self.assertEqual(worker("manifest", "owner", "missing"), "not_found")
