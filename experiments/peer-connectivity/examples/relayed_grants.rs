@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
     endpoint::{Connection, presets},
 };
 use std::{
@@ -296,9 +296,79 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
+async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
+    let ep = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Custom(url.clone().into()))
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await?;
+    println!("id={}", ep.id());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let peer: EndpointId = line.trim().parse()?;
+    ep.online().await;
+    if let Some(dir) = workspace {
+        ensure!(
+            fs::read_dir(dir)?.next().is_none(),
+            "workspace must be empty"
+        );
+        worker(dir, "init", peer, &[])?;
+        worker(dir, "grant", peer, &[])?;
+        let accept = || async {
+            let connection = ep.accept().await.context("endpoint closed")?.await?;
+            ensure!(connection.remote_id() == peer, "unexpected requester");
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let original = handle(&accept().await?, dir, ReplyDelivery::Disconnect).await?;
+        let next = accept().await?;
+        let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
+        next.closed().await;
+        let starts = fs::read_to_string(dir.join("starts"))?;
+        ensure!(
+            starts.lines().count() == 1
+                && original == recovered
+                && recovered == format!("{} 0", starts.trim()),
+            "receipt recovery mismatch"
+        );
+        println!("receipt_matched=true starts=1");
+    } else {
+        let address = EndpointAddr::new(peer).with_relay_url(url);
+        let first = ep.connect(address.clone(), ALPN).await?;
+        ensure!(
+            request(&first, "paired-recovery").await.is_err(),
+            "expected lost reply"
+        );
+        let next = ep.connect(address, ALPN).await?;
+        let receipt = send_request(&next, 1, "paired-recovery").await?;
+        ensure!(receipt.ends_with(" 0"), "missing successful receipt");
+        println!("lookup_exit=0");
+        next.close(0u8.into(), b"receipt received");
+    }
+    ep.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [mode, url] if mode == "query-peer" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                paired_exchange(url.parse()?, None),
+            )
+            .await?;
+        }
+        [mode, url, dir] if mode == "serve-peer" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                paired_exchange(url.parse()?, Some(Path::new(dir))),
+            )
+            .await?;
+        }
+        _ => {}
+    }
     ensure!(
         args.len() == 2,
         "usage: relayed_grants RELAY_URL EMPTY_DIRECTORY"
