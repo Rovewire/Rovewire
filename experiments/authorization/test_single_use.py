@@ -30,7 +30,12 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         key = authenticated_peer, request_id
-        if db.execute("SELECT 1 FROM tasks WHERE peer = ? AND request = ?", key).fetchone():
+        accepted = db.execute(
+            "SELECT task, exit_code FROM tasks WHERE peer = ? AND request = ?", key
+        ).fetchone()
+        if accepted is not None:
+            if accepted[1] is not None:
+                return accepted
             raise SubmissionConflict("task already accepted")
         db.execute("INSERT INTO cancellations VALUES (?, ?) ON CONFLICT DO NOTHING", key)
 
@@ -180,8 +185,8 @@ class SingleUseGrantTest(unittest.TestCase):
             cancel_before_acceptance(workspace, "other-member", "fresh")
             task, code = submit(workspace, "paired-peer", "fresh", payload)
             self.assertEqual(code, 0)
-            with self.assertRaises(SubmissionConflict):
-                cancel_before_acceptance(workspace, "paired-peer", "fresh")
+            self.assertEqual(cancel_before_acceptance(workspace, "paired-peer", "fresh"),
+                             (task, code))
             self.assertEqual(submit(workspace, "paired-peer", "fresh", payload), (task, code))
             self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
 
