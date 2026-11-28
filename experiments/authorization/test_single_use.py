@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import unittest
 import uuid
@@ -61,8 +62,8 @@ def submit(workspace, authenticated_peer, request_id, payload):
             ).fetchone():
                 raise CancelledBeforeAcceptance(request_id)
             granted = db.execute(
-                "DELETE FROM grants WHERE id = ? AND peer = ? AND capability = ?",
-                (payload["grant"], authenticated_peer, payload["capability"]),
+                "DELETE FROM grants WHERE id = ? AND peer = ? AND capability = ? AND expires_at > ?",
+                (payload["grant"], authenticated_peer, payload["capability"], int(time.time())),
             )
             if granted.rowcount != 1:
                 raise PermissionError(request_id)
@@ -86,13 +87,13 @@ def submit(workspace, authenticated_peer, request_id, payload):
 def initialize(workspace, granted_peer="paired-peer"):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.executescript("""
-            CREATE TABLE grants(id TEXT PRIMARY KEY, peer TEXT, capability TEXT);
+            CREATE TABLE grants(id TEXT PRIMARY KEY, peer TEXT, capability TEXT, expires_at INTEGER NOT NULL);
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)
         if granted_peer is not None:
-            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test')", (granted_peer,))
+            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300)", (granted_peer,))
 
 
 def crash_after_child_exit(workspace, payload):
@@ -131,6 +132,25 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual(submit(workspace, "paired-peer", "interrupted", payload),
                              (task, None))
             self.assertEqual(starts.read_text().splitlines(), [task])
+
+    def test_grant_expiry_at_acceptance(self):
+        payload = {"grant": "one-test", "capability": "project.test"}
+        for now in (99, 100, 101):
+            with self.subTest(now=now), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                initialize(workspace)
+                with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+                    db.execute("UPDATE grants SET expires_at = 100")
+                with patch.object(time, "time", return_value=now):
+                    if now >= 100:
+                        with self.assertRaises(PermissionError):
+                            submit(workspace, "paired-peer", "deadline", payload)
+                        self.assertFalse((workspace / "starts").exists())
+                        continue
+                    receipt = submit(workspace, "paired-peer", "deadline", payload)
+                with patch.object(time, "time", return_value=101):
+                    self.assertEqual(submit(workspace, "paired-peer", "deadline", payload), receipt)
+                self.assertEqual((workspace / "starts").read_text().splitlines(), [receipt[0]])
 
     def test_competing_requests_recover_one_receipt(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -13,7 +13,7 @@ def main(workspace, operation, peer, *arguments):
         initialize(workspace, granted_peer=None)
     elif operation == "grant":
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
-            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test')", (peer,))
+            db.execute("INSERT INTO grants VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300)", (peer,))
     elif operation == "submit":
         request_id, = arguments
         try:
