@@ -15,6 +15,7 @@ async fn run(url: RelayUrl) -> Result<()> {
     };
     let sender = endpoint().bind().await?;
     let receiver = endpoint().bind().await?;
+    println!("relay_allowlist={},{}", sender.id(), receiver.id());
     tokio::join!(sender.online(), receiver.online());
     let accept = async { Ok::<_, anyhow::Error>(receiver.accept().await.unwrap().await?) };
     let connect = async { Ok::<_, anyhow::Error>(sender.connect(receiver.addr(), ALPN).await?) };
@@ -65,6 +66,7 @@ async fn run(url: RelayUrl) -> Result<()> {
         ensure!(after < CHUNKS, "response arrived after bulk completion");
         Ok((before, after, elapsed))
     };
+    let transfer_start = Instant::now();
     let (_, _, _, (before, after, elapsed)) = tokio::try_join!(transfer, receive, respond, query)?;
     ensure!(
         client
@@ -73,9 +75,10 @@ async fn run(url: RelayUrl) -> Result<()> {
             .any(|p| p.is_selected() && p.is_relay())
     );
     println!(
-        "verified_bytes={} control_us={} received_before={} received_after={} route=relay",
+        "verified_bytes={} control_us={} transfer_ms={} received_before={} received_after={} route=relay",
         CHUNKS * CHUNK,
         elapsed.as_micros(),
+        transfer_start.elapsed().as_millis(),
         before * CHUNK,
         after * CHUNK
     );
