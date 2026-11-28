@@ -1,5 +1,6 @@
 """Local adapter for the relayed project.test fixture."""
 
+import json
 import sqlite3
 import sys
 from contextlib import closing
@@ -18,6 +19,21 @@ def main(workspace, operation, peer, *arguments):
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
             db.execute("INSERT INTO revoked_grants VALUES (?, 'one-test') ON CONFLICT DO NOTHING",
                        (peer,))
+    elif operation == "manifest":
+        request_id, = arguments
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+            report = db.execute(
+                """SELECT tasks.task, reports.name, reports.size, reports.sha256
+                   FROM tasks JOIN reports USING (task)
+                   WHERE tasks.peer = ? AND tasks.request = ? AND tasks.exit_code = 0""",
+                (peer, request_id),
+            ).fetchone()
+        if report is None:
+            print("not_found")
+        else:
+            task, name, size, digest = report
+            print(json.dumps({"task": task, "exit_code": 0, "artifact":
+                              {"name": name, "size": size, "sha256": digest}}))
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:

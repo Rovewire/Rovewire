@@ -84,13 +84,14 @@ def submit(workspace, authenticated_peer, request_id, payload):
 
         # The child records its own start independently of the acceptance transaction.
         child = subprocess.run(
-            [sys.executable, "-c",
-             "import sys; from pathlib import Path; "
-             "Path(sys.argv[1]).open('a').write(sys.argv[2] + '\\n')",
-             str(workspace / "starts"), task],
+            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task],
             cwd=workspace, timeout=10, check=False,
         )
         with db:
+            if child.returncode == 0:
+                report = (workspace / f"{task}.json").read_bytes()
+                db.execute("INSERT INTO reports VALUES (?, ?, ?, ?)",
+                           (task, "report.json", len(report), hashlib.sha256(report).hexdigest()))
             db.execute("UPDATE tasks SET exit_code = ? WHERE task = ?", (child.returncode, task))
         return task, child.returncode
 
@@ -104,6 +105,8 @@ def initialize(workspace, granted_peer="paired-peer"):
                                 consumed INTEGER NOT NULL DEFAULT 0,
                                 PRIMARY KEY(peer, id));
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
+            CREATE TABLE reports(task TEXT PRIMARY KEY, name TEXT NOT NULL,
+                                 size INTEGER NOT NULL, sha256 TEXT NOT NULL);
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)
