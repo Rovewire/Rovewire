@@ -35,7 +35,13 @@ try {
     }
   } else {
     const node = readFileSync(file("node-id"), "utf8");
-    if (operation === "snapshot") {
+    if (operation === "enroll-control") {
+      const nodeId = randomBytes(32).toString("hex");
+      const binding = { nodeId, revision: 1, previousKey: null, nextKey: peerKey };
+      const key = createPrivateKey(readFileSync(file("owner.pem")));
+      store.apply(binding, sign(null, bindingBytes(binding), key));
+      worker("grant", nodeId);
+    } else if (operation === "snapshot") {
       const source = new DatabaseSync(file("identity.sqlite"), { readOnly: true });
       try {
         await backup(source, file("snapshot.sqlite"));

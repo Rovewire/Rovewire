@@ -206,6 +206,22 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     println!(
         "rotation=relay old_connection_denied=true successor_receipt_recovered=true total_starts=1"
     );
+    let control = builder().bind().await?;
+    control.online().await;
+    worker(&recovery_dir, "enroll-control", control.id(), &[])?;
+    let (control_client, control_server) = connect(&control, &b).await?;
+    let (control_receipt, ()) = tokio::try_join!(
+        request(&control_client, request_id),
+        dispatch(&control_server, &recovery_dir)
+    )?;
+    let two_starts = fs::read_to_string(recovery_dir.join("starts"))?;
+    ensure!(
+        two_starts.starts_with(&starts)
+            && two_starts.lines().count() == 2
+            && control_receipt == format!("{} 0", two_starts.lines().last().unwrap())
+            && control_receipt != original,
+        "control peer did not receive its own task receipt"
+    );
     worker(&recovery_dir, "snapshot", replacement.id(), &[])?;
     for operation in ["remove", "restore", "reconcile"] {
         worker(&recovery_dir, operation, replacement.id(), &[])?;
@@ -217,12 +233,29 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
             reply == "denied",
             "removed peer retrieved receipt after {operation}"
         );
+        let (control_reply, ()) = tokio::try_join!(
+            request(&control_client, request_id),
+            dispatch(&control_server, &recovery_dir)
+        )?;
+        let expected = if operation == "restore" {
+            "denied"
+        } else {
+            &control_receipt
+        };
+        ensure!(
+            control_reply == expected,
+            "unexpected control receipt after {operation}"
+        );
     }
     ensure!(
-        fs::read_to_string(recovery_dir.join("starts"))? == starts,
+        fs::read_to_string(recovery_dir.join("starts"))? == two_starts,
         "worker restarted the task"
     );
-    println!("removal=denied stale_restore=denied reconciled=denied total_starts=1");
+    println!(
+        "removal=denied stale_restore=denied reconciled=denied control_receipt_recovered=true total_starts=2"
+    );
+    control_client.close(0u8.into(), b"verified");
+    control.close().await;
     new_client.close(0u8.into(), b"verified");
     replacement.close().await;
     reconnected.close(0u8.into(), b"verified");
