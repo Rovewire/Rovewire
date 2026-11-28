@@ -79,3 +79,13 @@ Connection timing starts after endpoint readiness.
 
 The earlier relay measurements were collected separately. A controlled estimate
 of relay overhead would require interleaving both routes under the same conditions.
+
+An x86_64 Android emulator also dialed the public Ubuntu listener directly.
+Ubuntu originated query 1 and received `fixture.report`. Android originated
+query 2 and received `fixture.test` on the same connection. A separate Android
+benchmark connection took 37.023 ms to establish and 47.297 ms for the first
+query. Its ten warm queries took 19290, 15550, 15657, 20133, 18424, 16108,
+30076, 18814, 15485 and 19807 µs in order (median 18.619 ms).
+Both peers exited successfully in each run. The Android executable ran under
+the ADB shell identity on the emulator's host-backed network. DSH plugin
+execution and physical cellular handover require separate device evidence.
