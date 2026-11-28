@@ -14,6 +14,10 @@ def main(workspace, operation, peer, *arguments):
     elif operation == "grant":
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
             db.execute("INSERT INTO grants(id, peer, capability, expires_at) VALUES ('one-test', ?, 'project.test', strftime('%s', 'now') + 300) ON CONFLICT(peer, id) DO NOTHING", (peer,))
+    elif operation == "revoke":
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+            db.execute("INSERT INTO revoked_grants VALUES (?, 'one-test') ON CONFLICT DO NOTHING",
+                       (peer,))
     elif operation == "submit":
         request_id, = arguments
         try:
