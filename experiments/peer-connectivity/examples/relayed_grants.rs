@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    Endpoint, EndpointId, RelayMode, RelayUrl,
+    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
     endpoint::{Connection, presets},
 };
 use std::{
@@ -74,14 +74,19 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
 }
 
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
-    let builder = || {
+    let keys = [(); 5].map(|_| SecretKey::generate());
+    let ids = keys.each_ref().map(|key| key.public().to_string());
+    println!("relay_allowlist={}", ids.join(","));
+    let [first, serving, foreign, successor, retained] = keys;
+    let builder = |key| {
         Endpoint::builder(presets::Minimal)
+            .secret_key(key)
             .clear_ip_transports()
             .relay_mode(RelayMode::Custom(url.clone().into()))
             .alpns(vec![ALPN.to_vec()])
     };
-    let a = builder().bind().await?;
-    let b = builder().bind().await?;
+    let a = builder(first).bind().await?;
+    let b = builder(serving).bind().await?;
     tokio::join!(a.online(), b.online());
     let (client, server) = connect(&a, &b).await?;
     worker(&dir, "init", a.id(), &[])?;
@@ -91,7 +96,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "membership authorized a start"
     );
     worker(&dir, "grant", a.id(), &[])?;
-    let other = builder().bind().await?;
+    let other = builder(foreign).bind().await?;
     other.online().await;
     let (other_client, other_server) = connect(&other, &b).await?;
     let claimed_identity = a.id().to_string();
@@ -174,7 +179,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "unexpected recovery path"
     );
     println!("reconnected=relay original_reply_lost=true recovered_receipt=true total_starts=1");
-    let replacement = builder().bind().await?;
+    let replacement = builder(successor).bind().await?;
     replacement.online().await;
     worker(
         &recovery_dir,
@@ -206,7 +211,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     println!(
         "rotation=relay old_connection_denied=true successor_receipt_recovered=true total_starts=1"
     );
-    let control = builder().bind().await?;
+    let control = builder(retained).bind().await?;
     control.online().await;
     worker(&recovery_dir, "enroll-control", control.id(), &[])?;
     let (control_client, control_server) = connect(&control, &b).await?;
