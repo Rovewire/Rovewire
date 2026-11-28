@@ -1,0 +1,73 @@
+use serde::Deserialize;
+
+/// Experimental hello profile. The receiver supplies the features it implements.
+#[derive(Deserialize)]
+pub struct Hello {
+    revision: String,
+    required: Vec<String>,
+    optional: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Decision {
+    Accepted(Vec<String>),
+    UnsupportedRevision,
+    UnsupportedFeature(String),
+    InvalidHello,
+}
+
+pub fn negotiate(hello: &Hello, supported: &[&str]) -> Decision {
+    let mut seen = std::collections::HashSet::new();
+    for name in hello.required.iter().chain(&hello.optional) {
+        if name.is_empty() || !seen.insert(name) {
+            return Decision::InvalidHello;
+        }
+    }
+    if hello.revision.is_empty() {
+        return Decision::InvalidHello;
+    }
+    if hello.revision != "1" {
+        return Decision::UnsupportedRevision;
+    }
+    if let Some(name) = hello
+        .required
+        .iter()
+        .find(|name| !supported.contains(&name.as_str()))
+    {
+        return Decision::UnsupportedFeature(name.clone());
+    }
+    Decision::Accepted(
+        hello
+            .required
+            .iter()
+            .chain(&hello.optional)
+            .filter(|name| supported.contains(&name.as_str()))
+            .cloned()
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn matches_shared_vectors() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../vectors.json")).unwrap();
+        for case in cases {
+            let supported: Vec<String> = serde_json::from_value(case["supported"].clone()).unwrap();
+            let supported: Vec<_> = supported.iter().map(String::as_str).collect();
+            let decision = serde_json::from_value(case["hello"].clone())
+                .map(|hello| negotiate(&hello, &supported))
+                .unwrap_or(Decision::InvalidHello);
+            let actual = match decision {
+                Decision::Accepted(names) => json!(["accepted", names]),
+                Decision::UnsupportedRevision => json!(["unsupported_revision"]),
+                Decision::UnsupportedFeature(name) => json!(["unsupported_feature", name]),
+                Decision::InvalidHello => json!(["invalid_hello"]),
+            };
+            assert_eq!(actual, case["expect"], "{}", case["name"]);
+        }
+    }
+}
