@@ -61,18 +61,26 @@ def submit(workspace, authenticated_peer, request_id, payload):
                 (authenticated_peer, request_id),
             ).fetchone():
                 raise CancelledBeforeAcceptance(request_id)
+            now = int(time.time())
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
                    WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND expires_at > ?
                      AND NOT EXISTS (SELECT 1 FROM revoked_grants AS r
                                      WHERE r.peer = grants.peer AND r.id = grants.id)""",
-                (payload["grant"], authenticated_peer, payload["capability"], int(time.time())),
+                (payload["grant"], authenticated_peer, payload["capability"], now),
             )
-            if granted.rowcount != 1:
-                raise PermissionError(request_id)
-            task = str(uuid.uuid4())
-            db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
-                       (authenticated_peer, request_id, digest, task))
+            if granted.rowcount == 1:
+                task = str(uuid.uuid4())
+                db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
+                           (authenticated_peer, request_id, digest, task))
+            else:
+                db.execute("""INSERT OR IGNORE INTO revoked_grants(peer, id)
+                              SELECT peer, id FROM grants
+                              WHERE peer = ? AND id = ? AND expires_at <= ?""",
+                           (authenticated_peer, payload["grant"], now))
+
+        if granted.rowcount != 1:
+            raise PermissionError(request_id)
 
         # The child records its own start independently of the acceptance transaction.
         child = subprocess.run(
@@ -176,6 +184,19 @@ class SingleUseGrantTest(unittest.TestCase):
                 task, code = submit(workspace, "other", "queued", payload)
                 self.assertEqual(code, 0)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
+    def test_observed_expiry_survives_clock_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+                db.execute("UPDATE grants SET expires_at = 100")
+            payload = {"grant": "one-test", "capability": "project.test"}
+            for now in (100, 99):
+                with patch.object(time, "time", return_value=now):
+                    with self.assertRaises(PermissionError):
+                        submit(workspace, "paired-peer", "queued", payload)
+            self.assertFalse((workspace / "starts").exists())
 
     def test_redelivery_cannot_rearm_consumed_grant(self):
         from relay_worker import main as deliver
