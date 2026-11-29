@@ -1,7 +1,7 @@
 import { restoreBindings } from './restore.mjs';
 import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -175,16 +175,19 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
   assert.equal(refused[0].reason.code, "EEXIST");
   const challenge = published[0].value;
   await assert.rejects(restoreBindings(publicKey, backup, destination), { code: "EEXIST" });
-  const restored = new OwnerBindings(publicKey, destination);
-
+  const relocated = join(dir, "relocated");
+  renameSync(incoming, relocated);
+  const stages = readdirSync(relocated).filter(name => name.startsWith(".restore-"));
+  assert.equal(stages.length, process.platform === "android" ? 1 : 0);
+  const movedDatabase = join(relocated, "imported.sqlite");
+  const restored = new OwnerBindings(publicKey, movedDatabase, { readOnly: true });
   try {
-
     assert.equal(restored.matchesPeer(a.nodeId, a.nextKey), false);
     assert.throws(() => restored.checkpointBytes(challenge), /awaiting recovery/);
   } finally {
     restored.close();
   }
-  const reopened = new OwnerBindings(publicKey, destination);
+  const reopened = new OwnerBindings(publicKey, movedDatabase);
   try {
     assert.equal(reopened.matchesPeer(b.nodeId, b.nextKey), false);
     const proof = sign(null, source.checkpointBytes(challenge), privateKey);
