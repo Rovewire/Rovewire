@@ -342,6 +342,14 @@ async fn append_until(
     request_id: &str,
     end: u64,
 ) -> Result<()> {
+    append_ranges(partial, request_id, end, async |range: String| {
+        let (reply, ()) = tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
+        Ok(reply)
+    }).await
+}
+
+async fn append_ranges(partial: &Path, request_id: &str, end: u64,
+                       fetch: impl AsyncFn(String) -> Result<String>) -> Result<()> {
     use std::io::Write;
     let mut output = fs::OpenOptions::new().append(true).open(partial)?;
     let mut position = output.metadata()?.len();
@@ -349,8 +357,7 @@ async fn append_until(
     while position < end {
         let length = (end - position).min(65536);
         let range = serde_json::to_string(&(request_id, position, length))?;
-        let (reply, ()) =
-            tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
+        let reply = fetch(range).await?;
         let bytes = data_encoding::HEXLOWER.decode(reply.as_bytes())?;
         ensure!(bytes.len() as u64 == length, "incomplete report range");
         output.write_all(&bytes)?;
@@ -1114,8 +1121,16 @@ fn validate_bound_record(value: &serde_json::Value, request: &str, receipt: &str
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Followup {
+    None,
+    Query,
+    Replay,
+    Report,
+}
+
 enum PairedRole<'a> {
-    Worker { directory: &'a Path, followup_queries: usize },
+    Worker { directory: &'a Path, followup: Followup },
     Requester { request_id: &'a str, replay: bool },
 }
 
@@ -1131,7 +1146,7 @@ async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
     let peer: EndpointId = line.trim().parse()?;
     ep.online().await;
     match role {
-        PairedRole::Worker { directory: dir, followup_queries } => {
+        PairedRole::Worker { directory: dir, followup } => {
             ensure!(
                 fs::read_dir(dir)?.next().is_none(),
                 "workspace must be empty"
@@ -1142,13 +1157,31 @@ async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
                 serve_request(&ep, &[peer], dir, ReplyDelivery::Disconnect, None).await?;
             let (recovered, mut next) =
                 serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
-            if followup_queries > 0 {
+            if followup != Followup::None {
                 let (_, followup) =
                     serve_request(&ep, &[peer], dir, ReplyDelivery::Send, Some(next)).await?;
                 next = followup;
             }
+            if followup == Followup::Report {
+                let manifest = handle(&next, dir, ReplyDelivery::Send).await?;
+                let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
+                let size = report_size(report.artifact.size)?;
+                let prefix = size.min(REPORT_CHECKPOINT);
+                for _ in 0..prefix.div_ceil(65536) {
+                    dispatch(&next, dir).await?;
+                }
+                if prefix < size {
+                    next.closed().await;
+                    let resumed = admit_next(&ep, &[peer]).await?;
+                    dispatch(&resumed, dir).await?;
+                    for _ in 0..(size - prefix).div_ceil(65536) {
+                        dispatch(&resumed, dir).await?;
+                    }
+                    next = resumed;
+                }
+            }
             next.closed().await;
-            if followup_queries == 2 {
+            if followup == Followup::Replay {
                 let (_, resumed) = serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
                 resumed.closed().await;
             }
@@ -1644,8 +1677,40 @@ async fn concurrent_service(url: RelayUrl, dir: &Path, count: usize) -> Result<(
     Ok(())
 }
 
+const REPORT_CHECKPOINT: u64 = 70_001;
+
+async fn receive_peer_report(
+    endpoint: &Endpoint, destination: EndpointAddr, conn: &Connection,
+    id: &str, receipt: &str, record: &str, directory: &Path,
+) -> Result<()> {
+    let manifest = send_request(conn, 2, id).await?;
+    let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
+    let size = report_size(report.artifact.size)?;
+    verify_report_binding(&report, record, id, receipt)?;
+    let _lock = lock_report_receiver(directory)?;
+    let partial = directory.join("received-report.partial");
+    fs::File::create_new(&partial)?;
+    let prefix = size.min(REPORT_CHECKPOINT);
+    append_ranges(&partial, id, prefix, async |range: String| send_request(conn, 3, &range).await).await?;
+    ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected relay path");
+    if prefix < size {
+        conn.close(0u8.into(), b"resume from checkpoint");
+        let resumed = endpoint.connect(destination, PAIRED_ALPN).await?;
+        ensure!(offer_feature(&resumed, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
+        verify_resumed_manifest(&report, &send_request(&resumed, 2, id).await?)?;
+        ensure!(fs::metadata(&partial)?.len() == prefix, "unexpected checkpoint length");
+        append_ranges(&partial, id, size, async |range: String| send_request(&resumed, 3, &range).await).await?;
+        ensure!(resumed.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected resumed relay path");
+        resumed.close(0u8.into(), b"report received");
+        println!("resumed_offset={prefix} resumed_bytes={}", size - prefix);
+    }
+    publish_report(&partial, directory, &report.artifact)?;
+    println!("verified_bytes={size} sha256={}", report.artifact.sha256);
+    Ok(())
+}
+
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
-async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>) -> Result<()> {
+async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>, report_dir: Option<&Path>) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
@@ -1705,9 +1770,12 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
         validate_lookup_receipt(&receipt, checkpoint)?;
         eprintln!("lookup_us={}", started.elapsed().as_micros());
         println!("receipt={receipt}");
-        if mode == "lookup-task-record" {
+        if mode == "lookup-task-record" || report_dir.is_some() {
             let record = send_request(&conn, 10, id).await?;
             validate_task_record(&record, id, &receipt)?;
+            if let Some(dir) = report_dir {
+                receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir).await?;
+            }
             println!("record={record}");
         }
         if let Some(cursor) = checkpoint {
@@ -2000,6 +2068,11 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        [mode, url, peer, id, dir] if mode == "fetch-report" => {
+            ensure!(valid_request_id(id), "invalid request ID");
+            return tokio::time::timeout(Duration::from_secs(300),
+                requester_step(url.parse()?, peer.parse()?, id, mode, None, Some(Path::new(dir)))).await?;
+        }
         [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events" | "lookup-attempt-events", [value]) => {
@@ -2016,7 +2089,7 @@ async fn main() -> Result<()> {
             );
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                requester_step(url.parse()?, peer.parse()?, id, mode, checkpoint),
+                requester_step(url.parse()?, peer.parse()?, id, mode, checkpoint, None),
             )
             .await?;
         }
@@ -2075,10 +2148,16 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay") => {
+        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report") => {
+            let followup = match mode.as_str() {
+                "serve-peer" => Followup::None,
+                "serve-replay" => Followup::Replay,
+                "serve-report" => Followup::Report,
+                _ => Followup::Query,
+            };
             return tokio::time::timeout(
-                Duration::from_secs(60),
-                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup_queries: match mode.as_str() { "serve-peer" => 0, "serve-replay" => 2, _ => 1 } }),
+                Duration::from_secs(if mode == "serve-report" { 300 } else { 60 }),
+                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup }),
             )
             .await?;
         }
