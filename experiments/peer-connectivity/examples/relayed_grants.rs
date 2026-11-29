@@ -729,6 +729,7 @@ fn validate_lookup_receipt(receipt: &str) -> Result<()> {
 }
 
 fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
     if receipt == "not_found" {
         ensure!(record == "not_found", "unexpected task record");
         return Ok(());
@@ -737,6 +738,11 @@ fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()
     let (task, outcome) = receipt.split_once(' ').context("invalid receipt")?;
     ensure!(value["version"] == 1 && value["request"] == request && value["task"] == task,
         "task record binding mismatch");
+    // submit-peer sends the fixed project.test request without an acceptance deadline.
+    let submission = br#"{"capability":"project.test","grant":"one-test"}"#;
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(submission));
+    ensure!(value["submission_digest"].as_str() == Some(digest.as_str()),
+        "task record submission digest mismatch");
     let attempt = value.get("attempt").context("missing attempt field")?;
     let has_attempt = attempt.as_str().is_some_and(|id| canonical_uuid(id) && id != task);
     ensure!(attempt.is_null() || has_attempt, "invalid attempt identity");
@@ -1007,10 +1013,14 @@ mod tests {
     fn recovered_task_record_agrees_with_the_lookup_outcome() {
         let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
         let mut record = serde_json::json!({"version":1, "request":"r", "task":task,
-            "attempt":"2f70c384-0805-4435-b610-d157159f77bb", "state":"outcome_unknown"});
+            "attempt":"2f70c384-0805-4435-b610-d157159f77bb", "state":"outcome_unknown",
+            "submission_digest":"6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"});
         let accepts = |record: &serde_json::Value, outcome: &str|
             super::validate_task_record(&record.to_string(), "r", &format!("{task} {outcome}")).is_ok();
         assert!(accepts(&record, "outcome_unknown"));
+        let mut different_submission = record.clone();
+        different_submission["submission_digest"] = "00".repeat(32).into();
+        assert!(!accepts(&different_submission, "outcome_unknown"));
         assert!(!accepts(&record, "0"));
         record["exit_code"] = serde_json::Value::Null;
         assert!(!accepts(&record, "outcome_unknown"));
