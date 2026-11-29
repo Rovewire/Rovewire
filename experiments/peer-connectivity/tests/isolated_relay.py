@@ -64,6 +64,14 @@ def run(relay, probe, receipt_probe=None):
                 if not verified_exchange(replies) or min(delta.values()) <= 0:
                     raise RuntimeError(f"unexpected exchange evidence: {replies}, {delta}")
                 if receipt_probe:
+                    workspace = Path(tmp) / "grants"
+                    workspace.mkdir()
+                    subprocess.run([receipt_probe, url, workspace], check=True, timeout=190)
+                    current = counters()
+                    if any(current[key] <= after[key] for key in after):
+                        raise RuntimeError("no bidirectional relay traffic during grant recovery")
+                    after = current
+
                     from restarted_requester import verify
                     for fail_task in (False, True):
                         verify(receipt_probe, url, fail_task=fail_task, task_record=True)
