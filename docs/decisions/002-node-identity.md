@@ -45,6 +45,19 @@ A signed removal applies to the node across transport revisions. Importing a sna
 
 The [storage tests](../../experiments/identity-rotation/storage.test.mjs) cover reopening, late enrollment after removal and stale checkpoints. The [relay experiment](../../experiments/peer-connectivity/examples/relayed_grants.rs) checks that the retired connection loses access, the successor can recover the original receipt, and a retained member regains access after reconciliation while a removed member stays denied.
 
+## Pair a replacement owner
+
+After a replacement owner has been authorized, confirm its fingerprint independently
+and pair it with a fresh receiver database. Enroll each intended node under the new
+owner before switching that receiver. Receivers still using the original database
+continue to apply its memberships. Preserve that store for auditing. Execution
+grants require separate authorization.
+
+The [replacement pairing test](../../experiments/identity-rotation/re-pair.test.mjs)
+exercises both stores with the same node and transport key. It verifies rejection
+of the old enrollment signature in the new domain and reopens the original store
+after enrollment under the replacement owner.
+
 ## Remaining decisions
 
 Exercise enrollment on a second physical device and define who may authorize replacement after loss or compromise of the owner key. Verify membership expiry independently of task-grant expiry while disconnected. Measure when a remote worker learns of removal and what it permits before reconciliation. The current fixture applies administrative changes locally and assumes trusted out-of-band distribution of the owner public key.
