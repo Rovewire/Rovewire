@@ -272,7 +272,7 @@ class StagingReceiver:
         self._staged += len(data)
 
     def _sync_file(self):
-        with self.partial.open("rb") as stream:
+        with self.partial.open("r+b") as stream:
             os.fsync(stream.fileno())
 
     def _sync_directory(self):
