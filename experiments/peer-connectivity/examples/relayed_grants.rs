@@ -43,6 +43,7 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
     let operation = match tag {
         0 => "submit",
         1 => "lookup",
+        2 => "manifest",
         _ => anyhow::bail!("unsupported operation"),
     };
     let id = std::str::from_utf8(id)?.to_owned();
@@ -73,7 +74,10 @@ async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<Stri
     send.write_all(&[operation]).await?;
     send.write_all(id.as_bytes()).await?;
     send.finish()?;
-    Ok(String::from_utf8(recv.read_to_end(128).await?)?)
+    Ok(String::from_utf8(
+        recv.read_to_end(if operation == 2 { 1024 } else { 128 })
+            .await?,
+    )?)
 }
 
 async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)> {
@@ -191,6 +195,20 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "unexpected recovery path"
     );
     println!("reconnected=relay original_reply_lost=true recovered_receipt=true total_starts=1");
+    let (manifest, ()) = tokio::try_join!(
+        send_request(&reconnected, 2, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let report: serde_json::Value = serde_json::from_str(&manifest)?;
+    ensure!(
+        report["task"].as_str() == Some(starts.trim())
+            && report["exit_code"] == 0
+            && report["artifact"]["name"] == "report.json"
+            && report["artifact"]["size"].as_u64().is_some_and(|n| n > 0)
+            && report["artifact"]["sha256"].as_str().is_some_and(|hash|
+                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+        "invalid terminal report manifest"
+    );
     let replacement = builder(successor).bind().await?;
     replacement.online().await;
     worker(
@@ -216,6 +234,22 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(
         retired_lookup == "denied",
         "retired key retained read access"
+    );
+    let (retired_manifest, ()) = tokio::try_join!(
+        send_request(&reconnected, 2, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(
+        retired_manifest == "denied",
+        "retired key retained manifest access"
+    );
+    let (successor_manifest, ()) = tokio::try_join!(
+        send_request(&new_client, 2, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        successor_manifest == manifest,
+        "successor received a different manifest"
     );
     let (successor_lookup, ()) = tokio::try_join!(
         send_request(&new_client, 1, request_id),
