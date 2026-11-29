@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
+import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -26,6 +26,20 @@ const adapter = fileURLToPath(new URL("../authorization/relay_worker.py", import
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const worker = (action, node, ...args) => execFileSync(python,
   ["-B", adapter, dir, action, node, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+
+function publishRemoval(signature) {
+  const destination = file("removal.sig");
+  const staged = file(`removal-${randomBytes(16).toString("hex")}.tmp`);
+  writeFileSync(staged, signature, { flag: "wx", flush: true });
+  try {
+    linkSync(staged, destination);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    if (!signature.equals(readFileSync(destination))) throw new Error("Conflicting removal signature");
+  } finally {
+    unlinkSync(staged);
+  }
+}
 
 // Administrative operations are invoked by the test harness outside the QUIC connection.
 if (operation === "init") {
@@ -185,11 +199,15 @@ try {
       } finally {
         source.close();
       }
+    } else if (operation === "reload-removal") {
+      const signature = readFileSync(file("removal.sig"));
+      if (!verify(null, removalBytes(node), owner, signature)) throw new Error("Invalid removal signature");
+      console.log(Buffer.concat([Buffer.from(node, "hex"), signature]).toString("base64"));
     } else if (operation === "sign-removal" || operation === "remove") {
       const signature = sign(null, removalBytes(node), createPrivateKey(readFileSync(file("owner.pem"))));
+      publishRemoval(signature);
       if (operation === "remove") store.recordRemoval(node, signature);
       else console.log(Buffer.concat([Buffer.from(node, "hex"), signature]).toString("base64"));
-      writeFileSync(file("removal.sig"), signature, { flag: "wx" });
     } else if (operation === "restore") {
       const challenge = await restoreBindings(owner, file("snapshot.sqlite"), file("restored.sqlite"));
       writeFileSync(file("challenge"), challenge, { flag: "wx" });
