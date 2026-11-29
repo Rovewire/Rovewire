@@ -116,10 +116,11 @@ async function dispatchPeer() {
       if (outcome === "revoked") worker("revoke", confirmedNode);
     }
   }
-  return store.dispatchSync(peerKey, node => {
+  return store.dispatchSync(peerKey, (node, expiresAt) => {
     if (confirmedNode && confirmedNode !== node) throw new Error("Peer membership unavailable");
-    if (confirmationDeadline !== undefined) {
-      return worker("submit-leased", node, String(confirmationDeadline), ...process.argv.slice(5));
+    if (operation === "submit" && (expiresAt !== null || confirmationDeadline !== undefined)) {
+      const deadline = Math.min(expiresAt ?? Infinity, confirmationDeadline ?? Infinity);
+      return worker("submit-leased", node, String(deadline), ...process.argv.slice(5));
     }
     return worker(operation, node, ...process.argv.slice(5));
   });
@@ -181,8 +182,9 @@ try {
       const restored = new OwnerBindings(owner, file("restored.sqlite"));
       try {
         restored.recordRemoval(node, readFileSync(file("removal.sig")));
-        const checkpoint = store.checkpointBytes(readFileSync(file("challenge"), "utf8"));
-        restored.completeRecovery(sign(null, checkpoint, createPrivateKey(readFileSync(file("owner.pem")))));
+        const ownerTime = Math.floor(Date.now() / 1000);
+        const checkpoint = store.checkpointBytes(readFileSync(file("challenge"), "utf8"), ownerTime);
+        restored.completeRecovery(sign(null, checkpoint, createPrivateKey(readFileSync(file("owner.pem")))), ownerTime);
       } finally {
         restored.close();
       }

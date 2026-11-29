@@ -120,3 +120,34 @@ test("an observer reads during dispatch and loses access after removal", t => {
     writer.close();
   }
 });
+
+test("signed membership expiry gates a worker with an unused task grant", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-membership-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const owner = generateKeyPairSync("ed25519");
+  const key = () => randomBytes(32).toString("hex");
+  const first = { nodeId: key(), revision: 1, previousKey: null, nextKey: key(), expiresAt: 100 };
+  const rotated = { nodeId: first.nodeId, revision: 2, previousKey: first.nextKey, nextKey: key() };
+  const signed = binding => sign(null, bindingBytes(binding), owner.privateKey);
+  const store = new OwnerBindings(owner.publicKey);
+  const invoke = op => execFileSync(python, ["-B", worker, dir, op, first.nodeId, ...(op === "submit" ? ["job"] : [])],
+    { encoding: "utf8" }).trim();
+  try {
+    invoke("init");
+    invoke("grant");
+    assert.throws(() => store.apply({ ...first, expiresAt: 101 }, signed(first)), /signature/);
+    store.apply(first, signed(first));
+    store.apply(rotated, signed(rotated));
+    const clock = t.mock.method(Date, "now", () => 99000);
+    assert.equal(store.dispatchSync(rotated.nextKey, (_node, deadline) => deadline), 100);
+    clock.mock.mockImplementation(() => 100000);
+    assert.throws(() => store.dispatchSync(rotated.nextKey, () => invoke("submit")), /membership unavailable/);
+    assert.equal(existsSync(join(dir, "starts")), false);
+    const renewed = { ...rotated, revision: 3, previousKey: rotated.nextKey, nextKey: key(), expiresAt: 200 };
+    store.apply(renewed, signed(renewed));
+    const receipt = store.dispatchSync(renewed.nextKey, () => invoke("submit"));
+    assert.equal(receipt, readFileSync(join(dir, "starts"), "utf8").trim() + " 0");
+  } finally {
+    store.close();
+  }
+});
