@@ -728,6 +728,32 @@ fn validate_lookup_receipt(receipt: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()> {
+    if receipt == "not_found" {
+        ensure!(record == "not_found", "unexpected task record");
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_str(record)?;
+    let (task, outcome) = receipt.split_once(' ').context("invalid receipt")?;
+    ensure!(value["version"] == 1 && value["request"] == request && value["task"] == task,
+        "task record binding mismatch");
+    let attempt = value.get("attempt").context("missing attempt field")?;
+    let has_attempt = attempt.as_str().is_some_and(|id| canonical_uuid(id) && id != task);
+    ensure!(attempt.is_null() || has_attempt, "invalid attempt identity");
+    match outcome {
+        "running" | "outcome_unknown" | "dispatch_denied" => {
+            ensure!(value["state"] == outcome && value.get("exit_code").is_none(),
+                "task record differs from lookup receipt");
+        }
+        _ => {
+            let (_, code) = parse_exit_receipt(receipt)?;
+            ensure!(value["state"] == "exited" && value["exit_code"].as_i64() == Some(i64::from(code)),
+                "task record differs from exit receipt");
+        }
+    }
+    Ok(())
+}
+
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query: bool) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
@@ -835,14 +861,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
         println!("receipt={receipt}");
         if mode == "lookup-task-record" {
             let record = send_request(&conn, 10, id).await?;
-            if receipt == "not_found" {
-                ensure!(record == "not_found", "unexpected task record");
-            } else {
-                let value: serde_json::Value = serde_json::from_str(&record)?;
-                let (task, _) = receipt.split_once(' ').context("invalid receipt")?;
-                ensure!(value["version"] == 1 && value["request"] == id && value["task"] == task,
-                    "task record binding mismatch");
-            }
+            validate_task_record(&record, id, &receipt)?;
             println!("record={record}");
         }
         if let Some(cursor) = checkpoint {
@@ -983,6 +1002,27 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::event_query_args;
+
+    #[test]
+    fn recovered_task_record_agrees_with_the_lookup_outcome() {
+        let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
+        let mut record = serde_json::json!({"version":1, "request":"r", "task":task,
+            "attempt":"2f70c384-0805-4435-b610-d157159f77bb", "state":"outcome_unknown"});
+        let accepts = |record: &serde_json::Value, outcome: &str|
+            super::validate_task_record(&record.to_string(), "r", &format!("{task} {outcome}")).is_ok();
+        assert!(accepts(&record, "outcome_unknown"));
+        assert!(!accepts(&record, "0"));
+        record["exit_code"] = serde_json::Value::Null;
+        assert!(!accepts(&record, "outcome_unknown"));
+        record["exit_code"] = 17.into();
+        record["state"] = "exited".into();
+        assert!(accepts(&record, "17"));
+        assert!(!accepts(&record, "0"));
+        record["attempt"] = serde_json::Value::Null;
+        assert!(accepts(&record, "17"));
+        record["attempt"] = task.into();
+        assert!(!accepts(&record, "17"));
+    }
 
     #[test]
     fn lookup_matches_shared_receipt_vectors() {
