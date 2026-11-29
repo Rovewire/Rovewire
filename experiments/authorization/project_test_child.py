@@ -1,6 +1,6 @@
 """Write the fixed worker fixture's start record and task-specific output."""
 
-from contextlib import closing
+from contextlib import closing, suppress
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,10 @@ import time
 
 if __name__ == "__main__":
     task, attempt, deadline_ns = sys.argv[1:]
+    if os.environ.get("ROVEWIRE_MEASURE_LAUNCH") == "1":
+        entered_ns = time.monotonic_ns()
+        with suppress(OSError):
+            Path(f"{attempt}.entry").write_text(str(entered_ns))
     if time.monotonic_ns() >= int(deadline_ns):
         with closing(sqlite3.connect("worker.sqlite")) as db, db:
             db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
