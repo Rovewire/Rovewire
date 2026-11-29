@@ -22,7 +22,11 @@ function pendingBinding(requestId, record) {
 }
 
 // Legacy storage probes have no worker binding and cannot be reopened.
-export async function listPendingRequests(storage) {
+export function listPendingRequests(storage) {
+  return withStorageTurn(() => loadHistory(storage))
+}
+
+async function loadHistory(storage) {
   const unit = await storage.backend.get('json').kv.open(descriptor)
   try {
     const { tables } = await unit.loadAll()
@@ -39,7 +43,11 @@ export async function listPendingRequests(storage) {
   }
 }
 
-export async function readPendingRequest(storage, requestId) {
+export function readPendingRequest(storage, requestId) {
+  return withStorageTurn(() => loadPendingRequest(storage, requestId))
+}
+
+async function loadPendingRequest(storage, requestId) {
   if (!matches(requestIdPattern, requestId)) throw new Error('Invalid request ID')
   const unit = await storage.backend.get('json').kv.open(descriptor)
   try {
@@ -50,7 +58,21 @@ export async function readPendingRequest(storage, requestId) {
   }
 }
 
-export async function probeRequestStorage(storage, { operation, requestId, workerId, inputDigest }) {
+// The host KV API separates lookup and write. Order binding checks and mutations
+// within this plugin instance so competing approvals cannot replace a binding.
+let storageTail = Promise.resolve()
+
+function withStorageTurn(access) {
+  const result = storageTail.then(access)
+  storageTail = result.catch(() => {})
+  return result
+}
+
+export function probeRequestStorage(storage, { operation, requestId, workerId, inputDigest }) {
+  return withStorageTurn(() => accessRequest(storage, operation, requestId, workerId, inputDigest))
+}
+
+async function accessRequest(storage, operation, requestId, workerId, inputDigest) {
   if (!['write', 'read', 'remove'].includes(operation) || !matches(requestIdPattern, requestId)) {
     throw new Error('Expected a storage probe operation and a 128-bit request ID')
   }
