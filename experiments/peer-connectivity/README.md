@@ -91,3 +91,33 @@ query. Its ten warm queries took 19290, 15550, 15657, 20133, 18424, 16108,
 Both peers exited successfully in each run. The Android executable ran under
 the ADB shell identity on the emulator's host-backed network. DSH plugin
 execution and physical cellular handover require separate device evidence.
+
+### Receipt recovery after the submitting process exits
+
+From the repository root, build the fixture and supply the URL of a running
+development relay reachable by both peers:
+
+```sh
+cargo build --locked --example relayed_grants
+python3 experiments/peer-connectivity/tests/restarted_requester.py \
+  target/debug/examples/relayed_grants "$RELAY_URL"
+```
+
+The controller supplies one disposable identity to two requester processes over
+standard input. The worker accepts the submission and drops the connection before
+returning the receipt. After the first process exits, the second looks up the
+original request ID. The controller compares the task ID with the worker's SQLite
+record and checks the worker's confirmation that the receipts match and the child
+started once.
+
+| Requester processes | Route exercised at `a83fc42` | Result |
+| --- | --- | --- |
+| Linux | Local self-hosted relay | Original receipt recovered, one worker start |
+| Android x86_64 shell | ADB reverse to a host-local relay | Original receipt recovered, one worker start |
+| Android x86_64 shell | Remote self-hosted relay restricted to the two peer identities | Original receipt recovered, one worker start |
+
+In the remote-relay run, the emulator and Linux worker shared a physical host.
+Both used relay-only endpoints. The second Android process retained the requester
+identity and returned the task ID from the worker's sole start record with exit
+code zero. Recovery inside the running DSH plugin and physical Wi-Fi to cellular
+handover require separate qualification.

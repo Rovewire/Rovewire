@@ -254,6 +254,16 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "membership authorized a start"
     );
     worker(&dir, "grant", a.id(), &[])?;
+    let (missing, ()) = tokio::try_join!(
+        send_request(&client, 1, "unsubmitted"),
+        dispatch(&server, &dir)
+    )?;
+    validate_lookup_receipt(&missing)?;
+    ensure!(
+        missing == "not_found" && !dir.join("starts").exists(),
+        "lookup of an unsubmitted request must return not_found without starting work"
+    );
+    println!("unsubmitted_lookup=not_found starts=0");
     let other = builder(foreign).bind().await?;
     other.online().await;
     let (other_client, other_server) = connect(&other, &b).await?;
@@ -393,7 +403,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(
         starts.lines().count() == 1
             && recovered == original
-            && recovered == format!("{} 0", starts.trim()),
+            && parse_exit_receipt(&recovered)?.0 == starts.trim(),
         "lost-reply recovery mismatch"
     );
     ensure!(
@@ -652,6 +662,35 @@ async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::V
     Ok(serde_json::from_slice(body)?)
 }
 
+fn canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
+    let (task, status) = receipt.split_once(' ').context("missing exit status")?;
+    ensure!(canonical_uuid(task), "invalid task identifier in receipt");
+    let code: i32 = status.parse().context("invalid exit status")?;
+    ensure!(code.to_string() == status, "noncanonical exit status");
+    Ok((task, code))
+}
+
+fn validate_lookup_receipt(receipt: &str) -> Result<()> {
+    if receipt == "not_found" {
+        return Ok(());
+    }
+    if let Some((task, "running" | "outcome_unknown" | "dispatch_denied")) = receipt.split_once(' ')
+    {
+        ensure!(canonical_uuid(task), "invalid task identifier in receipt");
+    } else {
+        parse_exit_receipt(receipt)?;
+    }
+    Ok(())
+}
+
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
@@ -693,7 +732,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
         ensure!(
             starts.lines().count() == 1
                 && original == recovered
-                && recovered == format!("{} 0", starts.trim()),
+                && parse_exit_receipt(&recovered)?.0 == starts.trim(),
             "receipt recovery mismatch"
         );
         println!("receipt_matched=true starts=1");
@@ -730,10 +769,54 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
     Ok(())
 }
 
+// The fixture controller supplies the same ephemeral 32-byte key to each process.
+async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool) -> Result<()> {
+    use std::io::Read;
+    let mut key = [0; 32];
+    std::io::stdin().read_exact(&mut key)?;
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&key))
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Custom(url.clone().into()))
+        .bind()
+        .await?;
+    println!("id={}", endpoint.id());
+    endpoint.online().await;
+    let conn = endpoint
+        .connect(EndpointAddr::new(peer).with_relay_url(url), PAIRED_ALPN)
+        .await?;
+    ensure!(
+        offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
+        "request negotiation failed"
+    );
+    if lookup {
+        let receipt = send_request(&conn, 1, id).await?;
+        validate_lookup_receipt(&receipt)?;
+        println!("receipt={receipt}");
+        conn.close(0u8.into(), b"receipt received");
+    } else {
+        ensure!(request(&conn, id).await.is_err(), "expected lost reply");
+        println!("submission_reply_lost=true");
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, url, peer, id] if mode == "submit-peer" || mode == "lookup-peer" => {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "expected a 128-bit lowercase hexadecimal request ID"
+            );
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                requester_step(url.parse()?, peer.parse()?, id, mode == "lookup-peer"),
+            )
+            .await?;
+        }
         [mode, url, dir] if mode == "observe-live" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
@@ -772,6 +855,23 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::event_query_args;
+
+    #[test]
+    fn lookup_matches_shared_receipt_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../authorization/lookup-receipts-v1.json"))
+                .unwrap();
+        for receipt in vectors["receipts"].as_object().unwrap().values() {
+            super::validate_lookup_receipt(receipt.as_str().unwrap()).unwrap();
+        }
+        super::validate_lookup_receipt("not_found").unwrap();
+        for receipt in vectors["invalidReceipts"].as_array().unwrap() {
+            assert!(
+                super::validate_lookup_receipt(receipt.as_str().unwrap()).is_err(),
+                "{receipt}"
+            );
+        }
+    }
 
     #[test]
     fn event_cursors_preserve_the_worker_integer_range() {

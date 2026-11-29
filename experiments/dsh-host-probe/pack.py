@@ -40,7 +40,7 @@ def pack(probe, output):
 
         binary.seek(0)
         with tarfile.open(output, "x:gz") as archive:
-            for name in ("package.json", "cordis.patch.yml", "index.js"):
+            for name in ("package.json", "cordis.patch.yml", "index.js", "lookup-receipt.js", "request-storage.js"):
                 archive.add(SOURCE / name, arcname=f"package/{name}")
             info = tarfile.TarInfo("package/bin/peer-connectivity")
             info.size = os.fstat(binary.fileno()).st_size
