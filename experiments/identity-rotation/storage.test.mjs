@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { bindingBytes, removalBytes, OwnerBindings } from "./bindings.mjs";
 
 test("reopening preserves the owner and the last committed rotation", t => {
@@ -187,5 +188,102 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
     assert.throws(() => reopened.completeRecovery(proof), /No pending recovery/);
   } finally {
     reopened.close();
+  }
+});
+
+test("recovery requires the owner's exact membership deadline", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-lease-restore-"));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const source = join(dir, "source.sqlite");
+  const owner = new OwnerBindings(publicKey, source);
+  t.after(() => {
+    owner.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const binding = {
+    nodeId: randomBytes(32).toString("hex"), nextKey: randomBytes(32).toString("hex"),
+    revision: 1, previousKey: null, expiresAt: 100,
+  };
+  owner.apply(binding, sign(null, bindingBytes(binding), privateKey));
+  t.mock.method(Date, "now", () => 99000);
+  for (const variant of ["original", "extended", "missing", "clock-rollback"]) {
+    const snapshot = join(dir, variant + ".sqlite");
+    const destination = join(dir, variant + "-restored.sqlite");
+    copyFileSync(source, snapshot);
+    const db = new DatabaseSync(snapshot);
+    try {
+      if (variant === "extended") db.exec("UPDATE membership_leases SET expires_at = 200");
+      if (variant === "missing") db.exec("DELETE FROM membership_leases");
+    } finally {
+      db.close();
+    }
+    const challenge = await restoreBindings(publicKey, snapshot, destination);
+    const ownerTime = variant === "clock-rollback" ? 102 : 99;
+    const proof = sign(null, owner.checkpointBytes(challenge, ownerTime), privateKey);
+    const restored = new OwnerBindings(publicKey, destination);
+    try {
+      if (variant === "original" || variant === "clock-rollback") {
+        assert.throws(() => restored.completeRecovery(proof, ownerTime - 1), /checkpoint mismatch/);
+        restored.completeRecovery(proof, ownerTime);
+      } else {
+        assert.throws(() => restored.completeRecovery(proof, ownerTime), /checkpoint mismatch/);
+      }
+      assert.equal(restored.matchesPeer(binding.nodeId, binding.nextKey), variant === "original");
+    } finally {
+      restored.close();
+    }
+  }
+});
+
+test("an expired dispatch stays denied after reopening with a rolled-back clock", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-expired-dispatch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, "identity.sqlite");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const binding = { nodeId: randomBytes(32).toString("hex"), revision: 1,
+    nextKey: randomBytes(32).toString("hex"), previousKey: null, expiresAt: 100 };
+  const clock = t.mock.method(Date, "now", () => 102000);
+  const writer = new OwnerBindings(publicKey, filename);
+  const launch = () => assert.fail("expired member launched work");
+  try {
+    writer.apply(binding, sign(null, bindingBytes(binding), privateKey));
+    assert.throws(() => writer.dispatchSync(binding.nextKey, launch), /membership unavailable/);
+  } finally {
+    writer.close();
+  }
+  clock.mock.mockImplementation(() => 99000);
+  const reopened = new OwnerBindings(publicKey, filename);
+  try {
+    assert.throws(() => reopened.dispatchSync(binding.nextKey, launch), /membership unavailable/);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("a read-only observer can resolve a legacy binding before schema migration", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-legacy-observer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "identity.sqlite");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const binding = { nodeId: randomBytes(32).toString("hex"), revision: 1,
+    previousKey: null, nextKey: randomBytes(32).toString("hex") };
+  const writer = new OwnerBindings(publicKey, file);
+  try {
+    writer.apply(binding, sign(null, bindingBytes(binding), privateKey));
+  } finally {
+    writer.close();
+  }
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("DROP TABLE membership_leases; DROP TABLE membership_clock");
+  } finally {
+    db.close();
+  }
+  const observer = new OwnerBindings(publicKey, file, { readOnly: true });
+  try {
+    assert.deepEqual(observer.dispatchSync(binding.nextKey, (node, expiry) => [node, expiry]),
+      [binding.nodeId, null]);
+  } finally {
+    observer.close();
   }
 });
