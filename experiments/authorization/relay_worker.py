@@ -209,14 +209,25 @@ def main(workspace, operation, peer, *arguments):
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
                 print("[]")
                 return
+            observed = db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'observed_stops'"
+            ).fetchone()
+            observation = ("EXISTS (SELECT 1 FROM observed_stops s WHERE s.attempt = events.attempt)"
+                           if observed else "0")
             rows = db.execute(
-                """SELECT events.attempt, cursor, kind FROM tasks
+                f"""SELECT events.attempt, cursor, kind, kind = 'exited' AND exit_code = 125 AND {observation}
+                   FROM tasks
                    JOIN attempts USING (task) JOIN events USING (attempt)
                    WHERE peer = ? AND request = ? AND cursor > ? ORDER BY cursor""",
                 (peer, request_id, after),
             )
-            print(json.dumps([{"attempt": attempt, "cursor": cursor, "kind": kind}
-                              for attempt, cursor, kind in rows]))
+            events = []
+            for attempt, cursor, kind, stopped in rows:
+                event = {"attempt": attempt, "cursor": cursor, "kind": kind}
+                if stopped:
+                    event["reason"] = "cooperative_stop"
+                events.append(event)
+            print(json.dumps(events))
     elif operation == "task-record":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
