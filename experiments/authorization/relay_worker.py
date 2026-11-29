@@ -251,6 +251,25 @@ def main(workspace, operation, peer, *arguments):
     elif operation == "recover":
         # One executor boot: adopt departed workers' attempts and prune the window.
         print(json.dumps(recover_local_attempts(workspace, now=int(time.time()))))
+    elif operation == "cancel-attempt":
+        request_id, attempt = arguments
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").fetchone():
+                row = db.execute(
+                    f"""SELECT task, outcome FROM {receipt_source(db)} AS receipts JOIN attempts USING (task)
+                        WHERE peer = ? AND request = ? AND attempt = ?""", (peer, request_id, attempt)
+                ).fetchone()
+            if row is None:
+                result = "not_found"
+            elif row[1] is not None:
+                result = f"{row[0]} {row[1]}"
+            else:
+                db.execute("CREATE TABLE IF NOT EXISTS attempt_stops(attempt TEXT PRIMARY KEY)")
+                db.execute("INSERT OR IGNORE INTO attempt_stops VALUES (?)", (attempt,))
+                result = "stop_requested"
+        print(result)
     elif operation == "cancel":
         request_id, deadline_text = arguments
         try:
