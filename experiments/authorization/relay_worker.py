@@ -1,5 +1,6 @@
 """Local adapter for the relayed project.test fixture."""
 
+from hashlib import sha256
 import json
 import sqlite3
 import sys
@@ -7,6 +8,26 @@ from contextlib import closing
 from pathlib import Path
 
 from test_single_use import initialize, submit
+
+
+def verified_range(source, size, digest, offset, length):
+    """Hash the snapshot being read and retain only the requested bytes."""
+    checksum = sha256()
+    selected = bytearray()
+    position = 0
+    while position < size:
+        block = source.read(min(65536, size - position))
+        if not block:
+            return None
+        checksum.update(block)
+        start = max(position, offset)
+        end = min(position + len(block), offset + length)
+        if start < end:
+            selected.extend(block[start - position:end - position])
+        position += len(block)
+    if source.read(1) or checksum.hexdigest() != digest:
+        return None
+    return bytes(selected)
 
 
 def main(workspace, operation, peer, *arguments):
@@ -19,8 +40,8 @@ def main(workspace, operation, peer, *arguments):
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
             db.execute("INSERT INTO revoked_grants VALUES (?, 'one-test') ON CONFLICT DO NOTHING",
                        (peer,))
-    elif operation == "manifest":
-        request_id, = arguments
+    elif operation in ("manifest", "range"):
+        request_id = arguments[0]
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reports'").fetchone():
                 print("not_found")
@@ -33,6 +54,23 @@ def main(workspace, operation, peer, *arguments):
             ).fetchone()
         if report is None:
             print("not_found")
+        elif operation == "range":
+            _, offset_text, length_text = arguments
+            offset, length = int(offset_text), int(length_text)
+            task, _, size, digest = report
+            if not (0 <= offset < size and 1 <= length <= min(65536, size - offset)):
+                print("invalid_range")
+                return
+            try:
+                with (workspace / f"{task}.json").open("rb") as source:
+                    data = verified_range(source, size, digest, offset, length)
+            except FileNotFoundError:
+                print("artifact_unavailable")
+                return
+            if data is None:
+                print("artifact_unavailable")
+                return
+            print(data.hex())
         else:
             task, name, size, digest = report
             print(json.dumps({"task": task, "exit_code": 0, "artifact":

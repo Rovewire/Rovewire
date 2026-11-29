@@ -1,6 +1,7 @@
 """Verify artifact identity survives worker restart and later file changes."""
 
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,20 @@ import tempfile
 import unittest
 
 
+from relay_worker import verified_range
+
+
 class ReportReceiptTest(unittest.TestCase):
+    def test_large_report_cross_block_range(self):
+        data = bytes(range(256)) * 16384
+        digest = sha256(data).hexdigest()
+        offset, length = 65535, 65536
+        self.assertEqual(verified_range(BytesIO(data), len(data), digest, offset, length),
+                         data[offset:offset + length])
+        for invalid in (data[:-1], data + b"x", data[:-1] + b"x"):
+            with self.subTest(length=len(invalid)):
+                self.assertIsNone(verified_range(BytesIO(invalid), len(data), digest, offset, length))
+
     def test_scoped_manifest_survives_file_changes(self):
         adapter = Path(__file__).with_name("relay_worker.py")
         with tempfile.TemporaryDirectory() as directory:
@@ -29,7 +43,18 @@ class ReportReceiptTest(unittest.TestCase):
             expected = {"task": task, "exit_code": 0, "artifact": {
                 "name": "report.json", "size": len(data), "sha256": sha256(data).hexdigest()}}
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)
-            output.write_bytes(b"altered")
+            def read_range(peer, offset, length):
+                return worker("range", peer, "request", str(offset), str(length))
+
+            cut = len(data) // 2
+            prefix = bytes.fromhex(read_range("owner", 0, cut))
+            suffix = bytes.fromhex(read_range("owner", cut, len(data) - cut))
+            self.assertEqual(sha256(prefix + suffix).hexdigest(), expected["artifact"]["sha256"])
+            self.assertEqual(read_range("other", 0, 1), "not_found")
+            for offset, length in [(-1, 1), (0, 0), (len(data), 1), (0, len(data) + 1)]:
+                self.assertEqual(read_range("owner", offset, length), "invalid_range")
+            output.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+            self.assertEqual(read_range("owner", 0, 1), "artifact_unavailable")
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)
             self.assertEqual(worker("manifest", "other", "request"), "not_found")
             self.assertEqual(worker("manifest", "owner", "missing"), "not_found")
