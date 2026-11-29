@@ -54,7 +54,7 @@ def exercise(directory, probe, authority, trusted, expected_error=None):
     print(expected_error or "two verified peer replies via relay", flush=True)
 
 
-def run(relay, probe):
+def run(relay, probe, receipt_probe=None):
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         raise RuntimeError("requires a loopback-only network namespace")
     with tempfile.TemporaryDirectory() as tmp:
@@ -76,6 +76,14 @@ def run(relay, probe):
                             raise
                         time.sleep(0.1)
                 exercise(directory, probe, "127.0.0.1", True)
+                if receipt_probe:
+                    from restarted_requester import verify
+                    from unittest.mock import patch
+                    with patch.dict(os.environ, {"ROVEWIRE_RELAY_CA_DER": str(directory / "root.der")}):
+                        for fail_task in (False, True):
+                            verify(receipt_probe, "https://127.0.0.1:19091",
+                                   fail_task=fail_task, task_record=True)
+                            print(f"verified one start and recovered exit {17 if fail_task else 0}", flush=True)
                 exercise(directory, probe, "127.0.0.2", True, "IP address mismatch")
                 exercise(directory, probe, "127.0.0.1", False, "unable to get local issuer certificate")
             finally:
@@ -87,5 +95,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relay", type=Path)
     parser.add_argument("probe", type=Path)
+    parser.add_argument("--receipt-probe", type=Path, help="relayed_grants executable")
     args = parser.parse_args()
-    run(args.relay.resolve(), args.probe.resolve())
+    run(args.relay.resolve(), args.probe.resolve(), args.receipt_probe)

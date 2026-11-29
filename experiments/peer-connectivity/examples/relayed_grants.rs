@@ -761,9 +761,7 @@ fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()
 }
 
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query: bool) -> Result<()> {
-    let ep = Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .relay_mode(RelayMode::Custom(url.clone().into()))
+    let ep = peer_connectivity::relay_endpoint(&url)?
         .alpns(vec![PAIRED_ALPN.to_vec()])
         .bind()
         .await?;
@@ -846,10 +844,8 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = Endpoint::builder(presets::Minimal)
+    let endpoint = peer_connectivity::relay_endpoint(&url)?
         .secret_key(SecretKey::from_bytes(&key))
-        .clear_ip_transports()
-        .relay_mode(RelayMode::Custom(url.clone().into()))
         .bind()
         .await?;
     println!("id={}", endpoint.id());
