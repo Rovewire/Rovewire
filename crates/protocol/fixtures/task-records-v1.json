@@ -1,0 +1,252 @@
+{
+  "binding": {
+    "requestId": "abababababababababababababababab",
+    "inputDigest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+  },
+  "cases": [
+    {
+      "name": "failed task",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": true
+    },
+    {
+      "name": "successful task",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 0",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 0
+      },
+      "valid": true
+    },
+    {
+      "name": "wrong task",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "2f70c384-0805-4435-b610-d157159f77bb",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "attempt equals task",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "historical terminal task with unknown attempt",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": null,
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": true
+    },
+    {
+      "name": "terminal record omits the attempt field",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "wrong request",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "cccccccccccccccccccccccccccccccc",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "different input",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "exit mismatch",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 0",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown version",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": {
+        "version": 2,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "nonterminal with exit code",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e running",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "running",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "running",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e running",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "running",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+      },
+      "valid": true
+    },
+    {
+      "name": "dispatch_denied",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e dispatch_denied",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "dispatch_denied",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+      },
+      "valid": true
+    },
+    {
+      "name": "outcome_unknown",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e outcome_unknown",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "outcome_unknown",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+      },
+      "valid": true
+    },
+    {
+      "name": "dispatch_denied record with outcome_unknown receipt",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e outcome_unknown",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "dispatch_denied",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+      },
+      "valid": false
+    },
+    {
+      "name": "outcome_unknown record with dispatch_denied receipt",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e dispatch_denied",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "outcome_unknown",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"
+      },
+      "valid": false
+    },
+    {
+      "name": "request absent at worker",
+      "receipt": "not_found",
+      "record": "not_found",
+      "valid": true
+    },
+    {
+      "name": "absent receipt with a task record",
+      "receipt": "not_found",
+      "record": {
+        "version": 1,
+        "request": "abababababababababababababababab",
+        "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+        "state": "exited",
+        "submission_digest": "6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6",
+        "exit_code": 17
+      },
+      "valid": false
+    },
+    {
+      "name": "terminal receipt without its record",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+      "record": "not_found",
+      "valid": false
+    }
+  ]
+}
