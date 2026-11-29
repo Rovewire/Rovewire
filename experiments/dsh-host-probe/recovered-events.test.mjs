@@ -43,10 +43,14 @@ assert.equal(vectors.version, 1)
 for (const vector of vectors.cases) {
   test(`terminal replay contract: ${vector.name}`, () => {
     const requesterId = 'ab'.repeat(32)
-    const checkpoint = { requesterId, taskId: vectors.task, attemptId: vectors.attempt, cursor: 0 }
-    const frame = `id=${requesterId}\nreceipt=${vector.receipt}\nattempt=${vectors.attempt}\nevents=${JSON.stringify(vector.events)}`
-    const recover = () => decodeRecoveredEvents(frame, checkpoint)
-    if (vector.valid) assert.deepEqual(recover().events, vector.events)
-    else assert.throws(recover, /Inconsistent recovered event history/)
+    const lastCursor = vector.valid ? vector.events.length : 0
+    for (let cursor = 0; cursor <= lastCursor; cursor++) {
+      const checkpoint = { requesterId, taskId: vectors.task, attemptId: vectors.attempt, cursor }
+      const suffix = vector.events.slice(cursor)
+      const frame = `id=${requesterId}\nreceipt=${vector.receipt}\nattempt=${vectors.attempt}\nevents=${JSON.stringify(suffix)}`
+      const recover = () => decodeRecoveredEvents(frame, checkpoint)
+      if (vector.valid) assert.deepEqual(recover().events, suffix)
+      else assert.throws(recover, /Inconsistent recovered event history/)
+    }
   })
 }
