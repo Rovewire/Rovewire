@@ -1674,10 +1674,66 @@ async fn restarted_cancellation(
     Ok(())
 }
 
+// The public listener submits work to its authenticated dialer.
+async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&Path>) -> Result<()> {
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .alpns(vec![PAIRED_ALPN.to_vec()]);
+    if workspace.is_none() {
+        builder = builder.clear_ip_transports().bind_addr(address)?;
+    }
+    let endpoint = builder.bind().await?;
+    println!("id={}", endpoint.id());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let peer: EndpointId = line.trim().parse()?;
+    if let Some(dir) = workspace {
+        ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
+        worker(dir, "init", peer, &[])?;
+        worker(dir, "grant", peer, &[])?;
+        let destination = EndpointAddr::new(peer).with_ip_addr(address.into());
+        let conn = endpoint.connect(destination, PAIRED_ALPN).await?;
+        ensure!(admit_connection(&conn).await?, "expected feature negotiation");
+        tokio::try_join!(dispatch(&conn, dir), dispatch(&conn, dir))?;
+        let retry = handle(&conn, dir, ReplyDelivery::Send).await?;
+        let starts = fs::read_to_string(dir.join("starts"))?;
+        ensure!(starts.lines().count() == 1 && retry == format!("{} 0", starts.trim()),
+            "retry did not match the sole recorded start");
+        conn.closed().await;
+        println!("starts=1 exit=0");
+    } else {
+        let conn = endpoint.accept().await.context("endpoint closed")?.await?;
+        ensure!(conn.remote_id() == peer, "unexpected worker");
+        ensure!(offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
+        let (a, b) = tokio::try_join!(request(&conn, "a"), request(&conn, "b"))?;
+        let (winner, receipt) = match (a.as_str(), b.as_str()) {
+            ("denied", receipt) => ("b", receipt),
+            (receipt, "denied") => ("a", receipt),
+            _ => anyhow::bail!("expected one denied request"),
+        };
+        ensure!(parse_exit_receipt(receipt)?.1 == 0, "expected a successful task");
+        ensure!(request(&conn, winner).await? == receipt, "winner receipt changed");
+        ensure!(conn.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
+        println!("route=direct denied=1 receipt_matched=true");
+        conn.close(0u8.into(), b"verified");
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, address, rest @ ..] if mode == "direct-contention" => {
+            let workspace = match rest {
+                [] => None,
+                [dir] => Some(Path::new(dir)),
+                _ => anyhow::bail!("usage: direct-contention IPv4:PORT [EMPTY_WORKER_DIRECTORY]"),
+            };
+            return tokio::time::timeout(Duration::from_secs(60), direct_contention(address.parse()?, workspace)).await?;
+        }
+
         [mode, url, dir, deadline]
             if matches!(
                 mode.as_str(),
