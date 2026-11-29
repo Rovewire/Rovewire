@@ -1,6 +1,7 @@
 """Switch a requester's interface while its paired worker holds a running attempt."""
 
 import argparse
+import json
 from contextlib import ExitStack, closing
 import os
 from pathlib import Path
@@ -21,10 +22,10 @@ def live_attempt(workspace):
     while time.monotonic() < deadline:
         if (workspace / "starts").exists():
             with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
-                rows = db.execute("SELECT attempt, kind FROM events ORDER BY cursor").fetchall()
-            if len(rows) == 2 and [kind for _, kind in rows] == ["accepted", "started"]:
+                rows = db.execute("SELECT attempt, kind, cursor FROM events ORDER BY cursor").fetchall()
+            if len(rows) == 2 and [kind for _, kind, _ in rows] == ["accepted", "started"]:
                 assert rows[0][0] == rows[1][0]
-                return rows[1][0]
+                return rows[1][0], rows[1][2]
         time.sleep(0.02)
     raise TimeoutError("worker did not reach its running barrier")
 
@@ -44,7 +45,7 @@ def check(relay, probe):
             return proc
 
         start([relay, "--dev", "-c", config])
-        worker = start(["ip", "netns", "exec", "worker", probe, "serve-peer", url, workspace],
+        worker = start(["ip", "netns", "exec", "worker", probe, "serve-events", url, workspace],
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                        env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1"})
         peer = endpoint_id(worker.stdout.readline())
@@ -57,24 +58,30 @@ def check(relay, probe):
         identity = endpoint_id(submit.stdout.readline().decode())
         worker.stdin.write(identity + "\n")
         worker.stdin.flush()
-        attempt = live_attempt(workspace)
+        attempt, cursor = live_attempt(workspace)
+        switched = time.monotonic()
         run("ip", "-n", "client", "link", "set", "peer0", "down")
         run("ip", "-n", "client", "route", "replace", "10.77.1.1/32", "via", "10.77.3.1")
         route = subprocess.check_output(["ip", "-n", "client", "route", "get", "10.77.1.1"], text=True)
         assert "dev peer1 src 10.77.3.2" in route
         submit.kill()
         submit.wait(timeout=5)
-        assert live_attempt(workspace) == attempt
+        assert live_attempt(workspace) == (attempt, cursor)
         (workspace / f"{attempt}.release").touch()
-        reply = subprocess.check_output([*client, "lookup-peer", url, peer, request], input=key, timeout=65)
+        reply = subprocess.check_output([*client, "lookup-events", url, peer, request, str(cursor)], input=key, timeout=65)
+        replay_seconds = time.monotonic() - switched
         summary = worker.communicate(timeout=65)[0].strip()
         assert worker.returncode == 0 and summary == "receipt_matched=true starts=1"
         task, = (workspace / "starts").read_text().splitlines()
-        assert reply.decode().splitlines() == [f"id={identity}", f"receipt={task} 0"]
+        identity_line, receipt_line, events_line = reply.decode().splitlines()
+        assert [identity_line, receipt_line] == [f"id={identity}", f"receipt={task} 0"]
+        assert events_line.startswith("events=")
+        assert json.loads(events_line[7:]) == [{"attempt": attempt, "cursor": cursor + 1, "kind": "exited"}]
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
             assert db.execute("SELECT kind FROM events WHERE attempt=? ORDER BY cursor", (attempt,)).fetchall() == [
                 ("accepted",), ("started",), ("exited",)]
-        print("Interface replaced during execution; original attempt exited; matching receipt and one start.")
+        print(f"Interface replaced during execution; cursor {cursor} resumed at {cursor + 1}; "
+              f"verified reply and requester exit after {replay_seconds:.3f}s; one start.")
 
 
 if __name__ == "__main__":

@@ -691,7 +691,7 @@ fn validate_lookup_receipt(receipt: &str) -> Result<()> {
     Ok(())
 }
 
-async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
+async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, replay_events: bool) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
         .relay_mode(RelayMode::Custom(url.clone().into()))
@@ -727,6 +727,9 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
         let original = handle(&accept_admitted().await?, dir, ReplyDelivery::Disconnect).await?;
         let next = accept_admitted().await?;
         let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
+        if replay_events {
+            dispatch(&next, dir).await?;
+        }
         next.closed().await;
         let starts = fs::read_to_string(dir.join("starts"))?;
         ensure!(
@@ -770,7 +773,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
 }
 
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
-async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool) -> Result<()> {
+async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool, checkpoint: Option<i64>) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
@@ -793,6 +796,11 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool)
         let receipt = send_request(&conn, 1, id).await?;
         validate_lookup_receipt(&receipt)?;
         println!("receipt={receipt}");
+        if let Some(cursor) = checkpoint {
+            let query = serde_json::to_string(&(id, cursor))?;
+            let events = send_request(&conn, 4, &query).await?;
+            println!("events={events}");
+        }
         conn.close(0u8.into(), b"receipt received");
     } else {
         ensure!(request(&conn, id).await.is_err(), "expected lost reply");
@@ -806,14 +814,23 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool)
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [mode, url, peer, id] if mode == "submit-peer" || mode == "lookup-peer" => {
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-events") => {
+            let checkpoint = match (mode.as_str(), tail) {
+                ("lookup-events", [value]) => {
+                    let cursor: i64 = value.parse()?;
+                    ensure!(cursor >= 0, "negative event cursor");
+                    Some(cursor)
+                }
+                ("submit-peer" | "lookup-peer", []) => None,
+                _ => anyhow::bail!("unexpected lookup arguments"),
+            };
             ensure!(
                 id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
                 "expected a 128-bit lowercase hexadecimal request ID"
             );
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                requester_step(url.parse()?, peer.parse()?, id, mode == "lookup-peer"),
+                requester_step(url.parse()?, peer.parse()?, id, mode != "submit-peer", checkpoint),
             )
             .await?;
         }
@@ -827,14 +844,14 @@ async fn main() -> Result<()> {
         [mode, url] if mode == "query-peer" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, None),
+                paired_exchange(url.parse()?, None, false),
             )
             .await?;
         }
-        [mode, url, dir] if mode == "serve-peer" => {
+        [mode, url, dir] if mode == "serve-peer" || mode == "serve-events" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, Some(Path::new(dir))),
+                paired_exchange(url.parse()?, Some(Path::new(dir)), mode == "serve-events"),
             )
             .await?;
         }
