@@ -1,6 +1,7 @@
 """Write the fixed worker fixture's start record and task-specific output."""
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -11,3 +12,9 @@ if __name__ == "__main__":
         print(task, file=starts)
     with Path(f"{task}.json").open("x", encoding="utf-8") as report:
         json.dump({"task": task, "capability": "project.test"}, report)
+        if os.environ.get("ROVEWIRE_LARGE_REPORT") == "1":
+            remaining = 4 * 1024 * 1024 - report.tell()
+            while remaining:
+                count = min(remaining, 65536)
+                report.write(" " * count)
+                remaining -= count

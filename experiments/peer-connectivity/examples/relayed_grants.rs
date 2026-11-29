@@ -38,18 +38,26 @@ enum ReplyDelivery {
 
 async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let frame = recv.read_to_end(65).await?;
+    let frame = recv.read_to_end(193).await?;
     let (tag, id) = frame.split_first().context("missing operation")?;
     let operation = match tag {
         0 => "submit",
         1 => "lookup",
         2 => "manifest",
+        3 => "range",
         _ => anyhow::bail!("unsupported operation"),
     };
-    let id = std::str::from_utf8(id)?.to_owned();
+    let args = if *tag == 3 {
+        let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
+        ensure!(request.len() <= 64, "request ID too long");
+        vec![request, offset.to_string(), length.to_string()]
+    } else {
+        ensure!(id.len() <= 64, "request ID too long");
+        vec![std::str::from_utf8(id)?.to_owned()]
+    };
     let peer = conn.remote_id();
     let dir = dir.to_owned();
-    let reply = tokio::task::spawn_blocking(move || worker(&dir, operation, peer, &[id])).await??;
+    let reply = tokio::task::spawn_blocking(move || worker(&dir, operation, peer, &args)).await??;
     match delivery {
         ReplyDelivery::Send => {
             send.write_all(reply.as_bytes()).await?;
@@ -75,8 +83,12 @@ async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<Stri
     send.write_all(id.as_bytes()).await?;
     send.finish()?;
     Ok(String::from_utf8(
-        recv.read_to_end(if operation == 2 { 1024 } else { 128 })
-            .await?,
+        recv.read_to_end(match operation {
+            3 => 131072,
+            2 => 1024,
+            _ => 128,
+        })
+        .await?,
     )?)
 }
 
@@ -87,6 +99,32 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
     let (client, server) = tokio::try_join!(outgoing, incoming)?;
     ensure!(server.remote_id() == a.id(), "peer mismatch");
     Ok((client, server))
+}
+
+async fn append_until(
+    client: &Connection,
+    server: &Connection,
+    workspace: &Path,
+    partial: &Path,
+    request_id: &str,
+    end: u64,
+) -> Result<()> {
+    use std::io::Write;
+    let mut output = fs::OpenOptions::new().append(true).open(partial)?;
+    let mut position = output.metadata()?.len();
+    ensure!(position <= end, "invalid saved offset");
+    while position < end {
+        let length = (end - position).min(65536);
+        let range = serde_json::to_string(&(request_id, position, length))?;
+        let (reply, ()) =
+            tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
+        let bytes = data_encoding::HEXLOWER.decode(reply.as_bytes())?;
+        ensure!(bytes.len() as u64 == length, "incomplete report range");
+        output.write_all(&bytes)?;
+        position += length;
+    }
+    output.sync_data()?;
+    Ok(())
 }
 
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
@@ -209,6 +247,55 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
                 hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
         "invalid terminal report manifest"
     );
+    let partial = dir.join("received-report.partial");
+    let size = report["artifact"]["size"]
+        .as_u64()
+        .context("missing report size")?;
+    fs::File::create_new(&partial)?;
+    let cut = (size / 2).min(70001);
+    append_until(
+        &reconnected,
+        &serving,
+        &recovery_dir,
+        &partial,
+        request_id,
+        cut,
+    )
+    .await?;
+    reconnected.close(0u8.into(), b"interrupt report transfer");
+    let (reconnected, serving) = connect(&a, &b).await?;
+    let offset = fs::metadata(&partial)?.len();
+    ensure!(offset == cut, "unexpected prefix length");
+    append_until(
+        &reconnected,
+        &serving,
+        &recovery_dir,
+        &partial,
+        request_id,
+        size,
+    )
+    .await?;
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut checksum = Sha256::new();
+    let mut input = fs::File::open(&partial)?;
+    ensure!(input.metadata()?.len() == size, "unexpected report length");
+    let mut block = [0u8; 65536];
+    loop {
+        let n = input.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        checksum.update(&block[..n]);
+    }
+    drop(input);
+    let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
+    ensure!(
+        report["artifact"]["sha256"] == digest,
+        "report integrity mismatch"
+    );
+    fs::rename(partial, dir.join(&digest))?;
+    println!("verified_report_bytes={size} resumed_at={offset}");
     let replacement = builder(successor).bind().await?;
     replacement.online().await;
     worker(
@@ -471,5 +558,5 @@ async fn main() -> Result<()> {
         fs::read_dir(&dir)?.next().is_none(),
         "workspace must be empty"
     );
-    tokio::time::timeout(Duration::from_secs(40), run(args[0].parse()?, dir)).await?
+    tokio::time::timeout(Duration::from_secs(180), run(args[0].parse()?, dir)).await?
 }
