@@ -26,11 +26,16 @@ const owner = createPublicKey(readFileSync(file("owner.pub")));
 const active = readFileSync(file("active-store"), "utf8");
 if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
 const peerOperation = ["submit", "cancel", "lookup", "task-record", "manifest", "range", "events"].includes(operation);
-const store = new OwnerBindings(owner, file(peerOperation ? active : "identity.sqlite"), {
+const store = new OwnerBindings(owner, file(peerOperation || operation === "receive-removal" ? active : "identity.sqlite"), {
   readOnly: peerOperation && operation !== "submit" && operation !== "cancel",
 });
 try {
-  if (peerOperation) {
+  if (operation === "receive-removal") {
+    if (!/^[A-Za-z0-9+/]{128}$/.test(arg)) throw new Error("Invalid removal envelope");
+    const bytes = Buffer.from(arg, "base64");
+    store.recordRemoval(bytes.subarray(0, 32).toString("hex"), bytes.subarray(32));
+    console.log("applied");
+  } else if (peerOperation) {
     try {
       console.log(store.dispatchSync(peerKey, node => worker(operation, node, ...process.argv.slice(5))));
     } catch (error) {
@@ -52,9 +57,10 @@ try {
       } finally {
         source.close();
       }
-    } else if (operation === "remove") {
+    } else if (operation === "sign-removal" || operation === "remove") {
       const signature = sign(null, removalBytes(node), createPrivateKey(readFileSync(file("owner.pem"))));
-      store.recordRemoval(node, signature);
+      if (operation === "remove") store.recordRemoval(node, signature);
+      else console.log(Buffer.concat([Buffer.from(node, "hex"), signature]).toString("base64"));
       writeFileSync(file("removal.sig"), signature, { flag: "wx" });
     } else if (operation === "restore") {
       const challenge = await restoreBindings(owner, file("snapshot.sqlite"), file("restored.sqlite"));
