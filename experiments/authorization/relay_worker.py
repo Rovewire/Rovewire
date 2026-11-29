@@ -101,6 +101,30 @@ def main(workspace, operation, peer, *arguments):
             )
             print(json.dumps([{"attempt": attempt, "cursor": cursor, "kind": kind}
                               for attempt, cursor, kind in rows]))
+    elif operation == "task-record":
+        request_id, = arguments
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                f"SELECT task, digest, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?",
+                (peer, request_id),
+            ).fetchone()
+            if row is None:
+                print("not_found")
+                return
+            task, digest, outcome = row
+            # Stores created before attempt tracking have no attempt identity.
+            has_attempts = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'"
+            ).fetchone()
+            attempt = db.execute("SELECT attempt FROM attempts WHERE task = ?", (task,)).fetchone() if has_attempts else None
+        record = {"version": 1, "request": request_id, "task": task,
+                  "attempt": attempt[0] if attempt else None, "submission_digest": digest}
+        if isinstance(outcome, int):
+            record.update(state="exited", exit_code=outcome)
+        else:
+            record["state"] = outcome or "outcome_unknown"
+        print(json.dumps(record))
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
