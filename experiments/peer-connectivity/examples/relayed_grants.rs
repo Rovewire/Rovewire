@@ -632,7 +632,7 @@ const PAIRED_ALPN: &[u8] = b"rovewire/experiments/negotiated-project-test/1";
 const FEATURE: &str = "project.test";
 
 async fn admit_connection(conn: &Connection) -> Result<bool> {
-    use protocol_negotiation::{Decision, frame::exchange_decision};
+    use rovewire_protocol::{Decision, frame::exchange_decision};
     let (mut send, mut recv) = conn.accept_bi().await?;
     let offer = recv.read_to_end(16 * 1024 + 4).await?;
     let mut response = Vec::new();

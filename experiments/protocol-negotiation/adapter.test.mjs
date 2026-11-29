@@ -20,7 +20,7 @@ function negotiate(hello, supported) {
 }
 
 const vectors = ["vectors.json", "unicode-offers.json"].flatMap(file =>
-  JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"))
+  JSON.parse(readFileSync(new URL(`../../crates/protocol/fixtures/${file}`, import.meta.url), "utf8"))
 );
 for (const {name, hello, supported, expect} of vectors) {
   test(name, () => assert.deepEqual(negotiate(hello, supported), expect));

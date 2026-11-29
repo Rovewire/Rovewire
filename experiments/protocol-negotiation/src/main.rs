@@ -1,4 +1,4 @@
-use protocol_negotiation::frame::exchange;
+use rovewire_protocol::frame::exchange;
 use std::io;
 
 fn main() -> io::Result<()> {
