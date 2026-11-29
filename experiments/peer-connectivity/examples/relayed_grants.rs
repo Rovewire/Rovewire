@@ -73,6 +73,7 @@ fn operation_name(tag: u8) -> Result<&'static str> {
     Ok(match tag {
         0 | 6 => "submit",
         7 => "cancel",
+        9 => "cancel-attempt",
         1 => "lookup",
         10 => "task-record",
         2 => "manifest",
@@ -101,6 +102,13 @@ async fn read_frame(conn: &Connection) -> Result<(RequestFrame, SendStream)> {
             "invalid request ID"
         );
         vec![request, deadline.to_string()]
+    } else if *tag == 9 {
+        let (request, attempt): (String, String) = serde_json::from_slice(id)?;
+        ensure!(
+            !request.is_empty() && request.len() <= 64 && canonical_uuid(&attempt),
+            "invalid stop target"
+        );
+        vec![request, attempt]
     } else if *tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
@@ -300,7 +308,7 @@ async fn relay_endpoint(url: &RelayUrl, key: SecretKey, alpn: &[u8]) -> Result<E
         .await?)
 }
 
-async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
+async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
     ensure!(
         fs::read_dir(dir)?.next().is_none(),
         "workspace must be empty"
@@ -336,9 +344,19 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
                         && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
                     "invalid attempt"
                 );
+                if stop {
+                    let target = serde_json::to_string(&("live", attempt))?;
+                    let (reply, ()) = tokio::try_join!(
+                        send_request(&observer, 9, &target),
+                        dispatch(&observation, dir)
+                    )?;
+                    ensure!(reply == "stop_requested", "unexpected stop acknowledgement");
+                }
                 observer.close(0u8.into(), b"observer disconnected");
                 observation.closed().await;
-                fs::write(dir.join(format!("{attempt}.release")), [])?;
+                if !stop {
+                    fs::write(dir.join(format!("{attempt}.release")), [])?;
+                }
                 return Ok::<_, anyhow::Error>(started.clone());
             }
             ensure!(events.len() <= 1, "missed running attempt");
@@ -350,8 +368,13 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
         dispatch(&execution, dir),
         observe
     )?;
+    let expected_exit = if stop { 125 } else { 0 };
     ensure!(
-        receipt == format!("{} 0", fs::read_to_string(dir.join("starts"))?.trim()),
+        receipt
+            == format!(
+                "{} {expected_exit}",
+                fs::read_to_string(dir.join("starts"))?.trim()
+            ),
         "receipt mismatch"
     );
     let cursor = started["cursor"].as_i64().context("missing cursor")?;
@@ -363,6 +386,9 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
             && replay[0]["attempt"] == started["attempt"],
         "exit replay mismatch"
     );
+    if stop {
+        println!("stop_requested=true exit={expected_exit}");
+    }
     println!("live_events=accepted,started replay=exited starts=1");
     tokio::join!(client.close(), server.close());
     Ok(())
@@ -1597,10 +1623,10 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir] if mode == "observe-live" => {
+        [mode, url, dir] if mode == "observe-live" || mode == "stop-live" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                live_observation(url.parse()?, Path::new(dir)),
+                live_observation(url.parse()?, Path::new(dir), mode == "stop-live"),
             )
             .await?;
         }

@@ -53,7 +53,7 @@ if (operation === "init") {
 const owner = createPublicKey(readFileSync(file("owner.pub")));
 const active = readFileSync(file("active-store"), "utf8");
 if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
-const peerOperation = ["submit", "cancel", "lookup", "task-record", "manifest", "range", "events"].includes(operation);
+const peerOperation = ["submit", "cancel", "cancel-attempt", "lookup", "task-record", "manifest", "range", "events"].includes(operation);
 const store = new OwnerBindings(owner, file(peerOperation || operation === "receive-removal" ? active : "identity.sqlite"), {
   readOnly: peerOperation && operation !== "submit" && operation !== "cancel",
 });
@@ -118,6 +118,9 @@ async function dispatchPeer() {
   }
   return store.dispatchSync(peerKey, (node, expiresAt) => {
     if (confirmedNode && confirmedNode !== node) throw new Error("Peer membership unavailable");
+    if (operation === "cancel-attempt" && expiresAt !== null) {
+      return worker("cancel-attempt-leased", node, String(expiresAt), ...process.argv.slice(5));
+    }
     if (operation === "submit" && (expiresAt !== null || confirmationDeadline !== undefined)) {
       const deadline = Math.min(expiresAt ?? Infinity, confirmationDeadline ?? Infinity);
       return worker("submit-leased", node, String(deadline), ...process.argv.slice(5));
