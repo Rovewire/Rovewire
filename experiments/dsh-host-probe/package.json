@@ -4,7 +4,7 @@
   "private": true,
   "description": "Runs a loopback peer exchange on host activation.",
   "type": "module",
-  "exports": { ".": "./index.js", "./approved-test": "./approved-test.js", "./lookup-receipt": "./lookup-receipt.js", "./package.json": "./package.json" },
+  "exports": { ".": "./index.js", "./approved-test": "./approved-test.js", "./project-report": "./project-report.js", "./lookup-receipt": "./lookup-receipt.js", "./package.json": "./package.json" },
   "peerDependencies": { "@deepseek-ai/cordis": "~4.1.0" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }
