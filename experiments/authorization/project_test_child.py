@@ -21,6 +21,7 @@ if __name__ == "__main__":
         db.execute("INSERT INTO events VALUES (?, 2, 'started')", (attempt,))
     with closing(sqlite3.connect("worker.sqlite")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS attempt_stops(attempt TEXT PRIMARY KEY)")
+        exit_code = 0
         deadline = time.monotonic() + 8
         release = Path(f"{attempt}.release")
         while True:
@@ -30,17 +31,22 @@ if __name__ == "__main__":
                 db.commit()
                 raise SystemExit(125)
             if os.environ.get("ROVEWIRE_FAIL_PROJECT_TEST") == "1":
-                raise SystemExit(17)
+                exit_code = 17
+                break
             if os.environ.get("ROVEWIRE_WAIT_FOR_RELEASE") != "1" or release.exists():
                 break
             if time.monotonic() >= deadline:
                 raise TimeoutError("fixture release deadline expired")
             time.sleep(0.02)
     with Path(f"{task}.json").open("x", encoding="utf-8") as report:
-        json.dump({"task": task, "attempt": attempt, "capability": "project.test"}, report)
+        result = {"task": task, "attempt": attempt, "capability": "project.test"}
+        if exit_code:
+            result["exit_code"] = exit_code
+        json.dump(result, report)
         if os.environ.get("ROVEWIRE_LARGE_REPORT") == "1":
             remaining = 4 * 1024 * 1024 - report.tell()
             while remaining:
                 count = min(remaining, 65536)
                 report.write(" " * count)
                 remaining -= count
+    raise SystemExit(exit_code)

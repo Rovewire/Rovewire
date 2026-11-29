@@ -260,7 +260,7 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             if db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'dispatch_denied'",
                           (attempt,)).fetchone():
                 return task, "dispatch_denied"
-            if child.returncode == 0:
+            if child.returncode in (0, 17):
                 checksum = hashlib.sha256()
                 size = 0
                 with (workspace / f"{task}.json").open("rb") as report:

@@ -3,6 +3,7 @@
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,32 @@ class ReportReceiptTest(unittest.TestCase):
         for invalid in (data[:-1], data + b"x", data[:-1] + b"x"):
             with self.subTest(length=len(invalid)):
                 self.assertIsNone(verified_range(BytesIO(invalid), len(data), digest, offset, length))
+
+    def test_failed_fixture_report_matches_terminal_receipt(self):
+        adapter = Path(__file__).with_name("relay_worker.py")
+        with tempfile.TemporaryDirectory() as directory:
+            def worker(operation, *args):
+                return subprocess.check_output(
+                    [sys.executable, "-B", adapter, directory, operation, "owner", *args],
+                    env={**os.environ, "ROVEWIRE_FAIL_PROJECT_TEST": "1"}, text=True, timeout=10,
+                ).strip()
+
+            worker("init")
+            worker("grant")
+            receipt = worker("submit", "request")
+            task, code = receipt.split()
+            self.assertEqual(code, "17")
+            manifest = json.loads(worker("manifest", "request"))
+            record = json.loads(worker("task-record", "request"))
+            self.assertEqual(record["task"], task)
+            for field in ("task", "attempt", "exit_code"):
+                self.assertEqual(manifest[field], record[field])
+            artifact = manifest["artifact"]
+            data = bytes.fromhex(worker("range", "request", "0", str(artifact["size"])))
+            self.assertEqual(sha256(data).hexdigest(), artifact["sha256"])
+            self.assertEqual(json.loads(data)["exit_code"], 17)
+            self.assertEqual(worker("submit", "request"), receipt)
+            self.assertEqual((Path(directory) / "starts").read_text().splitlines(), [task])
 
     def test_scoped_manifest_survives_file_changes(self):
         adapter = Path(__file__).with_name("relay_worker.py")
