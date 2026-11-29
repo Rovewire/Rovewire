@@ -1,4 +1,4 @@
-import { readPendingRequest } from './request-storage.js'
+import { readPendingRequest, readTerminalReceipt, saveTerminalReceipt } from './request-storage.js'
 export { listPendingRequests } from './request-storage.js'
 
 const taskId = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
@@ -106,5 +106,13 @@ export async function recoverBoundTaskRecord({ storage, lookupRecord, requesterI
   const binding = await readPendingRequest(storage, requestId)
   if (!binding) return null
   const output = await lookupRecord({ requestId, workerId: binding.workerId })
-  return decodeTaskRecordOutput(output, requesterId, binding)
+  const record = decodeTaskRecordOutput(output, requesterId, binding)
+  if (record.state === 'exited') await saveTerminalReceipt(storage, binding, requesterId, record)
+  return record
+}
+
+export async function recoverOfflineTerminalReceipt({ storage, requesterId }, requestId) {
+  const record = await readTerminalReceipt(storage, requestId, requesterId)
+  if (!record) return null
+  return decodeTaskRecord(JSON.stringify(record), { requestId, inputDigest: record.submission_digest })
 }

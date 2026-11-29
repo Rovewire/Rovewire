@@ -58,6 +58,53 @@ async function loadPendingRequest(storage, requestId) {
   }
 }
 
+// Reload the binding under the storage turn after the peer lookup completes.
+export function saveTerminalReceipt(storage, binding, requesterId, receipt) {
+  return withStorageTurn(async () => {
+    const unit = await storage.backend.get('json').kv.open(descriptor)
+    try {
+      const { requestId } = binding
+      const record = (await unit.loadAll()).tables.requests[requestId]
+      const current = pendingBinding(requestId, record)
+      if (!current || current.workerId !== binding.workerId || current.inputDigest !== binding.inputDigest) {
+        throw new Error('Task binding changed during lookup')
+      }
+      const confirmed = { ...current, requesterId, task: receipt.task, attempt: receipt.attempt, exitCode: receipt.exit_code }
+      if (record.confirmed !== undefined) {
+        if (!Object.keys(confirmed).every(key => record.confirmed?.[key] === confirmed[key])) {
+          throw new Error('Conflicting terminal receipt')
+        }
+        return
+      }
+      await unit.putRecord('requests', requestId, { ...record, confirmed })
+    } finally {
+      await unit.close()
+    }
+  })
+}
+
+export function readTerminalReceipt(storage, requestId, requesterId) {
+  return withStorageTurn(async () => {
+    if (!matches(requestIdPattern, requestId) || !matches(digestPattern, requesterId)) {
+      throw new Error('Invalid receipt lookup identity')
+    }
+    const unit = await storage.backend.get('json').kv.open(descriptor)
+    try {
+      const record = (await unit.loadAll()).tables.requests[requestId]
+      const binding = pendingBinding(requestId, record)
+      if (!binding || record.confirmed?.requesterId !== requesterId) return null
+      if (!Object.keys(binding).every(key => record.confirmed[key] === binding[key])) {
+        throw new Error('Stored terminal receipt binding mismatch')
+      }
+      const { task, attempt, exitCode } = record.confirmed
+      return { version: 1, request: requestId, submission_digest: binding.inputDigest,
+        task, attempt, state: 'exited', exit_code: exitCode }
+    } finally {
+      await unit.close()
+    }
+  })
+}
+
 // The host KV API separates lookup and write. Order binding checks and mutations
 // within this plugin instance so competing approvals cannot replace a binding.
 let storageTail = Promise.resolve()
