@@ -20,6 +20,10 @@ jobs:
         run: cargo build --locked --package protocol-negotiation
       - name: Check peer connectivity and protocol recovery
         run: cargo test --locked --workspace --all-targets
+      - name: Check direct QUIC recovery after interface loss
+        run: |
+          cargo build --locked --package peer-connectivity
+          sudo timeout 60s python3 -B experiments/peer-connectivity/tests/connection_handover.py --direct target/debug/peer-connectivity
       - name: Check protocol and adapter experiments
         env:
           ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation
