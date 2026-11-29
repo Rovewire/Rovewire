@@ -6,13 +6,23 @@ const execute = promisify(execFile)
 const executable = fileURLToPath(new URL('./bin/peer-connectivity', import.meta.url))
 
 export async function apply(ctx) {
+  const controller = new AbortController()
   const pending = execute(executable, [], {
     // This disposable probe has no persistent work to flush.
     killSignal: 'SIGKILL',
+    signal: controller.signal,
     timeout: 30_000,
     maxBuffer: 16_384,
   })
-  ctx.fiber.effect(() => () => pending.child.kill('SIGKILL'))
+  const stop = () => {
+    controller.abort()
+    pending.child.kill('SIGKILL')
+  }
+  ctx.fiber.effect(() => stop)
+  // Cordis announces disposal before waiting for pending activation to settle.
+  ctx.on?.('internal/plugin', fiber => {
+    if (fiber === ctx.fiber && fiber.uid === null) stop()
+  })
   const { stdout } = await pending
   const replies = stdout.trimEnd().split(/\r?\n/)
   const report = /^peer=([a-f0-9]{64}) query=1 capability=fixture\.report$/.exec(replies[0])
