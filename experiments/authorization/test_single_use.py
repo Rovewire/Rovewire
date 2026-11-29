@@ -290,14 +290,15 @@ def initialize(workspace, granted_peer="paired-peer"):
             db.execute("INSERT INTO grants(id, peer, capability, issued_at, expires_at) VALUES ('one-test', ?, 'project.test', strftime('%s', 'now'), strftime('%s', 'now') + 300)", (granted_peer,))
 
 
-def crash_after_child_exit(workspace, payload):
+def crash_after_child_exit(workspace, payload, expected_exit):
     wait = subprocess.Popen.wait
 
     def wait_then_crash(child, *args, **kwargs):
-        if wait(child, *args, **kwargs) != 0:
-            raise RuntimeError("fixture child failed")
+        if wait(child, *args, **kwargs) != expected_exit:
+            raise RuntimeError("unexpected child exit code before simulated worker crash")
         os._exit(73)
 
+    os.environ["ROVEWIRE_FAIL_PROJECT_TEST"] = "1" if expected_exit else "0"
     with patch.object(subprocess.Popen, "wait", wait_then_crash):
         submit(workspace, "paired-peer", "interrupted", payload)
 
@@ -379,12 +380,17 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
 
     def test_worker_crash_after_effect_preserves_uncertain_receipt(self):
+        for expected_exit in (0, 17):
+            with self.subTest(expected_exit=expected_exit):
+                self.check_interrupted_receipt(expected_exit)
+
+    def check_interrupted_receipt(self, expected_exit):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             payload = {"grant": "one-test", "capability": "project.test"}
             initialize(workspace)
             worker = multiprocessing.get_context("spawn").Process(
-                target=crash_after_child_exit, args=(workspace, payload))
+                target=crash_after_child_exit, args=(workspace, payload, expected_exit))
             worker.start()
             try:
                 worker.join(timeout=30)
@@ -399,6 +405,16 @@ class SingleUseGrantTest(unittest.TestCase):
             task, = starts.read_text().splitlines()
             self.assertEqual(submit(workspace, "paired-peer", "interrupted", payload),
                              (task, None))
+            adapter = Path(__file__).with_name("relay_worker.py")
+            for operation, arguments, expected in (
+                ("lookup", [], f"{task} outcome_unknown"),
+                ("manifest", [], "not_found"),
+                ("range", ["0", "1"], "not_found"),
+            ):
+                result = subprocess.check_output(
+                    [sys.executable, str(adapter), str(workspace), operation,
+                     "paired-peer", "interrupted", *arguments], text=True)
+                self.assertEqual(result.strip(), expected)
             self.assertEqual(starts.read_text().splitlines(), [task])
 
     def test_dispatch_denial_is_durable_after_acceptance(self):
