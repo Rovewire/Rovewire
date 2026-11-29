@@ -63,6 +63,10 @@ test("invalid removal returns a denial and preserves the member's receipt", t =>
   assert.equal(invoke("lookup", "build"), receipt);
   assert.equal(invoke("receive-removal", signed), "applied");
   assert.equal(invoke("lookup", "build"), "denied");
+  const reloaded = invoke("reload-removal");
+  assert.equal(reloaded, signed);
+  assert.equal(invoke("receive-removal", reloaded), "applied");
+  assert.equal(invoke("lookup", "build"), "denied");
 });
 
 test("restored membership gates actual worker starts with independently valid grants", async t => {

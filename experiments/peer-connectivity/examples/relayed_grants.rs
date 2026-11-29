@@ -80,6 +80,7 @@ fn operation_name(tag: u8) -> Result<&'static str> {
         2 => "manifest",
         3 => "range",
         4 => "events",
+        5 => "receive-removal",
         _ => anyhow::bail!("unsupported operation"),
     })
 }
@@ -110,6 +111,9 @@ async fn read_frame(conn: &Connection) -> Result<(RequestFrame, SendStream)> {
             "invalid stop target"
         );
         vec![request, attempt]
+    } else if *tag == 5 {
+        ensure!(id.len() == 128, "invalid removal envelope length");
+        vec![std::str::from_utf8(id)?.to_owned()]
     } else if *tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
@@ -862,8 +866,45 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "control peer did not receive its own task receipt"
     );
     worker(&recovery_dir, "snapshot", replacement.id(), &[])?;
-    for operation in ["remove", "restore", "reconcile"] {
-        worker(&recovery_dir, operation, replacement.id(), &[])?;
+    let signed = worker(&recovery_dir, "sign-removal", replacement.id(), &[])?;
+    control_client.close(0u8.into(), b"courier offline");
+    control_server.closed().await;
+    let (courier, receiver) = connect(&control, &b).await?;
+    let mut altered = data_encoding::BASE64.decode(signed.as_bytes())?;
+    *altered.last_mut().context("missing signature")? ^= 1;
+    let invalid = data_encoding::BASE64.encode(&altered);
+    let (denial, ()) = tokio::try_join!(
+        send_request(&courier, 5, &invalid),
+        dispatch(&receiver, &recovery_dir)
+    )?;
+    ensure!(denial == "denied", "invalid removal was accepted");
+    let (before, ()) = tokio::try_join!(
+        send_request(&new_client, 1, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(before == original, "membership changed before valid delivery");
+    let (lost, applied) = tokio::join!(
+        send_request(&courier, 5, &signed),
+        handle(&receiver, &recovery_dir, ReplyDelivery::Disconnect)
+    );
+    ensure!(applied? == "applied" && lost.is_err(), "expected a lost acknowledgment");
+    let (after, ()) = tokio::try_join!(
+        send_request(&new_client, 1, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(after == "denied", "lost acknowledgment reversed the removal");
+    let reloaded = worker(&recovery_dir, "reload-removal", replacement.id(), &[])?;
+    ensure!(reloaded == signed, "persisted removal changed");
+    let (control_client, control_server) = connect(&control, &b).await?;
+    let (ack, ()) = tokio::try_join!(
+        send_request(&control_client, 5, &reloaded),
+        dispatch(&control_server, &recovery_dir)
+    )?;
+    ensure!(ack == "applied", "replayed removal was not acknowledged");
+    for operation in ["redelivery", "restore", "reconcile"] {
+        if operation != "redelivery" {
+            worker(&recovery_dir, operation, replacement.id(), &[])?;
+        }
         let (reply, ()) = tokio::try_join!(
             request(&new_client, request_id),
             dispatch(&new_server, &recovery_dir)
@@ -1973,7 +2014,8 @@ assert outcome == sys.argv[2], outcome
             assert!(operation_name(tag).is_ok(), "tag {tag}");
         }
         assert_eq!(operation_name(9).unwrap(), "cancel-attempt");
-        for tag in [5u8, 8, 11, 255] {
+        assert_eq!(operation_name(5).unwrap(), "receive-removal");
+        for tag in [8u8, 11, 255] {
             assert!(operation_name(tag).is_err(), "tag {tag}");
         }
     }
