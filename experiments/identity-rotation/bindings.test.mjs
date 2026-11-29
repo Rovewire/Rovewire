@@ -36,3 +36,22 @@ test("binding fields require canonical scalar identifiers", () => {
     assert.throws(() => bindingBytes({ ...binding, nodeId: value }), /Invalid binding/);
   }
 });
+
+test("the enrolled transport key cannot replace the missing owner signing key", t => {
+  const owner = generateKeyPairSync("ed25519");
+  const transport = generateKeyPairSync("ed25519");
+  const store = new OwnerBindings(owner.publicKey);
+  t.after(() => store.close());
+  const first = {
+    nodeId: randomBytes(32).toString("hex"), revision: 1, previousKey: null,
+    nextKey: Buffer.from(transport.publicKey.export({ format: "jwk" }).x, "base64url").toString("hex"),
+  };
+  store.apply(first, sign(null, bindingBytes(first), owner.privateKey));
+  const successor = { ...first, revision: 2, previousKey: first.nextKey, nextKey: randomBytes(32).toString("hex") };
+  assert.throws(
+    () => store.apply(successor, sign(null, bindingBytes(successor), transport.privateKey)),
+    /owner signature/,
+  );
+  assert.equal(store.matchesPeer(first.nodeId, first.nextKey), true);
+  assert.equal(store.matchesPeer(first.nodeId, successor.nextKey), false);
+});
