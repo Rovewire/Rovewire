@@ -1,10 +1,14 @@
-"""Single-writer receiver fixture for an artifact in a private download directory."""
+"""Receiver fixture for an artifact in a private download directory."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import os
 import re
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -30,24 +34,36 @@ class Receiver:
         self.partial = directory / f"{manifest.digest}.{manifest.size}.partial"
         self.complete = directory / manifest.digest
 
+    @contextmanager
+    def exclusive_access(self):
+        # SQLite provides process-scoped locking and releases it after a crash.
+        # Keep the lock database in the same private directory as the staging files.
+        lock = sqlite3.connect(self.partial.parent / ".receiver-lock.sqlite", timeout=5)
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+            yield
+        finally:
+            lock.close()
+
     def append(self, offset, data):
-        with self.partial.open("ab") as stream:
+        with self.exclusive_access(), self.partial.open("ab") as stream:
             if stream.tell() != offset or offset + len(data) > self.manifest.size:
                 raise ValueError("invalid artifact range")
             stream.write(data)
 
     def publish(self):
-        with self.partial.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size != self.manifest.size:
-                raise ValueError("incomplete artifact")
-            digest = sha256()
-            for block in iter(lambda: stream.read(65536), b""):
-                digest.update(block)
-        if digest.hexdigest() != self.manifest.digest:
-            self.partial.unlink()
-            raise ValueError("artifact digest mismatch")
-        self.partial.replace(self.complete)
-        return self.complete
+        with self.exclusive_access():
+            with self.partial.open("rb") as stream:
+                if os.fstat(stream.fileno()).st_size != self.manifest.size:
+                    raise ValueError("incomplete artifact")
+                digest = sha256()
+                for block in iter(lambda: stream.read(65536), b""):
+                    digest.update(block)
+            if digest.hexdigest() != self.manifest.digest:
+                self.partial.unlink()
+                raise ValueError("artifact digest mismatch")
+            self.partial.replace(self.complete)
+            return self.complete
 
 
 class ArtifactResumeTest(unittest.TestCase):
@@ -110,6 +126,24 @@ class ArtifactResumeTest(unittest.TestCase):
             conflicting.publish()
         self.assertEqual(self.receiver.partial.read_bytes(), prefix)
         self.receiver.append(len(prefix), self.data[len(prefix):])
+        self.assertEqual(self.receiver.publish().read_bytes(), self.data)
+
+    def test_other_process_cannot_publish_while_a_writer_holds_the_lock(self):
+        self.receiver.append(0, self.data)
+        program = (
+            "import sys; from test_resume import Manifest, Path, Receiver; "
+            "receiver = Receiver(Path(sys.argv[1]), Manifest(int(sys.argv[2]), sys.argv[3])); "
+            "receiver.publish()"
+        )
+        with self.receiver.exclusive_access():
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", program, str(self.root),
+                 str(self.manifest.size), self.manifest.digest],
+                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=15,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("database is locked", result.stderr)
+        self.assertFalse(self.receiver.complete.exists())
         self.assertEqual(self.receiver.publish().read_bytes(), self.data)
 
     def test_gap_overlap_and_overflow_preserve_prefix(self):

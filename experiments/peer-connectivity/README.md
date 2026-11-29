@@ -59,6 +59,17 @@ same connection. Both replies matched the expected identity, query and
 capability. The dialer reported a selected relay path and both processes
 exited with status zero.
 
+## Public HTTPS relay exchange
+
+Two WSL endpoints on the same client host connected through an Iroh 1.5.0
+relay on a separate public Ubuntu host. Both endpoints disabled IP transports
+and trusted the ephemeral private CA for the relay's IP-address certificate.
+The relay ran in TLS mode on TCP port 8765. Query 1 returned
+`fixture.report`, query 2 returned `fixture.test`, and the selected route
+was `relay`. The probe exited successfully. This exercise covers the public
+relay path with a private trust anchor. Certificate renewal, deployment
+persistence, and handover between physical access networks require separate tests.
+
 ## Public UDP direct exchange
 
 A WSL peer dialed a public Ubuntu listener bound with `listen --bind 0.0.0.0:8765`.

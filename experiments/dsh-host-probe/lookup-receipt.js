@@ -1,4 +1,4 @@
-import { readPendingRequest } from './request-storage.js'
+import { readPendingRequest, readTerminalReceipt, saveTerminalReceipt } from './request-storage.js'
 export { listPendingRequests } from './request-storage.js'
 
 const taskId = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
@@ -39,7 +39,7 @@ const identifier = new RegExp(`^${taskId}$`)
 export function decodeRecoveredEvents(stdout, { requesterId, taskId: expectedTask, attemptId, cursor }) {
   const kinds = ['accepted', 'started', 'exited']
   if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > kinds.length ||
-      attemptId === expectedTask || typeof attemptId !== 'string' || attemptId.length !== 36 || !identifier.test(attemptId)) {
+      attemptId === expectedTask || !isTaskIdentifier(attemptId)) {
     throw new Error('Invalid saved event checkpoint')
   }
   const lines = typeof stdout === 'string' && stdout.replace(/\r?\n$/, '').split(/\r?\n/)
@@ -60,4 +60,59 @@ export function decodeRecoveredEvents(stdout, { requesterId, taskId: expectedTas
     throw new Error('Inconsistent recovered event history')
   }
   return { receipt, events }
+}
+
+function isTaskIdentifier(value) {
+  return typeof value === 'string' && value.length === 36 && identifier.test(value)
+}
+
+function decodeTaskRecord(output, binding) {
+  const record = JSON.parse(output)
+  if (record?.version !== 1 || record.request !== binding.requestId ||
+      record.submission_digest !== binding.inputDigest || !isTaskIdentifier(record.task) ||
+      !(record.attempt === null || (isTaskIdentifier(record.attempt) && record.task !== record.attempt))) {
+    throw new Error('Invalid task record binding')
+  }
+  if (record.state === 'exited') {
+    if (!Number.isInteger(record.exit_code) ||
+        record.exit_code < -2147483648 || record.exit_code > 2147483647) {
+      throw new Error('Invalid terminal task record')
+    }
+  } else if (!['running', 'dispatch_denied', 'outcome_unknown'].includes(record.state) ||
+      Object.hasOwn(record, 'exit_code')) {
+    throw new Error('Invalid task record state')
+  }
+  return record
+}
+
+// Decode the three lines emitted by lookup-task-record before exposing its result.
+export function decodeTaskRecordOutput(stdout, requesterId, binding) {
+  const lines = typeof stdout === 'string' && stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+  if (!lines || lines.length !== 3 || !lines[2].startsWith('record=')) {
+    throw new Error('Invalid task lookup output')
+  }
+  const receipt = decodeLookupOutput(lines.slice(0, 2).join('\n'), requesterId)
+  const payload = lines[2].slice('record='.length)
+  if (receipt.state === 'not_found' && payload === 'not_found') return receipt
+  const record = decodeTaskRecord(payload, binding)
+  if (record.task !== receipt.taskId || record.state !== receipt.state ||
+      record.exit_code !== receipt.exitCode) {
+    throw new Error('Task record differs from lookup receipt')
+  }
+  return record
+}
+
+export async function recoverBoundTaskRecord({ storage, lookupRecord, requesterId }, requestId) {
+  const binding = await readPendingRequest(storage, requestId)
+  if (!binding) return null
+  const output = await lookupRecord({ requestId, workerId: binding.workerId })
+  const record = decodeTaskRecordOutput(output, requesterId, binding)
+  if (record.state === 'exited') await saveTerminalReceipt(storage, binding, requesterId, record)
+  return record
+}
+
+export async function recoverOfflineTerminalReceipt({ storage, requesterId }, requestId) {
+  const record = await readTerminalReceipt(storage, requestId, requesterId)
+  if (!record) return null
+  return decodeTaskRecord(JSON.stringify(record), { requestId, inputDigest: record.submission_digest })
 }

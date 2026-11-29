@@ -845,6 +845,30 @@ fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
     Ok((task, code))
 }
 
+fn terminal_event_suffix<'a>(
+    history: &'a [serde_json::Value],
+    cursor: i64,
+    task: &str,
+    exit_code: i32,
+) -> Result<&'a [serde_json::Value]> {
+    let kinds = ["accepted", "started", "exited"];
+    ensure!(history.len() == kinds.len(), "incomplete terminal history");
+    let attempt = history[0]["attempt"].as_str().context("missing attempt ID")?;
+    ensure!(canonical_uuid(attempt) && attempt != task, "invalid attempt ID");
+    for (index, (event, kind)) in history.iter().zip(kinds).enumerate() {
+        ensure!(
+            event["cursor"].as_i64() == Some(index as i64 + 1)
+                && event["attempt"].as_str() == Some(attempt)
+                && event["kind"].as_str() == Some(kind),
+            "inconsistent terminal history"
+        );
+        if event["reason"].as_str() == Some("cooperative_stop") {
+            ensure!(kind == "exited" && exit_code == 125, "inconsistent stop evidence");
+        }
+    }
+    history.get(usize::try_from(cursor)?..).context("checkpoint beyond terminal history")
+}
+
 fn validate_lookup_receipt(receipt: &str) -> Result<()> {
     if receipt == "not_found" {
         return Ok(());
@@ -924,6 +948,8 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query
         println!("receipt_matched=true starts=1");
     } else {
         let address = EndpointAddr::new(peer).with_relay_url(url);
+        let interrupted = ep.connect(address.clone(), PAIRED_ALPN).await?;
+        interrupted.close(0u8.into(), b"requester disconnected");
         let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
         ensure!(
             offer_feature(&rejected, "unknown").await?
@@ -1444,9 +1470,17 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
             println!("record={record}");
         }
         if let Some(cursor) = checkpoint {
-            let query = serde_json::to_string(&(id, cursor))?;
+            let terminal = parse_exit_receipt(&receipt).ok();
+            let from = if terminal.is_some() { 0 } else { cursor };
+            let query = serde_json::to_string(&(id, from))?;
             let events = send_request(&conn, 4, &query).await?;
-            println!("events={events}");
+            if let Some((task, code)) = terminal {
+                let history: Vec<serde_json::Value> = serde_json::from_str(&events)?;
+                let suffix = terminal_event_suffix(&history, cursor, task, code)?;
+                println!("events={}", serde_json::to_string(suffix)?);
+            } else {
+                println!("events={events}");
+            }
         }
         conn.close(0u8.into(), b"receipt received");
     } else {
@@ -1628,6 +1662,53 @@ mod tests {
         for tag in [5u8, 8, 9, 11, 255] {
             assert!(operation_name(tag).is_err(), "tag {tag}");
         }
+    }
+
+    #[test]
+    fn task_record_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/protocol/fixtures/task-records-v1.json"
+        )).unwrap();
+        let request = vectors["binding"]["requestId"].as_str().unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let record = &case["record"];
+            let payload = match record.as_str() {
+                Some(sentinel) => sentinel.to_owned(),
+                None => record.to_string(),
+            };
+            let receipt = case["receipt"].as_str().unwrap();
+            let valid = super::validate_task_record(&payload, request, receipt).is_ok();
+            assert_eq!(valid, case["valid"].as_bool().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn terminal_replay_contract_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/protocol/fixtures/terminal-replay-v1.json"
+        )).unwrap();
+        assert_eq!(vectors["version"], 1);
+        for case in vectors["cases"].as_array().unwrap() {
+            let (task, code) = super::parse_exit_receipt(case["receipt"].as_str().unwrap()).unwrap();
+            assert_eq!(task, vectors["task"].as_str().unwrap());
+            let events = case["events"].as_array().unwrap();
+            assert_eq!(events[0]["attempt"], vectors["attempt"]);
+            let result = super::terminal_event_suffix(events, 0, task, code);
+            assert_eq!(result.is_ok(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn terminal_checkpoint_requires_a_distinct_consistent_attempt() {
+        let task = "00000000-0000-0000-0000-000000000001";
+        let attempt = "00000000-0000-0000-0000-000000000002";
+        let mut history: Vec<_> = ["accepted", "started", "exited"].iter().enumerate()
+            .map(|(i, kind)| serde_json::json!({"cursor": i + 1, "attempt": attempt, "kind": kind}))
+            .collect();
+        assert_eq!(super::terminal_event_suffix(&history, 2, task, 0).unwrap(), &history[2..]);
+        assert!(super::terminal_event_suffix(&history, 3, attempt, 0).is_err());
+        history[1]["attempt"] = serde_json::json!(task);
+        assert!(super::terminal_event_suffix(&history, 3, task, 0).is_err());
     }
 
     #[test]

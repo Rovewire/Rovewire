@@ -145,14 +145,18 @@ def main(workspace, operation, peer, *arguments):
             print("conflict")
         else:
             print("cancelled_before_acceptance" if prior is None else f"{prior[0]} {prior[1]}")
-    elif operation == "submit":
+    elif operation in ("submit", "submit-leased"):
+        membership_deadline = None
+        if operation == "submit-leased":
+            lease_end, *arguments = arguments
+            membership_deadline = int(lease_end)
         request_id, *deadline = arguments
         payload = {"grant": "one-test", "capability": "project.test"}
         if deadline:
             accept_by, = deadline
             payload["accept_by"] = int(accept_by)
         try:
-            task, code = submit(workspace, peer, request_id, payload)
+            task, code = submit(workspace, peer, request_id, payload, membership_deadline=membership_deadline)
         except InvalidAcceptanceDeadline:
             print("invalid_deadline")
         except CancelledBeforeAcceptance:

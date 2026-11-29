@@ -2,10 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from multiprocessing import get_context
 from pathlib import Path
 import socket
 from struct import Struct
 import tempfile
+import time
 import unittest
 
 from test_resume import Manifest, Receiver
@@ -39,6 +41,52 @@ def download(address, receiver):
 
 
 class ConnectionResumeTest(unittest.TestCase):
+    def test_receiver_process_dies_with_connection_open(self):
+        content = bytes(range(256)) * 16384
+        manifest = Manifest(len(content), sha256(content).hexdigest())
+        cut = 70001
+        with tempfile.TemporaryDirectory() as directory, socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(10)
+            address = listener.getsockname()
+            receiver = Receiver(Path(directory), manifest)
+            process = get_context("spawn").Process(target=download, args=(address, receiver))
+            process.start()
+            try:
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rb") as request:
+                    conn.settimeout(10)
+                    self.assertEqual(OFFSET.unpack(request.read(OFFSET.size)), (0,))
+                    conn.sendall(content[:cut])
+                    deadline = time.monotonic() + 10
+                    while not receiver.partial.exists() or receiver.partial.stat().st_size < cut:
+                        if time.monotonic() >= deadline or not process.is_alive():
+                            self.fail("receiver did not persist the prefix while connected")
+                        time.sleep(0.01)
+                    self.assertTrue(process.is_alive())
+                    process.kill()
+                    process.join(10)
+                    self.assertIsNotNone(process.exitcode)
+                    self.assertNotEqual(process.exitcode, 0)
+            finally:
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+                process.close()
+
+            self.assertFalse(receiver.complete.exists())
+            reopened = Receiver(Path(directory), manifest)
+            with ThreadPoolExecutor(1) as pool:
+                transfer = pool.submit(download, address, reopened)
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rb") as request:
+                    conn.settimeout(10)
+                    offset, = OFFSET.unpack(request.read(OFFSET.size))
+                    self.assertEqual(offset, cut)
+                    conn.sendall(content[offset:])
+                transfer.result(timeout=10)
+            self.assertEqual(reopened.publish().read_bytes(), content)
+            self.assertFalse(reopened.partial.exists())
+
     def test_resume_after_peer_disconnect(self):
         content = bytes(range(256)) * 16384
         manifest = Manifest(len(content), sha256(content).hexdigest())
