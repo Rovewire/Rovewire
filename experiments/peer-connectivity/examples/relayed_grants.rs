@@ -1485,6 +1485,9 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
                 )
                 .await
                 .context("relay dial timed out")??;
+                if checkpoint.is_some() && env::var_os("ROVEWIRE_TRACE_LOOKUP_CONNECT").is_some() {
+                    println!("lookup_connected");
+                }
                 ensure!(
                     offer_feature(&conn, FEATURE).await?
                         == serde_json::json!(["accepted", [FEATURE]]),
