@@ -28,6 +28,13 @@ unshare --net sh -ec 'ip link set lo up && exec python3 "$@"' sh \
 
 The fixture checks the relay's byte counters, stops the server and repeats the exchange from cold endpoints. The offline run must time out with zero replies.
 
+To exercise task recovery during the same isolated run, build the
+`relayed_grants` example and append `--receipt-probe "$RECEIPT_BINARY"` to the
+fixture command. For each of two task outcomes (exit codes 0 and 17), a fresh
+requester process looks up the lost receipt. The fixture compares the task
+record to the worker database, checks for one start and records relay traffic
+for each run before stopping the relay.
+
 ## Public relay measurements
 
 Probe revision `c79a541` ran against a temporary self-hosted relay. Both peers
