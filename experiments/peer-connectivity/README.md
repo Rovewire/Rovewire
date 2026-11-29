@@ -11,6 +11,20 @@ When deploying the `relayed_grants` probe to another worker, copy the
 adapter from the build checkout. The worker requires Node.js with
 `node:sqlite` and Python.
 
+## Receipt recovery across a WAN
+
+At revision `e1e4218`, a public Ubuntu requester and a WSL worker exercised
+two recovery paths. Each row describes one run.
+
+| Transport | Interruption | Observed result |
+|---|---|---|
+| Direct QUIC | The Ubuntu listener submitted two request IDs against one grant, retried the accepted request, then reopened the connection for lookup. | One request was denied. The receipt matched before and after reconnection. The WSL dialer recorded one start and exit code 0. |
+| Self-hosted relay | The relay ran on the Ubuntu requester host, admitted the two peer identities, and carried the WSL worker's WAN traffic. Both endpoints disabled direct IP transport. The worker dropped the submission reply after execution. | Lookup on a newly negotiated connection returned the original receipt. The worker recorded one start and exit code 0. Relay counters increased by 65,827 bytes received and 62,227 bytes sent. |
+
+The byte counts include protocol traffic. Repeating these runs requires the
+same receipt and start-count checks. Cellular interface changes and event
+replay across independent processes require separate runs.
+
 ## Connect two processes
 
 1. Start `peer-connectivity listen` on a host reachable over IPv4. Note the printed endpoint ID and UDP port.
