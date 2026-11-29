@@ -414,6 +414,17 @@ class SingleUseGrantTest(unittest.TestCase):
             history = json.loads(query("events", "0"))
             self.assertEqual([event["kind"] for event in history], ["accepted", "started"])
             attempt = history[1]["attempt"]
+            self.assertEqual([(event["cursor"], event["attempt"]) for event in history],
+                             [(1, attempt), (2, attempt)])
+            self.assertEqual(json.loads(query("task-record")), {
+                "version": 1, "request": "interrupted", "task": task, "attempt": attempt,
+                "submission_digest": hashlib.sha256(
+                    b'{"capability":"project.test","grant":"one-test"}'
+                ).hexdigest(),
+                "state": "outcome_unknown",
+            })
+            self.assertTrue((workspace / f"{task}.json").is_file())
+            self.assertEqual(json.loads(query("events", "2")), [])
             self.assertEqual(query("cancel-attempt", attempt), "stop_requested")
             self.assertEqual(query("lookup"), f"{task} outcome_unknown")
             self.assertEqual(query("submit"), f"{task} outcome_unknown")
