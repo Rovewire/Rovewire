@@ -40,7 +40,11 @@ class ReportReceiptTest(unittest.TestCase):
             output = Path(directory) / f"{task}.json"
             data = output.read_bytes()
             self.assertEqual(json.loads(data)["task"], task)
-            expected = {"task": task, "exit_code": 0, "artifact": {
+            attempt = json.loads(data)["attempt"]
+            self.assertTrue(attempt)
+            self.assertNotEqual(task, attempt)
+            self.assertEqual(worker("submit", "owner", "request"), f"{task} 0")
+            expected = {"task": task, "attempt": attempt, "exit_code": 0, "artifact": {
                 "name": "report.json", "size": len(data), "sha256": sha256(data).hexdigest()}}
             self.assertEqual(json.loads(worker("manifest", "owner", "request")), expected)
             def read_range(peer, offset, length):

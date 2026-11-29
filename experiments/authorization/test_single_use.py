@@ -53,6 +53,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(REPORT_SCHEMA)
+            db.execute("CREATE TABLE IF NOT EXISTS attempts(task TEXT PRIMARY KEY, attempt TEXT NOT NULL UNIQUE)")
             prior = db.execute(
                 "SELECT digest, task, exit_code FROM tasks WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -76,6 +77,8 @@ def submit(workspace, authenticated_peer, request_id, payload):
             )
             if granted.rowcount == 1:
                 task = str(uuid.uuid4())
+                attempt = str(uuid.uuid4())
+                db.execute("INSERT INTO attempts VALUES (?, ?)", (task, attempt))
                 db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                            (authenticated_peer, request_id, digest, task))
             else:
@@ -89,7 +92,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
 
         # The child records its own start independently of the acceptance transaction.
         child = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task],
+            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task, attempt],
             cwd=workspace, timeout=10, check=False,
         )
         with db:

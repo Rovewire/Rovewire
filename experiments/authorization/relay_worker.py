@@ -52,6 +52,11 @@ def main(workspace, operation, peer, *arguments):
                    WHERE tasks.peer = ? AND tasks.request = ? AND tasks.exit_code = 0""",
                 (peer, request_id),
             ).fetchone()
+            attempt = None
+            if report and operation == "manifest" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'"
+            ).fetchone():
+                attempt = db.execute("SELECT attempt FROM attempts WHERE task = ?", (report[0],)).fetchone()
         if report is None:
             print("not_found")
         elif operation == "range":
@@ -73,8 +78,11 @@ def main(workspace, operation, peer, *arguments):
             print(data.hex())
         else:
             task, name, size, digest = report
-            print(json.dumps({"task": task, "exit_code": 0, "artifact":
-                              {"name": name, "size": size, "sha256": digest}}))
+            manifest = {"task": task, "exit_code": 0,
+                        "artifact": {"name": name, "size": size, "sha256": digest}}
+            if attempt:
+                manifest["attempt"] = attempt[0]
+            print(json.dumps(manifest))
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
