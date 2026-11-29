@@ -10,6 +10,26 @@ Two adapters are in scope. The **A2A adapter** presents one Rovewire node as an 
 
 An adapter is not a second execution path. It translates an external request into one Rovewire exchange, or refuses the request. It never evaluates a grant itself, never starts work on behalf of an unreachable executor and never invents a receipt.
 
+## Native path and external adapters
+
+The native Core/Gateway API is Rovewire's first-class path. Rovewire's own unified client and the first-class host plugins — Pi Agent and DeepSeek Harness / DSH Mobile — speak it directly, and it carries the full Rovewire semantic: authenticated peer identity, idempotent admission, a durable receipt, cursor-addressed events, two-phase cancellation and verified artifacts. No external protocol primitive sits between a first-class host and the Gateway.
+
+MCP and A2A are parallel, optional adapters. They exist so that ecosystems with their own clients can reach a Rovewire node and so that Rovewire can call their agents. They are not the native path, they are not a requirement on any native host, and they never force Core or a native host to degrade a semantic to fit an MCP session, a synchronous call result or an A2A task lifecycle. A node that offers only the native path is a complete node; a node that publishes the adapters adds two external surfaces over the same boundary.
+
+The dependency runs one way. An adapter translates an external request into a native exchange and applies the rejection rules below. The native path never translates itself into an external protocol, and a native operation does not depend on an adapter being present.
+
+## Result delivery on the native path
+
+The native path separates execution from delivery, and delivery is deterministic:
+
+- **Downstream dispatch.** The Gateway delivers an authorized request into the target host or runner.
+- **Upstream delivery ingress.** A host plugin or runtime lifecycle hook intercepts a host event that terminates the unit of work — turn completion, process exit, error or cancellation — and pushes the Request ID, the outcome and the payload or artifact reference to the local Gateway Delivery Ingress.
+- **Core durability.** The Gateway and Core persist the receipt, deduplicate by Request ID, verify and publish artifacts, and retry across disconnected transports. If the host dies before its hook fires, the attempt is marked `outcome_unknown` for deterministic reconciliation instead of being reported as complete.
+
+Task completion delivery must not rely on an LLM-initiated MCP tool call. A model-mediated report is probabilistic: the call may be omitted, the Request ID may be lost after context compaction, tokens are spent producing it, and the process may die before any call executes. An adapter may offer a lookup tool to an external client, but that tool reads the receipt the ingress already persisted; it is never how a native worker reports its result.
+
+An intercepting plugin forwards only sessions or turns bound to an active Gateway-dispatched Request ID. Unrelated host conversations are not captured, and that binding is the whitelist that makes interception acceptable.
+
 ## Mapping classes
 
 | Class | Meaning | Adapter obligation |
@@ -22,19 +42,19 @@ A constrained mapping is a defined mapping, not a lossy one in the accidental se
 
 ## Revision pinning
 
-An adapter pins one revision per external protocol and publishes the set. It does not negotiate across revisions at operation time and does not translate an operation name from another revision.
+An adapter pins one revision per external protocol and publishes the set. It does not negotiate across revisions at operation time and does not translate an operation name from another revision. The table separates the protocol shape this mapping depends on from the pin R1 freezes.
 
-| Protocol | Pinned revision for R1 | Rationale |
+| Protocol | Target baseline | Pin status |
 | --- | --- | --- |
-| Rovewire | Hello revision `1`, feature vocabulary from [the shared vectors](../experiments/protocol-negotiation/vectors.json) | The only revision with two implementations agreeing on fixture outcomes. |
-| A2A | `v1.0.x` abstract operations (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) | `v1.0` renamed the operation set and the lifecycle enumeration; `v0.3` method names differ and cannot be translated silently. |
-| MCP | `2026-07-28` | This revision removed protocol sessions, the initialization handshake and SSE resumability. An adapter written against an earlier revision assumes primitives that no longer exist. |
+| Rovewire | Hello revision `1`, feature vocabulary from [the shared vectors](../crates/protocol/fixtures/vectors.json) | Pinned. The only revision with two implementations agreeing on fixture outcomes. |
+| A2A | `v1.0` abstract operations (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`) | Target baseline, frozen at R1 against the published specification. If the published line still spells operations the `v0.3` way, the vector pins `v0.3` rather than assuming renamed operations. |
+| MCP | The stateless call line: no protocol session, no initialization handshake, no SSE resumability | Target baseline, frozen at R1. The revision identifier is copied verbatim from the published specification and stored with the conformance vectors. |
 
-Protocol version and extension names are protocol facts, not Rovewire terms. The mappings below name the abstract operation; the transport spelling is a per-revision detail recorded in the fixtures. The pinned A2A revision enumerates interruption states with underscores, which is why the earlier hyphenated spelling must not be accepted as a synonym.
+An external revision identifier records what R1 qualified; it is not a prediction. This document therefore does not assert a specification date that has not been published and exercised, and the exact identifier joins the table when the adapter is frozen, together with the fixture run that qualifies it. What is asserted here is the protocol shape the mapping depends on: the MCP line is stateless, and the A2A line enumerates interruption states with underscores, so the earlier hyphenated spelling must not be accepted as a synonym. Protocol version and extension names are protocol facts, not Rovewire terms; the mappings below name the abstract operation and leave the transport spelling to the fixtures.
 
 ## Adapter positions
 
-The adapter participates in two independent negotiations. Upstream it is a Rovewire peer: it exchanges a hello with required and optional features and applies the rejection rules of [the shared vectors](../experiments/protocol-negotiation/vectors.json). Downstream it publishes what it can carry, as an A2A Agent Card or an MCP server capability set.
+The adapter participates in two independent negotiations. Upstream it is a Rovewire peer: it exchanges a hello with required and optional features and applies the rejection rules of [the shared vectors](../crates/protocol/fixtures/vectors.json). Downstream it publishes what it can carry, as an A2A Agent Card or an MCP server capability set.
 
 The two negotiations join on one rule. An external request is admitted only when both sides admit it. The adapter must not advertise upstream a feature the downstream peer did not accept, and must not claim downstream a semantic the upstream peer cannot deliver. A feature that appeared in `optional` and is absent from the accepted list is absent for the whole exchange; an operation that needs it is rejected rather than performed without it.
 
@@ -48,7 +68,7 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | Lookup by Request ID after a lost reply | `GetTask` | constrained | A2A addresses tasks only. The adapter mints the A2A Task ID from the Rovewire Request ID, so lookup and cancellation work before any Rovewire Task exists. A miss returns `request_missing` and creates nothing. |
 | Task identity | `Task.id` | 1:1 | Equal to the canonical Request ID (lowercase UUID). A peer-supplied Task ID is never trusted. |
 | Requester grouping | `Task.contextId` | constrained | The adapter derives the context from the authenticated peer, not from client input. Client-supplied contexts are ignored. |
-| Attempt identity ([ADR 004](decisions/004-task-receipts.md)) | `Task.metadata` field `rovewire.attemptId` | constrained | A2A has no attempt. Attempts are read-only metadata; a client cannot select, fork or resume one. |
+| Attempt identity ([ADR 004](decisions/004-task-receipts.md)) | `Task.metadata` field `rovewire.attemptId` | constrained | A2A has no attempt. The value is read from `Attempt.attempt_id` in the v1 record set (`x-record-version: 1`, the Task, Attempt, Receipt and Event records at `docs/schemas/task-attempt-event-v1.json`). Attempts stay read-only metadata; a client cannot select, fork or resume one. |
 | `running` — live attempt without an exit status | state `working` | 1:1 | Elapsed time is not progress. The adapter must not synthesize events to keep the task looking alive. |
 | Exit code zero | state `completed`, artifacts from the verified manifest | 1:1 | Artifacts appear only after digest and length verification. |
 | Exit code in `[-2^31, 2^31-1]`, including a negative signal value | state `failed`, metadata `rovewire.exitCode` as a canonical decimal | constrained | A2A has no exit code and no signal. A negative value records signal death (`-9` in [the receipt fixtures](../experiments/authorization/lookup-receipts-v1.json)). The adapter never reformats or clamps the value; a receipt outside the canonical grammar is `receipt_malformed`. |
@@ -64,7 +84,7 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | Capability advertisement | Agent Card skills and capability booleans | 1:1 | One skill per granted capability, and the advertised set equals the features the hello accepted. The adapter must not advertise a capability the local grant cannot serve. |
 | Capability grant and membership ([ADR 003](decisions/003-execution-authority.md)) | Agent Card skills and authentication schemes | unmapped | A card advertises what a node offers, not whom it authorizes. The adapter still resolves the peer and evaluates the local grant at dispatch. No card entry confers execution rights. |
 | Resumable mid-attempt input | `input_required` and `auth_required` interruption states | unmapped | Rovewire has no resumable input mid-attempt. The adapter must not emit either state for a Rovewire task, and must not convert one into a new submission. |
-| Required and optional feature negotiation | Agent Card capability booleans; extension declarations where the pinned revision provides them | constrained | A2A publishes optional capabilities. The adapter marks its extension as required where the revision permits and otherwise enforces the requirement per operation, refusing any request whose peer did not declare it. |
+| Required and optional feature negotiation | Agent Card capability booleans; extension declarations where the target revision provides them | constrained | A2A publishes optional capabilities. The adapter marks its extension as required where the revision permits and otherwise enforces the requirement per operation, refusing any request whose peer did not declare it. |
 
 ## Rovewire to MCP
 
@@ -74,14 +94,14 @@ MCP models a call on a server primitive: a host invokes a tool or reads a resour
 | --- | --- | --- | --- |
 | Granted capability | one tool per capability, name equal to the capability string advertised upstream | constrained | The tool list is derived from the capability set that the hello accepted. A capability absent from the accepted list is absent from the tool list; its call is refused with `unsupported_feature`. |
 | Admission and Task identity | `tools/call` result `structuredContent` with `requestId`, `taskId`, `receiptState` | constrained | A call returns once acceptance is persisted, matching a Rovewire acceptance reply. Completion is read through the receipt tool, not inferred from the call returning. |
-| Request ID idempotency | `_meta` key `rovewire.requestId` | constrained | MCP has no idempotency semantics, and the pinned revision instructs a client to re-issue a lost request under a new request ID. The adapter maps every effectful call through its admission record and requires the key; a call without it is `idempotency_key_missing`. |
+| Request ID idempotency | `_meta` key `rovewire.requestId` | constrained | MCP has no idempotency semantics, and the target revision instructs a client to re-issue a lost request under a new request ID. The adapter maps every effectful call through its admission record and requires the key; a call without it is `idempotency_key_missing`. |
 | Duplicate submission with a different fingerprint | the call result carrying the adapter's rejection record | constrained | The adapter refuses the second call and leaves the original record untouched. A repeat with an identical fingerprint returns the original record. |
 | Receipt lookup | a lookup tool that takes `requestId` and returns the receipt record | constrained | MCP has no `GetTask`. The lookup tool is the only durable read path and replaces stream resumption. |
 | `running` | acceptance record with `receiptState = "running"` | 1:1 | No progress value is claimed unless the executor produced a cursor. |
 | Exit code in range | `isError = false`, `structuredContent.exitCode` as a canonical decimal | constrained | A completed execution is a successful call even when the program failed. Setting `isError` for a nonzero exit would report a transport-level tool failure and invite a retry. |
 | `dispatch_denied` | `isError = true`, `receiptState = "dispatch_denied"`, no exit code | constrained | The call did not run. The record states the refusal and the start count remains zero. |
 | `outcome_unknown` | `isError = true`, `receiptState = "outcome_unknown"`, `reconcileRequired = true` | constrained | The adapter must not report success, must not attach artifacts and must refuse an automatic retry under a new key until the executor reconciles. |
-| Cursor-based events | `notifications/progress` with the client's progress token | constrained | Progress values are opaque and monotonic; the pinned revision removed SSE event IDs and `Last-Event-ID`, so a broken stream cannot be resumed. The adapter counts emitted cursors as the progress value and never claims gap-free delivery. |
+| Cursor-based events | `notifications/progress` with the client's progress token | constrained | Progress values are opaque and monotonic; the target revision removed SSE event IDs and `Last-Event-ID`, so a broken stream cannot be resumed. The adapter counts emitted cursors as the progress value and never claims gap-free delivery. |
 | Cancellation, delivered and stopped | `notifications/cancelled` with the request ID and reason | constrained | Cancellation in MCP is best-effort and unacknowledged. The adapter forwards it, records pending delivery, and reports `cancelPending` on the receipt; it never reports `canceled` without executor confirmation. |
 | Artifact manifest with SHA-256 | a resource at `rovewire://artifact/sha256/<hex>` | constrained | MCP resources expose no content digest, a read performs no verification, and the interface has no ranged read. The adapter registers a resource only after verifying the manifest, so a transfer is all-or-nothing on the MCP side. |
 | Partial or resumed artifact transfer | none | unmapped | Ranged reads do not exist in the resource interface. Resumption stays on the Rovewire path; the adapter must not emulate it with repeated resource reads. |
@@ -92,15 +112,16 @@ MCP models a call on a server primitive: a host invokes a tool or reads a resour
 
 ### Where the MCP model diverges
 
-MCP is a stateless call interface in the pinned revision: no protocol session, no initialization handshake, no stream resumption, and a lost response means a lost request that the client must re-issue. A tool result is bound to the call that produced it.
+MCP is a stateless call interface in the target revision: no protocol session, no initialization handshake, no stream resumption, and a lost response means a lost request that the client must re-issue. A tool result is bound to the call that produced it.
 
 Rovewire is a peer session with a durable record: acceptance is persisted before dispatch, the requester can look the request up by its own ID after a lost reply, events replay from a cursor, cancellation has a recorded delivery state distinct from its effect, and an indeterminate outcome survives a restart as `outcome_unknown`.
 
-Three consequences follow, and each is a testable rule.
+Four consequences follow, and each is a testable rule.
 
-1. **The call result is the acceptance reply.** Holding an MCP call open until completion would tie a durable task to one request, and the pinned revision cannot resume that request. The adapter returns the admission record and exposes a lookup tool for the terminal state.
+1. **The call result is the acceptance reply.** Holding an MCP call open until completion would tie a durable task to one request, and the target revision cannot resume that request. The adapter returns the admission record and exposes a lookup tool for the terminal state.
 2. **The idempotency key replaces the session.** Because the protocol tells clients to re-issue with a new request ID, the adapter must derive the Rovewire Request ID from `rovewire.requestId` and nothing else. A retry is a replay only if the key is stable.
 3. **Delivery is not effect.** A progress notification, a cancellation notification and a webhook delivery are all best-effort observations. None of them can establish a terminal receipt, which is why every read path terminates at the lookup tool.
+4. **A tool call is not the delivery path.** On the native path the receipt reaches the Gateway through deterministic host-hook delivery, not through a model choosing to call a tool. A host that reports its result only by invoking an MCP tool has made completion probabilistic. The lookup tool and the tasks extension are read surfaces for external clients; a native host needs neither to complete a task.
 
 ## Rejection rules
 
@@ -108,7 +129,7 @@ Rejection is part of the contract. An adapter that cannot carry a semantic refus
 
 ### Canonical codes
 
-The first three codes are the existing negotiation outcomes from [the shared vectors](../experiments/protocol-negotiation/vectors.json) and are reused verbatim. The remaining codes extend the same lowercase vocabulary at the adapter boundary. The transport binding (JSON-RPC numeric code, gRPC status or MCP error shape) is pinned per revision in R1; the symbolic code is canonical and appears in every rejection.
+The first three codes are the existing negotiation outcomes from [the shared vectors](../crates/protocol/fixtures/vectors.json) and are reused verbatim. The remaining codes extend the same lowercase vocabulary at the adapter boundary. The transport binding (JSON-RPC numeric code, gRPC status or MCP error shape) is pinned per revision in R1; the symbolic code is canonical and appears in every rejection.
 
 | Code | Condition | Observable response |
 | --- | --- | --- |
@@ -128,7 +149,7 @@ The first three codes are the existing negotiation outcomes from [the shared vec
 
 ### Negotiation rejection
 
-The adapter applies the existing negotiation order exactly: well-formedness, then revision, then required features in offer order. Feature names compare by exact scalar sequence, case-sensitively; a canonically equivalent spelling does not satisfy a requirement, as [the unicode vectors](../experiments/protocol-negotiation/unicode-offers.json) record. Unsupported features in `optional` are omitted from the accepted list, and their absence is the only permitted omission. Omitting an unsupported `required` feature is never permitted.
+The adapter applies the existing negotiation order exactly: well-formedness, then revision, then required features in offer order. Feature names compare by exact scalar sequence, case-sensitively; a canonically equivalent spelling does not satisfy a requirement, as [the unicode vectors](../crates/protocol/fixtures/unicode-offers.json) record. Unsupported features in `optional` are omitted from the accepted list, and their absence is the only permitted omission. Omitting an unsupported `required` feature is never permitted.
 
 An adapter adds its own features to the same namespace rather than negotiating them out of band. The proposed set is `receipt.replay`, `attempt.identity`, `artifact.digest.sha256`, `cancel.two_phase` and `deadline.acceptance`. Each is `required` in every hello whose exchange relies on it, so a peer that cannot provide the semantic fails the exchange instead of receiving a degraded one. Feature names must continue to satisfy the existing grammar; the adapter must not introduce a name that only it understands as an implicit default.
 
@@ -191,17 +212,24 @@ Two properties are assertions in their own right and belong in every row above. 
 | [ADR 003](decisions/003-execution-authority.md) — grant evaluated at dispatch | Agent Card and tool listing never confer authority | A2A-10, MCP-06 |
 | [ADR 004](decisions/004-task-receipts.md) — admission, lookup, attempts, cancellation phases | A2A task identity; MCP admission record and lookup tool | A2A-01 to A2A-13, MCP-01 to MCP-10 |
 | [ADR 005](decisions/005-artifact-publication.md) — verified publication only | A2A artifact metadata; MCP content-addressed resource | A2A-14, MCP-11 |
-| [ADR 006](decisions/006-protocol-adapters.md) — negotiation and adapter boundaries | Pinned revisions, feature set, rejection codes | A2A-15, A2A-16, MCP-12, MCP-13, NEG-01 to NEG-03 |
+| [ADR 006](decisions/006-protocol-adapters.md) — negotiation and adapter boundaries | Target revisions, feature set, rejection codes | A2A-15, A2A-16, MCP-12, MCP-13, NEG-01 to NEG-03 |
 | [Receipt fixtures](../experiments/authorization/lookup-receipts-v1.json) | Receipt grammar and state vocabulary | A2A-07 to A2A-09, MCP-05 to MCP-07 |
+
+The native path is not an external mapping and needs no adapter vector. Its delivery contract is qualified by the existing receipt-recovery fixtures: the worker fixture's externally measured start count, the relay fixture's recovery by Request ID and the plugin fixture's recovered exit code all show a receipt recovered without a model-initiated report.
 
 The negotiation rows extend the existing shared vectors rather than restating them. Revision mismatch, unknown requirements, optional handling, duplicate names and malformed offers are already covered there; NEG-01 to NEG-03 add the adapter feature set and the deferred-requirement case.
 
 ## Open questions
 
-1. **A2A extension declaration.** `v0.3` Agent Cards declared extensions with a `required` flag. Confirm whether the pinned `v1.0` revision keeps an equivalent declaration. Without one, the adapter must enforce requirements per operation, which turns every requirement into an `unsupported_feature` at call time instead of at discovery.
-2. **Task ID reuse.** Minting the A2A Task ID from the Request ID is what makes early cancellation addressable. Confirm that no A2A client assumes task IDs are server-generated and unguessable, and that the adapter's peer scoping is sufficient isolation.
-3. **MCP revision for the partner host.** The pinned revision removes sessions and stream resumption. Confirm the DSH Mobile host implements `server/discover` and per-request version negotiation before R1 pins it, or the adapter needs a compatibility path that the specification no longer describes.
-4. **MCP tasks extension.** Decide whether an effectful call may rely on `io.modelcontextprotocol/tasks` at all, or whether the lookup tool alone must support every host. The extension is optional, so a host without it cannot cancel a task it does not poll.
+### Resolved
+
+1. **MCP surface for a first-class host.** DSH Mobile and DeepSeek Harness do not implement MCP `server/discover` and do not implement `io.modelcontextprotocol/tasks`, and they do not need to. Both are first-class hosts on the native path: the plugin binds the Gateway API and reports through delivery ingress. MCP remains an independent external adapter, so discovery and version negotiation apply to external MCP clients only, and no compatibility path is owed inside the host.
+2. **MCP tasks extension.** The lookup tool is the durable read path on every host, and the tasks extension is an optional accelerator for a host that already polls it. An effectful call may advertise the extension, but no conformance vector may require it, and no completion may be reported through it alone.
+
+### Open
+
+3. **A2A extension declaration.** `v0.3` Agent Cards declared extensions with a `required` flag. Confirm whether the target `v1.0` line keeps an equivalent declaration. Without one, the adapter must enforce requirements per operation, which turns every requirement into an `unsupported_feature` at call time instead of at discovery.
+4. **Task ID reuse.** Minting the A2A Task ID from the Request ID is what makes early cancellation addressable. Confirm that no A2A client assumes task IDs are server-generated and unguessable, and that the adapter's peer scoping is sufficient isolation.
 5. **Indeterminate state in A2A.** Reporting `failed` for `outcome_unknown` terminates polling but conflates an unknown outcome with a failed one for a client that ignores metadata. Decide whether the adapter may instead hold the task non-terminal, and what that does to client timeouts.
-6. **Attempt visibility.** The v1 receipt does not carry an Attempt ID, so `rovewire.attemptId` is only populated once [ADR 004](decisions/004-task-receipts.md)'s versioned records exist. Decide whether the mapping waits for that record or ships with the field absent.
+6. **Attempt visibility.** The v1 receipt does not carry an Attempt ID. The versioned record set at `docs/schemas/task-attempt-event-v1.json` (`x-record-version: 1`) defines `Task`, `Attempt`, `Receipt` and `Event`, and `attempt_id` appears on all four. Decide whether `rovewire.attemptId` stays absent for a peer that exchanges only v1 receipts, or whether the record set becomes the precondition for populating it.
 7. **Error binding.** The adapter codes need a numeric or status binding per transport, and the A2A `v1.0` error taxonomy differs from `v0.3`. Confirm the binding before R1 fixtures encode it.
