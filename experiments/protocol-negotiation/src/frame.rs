@@ -35,7 +35,9 @@ pub fn exchange_decision(
             "trailing hello data",
         ));
     }
-    let decision = serde_json::from_slice(&payload)
+    let decision = std::str::from_utf8(&payload)
+        .ok()
+        .and_then(|text| serde_json::from_str(text).ok())
         .map(|hello| negotiate(&hello, features))
         .unwrap_or(Decision::InvalidHello);
     let reply = match &decision {

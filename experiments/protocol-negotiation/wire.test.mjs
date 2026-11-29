@@ -42,3 +42,15 @@ for (const [name, input] of [
     assert.equal(result.stdout.length, 0);
   });
 }
+
+test("validate UTF-8 in ignored extension fields", () => {
+  const prefix = Buffer.from('{"revision":"1","required":[],"optional":[],"extension":"');
+  for (const [bytes, expected] of [
+    [Buffer.from("é"), ["accepted", []]],
+    [Buffer.from([0xff]), ["invalid_hello"]],
+  ]) {
+    const result = exchange(frame(Buffer.concat([prefix, bytes, Buffer.from('"}')])));
+    assert.equal(result.status, 0);
+    assert.deepEqual(result.stdout, frame(Buffer.from(JSON.stringify(expected))));
+  }
+});
