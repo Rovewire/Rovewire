@@ -2014,7 +2014,8 @@ assert outcome == sys.argv[2], outcome
             assert!(operation_name(tag).is_ok(), "tag {tag}");
         }
         assert_eq!(operation_name(9).unwrap(), "cancel-attempt");
-        for tag in [5u8, 8, 11, 255] {
+        assert_eq!(operation_name(5).unwrap(), "receive-removal");
+        for tag in [8u8, 11, 255] {
             assert!(operation_name(tag).is_err(), "tag {tag}");
         }
     }
