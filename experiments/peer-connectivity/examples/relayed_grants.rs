@@ -669,7 +669,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
     let size = report_size(report.artifact.size)?;
     ensure!(
-        report.exit_code == 0
+        report.exit_code == parse_exit_receipt(&recovered)?.1
             && report.artifact.name == "report.json"
             && report.artifact.sha256.len() == 64
             && data_encoding::HEXLOWER.decode(report.artifact.sha256.as_bytes()).is_ok(),

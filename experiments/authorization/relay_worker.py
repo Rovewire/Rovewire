@@ -164,9 +164,9 @@ def main(workspace, operation, peer, *arguments):
                 print("not_found")
                 return
             report = db.execute(
-                """SELECT tasks.task, reports.name, reports.size, reports.sha256
+                """SELECT tasks.task, reports.name, reports.size, reports.sha256, tasks.exit_code
                    FROM tasks JOIN reports USING (task)
-                   WHERE tasks.peer = ? AND tasks.request = ? AND tasks.exit_code = 0""",
+                   WHERE tasks.peer = ? AND tasks.request = ? AND tasks.exit_code IN (0, 17)""",
                 (peer, request_id),
             ).fetchone()
             attempt = None
@@ -179,7 +179,7 @@ def main(workspace, operation, peer, *arguments):
         elif operation == "range":
             _, offset_text, length_text = arguments
             offset, length = int(offset_text), int(length_text)
-            task, _, size, digest = report
+            task, _, size, digest, _ = report
             if not (0 <= offset < size and 1 <= length <= min(65536, size - offset)):
                 print("invalid_range")
                 return
@@ -194,8 +194,8 @@ def main(workspace, operation, peer, *arguments):
                 return
             print(data.hex())
         else:
-            task, name, size, digest = report
-            manifest = {"task": task, "exit_code": 0,
+            task, name, size, digest, exit_code = report
+            manifest = {"task": task, "exit_code": exit_code,
                         "artifact": {"name": name, "size": size, "sha256": digest}}
             if attempt:
                 manifest["attempt"] = attempt[0]
