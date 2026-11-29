@@ -91,14 +91,15 @@ def check(relay, probe):
         submit.wait(timeout=5)
         assert live_attempt(workspace) == (attempt, cursor)
         (workspace / f"{attempt}.release").touch()
-        command = [*client, "lookup-events", url, peer, request, str(cursor)]
+        command = [*client, "lookup-attempt-events", url, peer, request, str(cursor)]
         reply, arrived = asyncio.run(asyncio.wait_for(timed_lookup(command, key), timeout=65))
         replay_seconds = arrived - switched
         summary = worker.communicate(timeout=65)[0].strip()
         assert worker.returncode == 0 and summary == "receipt_matched=true starts=1"
         task, = (workspace / "starts").read_text().splitlines()
-        identity_line, receipt_line, events_line = reply.decode().splitlines()
+        identity_line, receipt_line, attempt_line, events_line = reply.decode().splitlines()
         assert [identity_line, receipt_line] == [f"id={identity}", f"receipt={task} 0"]
+        assert attempt_line == f"attempt={attempt}"
         assert events_line.startswith("events=")
         assert json.loads(events_line[7:]) == [{"attempt": attempt, "cursor": cursor + 1, "kind": "exited"}]
         decoder = Path(__file__).resolve().parents[2] / "dsh-host-probe" / "lookup-receipt.js"
