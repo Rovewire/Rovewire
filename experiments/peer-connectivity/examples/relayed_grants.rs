@@ -338,6 +338,18 @@ async fn append_until(
     Ok(())
 }
 
+/// Simulate an authenticated worker returning a valid-length but incorrect range.
+async fn send_corrupt_range(conn: &Connection, workspace: &Path) -> Result<()> {
+    let (frame, mut send) = read_frame(conn).await?;
+    ensure!(operation_name(frame.tag)? == "range", "expected range request");
+    let reply = dispatch_frame(workspace, frame, conn.remote_id()).await?;
+    let mut bytes = data_encoding::HEXLOWER.decode(reply.as_bytes())?;
+    *bytes.last_mut().context("empty range reply")? ^= 1;
+    send.write_all(data_encoding::HEXLOWER.encode(&bytes).as_bytes()).await?;
+    send.finish()?;
+    Ok(())
+}
+
 async fn live_events(
     observer: &Connection,
     worker: &Connection,
@@ -724,6 +736,32 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     .await?;
     publish_report(&partial, &dir, &report.artifact)?;
     println!("verified_report_bytes={size} resumed_at={offset}");
+    // Resume a second download with one corrupt byte from the same worker.
+    let published = dir.join(&report.artifact.sha256);
+    fs::copy(&published, &partial)?;
+    let suffix_offset = size.checked_sub(1).context("empty report fixture")?;
+    let range = serde_json::to_string(&(request_id, suffix_offset, 1))?;
+    let (suffix, ()) = tokio::try_join!(
+        send_request(&reconnected, 3, &range),
+        send_corrupt_range(&serving, &recovery_dir)
+    )?;
+    let suffix = data_encoding::HEXLOWER.decode(suffix.as_bytes())?;
+    ensure!(suffix.len() == 1, "expected one report byte");
+    {
+        use std::io::Write;
+        let mut staged = fs::OpenOptions::new().append(true).open(&partial)?;
+        staged.set_len(suffix_offset)?;
+        staged.write_all(&suffix)?;
+        staged.sync_data()?;
+    }
+    let rejected = publish_report(&partial, &dir, &report.artifact)
+        .err().context("corrupt report was published")?;
+    ensure!(rejected.to_string() == "report integrity mismatch", "unexpected rejection: {rejected}");
+    ensure!(!partial.exists(), "corrupt staged report survived");
+    use sha2::{Digest, Sha256};
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(fs::read(published)?));
+    ensure!(digest == report.artifact.sha256, "published report changed");
+    println!("corrupt_suffix_rejected=true published_digest_preserved=true");
     let replacement = builder(successor).await?;
     replacement.online().await;
     worker(
