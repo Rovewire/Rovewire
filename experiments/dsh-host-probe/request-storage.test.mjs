@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { apply } from './index.js'
 import { listPendingRequests, probeRequestStorage } from './request-storage.js'
 
 const requestId = 'a'.repeat(32)
@@ -79,4 +80,27 @@ test('concurrent approvals cannot overwrite the first request binding', async ()
   await write(inputDigest)
   assert.equal(writes, 1)
   assert.equal(records[requestId].inputDigest, inputDigest)
+})
+
+test('storage activation uses the registered JSON backend for the full request lifecycle', async () => {
+  const requests = {}
+  const unit = {
+    loadAll: async () => ({ tables: { requests } }),
+    putRecord: async (_, key, value) => { requests[key] = value },
+    deleteRecord: async (_, key) => { delete requests[key] },
+    close: async () => {},
+  }
+  const storage = { backend: { get(name) {
+    assert.equal(name, 'json')
+    return { kv: { open: async () => unit } }
+  } } }
+  const ctx = { async plugin(child) {
+    assert.deepEqual(child.inject, ['storage', 'storage.backend.json'])
+    await child.apply({ storage })
+  } }
+  const binding = { requestId, workerId, inputDigest }
+  for (const operation of ['write', 'read', 'remove']) {
+    await apply(ctx, { requestStorage: { operation, ...binding } })
+    assert.deepEqual(requests[requestId], operation === 'remove' ? undefined : { ...binding, state: 'pending' })
+  }
 })

@@ -5,7 +5,16 @@ import { fileURLToPath } from 'node:url'
 const execute = promisify(execFile)
 const executable = fileURLToPath(new URL('./bin/peer-connectivity', import.meta.url))
 
-export async function apply(ctx) {
+export async function apply(ctx, config = {}) {
+  if (config.requestStorage) {
+    const { probeRequestStorage } = await import('./request-storage.js')
+    await ctx.plugin({
+      inject: ['storage', 'storage.backend.json'],
+      apply: storageContext => probeRequestStorage(storageContext.storage, config.requestStorage),
+    })
+    return
+  }
+
   const controller = new AbortController()
   const pending = execute(executable, [], {
     // This disposable probe has no persistent work to flush.
