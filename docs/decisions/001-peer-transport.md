@@ -29,6 +29,15 @@ exchange and ten warm queries against Ubuntu. These results qualify this public
 listener topology. The earlier packet captures describe the preceding network
 configuration. Neither run switched interfaces during a task.
 
+### Private HTTPS relay with isolated peers
+
+The [split-network experiment](../../experiments/peer-connectivity/tests/split_network_relay.py)
+accepts `--https` to run a TLS relay with a private CA. The peers occupy separate
+subnets with routes to the relay and no route to each other or the Internet.
+Each peer originated one query and verified the reply from the other identity.
+The dialer reported the relay path. The relay counted 14,949 bytes sent and
+16,193 bytes received. The HTTP control also returned both replies.
+
 ## Evidence required for acceptance
 
 On separate residential and cellular networks, record selected paths before and after switching interfaces during an accepted task. Recover the receipt by Request ID and count worker starts. Exercise forced private relay with official discovery and relay endpoints blocked. Retain failed direct attempts and record which topology produced each result. Review those observations before accepting the transport choice.
