@@ -1,6 +1,7 @@
 """Switch a requester's interface while its paired worker holds a running attempt."""
 
 import argparse
+import asyncio
 import json
 from contextlib import ExitStack, closing
 import os
@@ -28,6 +29,28 @@ def live_attempt(workspace):
                 return rows[1][0], rows[1][2]
         time.sleep(0.02)
     raise TimeoutError("worker did not reach its running barrier")
+
+
+async def timed_lookup(command, key):
+    process = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    try:
+        process.stdin.write(key)
+        await process.stdin.drain()
+        process.stdin.close()
+        output = bytearray()
+        arrived = None
+        async for line in process.stdout:
+            if line.startswith(b"events="):
+                arrived = time.monotonic()
+            output.extend(line)
+        if await process.wait() or arrived is None:
+            raise RuntimeError("lookup exited without a successful event replay")
+        return bytes(output), arrived
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 def check(relay, probe):
@@ -68,8 +91,9 @@ def check(relay, probe):
         submit.wait(timeout=5)
         assert live_attempt(workspace) == (attempt, cursor)
         (workspace / f"{attempt}.release").touch()
-        reply = subprocess.check_output([*client, "lookup-events", url, peer, request, str(cursor)], input=key, timeout=65)
-        replay_seconds = time.monotonic() - switched
+        command = [*client, "lookup-events", url, peer, request, str(cursor)]
+        reply, arrived = asyncio.run(asyncio.wait_for(timed_lookup(command, key), timeout=65))
+        replay_seconds = arrived - switched
         summary = worker.communicate(timeout=65)[0].strip()
         assert worker.returncode == 0 and summary == "receipt_matched=true starts=1"
         task, = (workspace / "starts").read_text().splitlines()
@@ -96,7 +120,7 @@ def check(relay, probe):
             assert db.execute("SELECT kind FROM events WHERE attempt=? ORDER BY cursor", (attempt,)).fetchall() == [
                 ("accepted",), ("started",), ("exited",)]
         print(f"Interface replaced during execution; cursor {cursor} resumed at {cursor + 1}; "
-              f"verified reply and requester exit after {replay_seconds:.3f}s; one start.")
+              f"validated event line observed after {replay_seconds:.3f}s; one start.")
 
 
 if __name__ == "__main__":
