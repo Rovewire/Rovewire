@@ -83,6 +83,23 @@ def main(workspace, operation, peer, *arguments):
             if attempt:
                 manifest["attempt"] = attempt[0]
             print(json.dumps(manifest))
+    elif operation == "events":
+        request_id, after_text = arguments
+        after = int(after_text)
+        if not 0 <= after <= 2**63 - 1:
+            raise ValueError("invalid event cursor")
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+                print("[]")
+                return
+            rows = db.execute(
+                """SELECT events.attempt, cursor, kind FROM tasks
+                   JOIN attempts USING (task) JOIN events USING (attempt)
+                   WHERE peer = ? AND request = ? AND cursor > ? ORDER BY cursor""",
+                (peer, request_id, after),
+            )
+            print(json.dumps([{"attempt": attempt, "cursor": cursor, "kind": kind}
+                              for attempt, cursor, kind in rows]))
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
