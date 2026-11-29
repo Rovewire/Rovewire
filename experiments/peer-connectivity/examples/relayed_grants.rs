@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
     endpoint::{Connection, presets},
 };
 use std::{
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const ALPN: &[u8] = b"rovewire/experiments/project-test/1";
+const ALPN: &[u8] = b"rovewire/experiments/project-test/2";
 
 fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
     let script =
@@ -38,10 +38,17 @@ enum ReplyDelivery {
 
 async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let id = String::from_utf8(recv.read_to_end(64).await?)?;
+    let frame = recv.read_to_end(65).await?;
+    let (tag, id) = frame.split_first().context("missing operation")?;
+    let operation = match tag {
+        0 => "submit",
+        1 => "lookup",
+        _ => anyhow::bail!("unsupported operation"),
+    };
+    let id = std::str::from_utf8(id)?.to_owned();
     let peer = conn.remote_id();
     let dir = dir.to_owned();
-    let reply = tokio::task::spawn_blocking(move || worker(&dir, "submit", peer, &[id])).await??;
+    let reply = tokio::task::spawn_blocking(move || worker(&dir, operation, peer, &[id])).await??;
     match delivery {
         ReplyDelivery::Send => {
             send.write_all(reply.as_bytes()).await?;
@@ -58,7 +65,12 @@ async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
 }
 
 async fn request(conn: &Connection, id: &str) -> Result<String> {
+    send_request(conn, 0, id).await
+}
+
+async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<String> {
     let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&[operation]).await?;
     send.write_all(id.as_bytes()).await?;
     send.finish()?;
     Ok(String::from_utf8(recv.read_to_end(128).await?)?)
@@ -161,7 +173,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(lost.is_err(), "client received the withheld receipt");
     let (reconnected, serving) = connect(&a, &b).await?;
     let (recovered, ()) = tokio::try_join!(
-        request(&reconnected, request_id),
+        send_request(&reconnected, 1, request_id),
         dispatch(&serving, &recovery_dir)
     )?;
     let starts = fs::read_to_string(recovery_dir.join("starts"))?;
@@ -197,6 +209,22 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         request(&new_client, request_id),
         dispatch(&new_server, &recovery_dir)
     )?;
+    let (retired_lookup, ()) = tokio::try_join!(
+        send_request(&reconnected, 1, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(
+        retired_lookup == "denied",
+        "retired key retained read access"
+    );
+    let (successor_lookup, ()) = tokio::try_join!(
+        send_request(&new_client, 1, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        successor_lookup == original,
+        "successor lookup lost the receipt"
+    );
     ensure!(
         new_reply == original && fs::read_to_string(recovery_dir.join("starts"))? == starts,
         "rotated node lost its receipt or repeated execution"
@@ -268,9 +296,79 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
+async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
+    let ep = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Custom(url.clone().into()))
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await?;
+    println!("id={}", ep.id());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let peer: EndpointId = line.trim().parse()?;
+    ep.online().await;
+    if let Some(dir) = workspace {
+        ensure!(
+            fs::read_dir(dir)?.next().is_none(),
+            "workspace must be empty"
+        );
+        worker(dir, "init", peer, &[])?;
+        worker(dir, "grant", peer, &[])?;
+        let accept = || async {
+            let connection = ep.accept().await.context("endpoint closed")?.await?;
+            ensure!(connection.remote_id() == peer, "unexpected requester");
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let original = handle(&accept().await?, dir, ReplyDelivery::Disconnect).await?;
+        let next = accept().await?;
+        let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
+        next.closed().await;
+        let starts = fs::read_to_string(dir.join("starts"))?;
+        ensure!(
+            starts.lines().count() == 1
+                && original == recovered
+                && recovered == format!("{} 0", starts.trim()),
+            "receipt recovery mismatch"
+        );
+        println!("receipt_matched=true starts=1");
+    } else {
+        let address = EndpointAddr::new(peer).with_relay_url(url);
+        let first = ep.connect(address.clone(), ALPN).await?;
+        ensure!(
+            request(&first, "paired-recovery").await.is_err(),
+            "expected lost reply"
+        );
+        let next = ep.connect(address, ALPN).await?;
+        let receipt = send_request(&next, 1, "paired-recovery").await?;
+        ensure!(receipt.ends_with(" 0"), "missing successful receipt");
+        println!("lookup_exit=0");
+        next.close(0u8.into(), b"receipt received");
+    }
+    ep.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [mode, url] if mode == "query-peer" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                paired_exchange(url.parse()?, None),
+            )
+            .await?;
+        }
+        [mode, url, dir] if mode == "serve-peer" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                paired_exchange(url.parse()?, Some(Path::new(dir))),
+            )
+            .await?;
+        }
+        _ => {}
+    }
     ensure!(
         args.len() == 2,
         "usage: relayed_grants RELAY_URL EMPTY_DIRECTORY"
