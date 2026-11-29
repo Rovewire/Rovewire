@@ -41,6 +41,10 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id):
         db.execute("INSERT INTO cancellations VALUES (?, ?) ON CONFLICT DO NOTHING", key)
 
 
+REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS reports(task TEXT PRIMARY KEY, name TEXT NOT NULL,
+                                 size INTEGER NOT NULL, sha256 TEXT NOT NULL);"""
+
+
 def submit(workspace, authenticated_peer, request_id, payload):
     """Exercise one fixed capability within this fixture's temporary workspace."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
@@ -48,6 +52,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute(REPORT_SCHEMA)
             prior = db.execute(
                 "SELECT digest, task, exit_code FROM tasks WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -105,8 +110,6 @@ def initialize(workspace, granted_peer="paired-peer"):
                                 consumed INTEGER NOT NULL DEFAULT 0,
                                 PRIMARY KEY(peer, id));
             CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
-            CREATE TABLE reports(task TEXT PRIMARY KEY, name TEXT NOT NULL,
-                                 size INTEGER NOT NULL, sha256 TEXT NOT NULL);
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)

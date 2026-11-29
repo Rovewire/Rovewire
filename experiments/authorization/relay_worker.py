@@ -22,6 +22,9 @@ def main(workspace, operation, peer, *arguments):
     elif operation == "manifest":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reports'").fetchone():
+                print("not_found")
+                return
             report = db.execute(
                 """SELECT tasks.task, reports.name, reports.size, reports.sha256
                    FROM tasks JOIN reports USING (task)
