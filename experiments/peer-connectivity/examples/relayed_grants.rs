@@ -14,8 +14,9 @@ use std::{
 const ALPN: &[u8] = b"rovewire/experiments/project-test/2";
 
 fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs");
+    let script = env::var_os("ROVEWIRE_WORKER_ADAPTER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs"));
     let result = Command::new("node")
         .arg(script)
         .arg(dir)
