@@ -468,6 +468,38 @@ class SingleUseGrantTest(unittest.TestCase):
                 self.assertFalse((workspace / "starts").exists())
                 self.assertFalse((workspace / f"{task}.json").exists())
 
+    def test_revocation_after_process_creation_preserves_accepted_result(self):
+        payload = {"grant": "one-test", "capability": "project.test"}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            launched = threading.Event()
+            revoked = threading.Event()
+            launch = launch_if_authorized
+
+            def await_revocation(*args):
+                child = launch(*args)
+                self.assertIsNotNone(child)
+                launched.set()
+                self.assertTrue(revoked.wait(timeout=5))
+                return child
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with patch(__name__ + ".launch_if_authorized", await_revocation):
+                    accepted = pool.submit(submit, workspace, "paired-peer", "first", payload)
+                    try:
+                        self.assertTrue(launched.wait(timeout=5))
+                        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+                            db.execute("INSERT INTO revoked_grants VALUES ('paired-peer', 'one-test')")
+                    finally:
+                        revoked.set()
+                    task, outcome = accepted.result(timeout=10)
+
+            self.assertEqual(outcome, 0)
+            self.assertEqual(submit(workspace, "paired-peer", "first", payload), (task, 0))
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+            self.assertTrue((workspace / f"{task}.json").is_file())
+
     def test_grant_expiry_at_acceptance(self):
         payload = {"grant": "one-test", "capability": "project.test"}
         for now in (99, 100, 101):
