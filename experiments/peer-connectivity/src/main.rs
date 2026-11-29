@@ -130,6 +130,15 @@ async fn measure_benchmark(
     println!("connect_us={}", started.elapsed().as_micros());
     let warmup = query(&conn, 0, b"fixture.report").await?;
     println!("first_query_us={}", warmup.as_micros());
+    if env::var_os("ROVEWIRE_HANDOVER_BARRIER").is_some() {
+        io::stdout().flush()?;
+        tokio::task::spawn_blocking(|| -> Result<()> {
+            let mut signal = String::new();
+            io::stdin().read_line(&mut signal)?;
+            ensure!(signal.trim_end() == "route-replaced", "missing handover acknowledgement");
+            Ok(())
+        }).await??;
+    }
     for id in 1..=10 {
         let elapsed = query(&conn, id, b"fixture.report").await?;
         let paths = conn.paths();
