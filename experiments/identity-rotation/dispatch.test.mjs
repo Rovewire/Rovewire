@@ -151,3 +151,28 @@ test("signed membership expiry gates a worker with an unused task grant", t => {
     store.close();
   }
 });
+
+test("a worker database from another membership domain stays inactive", t => {
+  const root = mkdtempSync(join(tmpdir(), "rovewire-domain-restore-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const adapter = fileURLToPath(new URL("./relay-fixture.mjs", import.meta.url));
+  const peer = randomBytes(32).toString("hex");
+  const run = (dir, op, ...args) => execFileSync(process.execPath,
+    [adapter, dir, op, peer, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const source = join(root, "source");
+  const destination = join(root, "destination");
+  for (const dir of [source, destination]) {
+    mkdirSync(dir);
+    run(dir, "init");
+    run(dir, "grant");
+  }
+  const database = join(destination, "worker.sqlite");
+  const original = join(root, "original.sqlite");
+  copyFileSync(database, original);
+  copyFileSync(join(source, "worker.sqlite"), database);
+  assert.throws(() => run(destination, "submit", "restore-check"), /different membership owner/);
+  assert.equal(existsSync(join(destination, "starts")), false);
+  copyFileSync(original, database);
+  const receipt = run(destination, "submit", "restore-check");
+  assert.equal(receipt, readFileSync(join(destination, "starts"), "utf8").trim() + " 0");
+});

@@ -30,18 +30,21 @@ const worker = (action, node, ...args) => execFileSync(python,
 // Administrative operations are invoked by the test harness outside the QUIC connection.
 if (operation === "init") {
   writeFileSync(file("active-store"), "identity.sqlite", { flag: "wx" });
-  if (configuredAuthority) {
-    const db = new DatabaseSync(file("worker.sqlite"));
-    try {
-      db.exec("BEGIN IMMEDIATE");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  writeFileSync(file("worker.sqlite"), "", { flag: "wx" });
+  const db = new DatabaseSync(file("worker.sqlite"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("CREATE TABLE membership_owner(id INTEGER PRIMARY KEY CHECK(id = 1), public_key TEXT NOT NULL)");
+    db.prepare("INSERT INTO membership_owner VALUES (1, ?)").run(publicKey.export({ format: "jwk" }).x);
+    if (configuredAuthority) {
       db.exec("CREATE TABLE online_authority(id INTEGER PRIMARY KEY, url TEXT NOT NULL)");
       db.prepare("INSERT INTO online_authority VALUES (1, ?)").run(configuredAuthority);
-      db.exec("COMMIT");
-    } finally {
-      db.close();
     }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
   }
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   writeFileSync(file("owner.pem"), privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
   writeFileSync(file("owner.pub"), publicKey.export({ type: "spki", format: "pem" }), { flag: "wx" });
   const issuer = generateKeyPairSync("ed25519");
@@ -51,6 +54,17 @@ if (operation === "init") {
   writeFileSync(file("node-id"), randomBytes(32).toString("hex"), { flag: "wx" });
 }
 const owner = createPublicKey(readFileSync(file("owner.pub")));
+if (operation !== "init") {
+  const db = new DatabaseSync(file("worker.sqlite"), { readOnly: true });
+  try {
+    const paired = db.prepare("SELECT public_key FROM membership_owner WHERE id = 1").get();
+    if (paired?.public_key !== owner.export({ format: "jwk" }).x) {
+      throw new Error("Worker belongs to a different membership owner");
+    }
+  } finally {
+    db.close();
+  }
+}
 const active = readFileSync(file("active-store"), "utf8");
 if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
 const peerOperation = ["submit", "cancel", "cancel-attempt", "lookup", "task-record", "manifest", "range", "events"].includes(operation);
