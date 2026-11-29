@@ -18,9 +18,12 @@ test("a removal delivered during recovery persists in the active store", t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const adapter = fileURLToPath(new URL("./relay-fixture.mjs", import.meta.url));
   const peer = randomBytes(32).toString("hex");
-  const invoke = (operation, ...args) => execFileSync(process.execPath,
-    [adapter, dir, operation, peer, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+  const invokeAs = (key, operation, ...args) => execFileSync(process.execPath,
+    [adapter, dir, operation, key, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+  const invoke = (operation, ...args) => invokeAs(peer, operation, ...args);
+  const retained = randomBytes(32).toString("hex");
   invoke("init");
+  invokeAs(retained, "enroll-control");
   invoke("snapshot");
   const envelope = invoke("sign-removal");
   invoke("restore");
@@ -36,6 +39,10 @@ test("a removal delivered during recovery persists in the active store", t => {
   }
   assert.equal(invoke("submit", "pending-recovery"), "denied");
   assert.equal(existsSync(join(dir, "starts")), false);
+  invoke("reconcile");
+  assert.equal(invoke("submit", "after-recovery"), "denied");
+  const receipt = invokeAs(retained, "submit", "after-recovery");
+  assert.equal(receipt, readFileSync(join(dir, "starts"), "utf8").trim() + " 0");
 });
 
 test("restored membership gates actual worker starts with independently valid grants", async t => {
