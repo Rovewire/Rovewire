@@ -246,6 +246,16 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "membership authorized a start"
     );
     worker(&dir, "grant", a.id(), &[])?;
+    let (missing, ()) = tokio::try_join!(
+        send_request(&client, 1, "unsubmitted"),
+        dispatch(&server, &dir)
+    )?;
+    validate_lookup_receipt(&missing)?;
+    ensure!(
+        missing == "not_found" && !dir.join("starts").exists(),
+        "lookup of an unsubmitted request must return not_found without starting work"
+    );
+    println!("unsubmitted_lookup=not_found starts=0");
     let other = builder(foreign).bind().await?;
     other.online().await;
     let (other_client, other_server) = connect(&other, &b).await?;
