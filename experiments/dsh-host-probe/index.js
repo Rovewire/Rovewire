@@ -16,7 +16,11 @@ export async function apply(ctx, config = {}) {
   }
 
   const controller = new AbortController()
+  // The native probe resolves Android platform libraries independently of the Node host.
+  const childEnv = { ...process.env }
+  delete childEnv.LD_LIBRARY_PATH
   const pending = execute(executable, [], {
+    env: childEnv,
     // This disposable probe has no persistent work to flush.
     killSignal: 'SIGKILL',
     signal: controller.signal,
