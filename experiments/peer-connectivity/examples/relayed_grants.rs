@@ -288,8 +288,6 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "receipt crossed authenticated peer identities"
     );
     println!("foreign_grant_denied=true foreign_receipt_denied=true");
-    other_client.close(0u8.into(), b"verified");
-    other.close().await;
     let (retry, ()) = tokio::try_join!(request(&client, id), dispatch(&server, &dir))?;
     let starts = fs::read_to_string(dir.join("starts"))?;
     ensure!(
@@ -337,7 +335,28 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
             && !bounded.join("starts").exists(),
         "cancelled submission reached execution"
     );
+    worker(&bounded, "enroll-control", other.id(), &[])?;
+    let foreign_cancel = serde_json::to_string(&("bounded-test", now + 120))?;
+    let (cancelled, ()) = tokio::try_join!(
+        send_request(&other_client, 7, &foreign_cancel),
+        dispatch(&other_server, &bounded)
+    )?;
+    ensure!(
+        cancelled == "cancelled_before_acceptance",
+        "control peer cancellation failed"
+    );
     let receipt = bounded_request(6, "bounded-test", now + 120).await?;
+    let (foreign_lookup, ()) = tokio::try_join!(
+        send_request(&other_client, 1, "bounded-test"),
+        dispatch(&other_server, &bounded)
+    )?;
+    ensure!(
+        foreign_lookup == "not_found",
+        "control peer could read another peer's task"
+    );
+    other_client.close(0u8.into(), b"verified");
+    other.close().await;
+
     ensure!(receipt.ends_with(" 0"), "expected successful task");
     ensure!(
         bounded_request(6, "bounded-test", now + 121).await? == "conflict",
