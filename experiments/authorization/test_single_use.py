@@ -18,6 +18,10 @@ from contextlib import closing
 from pathlib import Path
 
 
+class InvalidAcceptanceDeadline(ValueError):
+    pass
+
+
 class SubmissionConflict(Exception):
     pass
 
@@ -70,7 +74,7 @@ def ensure_cancellation_deadline_column(db):
 
 def validate_acceptance_deadline(deadline, now):
     if type(deadline) is not int or not now < deadline <= now + 300:
-        raise ValueError("acceptance deadline outside the five-minute fixture window")
+        raise InvalidAcceptanceDeadline("acceptance deadline outside the five-minute fixture window")
 
 
 def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadline=None):

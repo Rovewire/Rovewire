@@ -48,14 +48,21 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
     let frame = recv.read_to_end(193).await?;
     let (tag, id) = frame.split_first().context("missing operation")?;
     let operation = match tag {
-        0 => "submit",
+        0 | 6 => "submit",
         1 => "lookup",
         2 => "manifest",
         3 => "range",
         4 => "events",
         _ => anyhow::bail!("unsupported operation"),
     };
-    let args = if *tag == 3 {
+    let args = if *tag == 6 {
+        let (request, deadline): (String, i64) = serde_json::from_slice(id)?;
+        ensure!(
+            !request.is_empty() && request.len() <= 64,
+            "invalid request ID"
+        );
+        vec![request, deadline.to_string()]
+    } else if *tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
         vec![request, offset.to_string(), length.to_string()]
@@ -298,6 +305,37 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "expected relay path"
     );
     println!("route=relay membership_starts=0 competing_starts=1 retry_starts=0");
+    let bounded = dir.join("bounded");
+    fs::create_dir(&bounded)?;
+    worker(&bounded, "init", a.id(), &[])?;
+    worker(&bounded, "grant", a.id(), &[])?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let bounded_request = async |deadline| {
+        let frame = serde_json::to_string(&("bounded-test", deadline))?;
+        let (reply, ()) = tokio::try_join!(
+            send_request(&client, 6, &frame),
+            dispatch(&server, &bounded)
+        )?;
+        Ok::<_, anyhow::Error>(reply)
+    };
+    ensure!(
+        bounded_request(now - 1).await? == "invalid_deadline" && !bounded.join("starts").exists(),
+        "expired request reached execution"
+    );
+    let receipt = bounded_request(now + 120).await?;
+    ensure!(receipt.ends_with(" 0"), "expected successful task");
+    ensure!(
+        bounded_request(now + 121).await? == "conflict",
+        "changed deadline accepted"
+    );
+    ensure!(
+        bounded_request(now + 120).await? == receipt
+            && fs::read_to_string(bounded.join("starts"))?.lines().count() == 1,
+        "deadline replay mismatch"
+    );
+    println!("expired_starts=0 bounded_starts=1 extended_deadline=conflict");
     let recovery_dir = dir.join("recovery");
     fs::create_dir(&recovery_dir)?;
     worker(&recovery_dir, "init", a.id(), &[])?;
