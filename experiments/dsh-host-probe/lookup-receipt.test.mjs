@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { decodeLookupOutput, recoverPendingTest } from './lookup-receipt.js'
+import { decodeLookupOutput, recoverBoundTaskRecord, recoverPendingTest } from './lookup-receipt.js'
 
 const vectors = JSON.parse(readFileSync(new URL('../authorization/lookup-receipts-v1.json', import.meta.url)))
 const requester = 'ab'.repeat(32)
@@ -88,3 +88,28 @@ test('invalid saved bindings close storage without contacting a worker', async t
     })
   }
 })
+
+const taskRecords = JSON.parse(readFileSync(new URL('../../crates/protocol/fixtures/task-records-v1.json', import.meta.url)))
+for (const vector of taskRecords.cases) {
+  test(vector.name, async () => {
+    const binding = { ...taskRecords.binding, state: 'pending', workerId: '34'.repeat(32) }
+    const unit = {
+      loadAll: async () => ({ tables: { requests: { [binding.requestId]: binding } } }),
+      close: async () => {},
+    }
+    const storage = { backend: { get: () => ({ kv: { open: async () => unit } }) } }
+    const payload = typeof vector.record === 'string' ? vector.record : JSON.stringify(vector.record)
+    const lookupRecord = async target => {
+      assert.deepEqual(target, { requestId: binding.requestId, workerId: binding.workerId })
+      return frame(vector.receipt) + 'record=' + payload
+    }
+    const recover = requesterId => recoverBoundTaskRecord({ storage, lookupRecord, requesterId }, binding.requestId)
+    if (vector.valid) {
+      const expected = vector.record === 'not_found' ? { state: 'not_found' } : vector.record
+      assert.deepEqual(await recover(requester), expected)
+      await assert.rejects(recover('cd'.repeat(32)), /Invalid requester lookup output/)
+    } else {
+      await assert.rejects(recover(requester))
+    }
+  })
+}
