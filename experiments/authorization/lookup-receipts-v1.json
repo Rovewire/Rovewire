@@ -1,0 +1,11 @@
+{
+  "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+  "receipts": {
+    "success": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 0",
+    "failure": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 17",
+    "signal": "f7d1fac3-7e81-41fd-afeb-b47daf02639e -9",
+    "running": "f7d1fac3-7e81-41fd-afeb-b47daf02639e running",
+    "uncertain": "f7d1fac3-7e81-41fd-afeb-b47daf02639e outcome_unknown",
+    "denied": "f7d1fac3-7e81-41fd-afeb-b47daf02639e dispatch_denied"
+  }
+}
