@@ -79,9 +79,18 @@ test("restored membership gates actual worker starts with independently valid gr
       const receipt = dispatch(a);
       assert.match(receipt, /^[a-f0-9-]{36} 0$/);
       const rotated = { ...a, previousKey: a.nextKey, nextKey: id(), revision: 2 };
-      receiver.apply(rotated, sign(null, bindingBytes(rotated), privateKey));
-      assert.throws(() => dispatch(a), /membership unavailable/);
-      assert.equal(dispatch(rotated), receipt);
+      const observer = new OwnerBindings(publicKey, destination, { readOnly: true });
+      try {
+        const lookup = key => observer.dispatchSync(key, nodeId => manage(nodeId, "lookup", "restore-check"));
+        assert.equal(lookup(a.nextKey), receipt);
+        receiver.apply(rotated, sign(null, bindingBytes(rotated), privateKey));
+        assert.throws(() => lookup(a.nextKey), /membership unavailable/);
+        assert.equal(lookup(rotated.nextKey), receipt);
+        assert.throws(() => dispatch(a), /membership unavailable/);
+        assert.equal(dispatch(rotated), receipt);
+      } finally {
+        observer.close();
+      }
       assert.deepEqual(readFileSync(join(dir, a.nodeId, "starts"), "utf8").trim().split(/\r?\n/),
         [receipt.split(" ")[0]]);
       assert.equal(existsSync(join(dir, b.nodeId, "starts")), false);
@@ -175,4 +184,26 @@ test("a worker database from another membership domain stays inactive", t => {
   copyFileSync(original, database);
   const receipt = run(destination, "submit", "restore-check");
   assert.equal(receipt, readFileSync(join(destination, "starts"), "utf8").trim() + " 0");
+});
+
+test("rotating a paired key preserves one worker grant and retires the previous key", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-rotated-worker-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adapter = fileURLToPath(new URL("./relay-fixture.mjs", import.meta.url));
+  const invoke = (operation, key, ...args) => execFileSync(process.execPath,
+    [adapter, dir, operation, key, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+  const oldKey = randomBytes(32).toString("hex");
+  const newKey = randomBytes(32).toString("hex");
+  invoke("init", oldKey);
+  invoke("grant", oldKey);
+  invoke("rotate", newKey, oldKey);
+  assert.equal(invoke("submit", oldKey, "build"), "denied");
+  assert.equal(existsSync(join(dir, "starts")), false);
+  const receipt = invoke("submit", newKey, "build");
+  const starts = () => readFileSync(join(dir, "starts"), "utf8").trim().split(/\r?\n/);
+  assert.equal(receipt, starts()[0] + " 0");
+  assert.equal(invoke("lookup", oldKey, "build"), "denied");
+  assert.equal(invoke("lookup", newKey, "build"), receipt);
+  assert.equal(invoke("submit", newKey, "build"), receipt);
+  assert.equal(starts().length, 1);
 });
