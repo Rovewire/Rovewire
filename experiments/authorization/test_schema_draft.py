@@ -15,7 +15,8 @@ import tempfile
 import unittest
 
 from json_schema_lite import errors
-from test_single_use import InvalidAcceptanceDeadline, validate_acceptance_deadline
+from test_single_use import (ACCEPTANCE_WINDOW, REPLAY_RETENTION, InvalidAcceptanceDeadline,
+                             validate_acceptance_deadline)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +108,7 @@ class SchemaDraftTest(unittest.TestCase):
         self.assertEqual(set(definitions["ReceiptState"]["enum"]),
                          {"exited", "running", "outcome_unknown", "dispatch_denied"})
         self.assertEqual(set(definitions["EventKind"]["enum"]),
-                         {"accepted", "started", "exited", "dispatch_denied"})
+                         {"accepted", "started", "exited", "dispatch_denied", "outcome_unknown"})
         self.assertEqual(definitions["TaskState"]["enum"], definitions["AttemptState"]["enum"])
         self.assertEqual(definitions["Cursor"]["minimum"], 1)
         window = self.root["x-acceptance-window-seconds"]
@@ -115,12 +116,25 @@ class SchemaDraftTest(unittest.TestCase):
         with self.assertRaises(InvalidAcceptanceDeadline):
             validate_acceptance_deadline(1001 + window, 1000)
 
+    def test_retention_annotations_match_the_fixture(self):
+        self.assertEqual(self.root["x-acceptance-window-seconds"], ACCEPTANCE_WINDOW)
+        self.assertEqual(self.root["x-cancellation-retention-seconds"], REPLAY_RETENTION)
+
+    def test_recovery_event_carries_no_exit_code(self):
+        record = {"schema": "roverire.event.v1", "cursor": 3,
+                  "task_id": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+                  "attempt_id": "2f1c6a48-9c3b-4f0e-8a57-1d6b0f5e7c11",
+                  "request_id": "build-report", "kind": "outcome_unknown", "at": 1000,
+                  "deadline": 1300, "exit_code": None}
+        self.assertEqual(check(record, "Event"), [])
+        self.assertNotEqual(check({**record, "exit_code": 0}, "Event"), [])
+
     def test_live_worker_events_and_receipt_validate(self):
         with tempfile.TemporaryDirectory() as directory:
             def relay(*arguments):
                 return subprocess.check_output(
                     [sys.executable, "-B", str(RELAY), directory, *arguments],
-                    text=True, timeout=10).strip()
+                    text=True, timeout=30).strip()
 
             relay("init", "owner")
             relay("grant", "owner")

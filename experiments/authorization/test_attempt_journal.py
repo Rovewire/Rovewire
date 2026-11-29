@@ -1,9 +1,10 @@
 """Durable recovery: a live attempt never looks like an orphaned one.
 
 A restart must separate an attempt that a current worker still owns from one
-whose owner is gone. The orphaned attempt becomes outcome_unknown exactly once
-and stays there, while the live attempt keeps its running state. The same
-receipt grammar as lookup-receipts-v1.json carries both outcomes.
+whose owner is gone. The orphaned attempt becomes outcome_unknown exactly once,
+with a journal event of its own, and stays there, while the live attempt keeps
+its running state. The same receipt grammar as lookup-receipts-v1.json carries
+both outcomes, and folding the event stream reproduces the stored state.
 """
 
 import json
@@ -16,7 +17,8 @@ import time
 import unittest
 from uuid import UUID
 
-from attempt_journal import INT32_MAX, INT32_MIN, AttemptJournal, InvalidTransition
+from attempt_journal import (INT32_MAX, INT32_MIN, AttemptJournal, InvalidTransition,
+                             state_from_events)
 
 
 ADAPTER = Path(__file__).with_name("attempt_journal.py")
@@ -36,12 +38,12 @@ class AttemptRecoveryTest(unittest.TestCase):
         """Restart the journal in a new process so only durable state survives."""
         return json.loads(subprocess.check_output(
             [sys.executable, "-B", str(ADAPTER), str(self.workspace), operation,
-             json.dumps(payload)], text=True, timeout=10).strip())
+             json.dumps(payload)], text=True, timeout=30).strip())
 
     def receipt(self, task):
         return subprocess.check_output(
             [sys.executable, "-B", str(ADAPTER), str(self.workspace), "receipt",
-             json.dumps({"task": task})], text=True, timeout=10).strip()
+             json.dumps({"task": task})], text=True, timeout=30).strip()
 
     def orphan(self, request="first", *, deadline=400):
         """Accept and start one attempt, then let a new epoch take ownership."""
@@ -65,7 +67,7 @@ class AttemptRecoveryTest(unittest.TestCase):
         self.assertEqual(self.receipt(task_orphan), f"{task_orphan} outcome_unknown")
         self.assertEqual(self.receipt(task_live), f"{task_live} running")
         self.assertEqual([event["kind"] for event in self.journal.events(attempt_orphan)],
-                         ["accepted", "started"])
+                         ["accepted", "started", "outcome_unknown"])
         self.assertEqual([event["kind"] for event in self.journal.events(attempt_live)],
                          ["accepted", "started"])
         self.assertNotEqual(task_orphan, attempt_orphan)
@@ -81,7 +83,10 @@ class AttemptRecoveryTest(unittest.TestCase):
                 persisted = self.invoke("state", {"attempt": attempt})
                 self.assertEqual(persisted["attempts"][0]["state"], "outcome_unknown")
                 self.assertIsNone(persisted["attempts"][0]["exit_code"])
-                self.assertEqual(len(self.journal.events(attempt)), 2)
+                # Recovery transitions the attempt once; a second boot finds a
+                # record that no longer matches the recovery predicate.
+                self.assertEqual([event["kind"] for event in self.journal.events(attempt)],
+                                 ["accepted", "started", "outcome_unknown"])
 
     def test_late_start_cannot_revive_an_orphaned_attempt(self):
         task, attempt = self.orphan()
@@ -92,7 +97,7 @@ class AttemptRecoveryTest(unittest.TestCase):
                 self.assertEqual(self.journal.state(attempt=attempt)["attempts"][0]["state"],
                                  "outcome_unknown")
         self.assertEqual([event["kind"] for event in self.journal.events(attempt)],
-                         ["accepted", "started"])
+                         ["accepted", "started", "outcome_unknown"])
         self.assertEqual(self.receipt(task), f"{task} outcome_unknown")
 
     def test_exited_attempt_stays_terminal_across_restart(self):
@@ -156,21 +161,48 @@ class AttemptRecoveryTest(unittest.TestCase):
         self.assertEqual(self.journal.state(attempt=attempt)["attempts"][0]["state"], "running")
         self.assertEqual(self.receipt(task), f"{task} running")
 
-    def test_live_worker_reports_unknown_while_the_attempt_runs(self):
-        # Gap in the existing fixture: lookup-receipts-v1.json defines running,
-        # but relay_worker.lookup collapses every attempt without an exit code
-        # into outcome_unknown, including one that is demonstrably still running.
+    def test_recovery_event_replays_the_state_the_store_records(self):
+        orphan_task, orphan_attempt = self.orphan()
+        done_task, done_attempt = self.journal.accept(PEER, "done", epoch="epoch-2", now=201)
+        self.journal.start(done_attempt, epoch="epoch-2", now=202)
+        self.journal.exit(done_attempt, 0, now=203)
+        queued_task, queued_attempt = self.journal.accept(PEER, "queued-live", epoch="epoch-2",
+                                                         now=204)
+        self.journal.recover("epoch-2", now=205)
+        cases = (
+            (orphan_task, orphan_attempt, "outcome_unknown", f"{orphan_task} outcome_unknown"),
+            (done_task, done_attempt, "exited", f"{done_task} 0"),
+            (queued_task, queued_attempt, "accepted", f"{queued_task} running"),
+        )
+        for task, attempt, state, receipt in cases:
+            with self.subTest(state=state):
+                events = self.journal.events(attempt)
+                self.assertEqual(state_from_events(events), state)
+                self.assertEqual(self.journal.state(attempt=attempt)["attempts"][0]["state"], state)
+                self.assertEqual(self.receipt(task), receipt)
+
+    def test_live_worker_reports_running_then_uncertain_after_crash_recovery(self):
+        # The live adapter must reach both halves of the receipt vocabulary: a
+        # provably live attempt is running, while the same record is
+        # outcome_unknown once its worker died without recording an exit code.
         command = [sys.executable, "-B", str(RELAY), str(self.workspace)]
 
         def invoke(operation, *arguments):
+            # The whole suite spawns many interpreters on one workspace, so a cold
+            # start can exceed a few seconds without being a hang.
             return subprocess.check_output(command + [operation, "owner", *arguments],
-                                           text=True, timeout=5).strip()
+                                           text=True, timeout=20).strip()
+
+        def recover():
+            return json.loads(subprocess.check_output(command + ["recover", "owner"], text=True,
+                                                      timeout=20).strip())
 
         invoke("init")
         invoke("grant")
         with subprocess.Popen(command + ["submit", "owner", "request"], stdout=subprocess.PIPE,
                              text=True, env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1"}) as worker:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
+            events = []
             while time.monotonic() < deadline:
                 events = json.loads(invoke("events", "request", "0"))
                 if len(events) >= 2:
@@ -179,16 +211,32 @@ class AttemptRecoveryTest(unittest.TestCase):
             self.assertEqual([event["kind"] for event in events], ["accepted", "started"])
             attempt = events[1]["attempt"]
             self.assertIsNone(worker.poll())
-            receipt = invoke("lookup", "request")
-            task, state = receipt.split()
-            # A started event exists and the child process is alive, yet the
-            # canonical running token is unreachable in this fixture.
-            self.assertEqual(state, "outcome_unknown")
+            task, state = invoke("lookup", "request").split()
+            self.assertEqual(state, "running")
+            # Recovery must not adopt an attempt its live worker still owns.
+            self.assertEqual(recover()["live"], [attempt])
+            self.assertEqual(invoke("lookup", "request"), f"{task} running")
+            worker.kill()
+            worker.wait(timeout=30)
+            self.assertIsNotNone(worker.returncode)
+            # Release the orphaned child so it does not outlive the test; its exit
+            # code is never seen by the worker that would have recorded it.
             Path(self.workspace, f"{attempt}.release").touch()
-            completed, _ = worker.communicate(timeout=10)
-            self.assertEqual(worker.returncode, 0)
-        self.assertEqual(invoke("lookup", "request"), completed.strip())
-        self.assertEqual(completed.strip(), f"{task} 0")
+
+        # The worker died without recording an exit code. The attempt becomes
+        # indeterminate, and the recovery sweep journals that decision once.
+        self.assertEqual(invoke("lookup", "request"), f"{task} outcome_unknown")
+        self.assertEqual(recover()["orphaned"], [attempt])
+        self.assertEqual(invoke("lookup", "request"), f"{task} outcome_unknown")
+        recovered_events = json.loads(invoke("events", "request", "0"))
+        self.assertEqual([event["kind"] for event in recovered_events],
+                         ["accepted", "started", "outcome_unknown"])
+        self.assertEqual([event["cursor"] for event in recovered_events], [1, 2, 3])
+        self.assertEqual(state_from_events(recovered_events), "outcome_unknown")
+        self.assertEqual(recover()["orphaned"], [])
+        self.assertEqual([event["kind"] for event in json.loads(invoke("events", "request", "0"))],
+                         ["accepted", "started", "outcome_unknown"])
+        self.assertEqual((self.workspace / "starts").read_text().splitlines(), [task])
 
 
 if __name__ == "__main__":

@@ -218,6 +218,20 @@
       }
     },
     {
+      "def": "Event",
+      "record": {
+        "schema": "roverire.event.v1",
+        "cursor": 3,
+        "task_id": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt_id": "2f1c6a48-9c3b-4f0e-8a57-1d6b0f5e7c11",
+        "request_id": "build-report",
+        "kind": "outcome_unknown",
+        "at": 1000,
+        "deadline": 1300,
+        "exit_code": null
+      }
+    },
+    {
       "def": "EventWire",
       "record": {
         "attempt": "2f1c6a48-9c3b-4f0e-8a57-1d6b0f5e7c11",
@@ -533,6 +547,21 @@
         "at": 1000,
         "deadline": 1300,
         "exit_code": null
+      }
+    },
+    {
+      "def": "Event",
+      "why": "recovery transition with an exit code",
+      "record": {
+        "schema": "roverire.event.v1",
+        "cursor": 3,
+        "task_id": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+        "attempt_id": "2f1c6a48-9c3b-4f0e-8a57-1d6b0f5e7c11",
+        "request_id": "build-report",
+        "kind": "outcome_unknown",
+        "at": 1000,
+        "deadline": 1300,
+        "exit_code": 0
       }
     },
     {

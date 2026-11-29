@@ -5,6 +5,7 @@
   "description": "Versioned records for one accepted request. Task, Attempt, Receipt and Event share the canonical identifiers and the receipt vocabulary already exercised by the authorization fixture, so a receipt rendered from these records parses as a v1 lookup receipt.",
   "x-record-version": 1,
   "x-acceptance-window-seconds": 300,
+  "x-cancellation-retention-seconds": 300,
   "type": "object",
   "$defs": {
     "TaskId": {
@@ -104,9 +105,10 @@
         "accepted",
         "started",
         "exited",
-        "dispatch_denied"
+        "dispatch_denied",
+        "outcome_unknown"
       ],
-      "description": "Journal kinds the live worker fixture emits. The transition into outcome_unknown has no kind yet; see ADR 004."
+      "description": "Journal kinds every fixture emits, each naming the durable state it records. outcome_unknown is the recovery transition an executor journals when it adopts an attempt whose owning worker is gone, so replaying the stream reaches the same indeterminate receipt as the stored record."
     },
     "ReceiptWire": {
       "type": "string",

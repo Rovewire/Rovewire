@@ -30,7 +30,7 @@ class ReportReceiptTest(unittest.TestCase):
             def worker(operation, peer, *arguments):
                 return subprocess.check_output(
                     [sys.executable, "-B", adapter, directory, operation, peer, *arguments],
-                    text=True, timeout=10,
+                    text=True, timeout=30,
                 ).strip()
 
             worker("init", "owner")

@@ -6,6 +6,9 @@ a boot epoch per worker, a heartbeat per running attempt, and a durable
 transition into outcome_unknown when the worker that owned an attempt is gone.
 A live attempt and an orphaned attempt therefore stay distinguishable after a
 restart instead of collapsing into one unknown exit code.
+
+The transition is journalled as an event of its own, so replaying the event
+stream reaches the same indeterminate state as the stored attempt record.
 """
 
 from contextlib import closing
@@ -23,6 +26,25 @@ STATES = ("accepted", "running", "exited", "dispatch_denied", "outcome_unknown")
 TERMINAL = ("exited", "dispatch_denied")
 WIRE_STATES = ("running", "outcome_unknown", "dispatch_denied")
 DEFAULT_HEARTBEAT_TTL = 30
+
+# One journal kind per durable transition; the kind of a transition into an
+# indeterminate outcome is the state it records.
+EVENT_STATES = {
+    "accepted": "accepted",
+    "started": "running",
+    "exited": "exited",
+    "dispatch_denied": "dispatch_denied",
+    "outcome_unknown": "outcome_unknown",
+}
+def state_from_events(events):
+    """Fold a journal projection into the durable attempt state it records."""
+    state = None
+    for event in events:
+        if event["kind"] not in EVENT_STATES:
+            raise ValueError(f"unknown journal kind {event['kind']!r}")
+        state = EVENT_STATES[event["kind"]]
+    return state
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workers(
@@ -184,6 +206,9 @@ class AttemptJournal:
                 if stale:
                     db.execute("UPDATE attempts SET state = 'outcome_unknown', updated_at = ? "
                                "WHERE attempt = ?", (now, attempt))
+                    # The transition is journalled exactly once because the stored
+                    # state no longer matches the recovery predicate afterwards.
+                    self._append(db, attempt, "outcome_unknown", now)
                     orphaned.append(attempt)
                 else:
                     live.append(attempt)
