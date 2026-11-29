@@ -34,6 +34,13 @@ RECEIPTS = """(SELECT tasks.*, CASE WHEN EXISTS (
 ) THEN 'dispatch_denied' ELSE exit_code END AS outcome FROM tasks)"""
 
 
+def receipt_source(db):
+    """Older stores record child exit codes without a dispatch event journal."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+        return RECEIPTS
+    return "(SELECT tasks.*, exit_code AS outcome FROM tasks)"
+
+
 def launch_if_authorized(db, workspace, peer, payload, task, attempt):
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -61,7 +68,7 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id):
         db.execute("BEGIN IMMEDIATE")
         key = authenticated_peer, request_id
         accepted = db.execute(
-            f"SELECT task, outcome FROM {RECEIPTS} WHERE peer = ? AND request = ?", key
+            f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?", key
         ).fetchone()
         if accepted is not None:
             if accepted[1] is not None:
