@@ -1,5 +1,11 @@
 [
   {
+    "name": "reject positional hello",
+    "hello": ["1", [], []],
+    "supported": [],
+    "expect": ["invalid_hello"]
+  },
+  {
     "name": "empty offer",
     "hello": {
       "revision": "1",

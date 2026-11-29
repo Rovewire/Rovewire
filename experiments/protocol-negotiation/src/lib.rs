@@ -8,6 +8,15 @@ pub struct Hello {
     optional: Vec<String>,
 }
 
+fn parse_hello(payload: &[u8]) -> Option<Hello> {
+    // Serde also decodes structs from positional arrays. The wire format uses named fields.
+    let first = payload.iter().find(|byte| !byte.is_ascii_whitespace());
+    if first != Some(&b'{') {
+        return None;
+    }
+    serde_json::from_str(std::str::from_utf8(payload).ok()?).ok()
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     Accepted(Vec<String>),
@@ -58,7 +67,7 @@ mod tests {
         for case in cases {
             let supported: Vec<String> = serde_json::from_value(case["supported"].clone()).unwrap();
             let supported: Vec<_> = supported.iter().map(String::as_str).collect();
-            let decision = serde_json::from_value(case["hello"].clone())
+            let decision = parse_hello(&serde_json::to_vec(&case["hello"]).unwrap())
                 .map(|hello| negotiate(&hello, &supported))
                 .unwrap_or(Decision::InvalidHello);
             let actual = match decision {
