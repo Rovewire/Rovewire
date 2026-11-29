@@ -1742,7 +1742,7 @@ async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&P
             (receipt, "denied") => (first_id, receipt),
             _ => anyhow::bail!("expected one denied request"),
         };
-        validate_success_receipt(receipt)?;
+        ensure!(parse_exit_receipt(receipt)?.1 == 0, "expected a successful task");
         ensure!(request(&conn, winner).await? == receipt, "winner receipt changed");
         ensure!(conn.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
         conn.close(0u8.into(), b"reopen for lookup");
