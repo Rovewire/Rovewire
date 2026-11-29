@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 use std::error::Error;
 pub const ALPN: &[u8] = b"rovewire/experiments/negotiation/1";
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
-fn cases() -> [(Value, Value); 3] {
+fn cases() -> [(Value, Value); 4] {
     [
+        (json!(["1", [], []]), json!(["invalid_hello"])),
         (
             json!({"revision":"1","required":["query"],"optional":["extra"]}),
             json!(["accepted", ["query"]]),
@@ -40,7 +41,7 @@ pub async fn receive(conn: Connection) -> Result<()> {
     conn.closed().await;
     Ok(())
 }
-pub async fn request(conn: &Connection) -> Result<()> {
+pub async fn request(conn: &Connection) -> Result<usize> {
     let cases = cases();
     let payload = serde_json::to_vec(&cases[0].0)?;
     let (mut send, mut recv) = conn.open_bi().await?;
@@ -62,5 +63,5 @@ pub async fn request(conn: &Connection) -> Result<()> {
         assert_eq!(u32::from_be_bytes(header.try_into()?) as usize, body.len());
         assert_eq!(serde_json::from_slice::<Value>(body)?, *expected);
     }
-    Ok(())
+    Ok(1 + cases.len())
 }
