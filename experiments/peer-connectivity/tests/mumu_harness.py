@@ -49,11 +49,15 @@ def push(local, remote):
 
 
 def device_paths():
+    # The stream fixture derives its gate and go files from the marker path.
+    marker = f"{DEVICE_DIR}/stream-ready"
     return {
         "dir": DEVICE_DIR,
         "probe": f"{DEVICE_DIR}/peer-connectivity",
         "ca": f"{DEVICE_DIR}/relay-root.der",
-        "marker": f"{DEVICE_DIR}/stream-ready",
+        "marker": marker,
+        "gate": f"{marker}.gate",
+        "go": f"{marker}.go",
     }
 
 
