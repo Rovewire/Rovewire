@@ -7,7 +7,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { confirmPendingRequest } from "../authorization/online-confirmation.mjs";
 import { applyDecision } from "../authorization/worker-decision.mjs";
 import { restoreBindings } from "./restore.mjs";
-import { bindingBytes, OwnerBindings, removalBytes } from "./bindings.mjs";
+import { bindingBytes, InvalidRemovalSignature, OwnerBindings, removalBytes } from "./bindings.mjs";
 
 const [dir, operation, peerKey, arg] = process.argv.slice(2);
 function verifiedAuthorityUrl(value) {
@@ -175,8 +175,13 @@ try {
   } else if (operation === "receive-removal") {
     if (!/^[A-Za-z0-9+/]{128}$/.test(arg)) throw new Error("Invalid removal envelope");
     const bytes = Buffer.from(arg, "base64");
-    store.recordRemoval(bytes.subarray(0, 32).toString("hex"), bytes.subarray(32));
-    console.log("applied");
+    try {
+      store.recordRemoval(bytes.subarray(0, 32).toString("hex"), bytes.subarray(32));
+      console.log("applied");
+    } catch (error) {
+      if (!(error instanceof InvalidRemovalSignature)) throw error;
+      console.log("denied");
+    }
   } else if (peerOperation) {
     try {
       console.log(await dispatchPeer());
