@@ -221,6 +221,85 @@ replayed exit as the next cursor.
 The L2 row injected five clean closes and six resets on the same leg and still replayed
 a single incremental event.
 
+### Worker re-admission across relay resets
+
+The L3 row of the receipt ladder recorded one lost worker: `serve-peer` exited with
+status one when a relay reset landed while it was admitting the requester, so the
+controller re-ran the whole cycle in a fresh workspace. The worker now parses the
+request frame before it touches the task store and re-admits the requester inside the
+same bounded transport budget the requester uses. A reset that happens before a frame
+is complete therefore costs one connection instead of the worker process, and a retry
+can never dispatch twice: the request ID alone decides whether a task starts.
+
+### Continuous outage across the gateway
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_long_outage.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --profiles L0-Baseline L2-Flaky --outage-seconds 18
+```
+
+The fixture stops the P1 gateway process for the whole window and starts a new instance
+afterwards, so the ADB-reversed port accepts nothing while the worker keeps its direct
+relay connection. Each dial attempt is bounded at four seconds, so the requester's retry
+loop owns the backoff instead of one blocking dial. Two cases run per profile:
+
+* receipt recovery: the submission withholds its reply, the gateway is stopped, and the
+  lookup requester starts inside the outage. It backs off until the relay is reachable
+  and returns the original receipt;
+* cursor streaming: the requester commits a cursor, the exit is written to history, and
+  the requester is held offline until the gateway is already down. It resumes from the
+  committed cursor once the relay returns.
+
+Two runs per row, given as run 1 / run 2:
+
+| Case | Profile | Gateway down (s) | Retries | Receipt or resume (s) | After the gateway returned (s) | Starts | Replay |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Receipt | L0-Baseline | 18.105 / 18.007 | 3 / 3 | 21.04 / 20.48 | 2.93 / 2.48 | 1 | — |
+| Receipt | L2-Flaky | 18.003 / 17.942 | 3 / 3 | 28.57 / 20.47 | 10.57 / 2.53 | 1 | — |
+| Stream | L0-Baseline | 18.136 / 17.949 | 3 / 3 | 16.28 / 15.56 | — | 1 | 1 event, cursor 2 to 3, 0 duplicates, 0 gaps |
+| Stream | L2-Flaky | 17.895 / 18.002 | 3 / 3 | 15.97 / 15.80 | — | 1 | 1 event, cursor 2 to 3, 0 duplicates, 0 gaps |
+
+Both cases kept exactly one worker start and one task row per request; the stream rows
+kept `accepted, started, exited` in cursor order across six worker connections. The
+measured window is the interval during which the reversed port accepts nothing, so it
+includes the new gateway's listener start. Gateway telemetry confirms the requester leg
+crossed it: the L2 stream run injected five clean closes and six resets before the stop,
+and one close and three resets after it.
+
+### Concurrent requests from one emulator
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_concurrent.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --count 6 --profiles L0-Baseline L2-Flaky
+```
+
+Each requester is a separate emulator process with its own identity and single-use
+grant. It races two submissions of the same request ID over two connections, then looks
+the receipt up on a third, so every distinct request also carries a competing duplicate
+retry. The worker serves all connections concurrently and reports how many frames it
+served.
+
+| Profile | Requests | Tasks | Starts | Consumed grants | Served frames | Connections | Submission retries | Elapsed (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0-Baseline | 6 | 6 | 6 | 6 | 18 | 24 | 6 | 14.02 |
+| L2-Flaky | 6 | 6 | 6 | 6 | 17 | 20 | 2 | 15.59 |
+
+All six receipts in each run were distinct, each matched the task row for its own
+request, and all three receipts per request (first submission, racing duplicate, lookup)
+carried the same task. The L2 gateway injected 24 clean closes and 24 resets across 63
+connections without changing the outcome. A second run repeated it: 23 and 21
+connections, 18 served frames on both profiles, and six tasks, six starts and six
+consumed grants per profile.
+
+The retries exist because the R0 fixture's SQLite adapter reports `database is locked`
+when twelve adapter processes run at once. That is a limitation of the single-writer
+fixture store, not of the transport or task semantics: the retried submission returned
+the prior receipt, consumed no extra grant and started no extra task.
+
 ### Direct path versus private relay
 
 Both directions use the same relay and the same probe. Warm queries are ten sequential
