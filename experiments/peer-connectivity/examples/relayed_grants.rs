@@ -655,10 +655,54 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
     Ok(())
 }
 
+// The fixture controller supplies the same ephemeral 32-byte key to each process.
+async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool) -> Result<()> {
+    use std::io::Read;
+    let mut key = [0; 32];
+    std::io::stdin().read_exact(&mut key)?;
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&key))
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Custom(url.clone().into()))
+        .bind()
+        .await?;
+    println!("id={}", endpoint.id());
+    endpoint.online().await;
+    let conn = endpoint
+        .connect(EndpointAddr::new(peer).with_relay_url(url), PAIRED_ALPN)
+        .await?;
+    ensure!(
+        offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
+        "request negotiation failed"
+    );
+    if lookup {
+        let receipt = send_request(&conn, 1, id).await?;
+        ensure!(receipt.ends_with(" 0"), "missing successful receipt");
+        println!("receipt={receipt}");
+        conn.close(0u8.into(), b"receipt received");
+    } else {
+        ensure!(request(&conn, id).await.is_err(), "expected lost reply");
+        println!("submission_reply_lost=true");
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, url, peer, id] if mode == "submit-peer" || mode == "lookup-peer" => {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "expected a 128-bit lowercase hexadecimal request ID"
+            );
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                requester_step(url.parse()?, peer.parse()?, id, mode == "lookup-peer"),
+            )
+            .await?;
+        }
         [mode, url, dir] if mode == "observe-live" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
