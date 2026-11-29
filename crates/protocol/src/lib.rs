@@ -1,3 +1,5 @@
+pub mod report;
+
 use serde::Deserialize;
 
 /// Experimental hello profile. The receiver supplies the features it implements.
