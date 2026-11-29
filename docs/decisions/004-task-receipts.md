@@ -58,6 +58,14 @@ re-enable an expired request: the window check refuses a late delivery on its
 own, so only a genuinely new request whose deadline lies inside the window can
 reuse the identifier. The executor runs the sweep during its boot recovery.
 
+## Interpreting a replayed exit
+
+For the single-attempt worker, exit code 125 records a numeric outcome. A requester can report a cooperative stop only when the same attempt's `exited` event carries `cooperative_stop` and its receipt records code 125. An older receipt with the same code leaves the reason unknown.
+
+The Rust requester validates the complete event history before selecting events after the saved cursor. The JavaScript DSH host probe checks the task, attempt and contiguous cursors against its saved checkpoint. At the terminal cursor it requires an explicit matching attempt header. An empty suffix supplies no additional evidence about why the task exited.
+
+The [shared replay vectors](../../crates/protocol/fixtures/terminal-replay-v1.json) cover ordinary completion, a legacy exit, a confirmed stop and three inconsistent placements or outcomes for the stop reason.
+
 ## Remaining gaps
 
 - An attempt that was accepted but never started is reported as `outcome_unknown` when its worker is lost. No external effect occurred, so this over-approximates uncertainty; the wire vocabulary has no queued token to express the narrower claim.
