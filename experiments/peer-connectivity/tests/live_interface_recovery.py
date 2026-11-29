@@ -33,20 +33,25 @@ def live_attempt(workspace):
 
 async def timed_lookup(command, key):
     process = await asyncio.create_subprocess_exec(
-        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, "ROVEWIRE_TRACE_LOOKUP_CONNECT": "1"})
     try:
         process.stdin.write(key)
         await process.stdin.drain()
         process.stdin.close()
         output = bytearray()
-        arrived = None
+        connected = arrived = None
         async for line in process.stdout:
+            if line.rstrip() == b"lookup_connected":
+                if connected is None:
+                    connected = time.monotonic()
+                continue
             if line.startswith(b"events="):
                 arrived = time.monotonic()
             output.extend(line)
-        if await process.wait() or arrived is None:
+        if await process.wait() or connected is None or arrived is None or connected > arrived:
             raise RuntimeError("lookup exited without a successful event replay")
-        return bytes(output), arrived
+        return bytes(output), connected, arrived
     finally:
         if process.returncode is None:
             process.kill()
@@ -92,7 +97,7 @@ def check(relay, probe):
         assert live_attempt(workspace) == (attempt, cursor)
         (workspace / f"{attempt}.release").touch()
         command = [*client, "lookup-attempt-events", url, peer, request, str(cursor)]
-        reply, arrived = asyncio.run(asyncio.wait_for(timed_lookup(command, key), timeout=65))
+        reply, connected, arrived = asyncio.run(asyncio.wait_for(timed_lookup(command, key), timeout=65))
         replay_seconds = arrived - switched
         summary = worker.communicate(timeout=65)[0].strip()
         assert worker.returncode == 0 and summary == "receipt_matched=true starts=1"
@@ -121,6 +126,7 @@ def check(relay, probe):
             assert db.execute("SELECT kind FROM events WHERE attempt=? ORDER BY cursor", (attempt,)).fetchall() == [
                 ("accepted",), ("started",), ("exited",)]
         print(f"Interface replaced during execution; cursor {cursor} resumed at {cursor + 1}; "
+              f"first lookup connection after {connected - switched:.3f}s; "
               f"validated event line observed after {replay_seconds:.3f}s; one start.")
 
 
