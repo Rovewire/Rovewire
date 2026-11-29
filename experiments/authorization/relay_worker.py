@@ -288,10 +288,17 @@ def main(workspace, operation, peer, *arguments):
                 db.execute("INSERT OR IGNORE INTO attempt_stops VALUES (?)", (attempt,))
                 result = "stop_requested"
         print(result)
-    elif operation == "cancel":
+    elif operation in ("cancel", "cancel-leased"):
+        membership_deadline = None
+        if operation == "cancel-leased":
+            lease_end, *arguments = arguments
+            membership_deadline = int(lease_end)
         request_id, deadline_text = arguments
         try:
-            prior = cancel_before_acceptance(workspace, peer, request_id, deadline=int(deadline_text))
+            prior = cancel_before_acceptance(workspace, peer, request_id, deadline=int(deadline_text),
+                                             membership_deadline=membership_deadline)
+        except PermissionError:
+            print("denied")
         except InvalidAcceptanceDeadline:
             print("invalid_deadline")
         except SubmissionConflict:

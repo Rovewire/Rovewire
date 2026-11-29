@@ -144,10 +144,13 @@ def prune_expired_cancellations(workspace, *, now, retention=REPLAY_RETENTION, l
         return prune_replay_window(db, now=now, retention=retention, limit=limit)
 
 
-def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadline=None):
+def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadline=None, membership_deadline=None):
     """Record a cancellation for an unseen request. An accepted task keeps its receipt."""
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        now = int(time.time())
+        if membership_deadline is not None and now >= membership_deadline:
+            raise PermissionError(request_id)
         ensure_cancellation_deadline_column(db)
         key = authenticated_peer, request_id
         accepted = db.execute(
@@ -157,7 +160,6 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadl
             if accepted[1] is not None:
                 return accepted
             raise SubmissionConflict("task already accepted")
-        now = int(time.time())
         # A cancellation delivered at or after the deadline it binds cannot
         # refuse anything: the request it would answer is already too late.
         if deadline is not None and delivered_after_deadline(deadline, now):
@@ -304,6 +306,23 @@ def crash_after_child_exit(workspace, payload, expected_exit):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_expired_membership_cannot_cancel_or_recover_a_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            with patch.object(time, "time", return_value=100):
+                with self.assertRaises(PermissionError):
+                    cancel_before_acceptance(workspace, "paired-peer", "job", deadline=150,
+                                             membership_deadline=100)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            receipt = submit(workspace, "paired-peer", "job", payload)
+            with patch.object(time, "time", return_value=100):
+                with self.assertRaises(PermissionError):
+                    cancel_before_acceptance(workspace, "paired-peer", "job", deadline=150,
+                                             membership_deadline=100)
+                self.assertEqual(cancel_before_acceptance(workspace, "paired-peer", "job", deadline=150,
+                                                        membership_deadline=101), receipt)
+
     def test_child_entry_after_membership_expiry_preserves_denial(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)

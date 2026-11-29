@@ -146,8 +146,8 @@ async function dispatchPeer() {
   }
   return store.dispatchSync(peerKey, (node, expiresAt) => {
     if (confirmedNode && confirmedNode !== node) throw new Error("Peer membership unavailable");
-    if (operation === "cancel-attempt" && expiresAt !== null) {
-      return worker("cancel-attempt-leased", node, String(expiresAt), ...process.argv.slice(5));
+    if ((operation === "cancel" || operation === "cancel-attempt") && expiresAt !== null) {
+      return worker(`${operation}-leased`, node, String(expiresAt), ...process.argv.slice(5));
     }
     if (operation === "submit" && (expiresAt !== null || confirmationDeadline !== undefined)) {
       const deadline = Math.min(expiresAt ?? Infinity, confirmationDeadline ?? Infinity);
