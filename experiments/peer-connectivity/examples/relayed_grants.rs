@@ -769,6 +769,26 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "replay skipped or duplicated events"
     );
     println!("event_cursor={cursor} replayed_events={}", replay.len());
+    let saved_prefix = fs::read(&partial)?;
+    let conflicting_manifest = async {
+        let (frame, send) = read_frame(&serving).await?;
+        ensure!(frame.tag == 2, "expected a manifest request");
+        let wire = dispatch_frame(&recovery_dir, frame, serving.remote_id()).await?;
+        let mut changed: serde_json::Value = serde_json::from_str(&wire)?;
+        let mut digest = changed["artifact"]["sha256"].as_str().context("missing report digest")?.to_owned();
+        ensure!(digest.len() == 64 && digest.is_ascii(), "invalid source digest");
+        let replacement = if digest.starts_with('0') { "1" } else { "0" };
+        digest.replace_range(..1, replacement);
+        changed["artifact"]["sha256"] = digest.into();
+        deliver(&serving, send, &serde_json::to_string(&changed)?, ReplyDelivery::Send).await
+    };
+    let (conflict, ()) = tokio::try_join!(
+        send_request(&reconnected, 2, request_id), conflicting_manifest
+    )?;
+    rovewire_protocol::report::ReportManifest::decode(&conflict)?;
+    ensure!(verify_resumed_manifest(&report, &conflict).is_err(), "changed manifest accepted");
+    ensure!(fs::read(&partial)? == saved_prefix, "saved report prefix changed");
+    println!("conflicting_manifest_rejected=true preserved_prefix_bytes={}", saved_prefix.len());
     let (resumed_manifest, ()) = tokio::try_join!(
         send_request(&reconnected, 2, request_id),
         dispatch(&serving, &recovery_dir)
