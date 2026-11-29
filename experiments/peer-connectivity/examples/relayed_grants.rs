@@ -49,13 +49,14 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
     let (tag, id) = frame.split_first().context("missing operation")?;
     let operation = match tag {
         0 | 6 => "submit",
+        7 => "cancel",
         1 => "lookup",
         2 => "manifest",
         3 => "range",
         4 => "events",
         _ => anyhow::bail!("unsupported operation"),
     };
-    let args = if *tag == 6 {
+    let args = if matches!(*tag, 6 | 7) {
         let (request, deadline): (String, i64) = serde_json::from_slice(id)?;
         ensure!(
             !request.is_empty() && request.len() <= 64,
@@ -312,29 +313,46 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let bounded_request = async |deadline| {
-        let frame = serde_json::to_string(&("bounded-test", deadline))?;
+    let bounded_request = async |tag, id: &str, deadline| {
+        let frame = serde_json::to_string(&(id, deadline))?;
         let (reply, ()) = tokio::try_join!(
-            send_request(&client, 6, &frame),
+            send_request(&client, tag, &frame),
             dispatch(&server, &bounded)
         )?;
         Ok::<_, anyhow::Error>(reply)
     };
     ensure!(
-        bounded_request(now - 1).await? == "invalid_deadline" && !bounded.join("starts").exists(),
+        bounded_request(6, "bounded-test", now - 1).await? == "invalid_deadline"
+            && !bounded.join("starts").exists(),
         "expired request reached execution"
     );
-    let receipt = bounded_request(now + 120).await?;
+    for tag in [7, 7, 6] {
+        ensure!(
+            bounded_request(tag, "early-cancel", now + 120).await? == "cancelled_before_acceptance",
+            "early cancellation did not survive replay"
+        );
+    }
+    ensure!(
+        bounded_request(6, "early-cancel", now + 121).await? == "conflict"
+            && !bounded.join("starts").exists(),
+        "cancelled submission reached execution"
+    );
+    let receipt = bounded_request(6, "bounded-test", now + 120).await?;
     ensure!(receipt.ends_with(" 0"), "expected successful task");
     ensure!(
-        bounded_request(now + 121).await? == "conflict",
+        bounded_request(6, "bounded-test", now + 121).await? == "conflict",
         "changed deadline accepted"
     );
     ensure!(
-        bounded_request(now + 120).await? == receipt
+        bounded_request(6, "bounded-test", now + 120).await? == receipt
             && fs::read_to_string(bounded.join("starts"))?.lines().count() == 1,
         "deadline replay mismatch"
     );
+    ensure!(
+        bounded_request(7, "bounded-test", now + 120).await? == receipt,
+        "late cancellation changed receipt"
+    );
+    println!("early_cancel_starts=0 late_cancel_preserved_receipt=true");
     println!("expired_starts=0 bounded_starts=1 extended_deadline=conflict");
     let recovery_dir = dir.join("recovery");
     fs::create_dir(&recovery_dir)?;
