@@ -5,10 +5,18 @@ use std::io::{self, Read, Write};
 const MAX_HELLO_BYTES: usize = 16 * 1024;
 
 pub fn exchange(
+    reader: impl Read,
+    writer: impl Write,
+    features: &[&str],
+) -> io::Result<()> {
+    exchange_decision(reader, writer, features).map(drop)
+}
+
+pub fn exchange_decision(
     mut reader: impl Read,
     mut writer: impl Write,
     features: &[&str],
-) -> io::Result<()> {
+) -> io::Result<Decision> {
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;
@@ -30,7 +38,7 @@ pub fn exchange(
     let decision = serde_json::from_slice(&payload)
         .map(|hello| negotiate(&hello, features))
         .unwrap_or(Decision::InvalidHello);
-    let reply = match decision {
+    let reply = match &decision {
         Decision::Accepted(names) => json!(["accepted", names]),
         Decision::UnsupportedRevision => json!(["unsupported_revision"]),
         Decision::UnsupportedFeature(name) => json!(["unsupported_feature", name]),
@@ -39,5 +47,6 @@ pub fn exchange(
     let body = serde_json::to_vec(&reply)?;
     writer.write_all(&(body.len() as u32).to_be_bytes())?;
     writer.write_all(&body)?;
-    writer.flush()
+    writer.flush()?;
+    Ok(decision)
 }
