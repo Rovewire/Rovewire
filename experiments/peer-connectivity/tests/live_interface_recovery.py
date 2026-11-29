@@ -77,6 +77,21 @@ def check(relay, probe):
         assert [identity_line, receipt_line] == [f"id={identity}", f"receipt={task} 0"]
         assert events_line.startswith("events=")
         assert json.loads(events_line[7:]) == [{"attempt": attempt, "cursor": cursor + 1, "kind": "exited"}]
+        decoder = Path(__file__).resolve().parents[2] / "dsh-host-probe" / "lookup-receipt.js"
+        checkpoint = {"requesterId": identity, "taskId": task, "attemptId": attempt, "cursor": cursor}
+        decoded = subprocess.check_output(
+            ["node", "--input-type=module", "-e", """
+                import { readFileSync } from 'node:fs'
+                const { decodeRecoveredEvents } = await import(process.argv[1])
+                const checkpoint = JSON.parse(process.argv[2])
+                console.log(JSON.stringify(decodeRecoveredEvents(readFileSync(0, 'utf8'), checkpoint)))
+            """, decoder.as_uri(), json.dumps(checkpoint)],
+            input=reply, timeout=10,
+        )
+        assert json.loads(decoded) == {
+            "receipt": {"taskId": task, "state": "exited", "exitCode": 0},
+            "events": [{"attempt": attempt, "cursor": cursor + 1, "kind": "exited"}],
+        }
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
             assert db.execute("SELECT kind FROM events WHERE attempt=? ORDER BY cursor", (attempt,)).fetchall() == [
                 ("accepted",), ("started",), ("exited",)]
