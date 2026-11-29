@@ -277,6 +277,17 @@ fn report_size(value: &serde_json::Value) -> Result<u64> {
         .context("invalid report size")
 }
 
+fn report_attempt<'a>(report: &'a serde_json::Value, expected_task: &str) -> Result<&'a str> {
+    ensure!(
+        canonical_uuid(expected_task) && report["task"].as_str() == Some(expected_task),
+        "unexpected report task"
+    );
+    report["attempt"]
+        .as_str()
+        .filter(|attempt| canonical_uuid(attempt) && *attempt != expected_task)
+        .context("invalid report attempt")
+}
+
 async fn append_until(
     client: &Connection,
     server: &Connection,
@@ -608,16 +619,13 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let report: serde_json::Value = serde_json::from_str(&manifest)?;
     let size = report_size(&report["artifact"]["size"])?;
     ensure!(
-        report["task"].as_str() == Some(starts.trim())
-            && report["exit_code"] == 0
+        report["exit_code"] == 0
             && report["artifact"]["name"] == "report.json"
             && report["artifact"]["sha256"].as_str().is_some_and(|hash|
                 hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
         "invalid terminal report manifest"
     );
-    let attempt = report["attempt"]
-        .as_str()
-        .context("missing attempt identity")?;
+    let attempt = report_attempt(&report, starts.trim())?;
     let (record, ()) = tokio::try_join!(
         send_request(&reconnected, 10, request_id),
         dispatch(&serving, &recovery_dir)
@@ -1753,6 +1761,21 @@ mod tests {
 
 
     use super::{event_query_args, operation_name};
+
+    #[test]
+    fn report_attempt_requires_distinct_canonical_ids_and_the_expected_task() {
+        use serde_json::json;
+
+        let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
+        let attempt = "2f70c384-0805-4435-b610-d157159f77bb";
+        let report = json!({"task": task, "attempt": attempt});
+        assert_eq!(super::report_attempt(&report, task).unwrap(), attempt);
+        assert!(super::report_attempt(&report, attempt).is_err());
+        for invalid in [json!(task), json!(attempt.to_uppercase()), json!(null), json!("")] {
+            assert!(super::report_attempt(&json!({"task": task, "attempt": invalid}), task).is_err());
+        }
+        assert!(super::report_attempt(&json!({"task": "short", "attempt": attempt}), "short").is_err());
+    }
 
     #[test]
     fn report_size_rejects_invalid_lengths_before_receiving_ranges() {
