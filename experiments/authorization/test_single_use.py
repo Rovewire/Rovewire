@@ -209,6 +209,27 @@ def crash_after_child_exit(workspace, payload):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_legacy_cancellation_survives_deadline_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            peer, request = "paired-peer", "legacy"
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+                db.execute("DROP TABLE cancellations")
+                db.execute("CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request))")
+                db.execute("INSERT INTO cancellations VALUES (?, ?)", (peer, request))
+
+            payload = {"capability": "project.test", "grant": "one-test"}
+            for delayed in (payload, {**payload, "accept_by": int(time.time()) + 60}):
+                with self.assertRaises(CancelledBeforeAcceptance):
+                    submit(workspace, peer, request, delayed)
+            cancel_before_acceptance(workspace, peer, request)
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT peer, request, deadline FROM cancellations").fetchall(),
+                                 [(peer, request, None)])
+                self.assertEqual(db.execute("SELECT consumed FROM grants").fetchone(), (0,))
+            self.assertFalse((workspace / "starts").exists())
+
     def test_bound_cancellation_rejects_reordered_and_extended_requests(self):
         with tempfile.TemporaryDirectory() as directory, patch("time.time", return_value=100):
             workspace = Path(directory)
