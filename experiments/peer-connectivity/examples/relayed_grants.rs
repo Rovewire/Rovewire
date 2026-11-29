@@ -48,14 +48,22 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
     let frame = recv.read_to_end(193).await?;
     let (tag, id) = frame.split_first().context("missing operation")?;
     let operation = match tag {
-        0 => "submit",
+        0 | 6 => "submit",
+        7 => "cancel",
         1 => "lookup",
         2 => "manifest",
         3 => "range",
         4 => "events",
         _ => anyhow::bail!("unsupported operation"),
     };
-    let args = if *tag == 3 {
+    let args = if matches!(*tag, 6 | 7) {
+        let (request, deadline): (String, i64) = serde_json::from_slice(id)?;
+        ensure!(
+            !request.is_empty() && request.len() <= 64,
+            "invalid request ID"
+        );
+        vec![request, deadline.to_string()]
+    } else if *tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
         vec![request, offset.to_string(), length.to_string()]
@@ -280,8 +288,6 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "receipt crossed authenticated peer identities"
     );
     println!("foreign_grant_denied=true foreign_receipt_denied=true");
-    other_client.close(0u8.into(), b"verified");
-    other.close().await;
     let (retry, ()) = tokio::try_join!(request(&client, id), dispatch(&server, &dir))?;
     let starts = fs::read_to_string(dir.join("starts"))?;
     ensure!(
@@ -298,6 +304,75 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "expected relay path"
     );
     println!("route=relay membership_starts=0 competing_starts=1 retry_starts=0");
+    let bounded = dir.join("bounded");
+    fs::create_dir(&bounded)?;
+    worker(&bounded, "init", a.id(), &[])?;
+    worker(&bounded, "grant", a.id(), &[])?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let bounded_request = async |tag, id: &str, deadline| {
+        let frame = serde_json::to_string(&(id, deadline))?;
+        let (reply, ()) = tokio::try_join!(
+            send_request(&client, tag, &frame),
+            dispatch(&server, &bounded)
+        )?;
+        Ok::<_, anyhow::Error>(reply)
+    };
+    ensure!(
+        bounded_request(6, "bounded-test", now - 1).await? == "invalid_deadline"
+            && !bounded.join("starts").exists(),
+        "expired request reached execution"
+    );
+    for tag in [7, 7, 6] {
+        ensure!(
+            bounded_request(tag, "early-cancel", now + 120).await? == "cancelled_before_acceptance",
+            "early cancellation did not survive replay"
+        );
+    }
+    ensure!(
+        bounded_request(6, "early-cancel", now + 121).await? == "conflict"
+            && !bounded.join("starts").exists(),
+        "cancelled submission reached execution"
+    );
+    worker(&bounded, "enroll-control", other.id(), &[])?;
+    let foreign_cancel = serde_json::to_string(&("bounded-test", now + 120))?;
+    let (cancelled, ()) = tokio::try_join!(
+        send_request(&other_client, 7, &foreign_cancel),
+        dispatch(&other_server, &bounded)
+    )?;
+    ensure!(
+        cancelled == "cancelled_before_acceptance",
+        "control peer cancellation failed"
+    );
+    let receipt = bounded_request(6, "bounded-test", now + 120).await?;
+    let (foreign_lookup, ()) = tokio::try_join!(
+        send_request(&other_client, 1, "bounded-test"),
+        dispatch(&other_server, &bounded)
+    )?;
+    ensure!(
+        foreign_lookup == "not_found",
+        "control peer could read another peer's task"
+    );
+    other_client.close(0u8.into(), b"verified");
+    other.close().await;
+
+    ensure!(receipt.ends_with(" 0"), "expected successful task");
+    ensure!(
+        bounded_request(6, "bounded-test", now + 121).await? == "conflict",
+        "changed deadline accepted"
+    );
+    ensure!(
+        bounded_request(6, "bounded-test", now + 120).await? == receipt
+            && fs::read_to_string(bounded.join("starts"))?.lines().count() == 1,
+        "deadline replay mismatch"
+    );
+    ensure!(
+        bounded_request(7, "bounded-test", now + 120).await? == receipt,
+        "late cancellation changed receipt"
+    );
+    println!("early_cancel_starts=0 late_cancel_preserved_receipt=true");
+    println!("expired_starts=0 bounded_starts=1 extended_deadline=conflict");
     let recovery_dir = dir.join("recovery");
     fs::create_dir(&recovery_dir)?;
     worker(&recovery_dir, "init", a.id(), &[])?;

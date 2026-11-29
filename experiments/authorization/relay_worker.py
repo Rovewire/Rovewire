@@ -7,7 +7,8 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from test_single_use import initialize, receipt_source, submit
+from test_single_use import (CancelledBeforeAcceptance, InvalidAcceptanceDeadline, SubmissionConflict,
+                             cancel_before_acceptance, initialize, receipt_source, submit)
 
 
 def verified_range(source, size, digest, offset, length):
@@ -110,11 +111,30 @@ def main(workspace, operation, peer, *arguments):
         else:
             task, code = receipt
             print(f"{task} {code}" if code is not None else f"{task} outcome_unknown")
-    elif operation == "submit":
-        request_id, = arguments
+    elif operation == "cancel":
+        request_id, deadline_text = arguments
         try:
-            task, code = submit(workspace, peer, request_id,
-                                {"grant": "one-test", "capability": "project.test"})
+            prior = cancel_before_acceptance(workspace, peer, request_id, deadline=int(deadline_text))
+        except InvalidAcceptanceDeadline:
+            print("invalid_deadline")
+        except SubmissionConflict:
+            print("conflict")
+        else:
+            print("cancelled_before_acceptance" if prior is None else f"{prior[0]} {prior[1]}")
+    elif operation == "submit":
+        request_id, *deadline = arguments
+        payload = {"grant": "one-test", "capability": "project.test"}
+        if deadline:
+            accept_by, = deadline
+            payload["accept_by"] = int(accept_by)
+        try:
+            task, code = submit(workspace, peer, request_id, payload)
+        except InvalidAcceptanceDeadline:
+            print("invalid_deadline")
+        except CancelledBeforeAcceptance:
+            print("cancelled_before_acceptance")
+        except SubmissionConflict:
+            print("conflict")
         except PermissionError:
             print("denied")
         else:

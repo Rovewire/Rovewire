@@ -24,9 +24,9 @@ if (operation === "init") {
 const owner = createPublicKey(readFileSync(file("owner.pub")));
 const active = readFileSync(file("active-store"), "utf8");
 if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
-const peerOperation = ["submit", "lookup", "manifest", "range", "events"].includes(operation);
+const peerOperation = ["submit", "cancel", "lookup", "manifest", "range", "events"].includes(operation);
 const store = new OwnerBindings(owner, file(peerOperation ? active : "identity.sqlite"), {
-  readOnly: peerOperation && operation !== "submit",
+  readOnly: peerOperation && operation !== "submit" && operation !== "cancel",
 });
 try {
   if (peerOperation) {
