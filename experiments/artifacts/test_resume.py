@@ -19,8 +19,13 @@ class Manifest:
             raise ValueError("invalid artifact manifest")
 
 
+MAX_FIXTURE_REPORT_BYTES = 4 * 1024 * 1024
+
+
 class Receiver:
     def __init__(self, directory, manifest):
+        if manifest.size > MAX_FIXTURE_REPORT_BYTES:
+            raise ValueError("report exceeds receiver limit")
         self.manifest = manifest
         self.partial = directory / f"{manifest.digest}.{manifest.size}.partial"
         self.complete = directory / manifest.digest
@@ -53,6 +58,13 @@ class ArtifactResumeTest(unittest.TestCase):
         self.data = bytes(range(256)) * 1024
         self.manifest = Manifest(len(self.data), sha256(self.data).hexdigest())
         self.receiver = Receiver(self.root, self.manifest)
+
+    def test_receiver_size_limit_before_staging(self):
+        boundary = 4 * 1024 * 1024
+        Receiver(self.root, Manifest(boundary, self.manifest.digest))
+        with self.assertRaisesRegex(ValueError, "receiver limit"):
+            Receiver(self.root, Manifest(boundary + 1, self.manifest.digest))
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_resume_after_reopening_directory(self):
         cut = 70001
