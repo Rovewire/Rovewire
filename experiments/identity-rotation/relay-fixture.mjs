@@ -216,7 +216,9 @@ try {
     } else if (operation === "reconcile") {
       const restored = new OwnerBindings(owner, file("restored.sqlite"));
       try {
-        restored.recordRemoval(node, readFileSync(file("removal.sig")));
+        const issuedRemoval = readFileSync(file("removal.sig"));
+        store.recordRemoval(node, issuedRemoval);
+        restored.recordRemoval(node, issuedRemoval);
         const ownerTime = Math.floor(Date.now() / 1000);
         const checkpoint = store.checkpointBytes(readFileSync(file("challenge"), "utf8"), ownerTime);
         restored.completeRecovery(sign(null, checkpoint, createPrivateKey(readFileSync(file("owner.pem")))), ownerTime);
