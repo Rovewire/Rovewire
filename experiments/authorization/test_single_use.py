@@ -45,7 +45,7 @@ def receipt_source(db):
     return "(SELECT tasks.*, exit_code AS outcome FROM tasks)"
 
 
-def launch_if_authorized(db, workspace, peer, payload, task, attempt):
+def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline):
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = int(time.time())
@@ -56,7 +56,7 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt):
                                WHERE r.peer = grants.peer AND r.id = grants.id)""",
             (peer, payload["grant"], payload["capability"], now, now),
         ).fetchone()
-        if not valid:
+        if not valid or (membership_deadline is not None and now >= membership_deadline):
             db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
             return None
         # Serialize local revocation with process creation, then unlock before waiting.
@@ -104,7 +104,7 @@ REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS reports(task TEXT PRIMARY KEY, nam
                                  size INTEGER NOT NULL, sha256 TEXT NOT NULL);"""
 
 
-def submit(workspace, authenticated_peer, request_id, payload):
+def submit(workspace, authenticated_peer, request_id, payload, *, membership_deadline=None):
     """Exercise one fixed capability within this fixture's temporary workspace."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(encoded).hexdigest()
@@ -117,6 +117,8 @@ def submit(workspace, authenticated_peer, request_id, payload):
                 attempt TEXT NOT NULL, cursor INTEGER NOT NULL, kind TEXT NOT NULL,
                 PRIMARY KEY(attempt, cursor))""")
             ensure_cancellation_deadline_column(db)
+            if membership_deadline is not None and int(time.time()) >= membership_deadline:
+                raise PermissionError(request_id)
             prior = db.execute(
                 f"SELECT digest, task, outcome FROM {RECEIPTS} WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -159,7 +161,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
         if granted.rowcount != 1:
             raise PermissionError(request_id)
 
-        child = launch_if_authorized(db, workspace, authenticated_peer, payload, task, attempt)
+        child = launch_if_authorized(db, workspace, authenticated_peer, payload, task, attempt, membership_deadline)
         if child is None:
             return task, "dispatch_denied"
         with child:
@@ -293,7 +295,7 @@ class SingleUseGrantTest(unittest.TestCase):
     def test_dispatch_denial_is_durable_after_acceptance(self):
         payload = {"grant": "one-test", "capability": "project.test"}
         adapter = Path(__file__).with_name("relay_worker.py")
-        for reason in ("expired", "revoked"):
+        for reason in ("expired", "revoked", "membership_expired"):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
                 initialize(workspace)
@@ -304,12 +306,17 @@ class SingleUseGrantTest(unittest.TestCase):
                         self.assertEqual(authority.execute("SELECT COUNT(*) FROM tasks").fetchone(), (1,))
                         if reason == "revoked":
                             authority.execute("INSERT INTO revoked_grants VALUES ('paired-peer', 'one-test')")
-                        else:
+                        elif reason == "expired":
                             authority.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
+                    if reason == "membership_expired":
+                        with patch.object(time, "time", return_value=deadline):
+                            return launch(db, *args)
                     return launch(db, *args)
 
+                deadline = int(time.time()) + 30
                 with patch(__name__ + ".launch_if_authorized", lose_authority):
-                    task, outcome = submit(workspace, "paired-peer", "race", payload)
+                    task, outcome = submit(workspace, "paired-peer", "race", payload,
+                                           membership_deadline=deadline)
                 self.assertEqual(outcome, "dispatch_denied")
                 for operation in ("lookup", "submit"):
                     receipt = subprocess.check_output(
@@ -340,8 +347,8 @@ class SingleUseGrantTest(unittest.TestCase):
 
     def test_queued_request_checks_expiry_after_acquiring_the_writer_lock(self):
         workspace_payload = {"grant": "one-test", "capability": "project.test"}
-        for release_time in (99, 100):
-            with self.subTest(release_time=release_time), tempfile.TemporaryDirectory() as directory:
+        for release_time, grant_end, member_end in ((99, 100, 110), (100, 100, 110), (100, 110, 100)):
+            with self.subTest(release_time=release_time, grant_end=grant_end, member_end=member_end), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
                 initialize(workspace)
                 connect = sqlite3.connect
@@ -355,21 +362,23 @@ class SingleUseGrantTest(unittest.TestCase):
 
                 with closing(connect(workspace / "worker.sqlite")) as holder:
                     with holder:
-                        holder.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
+                        holder.execute("UPDATE grants SET issued_at = 90, expires_at = ?", (grant_end,))
                     holder.execute("BEGIN IMMEDIATE")
                     with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
                             sqlite3, "connect", observe_connection), patch.object(time, "time", return_value=98) as clock:
-                        future = pool.submit(submit, workspace, "paired-peer", "queued", workspace_payload)
+                        future = pool.submit(submit, workspace, "paired-peer", "queued", workspace_payload,
+                                             membership_deadline=member_end)
                         try:
                             self.assertTrue(queued.wait(timeout=3))
                             self.assertFalse(future.done())
                             clock.return_value = release_time
                         finally:
                             holder.rollback()
-                        if release_time == 100:
+                        if release_time >= min(grant_end, member_end):
                             with self.assertRaises(PermissionError):
                                 future.result(timeout=5)
                             self.assertFalse((workspace / "starts").exists())
+                            self.assertEqual(holder.execute("SELECT consumed FROM grants").fetchone(), (0,))
                             self.assertEqual(holder.execute("SELECT COUNT(*) FROM tasks").fetchone(), (0,))
                         else:
                             task, code = future.result(timeout=5)
