@@ -10,7 +10,7 @@ A truncated prefix, truncated body, oversized length or trailing byte ends the e
 
 ## Receiver decisions
 
-Evaluate these rules in order. Compare decoded strings by Unicode scalar sequence, preserving case and normalization differences.
+Evaluate these rules in order. Revision and feature names must contain only Unicode scalar values. An unpaired surrogate escape in either field yields `["invalid_hello"]`. Compare valid names by scalar sequence, preserving case and normalization differences.
 
 1. Require a JSON object with one occurrence each of `revision`, `required` and `optional`. Ignore additional fields. The revision must be a nonempty string. Both feature lists must be arrays of nonempty strings. A feature may occur only once across both arrays. Return `["invalid_hello"]` for a violation.
 2. If the revision differs from `"1"`, return `["unsupported_revision"]`.
@@ -21,4 +21,4 @@ For example, a receiver supporting `query` and `receipt` answers
 `{"revision":"1","required":["query"],"optional":["future","receipt"]}`
 with `["accepted",["query","receipt"]]`.
 
-The [shared vectors](fixtures/vectors.json) supply the input object, receiver feature set and expected decision. To check a built executable at the byte-stream boundary, set `ROVEWIRE_NEGOTIATOR` to its path and run `node --test experiments/protocol-negotiation/wire.test.mjs` from the repository root.
+The [shared vectors](fixtures/vectors.json) and [Unicode cases](fixtures/unicode-offers.json) supply the input object, receiver feature set and expected decision. To check a built executable at the byte-stream boundary, set `ROVEWIRE_NEGOTIATOR` to its path and run `node --test experiments/protocol-negotiation/wire.test.mjs` from the repository root.
