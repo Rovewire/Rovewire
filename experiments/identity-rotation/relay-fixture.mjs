@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
 import { confirmPendingRequest } from "../authorization/online-confirmation.mjs";
-import { applyDecision } from "../authorization/worker-decision.mjs";
+import { applyDecision, decisionBytes } from "../authorization/worker-decision.mjs";
 import { restoreBindings } from "./restore.mjs";
 import { bindingBytes, InvalidRemovalSignature, OwnerBindings, removalBytes } from "./bindings.mjs";
 
@@ -230,6 +230,15 @@ try {
       } finally {
         restored.close();
       }
+    } else if (operation === "sign-grant" || operation === "sign-revocation") {
+      const grant = operation === "sign-grant";
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const decision = {
+        workspace: readFileSync(file("workspace-id"), "utf8"), peer: node,
+        revision: grant ? 1 : 2, action: grant ? "grant" : "revoke", issuedAt, expiresAt: issuedAt + 300,
+      };
+      const signature = sign(null, decisionBytes(decision), readFileSync(file("grant-issuer.pem")));
+      console.log(JSON.stringify({ decision, signature: signature.toString("hex") }));
     } else if (operation === "grant") {
       worker("grant", node);
     } else if (operation === "init" || operation === "rotate") {

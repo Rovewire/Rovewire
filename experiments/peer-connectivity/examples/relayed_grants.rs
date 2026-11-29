@@ -75,6 +75,7 @@ fn operation_name(tag: u8) -> Result<&'static str> {
     Ok(match tag {
         0 | 6 => "submit",
         7 => "cancel",
+        8 => "receive-decision",
         9 => "cancel-attempt",
         1 => "lookup",
         10 => "task-record",
@@ -95,37 +96,42 @@ struct RequestFrame {
 
 async fn read_frame(conn: &Connection) -> Result<(RequestFrame, SendStream)> {
     let (send, mut recv) = conn.accept_bi().await?;
-    let frame = recv.read_to_end(193).await?;
-    let (tag, id) = frame.split_first().context("missing operation")?;
-    operation_name(*tag)?;
-    let args = if matches!(*tag, 6 | 7) {
+    let mut tag = [0u8];
+    recv.read_exact(&mut tag).await.context("missing operation")?;
+    let tag = tag[0];
+    operation_name(tag)?;
+    let body = recv.read_to_end(if tag == 8 { 1024 } else { 192 }).await?;
+    let id = body.as_slice();
+    let args = if matches!(tag, 6 | 7) {
         let (request, deadline): (String, i64) = serde_json::from_slice(id)?;
         ensure!(
             !request.is_empty() && request.len() <= 64,
             "invalid request ID"
         );
         vec![request, deadline.to_string()]
-    } else if *tag == 9 {
+    } else if tag == 9 {
         let (request, attempt): (String, String) = serde_json::from_slice(id)?;
         ensure!(
             !request.is_empty() && request.len() <= 64 && canonical_uuid(&attempt),
             "invalid stop target"
         );
         vec![request, attempt]
-    } else if *tag == 5 {
+    } else if tag == 8 {
+        vec![std::str::from_utf8(id)?.to_owned()]
+    } else if tag == 5 {
         ensure!(id.len() == 128, "invalid removal envelope length");
         vec![std::str::from_utf8(id)?.to_owned()]
-    } else if *tag == 3 {
+    } else if tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
         vec![request, offset.to_string(), length.to_string()]
-    } else if *tag == 4 {
+    } else if tag == 4 {
         event_query_args(id)?
     } else {
         ensure!(id.len() <= 64, "request ID too long");
         vec![std::str::from_utf8(id)?.to_owned()]
     };
-    Ok((RequestFrame { tag: *tag, args }, send))
+    Ok((RequestFrame { tag, args }, send))
 }
 
 async fn dispatch_frame(dir: &Path, frame: RequestFrame, peer: EndpointId) -> Result<String> {
@@ -567,7 +573,55 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         denied == "denied" && !dir.join("starts").exists(),
         "membership authorized a start"
     );
-    worker(&dir, "grant", a.id(), &[])?;
+    // Isolate the single-request control from the fresh grant used for contention.
+    let control_dir = dir.join("single-request-control");
+    fs::create_dir(&control_dir)?;
+    worker(&control_dir, "init", a.id(), &[])?;
+    let (before_grant, ()) = tokio::try_join!(
+        request(&client, "control"), dispatch(&server, &control_dir)
+    )?;
+    ensure!(before_grant == "denied" && !control_dir.join("starts").exists());
+    let control_grant = worker(&control_dir, "sign-grant", a.id(), &[])?;
+    let (ack, ()) = tokio::try_join!(
+        send_request(&client, 8, &control_grant), dispatch(&server, &control_dir)
+    )?;
+    ensure!(ack == "applied");
+    let (after_grant, ()) = tokio::try_join!(
+        request(&client, "control"), dispatch(&server, &control_dir)
+    )?;
+    let (control_task, code) = parse_exit_receipt(&after_grant)?;
+    ensure!(code == 0 && fs::read_to_string(control_dir.join("starts"))?.lines().eq([control_task]));
+    println!("single_request_control=denied_then_exited starts_before=0 starts_after=1");
+    let revoked_dir = dir.join("revoked-before-delivery");
+    fs::create_dir(&revoked_dir)?;
+    worker(&revoked_dir, "init", a.id(), &[])?;
+    let stale = worker(&revoked_dir, "sign-grant", a.id(), &[])?;
+    let revocation = worker(&revoked_dir, "sign-revocation", a.id(), &[])?;
+    for (decision, envelope) in [("revocation", &revocation), ("stale_grant", &stale)] {
+        let sent = std::time::Instant::now();
+        let (ack, ()) = tokio::try_join!(
+            send_request(&client, 8, envelope),
+            dispatch(&server, &revoked_dir)
+        )?;
+        ensure!(ack == "applied", "signed decision delivery failed");
+        println!("decision={decision} acknowledged_us={}", sent.elapsed().as_micros());
+    }
+    let submitted = std::time::Instant::now();
+    let (after_replay, ()) = tokio::try_join!(
+        request(&client, "queued"),
+        dispatch(&server, &revoked_dir)
+    )?;
+    let denial_latency = submitted.elapsed();
+    ensure!(after_replay == "denied" && !revoked_dir.join("starts").exists(),
+        "delayed grant restored dispatch authority");
+    println!("route=relay signed_revocation_before_grant=denied starts=0");
+    println!("revoked_submission_denied_us={}", denial_latency.as_micros());
+    let grant = worker(&dir, "sign-grant", a.id(), &[])?;
+    let (ack, ()) = tokio::try_join!(
+        send_request(&client, 8, &grant),
+        dispatch(&server, &dir)
+    )?;
+    ensure!(ack == "applied", "worker did not acknowledge the signed grant");
     let (missing, ()) = tokio::try_join!(
         send_request(&client, 1, "unsubmitted"),
         dispatch(&server, &dir)
@@ -2328,7 +2382,8 @@ assert outcome == sys.argv[2], outcome
         }
         assert_eq!(operation_name(9).unwrap(), "cancel-attempt");
         assert_eq!(operation_name(5).unwrap(), "receive-removal");
-        for tag in [8u8, 11, 255] {
+        assert_eq!(operation_name(8).unwrap(), "receive-decision");
+        for tag in [11u8, 255] {
             assert!(operation_name(tag).is_err(), "tag {tag}");
         }
     }
