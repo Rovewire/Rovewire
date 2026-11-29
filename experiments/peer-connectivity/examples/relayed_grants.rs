@@ -288,6 +288,30 @@ fn verify_resumed_manifest(original: &rovewire_protocol::report::ReportManifest,
     Ok(())
 }
 
+fn publish_report(partial: &Path, directory: &Path, artifact: &rovewire_protocol::report::ReportArtifact) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut checksum = Sha256::new();
+    let mut input = fs::File::open(partial)?;
+    ensure!(input.metadata()?.len() == artifact.size, "unexpected report length");
+    let mut block = [0u8; 65536];
+    loop {
+        let n = input.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        checksum.update(&block[..n]);
+    }
+    drop(input);
+    let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
+    if digest != artifact.sha256 {
+        fs::remove_file(partial)?;
+        anyhow::bail!("report integrity mismatch");
+    }
+    fs::rename(partial, directory.join(digest))?;
+    Ok(())
+}
+
 async fn append_until(
     client: &Connection,
     server: &Connection,
@@ -698,26 +722,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         size,
     )
     .await?;
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut checksum = Sha256::new();
-    let mut input = fs::File::open(&partial)?;
-    ensure!(input.metadata()?.len() == size, "unexpected report length");
-    let mut block = [0u8; 65536];
-    loop {
-        let n = input.read(&mut block)?;
-        if n == 0 {
-            break;
-        }
-        checksum.update(&block[..n]);
-    }
-    drop(input);
-    let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
-    ensure!(
-        report.artifact.sha256 == digest,
-        "report integrity mismatch"
-    );
-    fs::rename(partial, dir.join(&digest))?;
+    publish_report(&partial, &dir, &report.artifact)?;
     println!("verified_report_bytes={size} resumed_at={offset}");
     let replacement = builder(successor).await?;
     replacement.online().await;
@@ -1736,6 +1741,32 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn corrupted_download_preserves_published_report() -> anyhow::Result<()> {
+        use super::publish_report;
+        use sha2::{Digest, Sha256};
+        use std::fs;
+
+        let directory = std::env::temp_dir().join(format!("rove-report-{}", iroh::SecretKey::generate().public()));
+        fs::create_dir(&directory)?;
+        let partial = directory.join("download.partial");
+        let original = b"verified";
+        let artifact = serde_json::from_value(serde_json::json!({
+            "name": "report.json",
+            "size": original.len(),
+            "sha256": data_encoding::HEXLOWER.encode(&Sha256::digest(original))
+        }))?;
+        fs::write(&partial, original)?;
+        publish_report(&partial, &directory, &artifact)?;
+        fs::write(&partial, b"verifieX")?;
+        let error = publish_report(&partial, &directory, &artifact).unwrap_err();
+        assert_eq!(error.to_string(), "report integrity mismatch");
+        assert!(!partial.exists());
+        assert_eq!(fs::read(directory.join(&artifact.sha256))?, original);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn direct_grant_competition_starts_one_child() -> anyhow::Result<()> {
         use super::*;
