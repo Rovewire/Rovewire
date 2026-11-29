@@ -1,4 +1,5 @@
 pub mod events;
+pub mod receipt;
 pub mod report;
 
 use serde::Deserialize;
