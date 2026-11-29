@@ -139,3 +139,207 @@ Both used relay-only endpoints. The second Android process retained the requeste
 identity and returned the task ID from the worker's sole start record with exit
 code zero. Recovery inside the running DSH plugin and physical Wi-Fi to cellular
 handover require separate qualification.
+
+## MuMu x86_64 requester across a private relay and a fault ladder
+
+The requester runs inside a MuMu emulator (`SM-G9900`, API 35, `x86_64`) whose only
+interface is `wlan0=10.0.2.15/24` behind QEMU user-mode networking. The worker runs in
+WSL. Both peers use the same self-hosted relay with a private certificate authority,
+so the requester trusts only `ROVEWIRE_RELAY_CA_DER` and every public root is rejected.
+
+### Recorded topology
+
+| Hop | Endpoint | Notes |
+| --- | --- | --- |
+| Emulator requester | `https://127.0.0.1:19101` | guest loopback, the port the fixture publishes |
+| ADB reverse | `adb -s SERIAL reverse tcp:19101 tcp:HOST` | the fixtures remove only their own `tcp:191xx` tunnel |
+| Host forwarding | Windows loopback to the WSL interface | a WSL listener on `0.0.0.0` is reachable from the host loopback |
+| Fault gateway | `0.0.0.0:19102` to `127.0.0.1:19101` | byte-level TCP/TLS proxy, inserted for the ladder only |
+| Private relay | `0.0.0.0:19101`, `cert_mode="Manual"` | manual certificate, address discovery disabled |
+| WSL worker | relay-only endpoint | dials the relay directly, outside the gateway |
+
+The guest routes only `10.0.2.0/24`, yet it reached the WSL interface address over UDP
+in the direct runs below, so QEMU user-mode networking hands traffic that leaves its
+own subnet to the host stack. No inbound guest mapping (`emu redir`) was required, and
+the emulator console rejected the redirection commands that were attempted.
+
+### Receipt recovery under the fault ladder
+
+The P1 fault gateway is read-only input: point `ROVEWIRE_FAULT_GATEWAY` at the script
+and the fixture starts and stops it. Each profile runs with a fixed seed, a fresh
+worker workspace and a fresh requester identity.
+
+```sh
+export ROVEWIRE_FAULT_GATEWAY=/path/to/fault-gateway/fault_gateway.py
+cargo build --locked --target x86_64-linux-android --example relayed_grants
+llvm-strip --strip-all target/x86_64-linux-android/debug/examples/relayed_grants
+python3 experiments/peer-connectivity/tests/mumu_receipt_ladder.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay \
+  --profiles L0-Baseline L1-Throttle L2-Flaky L3-Chaos
+```
+
+The device leg is `adb -s 127.0.0.1:16672 reverse tcp:19101 tcp:19102`; the worker leg
+is a direct `https://127.0.0.1:19101` connection. Each cycle negotiates `project.test`,
+submits, loses the receipt because the worker withholds the reply and closes the
+connection, and then looks the receipt up again by request ID in a second requester
+process. Measured with seed `20251129`:
+
+| Profile | Result | Cycles | Submit (ms) | Recovery (ms) | Starts | Gateway bytes up/down | FIN | RST | Blackholes | Outages | Relay bytes recv/sent |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0-Baseline | pass | 1 | 5746.3 | 3593.1 | 1 | 26062 / 28864 | 0 | 0 | 0 | 0 | 38563 / 38563 |
+| L1-Throttle | pass | 1 | 5344.2 | 2390.5 | 1 | 26426 / 29218 | 0 | 0 | 0 | 0 | 38717 / 38717 |
+| L2-Flaky | pass | 1 | 6930.8 | 3480.1 | 1 | 32970 / 49477 | 5 | 6 | 0 | 0 | 40056 / 39280 |
+| L3-Chaos | pass | 2 | 25355.4 | 24475.4 | 1 | 105623 / 108745 | 0 | 17 | 4 | 391 | 136216 / 91310 |
+
+Recovery is the second requester process only: `lookup-peer` in milliseconds of wall
+clock including the ADB round trip and any lookup the fixture had to repeat, with the
+probe's own successful `lookup_us` ranging from 0.79 s at L3 to 1.72 s at L0. The relay
+counters moved by the same order as the gateway bytes, so the requester leg really
+crossed the gateway and the private relay, and the L2 and L3 rows injected faults on
+that leg.
+
+At L3 the first cycle lost the worker itself: `serve-peer` exited with status one while
+the relay socket was reset during admission, and the controller re-ran the whole cycle
+in a fresh workspace. The recovered cycle kept exactly one worker start, so the retry
+never duplicated execution. A repeat L3 run completed in a single cycle (submit 4.3 s,
+recovery 41.5 s, 2 blackholes, 13 resets, 70 outages), so that first-cycle loss is
+intermittent rather than systematic. Bounded transport retry covers connection
+acquisition only; a withheld receipt still needs the explicit second lookup, which is
+what the fixture measures.
+
+### Live event cursor streaming
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_event_stream.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --profiles L0-Baseline L2-Flaky
+```
+
+The worker holds the child until a release file appears. The requester submits on one
+connection, reads `accepted` and `started` on a second one, drops that connection
+mid-stream, reconnects and resumes from the last cursor. It writes a device marker so
+the controller releases the child only after the cursor is committed, then accepts the
+replayed exit as the next cursor.
+
+| Profile | Result | Initial events | Cursor on drop | Replayed | Duplicates and gaps | Connections | Starts | Reconnect (ms) | Exit replay (ms) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| L0-Baseline | pass | 2 | 2 | 1 (`exited`) | 0 / 0, `accepted,started,exited` | 3 | 1 | 1151.8 | 2170.2 |
+| L2-Flaky | pass | 2 | 2 | 1 (`exited`) | 0 / 0, `accepted,started,exited` | 3 | 1 | 1154.5 | 2171.5 |
+
+The L2 row injected five clean closes and six resets on the same leg and still replayed
+a single incremental event.
+
+### Worker re-admission across relay resets
+
+The L3 row of the receipt ladder recorded one lost worker: `serve-peer` exited with
+status one when a relay reset landed while it was admitting the requester, so the
+controller re-ran the whole cycle in a fresh workspace. The worker now parses the
+request frame before it touches the task store and re-admits the requester inside the
+same bounded transport budget the requester uses. A reset that happens before a frame
+is complete therefore costs one connection instead of the worker process, and a retry
+can never dispatch twice: the request ID alone decides whether a task starts.
+
+### Continuous outage across the gateway
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_long_outage.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --profiles L0-Baseline L2-Flaky --outage-seconds 18
+```
+
+The fixture stops the P1 gateway process for the whole window and starts a new instance
+afterwards, so the ADB-reversed port accepts nothing while the worker keeps its direct
+relay connection. Each dial attempt is bounded at four seconds, so the requester's retry
+loop owns the backoff instead of one blocking dial. Two cases run per profile:
+
+* receipt recovery: the submission withholds its reply, the gateway is stopped, and the
+  lookup requester starts inside the outage. It backs off until the relay is reachable
+  and returns the original receipt;
+* cursor streaming: the requester commits a cursor, the exit is written to history, and
+  the requester is held offline until the gateway is already down. It resumes from the
+  committed cursor once the relay returns.
+
+Two runs per row, given as run 1 / run 2:
+
+| Case | Profile | Gateway down (s) | Retries | Receipt or resume (s) | After the gateway returned (s) | Starts | Replay |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Receipt | L0-Baseline | 18.105 / 18.007 | 3 / 3 | 21.04 / 20.48 | 2.93 / 2.48 | 1 | — |
+| Receipt | L2-Flaky | 18.003 / 17.942 | 3 / 3 | 28.57 / 20.47 | 10.57 / 2.53 | 1 | — |
+| Stream | L0-Baseline | 18.136 / 17.949 | 3 / 3 | 16.28 / 15.56 | — | 1 | 1 event, cursor 2 to 3, 0 duplicates, 0 gaps |
+| Stream | L2-Flaky | 17.895 / 18.002 | 3 / 3 | 15.97 / 15.80 | — | 1 | 1 event, cursor 2 to 3, 0 duplicates, 0 gaps |
+
+Both cases kept exactly one worker start and one task row per request; the stream rows
+kept `accepted, started, exited` in cursor order across six worker connections. The
+measured window is the interval during which the reversed port accepts nothing, so it
+includes the new gateway's listener start. Gateway telemetry confirms the requester leg
+crossed it: the L2 stream run injected five clean closes and six resets before the stop,
+and one close and three resets after it.
+
+### Concurrent requests from one emulator
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_concurrent.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --count 6 --profiles L0-Baseline L2-Flaky
+```
+
+Each requester is a separate emulator process with its own identity and single-use
+grant. It races two submissions of the same request ID over two connections, then looks
+the receipt up on a third, so every distinct request also carries a competing duplicate
+retry. The worker serves all connections concurrently and reports how many frames it
+served.
+
+| Profile | Requests | Tasks | Starts | Consumed grants | Served frames | Connections | Submission retries | Elapsed (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0-Baseline | 6 | 6 | 6 | 6 | 18 | 24 | 6 | 14.02 |
+| L2-Flaky | 6 | 6 | 6 | 6 | 17 | 20 | 2 | 15.59 |
+
+All six receipts in each run were distinct, each matched the task row for its own
+request, and all three receipts per request (first submission, racing duplicate, lookup)
+carried the same task. The L2 gateway injected 24 clean closes and 24 resets across 63
+connections without changing the outcome. A second run repeated it: 23 and 21
+connections, 18 served frames on both profiles, and six tasks, six starts and six
+consumed grants per profile.
+
+The retries exist because the R0 fixture's SQLite adapter reports `database is locked`
+when twelve adapter processes run at once. That is a limitation of the single-writer
+fixture store, not of the transport or task semantics: the retried submission returned
+the prior receipt, consumed no extra grant and started no extra task.
+
+### Direct path versus private relay
+
+Both directions use the same relay and the same probe. Warm queries are ten sequential
+queries on one established connection; the direct path disables relays entirely.
+
+| Path | Connect (ms) | First query (ms) | Warm median (ms) |
+| --- | ---: | ---: | ---: |
+| WSL loopback, direct UDP | 120.7, 123.3, 196.1 | 20.7, 28.2, 24.6 | 2.09 |
+| WSL loopback, private TLS relay | 81.8, 92.8, 111.3 | 14.1, 19.8, 28.3 | 3.82 |
+| Emulator to WSL, direct UDP | 112.9 | 56.3 | 7.74 |
+| Emulator to WSL, private TLS relay | 79.9, 90.4, 91.6 | 29.1, 42.7, 73.4 | 30.61 |
+
+The relay costs about 1.7 ms per warm query on loopback and about 23 ms on the emulator
+path, where every query crosses the ADB reverse tunnel twice. Connection setup does not
+grow with the relay in these samples. Receipt recovery is only available over the relay:
+the paired fixture binds relay-only endpoints, so the direct column has no equivalent
+recovery row. A full local recovery cycle over the same private relay took 4.75 s,
+4.81 s and 5.80 s, while the emulator lookup leg took 0.70-1.72 s once the worker was
+already running.
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_topology.py \
+  --benchmark target/debug/peer-connectivity \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/peer-connectivity \
+  --relay /path/to/iroh-relay
+```
+
+The fixtures default to ADB serial `127.0.0.1:16672` and device directory
+`/data/local/tmp/rovewire-r0-p2`; override with `ROVEWIRE_ADB_SERIAL` and
+`ROVEWIRE_DEVICE_DIR`. They remove their own reverse tunnels and that directory on
+exit, and never clear the shared ADB forwarding table.
