@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import os
 import re
-import sqlite3
+import errno
 import subprocess
 import sys
 import tempfile
@@ -36,14 +36,21 @@ class Receiver:
 
     @contextmanager
     def exclusive_access(self):
-        # SQLite provides process-scoped locking and releases it after a crash.
-        # Keep the lock database in the same private directory as the staging files.
-        lock = sqlite3.connect(self.partial.parent / ".receiver-lock.sqlite", timeout=5)
-        try:
-            lock.execute("BEGIN IMMEDIATE")
+        # Both receivers keep the same lock inode across publication and retries.
+        with (self.partial.parent / ".report-receiver.lock").open("a+b") as lock:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                raise BlockingIOError("report receiver is busy") from error
             yield
-        finally:
-            lock.close()
 
     def append(self, offset, data):
         with self.exclusive_access(), self.partial.open("ab") as stream:
@@ -142,7 +149,7 @@ class ArtifactResumeTest(unittest.TestCase):
                 cwd=Path(__file__).parent, capture_output=True, text=True, timeout=15,
             )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("database is locked", result.stderr)
+        self.assertIn("report receiver is busy", result.stderr)
         self.assertFalse(self.receiver.complete.exists())
         self.assertEqual(self.receiver.publish().read_bytes(), self.data)
 
