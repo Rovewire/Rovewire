@@ -18,8 +18,10 @@ class LiveEventTest(unittest.TestCase):
             command = [sys.executable, "-B", adapter, directory]
 
             def invoke(operation, *arguments):
+                # The whole suite spawns many interpreters on one workspace, so a
+                # cold start can exceed a few seconds without being a hang.
                 return subprocess.check_output(command + [operation, "owner", *arguments],
-                                               text=True, timeout=5).strip()
+                                               text=True, timeout=20).strip()
 
             invoke("init")
             invoke("grant")
@@ -44,7 +46,7 @@ class LiveEventTest(unittest.TestCase):
                     self.assertEqual(invoke("lookup", "another-request"), "not_found")
                 finally:
                     Path(directory, f"{attempt}.release").touch()
-                receipt, _ = worker.communicate(timeout=5)
+                receipt, _ = worker.communicate(timeout=20)
                 self.assertEqual(worker.returncode, 0)
 
             self.assertEqual(json.loads(invoke("events", "request", cursor)),

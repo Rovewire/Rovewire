@@ -1,14 +1,26 @@
-"""Local adapter for the relayed project.test fixture."""
+"""Local adapter for the relayed project.test fixture.
+
+A lookup separates an attempt its worker still owns from one whose owner is
+gone, and the record a requesting peer reads back reports the same state. ADR
+004 records the single-host limit of the liveness proof.
+"""
 
 from hashlib import sha256
+import ctypes
 import json
+import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
 from test_single_use import (CancelledBeforeAcceptance, InvalidAcceptanceDeadline, SubmissionConflict,
-                             cancel_before_acceptance, initialize, receipt_source, submit)
+                             cancel_before_acceptance, initialize, prune_expired_cancellations,
+                             prune_replay_window, receipt_source, submit)
+
+
+STILL_ACTIVE = 259
 
 
 def verified_range(source, size, digest, offset, length):
@@ -29,6 +41,110 @@ def verified_range(source, size, digest, offset, length):
     if source.read(1) or checksum.hexdigest() != digest:
         return None
     return bytes(selected)
+
+
+def worker_process_alive(pid):
+    """Report whether the process recorded as the owner of an epoch still exists.
+
+    A fixture-local stand-in for a worker lease, bounded to one host. Opening the
+    process on Windows keeps the probe read-only, because os.kill(pid, 0)
+    terminates the target there.
+    """
+    if type(pid) is not int or pid <= 0:
+        return False
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def attempt_owner_pid(db, task):
+    """PID of the worker that owns this task's attempt, when the record names one."""
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {"attempts", "workers"} <= tables:
+        return None
+    if not any(column[1] == "epoch" for column in db.execute("PRAGMA table_info(attempts)")):
+        return None
+    row = db.execute(
+        """SELECT workers.pid FROM tasks
+           JOIN attempts ON attempts.task = tasks.task
+           LEFT JOIN workers ON workers.epoch = attempts.epoch
+           WHERE tasks.task = ?""", (task,)).fetchone()
+    return None if row is None else row[0]
+
+
+def attempt_state(db, task, outcome):
+    """State a record carries: its own outcome, or the one its owner proves.
+
+    The wire vocabulary has no queued token, so an accepted attempt that its live
+    worker still owns borrows running; the same record is outcome_unknown once
+    that worker is gone without recording an exit code.
+    """
+    if outcome is not None:
+        return outcome
+    return "running" if worker_process_alive(attempt_owner_pid(db, task)) else "outcome_unknown"
+
+
+def receipt(db, peer, request_id):
+    """Render one receipt, resolving a live attempt against its recorded owner."""
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "tasks" not in tables:
+        return None
+    row = db.execute(f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?",
+                     (peer, request_id)).fetchone()
+    if row is None:
+        return None
+    task, outcome = row
+    return f"{task} {attempt_state(db, task, outcome)}"
+
+
+def recover_local_attempts(workspace, *, now):
+    """One executor boot: adopt the attempts a departed worker left behind.
+
+    Recovery only touches attempts that carry no terminal evidence. The
+    transition is journalled, so replaying the event stream reproduces the same
+    indeterminate receipt, and no second boot can transition the attempt again.
+    The same sweep drops cancellation records that outlived the replay window.
+    """
+    with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        pruned = prune_replay_window(db, now=now)
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if not {"tasks", "attempts", "events"} <= tables:
+            return {"orphaned": [], "live": [], "pruned": pruned}
+        rows = db.execute(
+            """SELECT attempts.attempt, tasks.task FROM tasks JOIN attempts USING (task)
+               WHERE tasks.exit_code IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM events WHERE events.attempt = attempts.attempt
+                   AND events.kind IN ('dispatch_denied', 'outcome_unknown'))
+               ORDER BY tasks.task""").fetchall()
+        orphaned, live = [], []
+        for attempt, task in rows:
+            if worker_process_alive(attempt_owner_pid(db, task)):
+                live.append(attempt)
+                continue
+            cursor = db.execute("SELECT COALESCE(MAX(cursor), 0) + 1 FROM events WHERE attempt = ?",
+                                (attempt,)).fetchone()[0]
+            db.execute("INSERT INTO events VALUES (?, ?, 'outcome_unknown')", (attempt, cursor))
+            orphaned.append(attempt)
+    return {"orphaned": orphaned, "live": live, "pruned": pruned}
 
 
 def main(workspace, operation, peer, *arguments):
@@ -118,23 +234,23 @@ def main(workspace, operation, peer, *arguments):
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'"
             ).fetchone()
             attempt = db.execute("SELECT attempt FROM attempts WHERE task = ?", (task,)).fetchone() if has_attempts else None
+            # The record states what the receipt states, so a live attempt is
+            # running rather than an unresolved outcome.
+            state = "exited" if isinstance(outcome, int) else attempt_state(db, task, outcome)
         record = {"version": 1, "request": request_id, "task": task,
-                  "attempt": attempt[0] if attempt else None, "submission_digest": digest}
+                  "attempt": attempt[0] if attempt else None, "submission_digest": digest,
+                  "state": state}
         if isinstance(outcome, int):
-            record.update(state="exited", exit_code=outcome)
-        else:
-            record["state"] = outcome or "outcome_unknown"
+            record["exit_code"] = outcome
         print(json.dumps(record))
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
-            receipt = db.execute(f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?",
-                                 (peer, request_id)).fetchone()
-        if receipt is None:
-            print("not_found")
-        else:
-            task, code = receipt
-            print(f"{task} {code}" if code is not None else f"{task} outcome_unknown")
+            rendered = receipt(db, peer, request_id)
+        print(rendered if rendered is not None else "not_found")
+    elif operation == "recover":
+        # One executor boot: adopt departed workers' attempts and prune the window.
+        print(json.dumps(recover_local_attempts(workspace, now=int(time.time()))))
     elif operation == "cancel":
         request_id, deadline_text = arguments
         try:
@@ -144,7 +260,13 @@ def main(workspace, operation, peer, *arguments):
         except SubmissionConflict:
             print("conflict")
         else:
-            print("cancelled_before_acceptance" if prior is None else f"{prior[0]} {prior[1]}")
+            if prior is None:
+                print("cancelled_before_acceptance")
+            else:
+                with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                    print(receipt(db, peer, request_id) or f"{prior[0]} {prior[1]}")
+    elif operation == "prune":
+        print(json.dumps({"pruned": prune_expired_cancellations(workspace, now=int(time.time()))}))
     elif operation in ("submit", "submit-leased"):
         membership_deadline = None
         if operation == "submit-leased":
@@ -166,7 +288,9 @@ def main(workspace, operation, peer, *arguments):
         except PermissionError:
             print("denied")
         else:
-            print(f"{task} {code}")
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                rendered = receipt(db, peer, request_id)
+            print(rendered if rendered is not None else f"{task} {code}")
     else:
         raise ValueError(operation)
 

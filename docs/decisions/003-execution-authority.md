@@ -1,6 +1,6 @@
 # 003. Execution authority and dispatch
 
-Status — proposed. Single-use consumption and membership checks have fixture evidence. Grant expiry, offline freshness and revocation ordering still require qualification.
+Status — proposed. Single-use consumption, membership resolution, the independent member-lease versus task-grant expiry matrix and the documented refusal order have fixture evidence. Offline lease expiry, revision ordering and a monotonic decision clock hold across a restart in a bounded fixture. Cancellation of an already-running task remains open, and the replay-window retention policy is bounded in ADR 004.
 
 ## Authority
 
@@ -8,12 +8,61 @@ A capability provider controls access to its workspace. A paired transport ident
 
 Checking only at enrollment would allow a long-lived connection to outlive membership. Checking only when a request joins a queue would allow a queued operation to start after authorization changes. Use a final dispatch decision, and record the accepted request and single-use grant consumption together. Keep the terminal receipt available to an authorized retry even after that grant has been consumed.
 
+## Decision order
+
+Two independent deadlines gate one dispatch, and either rejects the request on its own. The fixture fixes the following order so a refusal reason is reproducible: resolve the member, require a fresh authority check when the grant is online-only, validate the member lease, then validate the task grant. Only the last check spends the grant. A refusal therefore never consumes authority, and the requester can retry once the missing condition holds.
+
+Deadlines are half-open: a record is live while `issued_at <= now < expires_at`. At the expiry tick the request is refused; one tick earlier it is admitted.
+
+### Refusal precedence
+
+Every refusal carries the first condition that fails, in this order. The order is
+a protocol rule rather than a fixture preference, so two implementations report
+the same reason for the same request:
+
+1. `member_unknown` — the identity has no member record.
+2. `authority_disconnected` — an online-only member cannot be confirmed now.
+3. `member_revoked` — the newest membership revision revoked the identity.
+4. `lease_expired` — the member lease deadline has passed.
+5. `grant_unknown` — the named grant does not belong to this member.
+6. `capability_mismatch` — the grant covers a different capability.
+7. `grant_revoked` — a newer revision revoked the grant.
+8. `grant_consumed` — the grant was already spent.
+9. `grant_not_yet_valid` — the grant window has not opened.
+10. `grant_expired` — the grant deadline has passed.
+
+Only an admitted request spends the grant, so no refusal writes a consumption or
+an admission, and the requester can retry once the missing condition holds.
+
+### Monotonic decision clock
+
+A decision runs at the greater of its wall-clock reading and a persisted floor.
+The floor is the greatest value any earlier decision or heartbeat stored, so a
+rollback between decisions cannot resurrect a lease or grant whose deadline
+passed after the last observation: the clamp reports the expiry instead. Each
+clamped decision increments a durable counter, which tells a rollback from
+ordinary time passing. Only operations that carry a clock reading advance the
+floor, which is why decisions and heartbeats are its two writers, and the floor
+is stored with the authority state so a restart cannot lose it.
+
 ## Evidence and limits
 
-The [local worker fixture](../../experiments/authorization/test_single_use.py) serializes acceptance by authenticated member and Request ID. Two competing requests consume one grant and produce one child start. A matching retry recovers the receipt. The [relay fixture](../../experiments/peer-connectivity/examples/relayed_grants.rs) exercises membership removal and rotation on established connections. Membership alone yields zero starts. These experiments use a fixed workspace and capability.
+The [worker fixture](../../experiments/authorization/test_single_use.py) serializes acceptance by authenticated member and Request ID. Two competing requests consume one grant and produce one child start. A matching retry recovers the receipt. The [relay fixture](../../experiments/peer-connectivity/examples/relayed_grants.rs) exercises membership removal and rotation on established connections. Membership alone yields zero starts. These experiments use a fixed workspace and capability.
 
-## Qualification before acceptance
+The [authority fixture](../../experiments/authorization/authority_store.py) adds a durable member lease, an online-only confirmation mode, an offline cached lease and a revision-ordered revocation record. Revision order, not delivery order, decides which authority record is current, and the stored revision is durable so a reordered older update stays refused after a restart.
 
-Exercise an independently expiring membership lease and task grant. Delay a queued request until each boundary in turn. The worker must record zero starts once either deadline has passed. Deliver a newer revocation before and after an older grant update, restart the worker and verify the older revision cannot restore eligibility.
+## Qualification results
 
-For an online-only grant, disconnect the authority before dispatch and measure the start count until fresh confirmation arrives. For an offline lease, bound the interval between confirmation and start and exercise a clock rollback. Reconcile after reconnect before releasing queued requests. Specify how local revocation is serialized with starting work, and test both orders. Cancellation of an already-running task requires separate confirmation from the executor.
+- [Independent expiry](../../experiments/authorization/test_authority_leases.py): a live lease does not rescue an expired grant and a live grant does not rescue an expired lease. Each deadline is rejected at its own boundary tick, and the member lease survives the expiry of one grant for the same member.
+- Observed expiry is durable. Once a decision evaluates a record at or after its deadline, the refusal persists through a clock step backwards and through a worker restart, because the observation is stored with the record.
+- Monotonic decision clock: a lease and a grant that lapsed while no admission ran are still refused after the clock steps backwards. The clamp is stored with the authority state, survives a restart and increments the rollback counter, so a rollback the worker never observed cannot re-admit either window.
+- Refusal precedence: a coincident lease and grant expiry reports the lease, a revoked member outranks a locally expired lease, and a disconnected online-only member is refused before either deadline is read.
+- [Online-only disconnect](../../experiments/authorization/test_authority_channel.py): while the authority check is unreachable, every admission of an online-only member is refused as disconnected, no grant is spent and no process starts. The same request is admitted once fresh confirmation exists.
+- Offline cached lease: work is admitted until the cached deadline and refused at it, even though the authority remains unreachable. A reconnect reconciles the authoritative record before further work; a revoked member outranks a locally expired lease.
+- Revocation ordering: a revocation at a newer revision stays in force when an older grant update arrives late, including after the worker restarts. A newer grant update likewise stays in force when an older revocation arrives late. Only a strictly newer revision changes the decision, so a re-issued lease or grant is a deliberate authority action rather than an artifact of delivery order.
+
+## Remaining gaps
+
+- Natural expiry and operator revocation are rendered in the same record by the earlier worker fixture, which stores an expired grant in its revoked set. A consumer cannot then tell a revocation from an expiry, and the grant identifier is effectively blacklisted. The authority fixture keeps the two facts apart; the older fixture should follow.
+- Member and grant revisions are independent counters. Ordering between a membership revocation and a grant revocation is undefined, and nothing in the fixture relates them.
+- Cancellation of an already-running task still requires separate confirmation from the executor.

@@ -30,12 +30,22 @@ class CancelledBeforeAcceptance(Exception):
     pass
 
 
-# A refused launch has no child exit code. Derive its terminal receipt from
-# the same durable event that explains why an accepted request never started.
-RECEIPTS = """(SELECT tasks.*, CASE WHEN EXISTS (
-    SELECT 1 FROM attempts JOIN events USING (attempt)
-    WHERE attempts.task = tasks.task AND events.kind = 'dispatch_denied'
-) THEN 'dispatch_denied' ELSE exit_code END AS outcome FROM tasks)"""
+# A refused launch or a recovery transition ends an attempt without a child
+# exit code. Derive the terminal receipt from the durable event that records why.
+RECEIPTS = """(SELECT tasks.*, CASE
+    WHEN EXISTS (SELECT 1 FROM attempts JOIN events USING (attempt)
+                 WHERE attempts.task = tasks.task AND events.kind = 'dispatch_denied')
+        THEN 'dispatch_denied'
+    WHEN EXISTS (SELECT 1 FROM attempts JOIN events USING (attempt)
+                 WHERE attempts.task = tasks.task AND events.kind = 'outcome_unknown')
+        THEN 'outcome_unknown'
+    ELSE exit_code END AS outcome FROM tasks)"""
+
+# Acceptance window and the retention a cancellation record is kept beyond the
+# deadline it binds. Both are published in the v1 record draft.
+ACCEPTANCE_WINDOW = 300
+REPLAY_RETENTION = ACCEPTANCE_WINDOW
+WORKER_BOOT = {}
 
 
 def receipt_source(db):
@@ -45,7 +55,26 @@ def receipt_source(db):
     return "(SELECT tasks.*, exit_code AS outcome FROM tasks)"
 
 
-def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline):
+def worker_epoch():
+    """One boot identity per worker process; a fork mints a new one on first use."""
+    if WORKER_BOOT.get("pid") != os.getpid():
+        WORKER_BOOT.update(pid=os.getpid(), epoch=str(uuid.uuid4()))
+    return WORKER_BOOT["epoch"]
+
+
+def register_worker(db, epoch, now):
+    """Record the process that owns every attempt accepted by this worker."""
+    db.execute("INSERT INTO workers(epoch, pid, booted_at) VALUES (?, ?, ?) "
+               "ON CONFLICT(epoch) DO NOTHING", (epoch, os.getpid(), now))
+
+
+def ensure_attempt_epoch_column(db):
+    # Both callers hold the writer lock, including when reopening an older fixture.
+    if not any(column[1] == "epoch" for column in db.execute("PRAGMA table_info(attempts)")):
+        db.execute("ALTER TABLE attempts ADD COLUMN epoch TEXT")
+
+
+def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         sampled_ns = time.monotonic_ns()
@@ -78,8 +107,41 @@ def ensure_cancellation_deadline_column(db):
 
 
 def validate_acceptance_deadline(deadline, now):
-    if type(deadline) is not int or not now < deadline <= now + 300:
+    if type(deadline) is not int or not now < deadline <= now + ACCEPTANCE_WINDOW:
         raise InvalidAcceptanceDeadline("acceptance deadline outside the five-minute fixture window")
+
+
+def delivered_after_deadline(deadline, now):
+    """True when the request arrives at or after the deadline it carries."""
+    return type(deadline) is int and now >= deadline
+
+
+def prune_replay_window(db, *, now, retention=REPLAY_RETENTION, limit=64):
+    """Delete deadline-bound cancellation records outside the retention window.
+
+    A record only ever refuses a request that carries the same bound deadline.
+    Once that deadline is more than one retention window in the past, the record
+    cannot answer a timelier request either, because the acceptance-window check
+    refuses a late delivery first. Accepted receipts are never pruned, so a
+    requester can still recover its original task.
+    """
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cancellations'"
+                      ).fetchone():
+        return 0
+    ensure_cancellation_deadline_column(db)
+    stale = db.execute(
+        """SELECT peer, request FROM cancellations
+           WHERE deadline IS NOT NULL AND deadline + ? < ?
+           ORDER BY deadline LIMIT ?""", (retention, now, limit)).fetchall()
+    db.executemany("DELETE FROM cancellations WHERE peer = ? AND request = ?", stale)
+    return len(stale)
+
+
+def prune_expired_cancellations(workspace, *, now, retention=REPLAY_RETENTION, limit=64):
+    """Apply the retention policy in its own transaction."""
+    with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        return prune_replay_window(db, now=now, retention=retention, limit=limit)
 
 
 def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadline=None):
@@ -95,13 +157,18 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadl
             if accepted[1] is not None:
                 return accepted
             raise SubmissionConflict("task already accepted")
+        now = int(time.time())
+        # A cancellation delivered at or after the deadline it binds cannot
+        # refuse anything: the request it would answer is already too late.
+        if deadline is not None and delivered_after_deadline(deadline, now):
+            raise InvalidAcceptanceDeadline("cancellation delivered after its acceptance deadline")
         previous = db.execute("SELECT deadline FROM cancellations WHERE peer = ? AND request = ?", key).fetchone()
         if previous is not None:
             if previous[0] != deadline:
                 raise SubmissionConflict(request_id)
             return
         if deadline is not None:
-            validate_acceptance_deadline(deadline, int(time.time()))
+            validate_acceptance_deadline(deadline, now)
         db.execute("INSERT INTO cancellations VALUES (?, ?, ?)", (*key, deadline))
 
 
@@ -117,11 +184,15 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(REPORT_SCHEMA)
-            db.execute("CREATE TABLE IF NOT EXISTS attempts(task TEXT PRIMARY KEY, attempt TEXT NOT NULL UNIQUE)")
+            db.execute("""CREATE TABLE IF NOT EXISTS attempts(
+                task TEXT PRIMARY KEY, attempt TEXT NOT NULL UNIQUE, epoch TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS events(
                 attempt TEXT NOT NULL, cursor INTEGER NOT NULL, kind TEXT NOT NULL,
                 PRIMARY KEY(attempt, cursor))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS workers(
+                epoch TEXT PRIMARY KEY, pid INTEGER NOT NULL, booted_at INTEGER NOT NULL)""")
             ensure_cancellation_deadline_column(db)
+            ensure_attempt_epoch_column(db)
             if membership_deadline is not None and int(time.time()) >= membership_deadline:
                 raise PermissionError(request_id)
             prior = db.execute(
@@ -132,6 +203,11 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 if prior[0] != digest:
                     raise SubmissionConflict(request_id)
                 return prior[1:]
+            now = int(time.time())
+            # Refusal precedence: acceptance, then lateness, then the bound
+            # cancellation, then the forward window (ADR 004).
+            if "accept_by" in payload and delivered_after_deadline(payload["accept_by"], now):
+                raise InvalidAcceptanceDeadline("request delivered after its acceptance deadline")
             cancellation = db.execute(
                 "SELECT deadline FROM cancellations WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -140,7 +216,6 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 if cancellation[0] is not None and cancellation[0] != payload.get("accept_by"):
                     raise SubmissionConflict(request_id)
                 raise CancelledBeforeAcceptance(request_id)
-            now = int(time.time())
             if "accept_by" in payload:
                 validate_acceptance_deadline(payload["accept_by"], now)
             granted = db.execute(
@@ -153,8 +228,11 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             if granted.rowcount == 1:
                 task = str(uuid.uuid4())
                 attempt = str(uuid.uuid4())
+                epoch = worker_epoch()
+                register_worker(db, epoch, now)
                 db.execute("INSERT INTO events VALUES (?, 1, 'accepted')", (attempt,))
-                db.execute("INSERT INTO attempts VALUES (?, ?)", (task, attempt))
+                db.execute("INSERT INTO attempts(task, attempt, epoch) VALUES (?, ?, ?)",
+                           (task, attempt, epoch))
                 db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                            (authenticated_peer, request_id, digest, task))
             else:
@@ -171,7 +249,9 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             return task, "dispatch_denied"
         with child:
             try:
-                child.wait(timeout=10)
+                # The suite spawns many interpreters at once, so a loaded host can
+                # starve one long enough to exceed a short budget without a hang.
+                child.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
@@ -307,7 +387,7 @@ class SingleUseGrantTest(unittest.TestCase):
                 target=crash_after_child_exit, args=(workspace, payload))
             worker.start()
             try:
-                worker.join(timeout=15)
+                worker.join(timeout=30)
                 self.assertEqual(worker.exitcode, 73)
             finally:
                 if worker.is_alive():
@@ -350,7 +430,7 @@ class SingleUseGrantTest(unittest.TestCase):
                 for operation in ("lookup", "submit"):
                     receipt = subprocess.check_output(
                         [sys.executable, "-B", str(adapter), directory, operation, "paired-peer", "race"],
-                        text=True, timeout=5)
+                        text=True, timeout=30)
                     self.assertEqual(receipt.strip(), f"{task} dispatch_denied")
                 self.assertFalse((workspace / "starts").exists())
                 self.assertFalse((workspace / f"{task}.json").exists())
@@ -398,19 +478,19 @@ class SingleUseGrantTest(unittest.TestCase):
                         future = pool.submit(submit, workspace, "paired-peer", "queued", workspace_payload,
                                              membership_deadline=member_end)
                         try:
-                            self.assertTrue(queued.wait(timeout=3))
+                            self.assertTrue(queued.wait(timeout=30))
                             self.assertFalse(future.done())
                             clock.return_value = release_time
                         finally:
                             holder.rollback()
                         if release_time >= min(grant_end, member_end):
                             with self.assertRaises(PermissionError):
-                                future.result(timeout=5)
+                                future.result(timeout=30)
                             self.assertFalse((workspace / "starts").exists())
                             self.assertEqual(holder.execute("SELECT consumed FROM grants").fetchone(), (0,))
                             self.assertEqual(holder.execute("SELECT COUNT(*) FROM tasks").fetchone(), (0,))
                         else:
-                            task, code = future.result(timeout=5)
+                            task, code = future.result(timeout=30)
                             self.assertEqual(code, 0)
                             self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
 
@@ -422,13 +502,13 @@ class SingleUseGrantTest(unittest.TestCase):
                 initialize(workspace, granted_peer=None)
                 for action in (*ordering, "revoke", "grant"):
                     subprocess.run([sys.executable, "-B", str(adapter), directory, action, "peer"],
-                                   check=True, timeout=10)
+                                   check=True, timeout=30)
                 payload = {"grant": "one-test", "capability": "project.test"}
                 with self.assertRaises(PermissionError):
                     submit(workspace, "peer", "queued", payload)
                 self.assertFalse((workspace / "starts").exists())
                 subprocess.run([sys.executable, "-B", str(adapter), directory, "grant", "other"],
-                               check=True, timeout=10)
+                               check=True, timeout=30)
                 task, code = submit(workspace, "other", "queued", payload)
                 self.assertEqual(code, 0)
                 self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
@@ -485,7 +565,7 @@ class SingleUseGrantTest(unittest.TestCase):
             def lookup(peer):
                 return subprocess.check_output(
                     [sys.executable, "-B", str(adapter), directory, "lookup", peer, "lost"],
-                    timeout=10, text=True).strip()
+                    timeout=30, text=True).strip()
 
             self.assertEqual(lookup("paired-peer"), "not_found")
             self.assertFalse((workspace / "starts").exists())
@@ -508,7 +588,7 @@ class SingleUseGrantTest(unittest.TestCase):
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(retry) for _ in range(2)]
-                replies = [future.result(timeout=15) for future in futures]
+                replies = [future.result(timeout=30) for future in futures]
             terminal = submit(workspace, "paired-peer", "same", payload)
             task, code = terminal
             self.assertEqual(code, 0)
@@ -556,7 +636,7 @@ class SingleUseGrantTest(unittest.TestCase):
                 target=cancel_before_acceptance, args=(workspace, "paired-peer", "early")
             )
             worker.start()
-            worker.join(timeout=10)
+            worker.join(timeout=30)
             try:
                 self.assertEqual(worker.exitcode, 0)
             finally:
