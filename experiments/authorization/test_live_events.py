@@ -37,12 +37,20 @@ class LiveEventTest(unittest.TestCase):
                 self.assertIsNone(worker.poll())
                 self.assertEqual(invoke("manifest", "request"), "not_found")
                 self.assertEqual(json.loads(invoke("events", "request", cursor)), [])
-                Path(directory, f"{attempt}.release").touch()
+                try:
+                    invoke("revoke")
+                    self.assertIsNone(worker.poll())
+                    self.assertEqual(invoke("submit", "another-request"), "denied")
+                    self.assertEqual(invoke("lookup", "another-request"), "not_found")
+                finally:
+                    Path(directory, f"{attempt}.release").touch()
                 receipt, _ = worker.communicate(timeout=5)
                 self.assertEqual(worker.returncode, 0)
 
             self.assertEqual(json.loads(invoke("events", "request", cursor)),
                              [{"attempt": attempt, "cursor": 3, "kind": "exited"}])
+            self.assertEqual(invoke("lookup", "request"), receipt.strip())
+            self.assertEqual(invoke("submit", "request"), receipt.strip())
             task, code = receipt.split()
             self.assertEqual(code, "0")
             self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])

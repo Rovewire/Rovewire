@@ -26,13 +26,49 @@ class CancelledBeforeAcceptance(Exception):
     pass
 
 
+# A refused launch has no child exit code. Derive its terminal receipt from
+# the same durable event that explains why an accepted request never started.
+RECEIPTS = """(SELECT tasks.*, CASE WHEN EXISTS (
+    SELECT 1 FROM attempts JOIN events USING (attempt)
+    WHERE attempts.task = tasks.task AND events.kind = 'dispatch_denied'
+) THEN 'dispatch_denied' ELSE exit_code END AS outcome FROM tasks)"""
+
+
+def receipt_source(db):
+    """Older stores record child exit codes without a dispatch event journal."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+        return RECEIPTS
+    return "(SELECT tasks.*, exit_code AS outcome FROM tasks)"
+
+
+def launch_if_authorized(db, workspace, peer, payload, task, attempt):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        now = int(time.time())
+        valid = db.execute(
+            """SELECT 1 FROM grants WHERE peer = ? AND id = ? AND capability = ?
+               AND consumed = 1 AND issued_at <= ? AND expires_at > ?
+               AND NOT EXISTS (SELECT 1 FROM revoked_grants r
+                               WHERE r.peer = grants.peer AND r.id = grants.id)""",
+            (peer, payload["grant"], payload["capability"], now, now),
+        ).fetchone()
+        if not valid:
+            db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
+            return None
+        # Serialize local revocation with process creation, then unlock before waiting.
+        return subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task, attempt],
+            cwd=workspace,
+        )
+
+
 def cancel_before_acceptance(workspace, authenticated_peer, request_id):
     """Record a cancellation for an unseen request. An accepted task keeps its receipt."""
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         key = authenticated_peer, request_id
         accepted = db.execute(
-            "SELECT task, exit_code FROM tasks WHERE peer = ? AND request = ?", key
+            f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?", key
         ).fetchone()
         if accepted is not None:
             if accepted[1] is not None:
@@ -58,7 +94,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
                 attempt TEXT NOT NULL, cursor INTEGER NOT NULL, kind TEXT NOT NULL,
                 PRIMARY KEY(attempt, cursor))""")
             prior = db.execute(
-                "SELECT digest, task, exit_code FROM tasks WHERE peer = ? AND request = ?",
+                f"SELECT digest, task, outcome FROM {RECEIPTS} WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
             ).fetchone()
             if prior:
@@ -94,11 +130,16 @@ def submit(workspace, authenticated_peer, request_id, payload):
         if granted.rowcount != 1:
             raise PermissionError(request_id)
 
-        # The child records its own start independently of the acceptance transaction.
-        child = subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task, attempt],
-            cwd=workspace, timeout=10, check=False,
-        )
+        child = launch_if_authorized(db, workspace, authenticated_peer, payload, task, attempt)
+        if child is None:
+            return task, "dispatch_denied"
+        with child:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                raise
         with db:
             if child.returncode == 0:
                 checksum = hashlib.sha256()
@@ -131,15 +172,14 @@ def initialize(workspace, granted_peer="paired-peer"):
 
 
 def crash_after_child_exit(workspace, payload):
-    run_child = subprocess.run
+    wait = subprocess.Popen.wait
 
-    def run_then_crash(*args, **kwargs):
-        result = run_child(*args, **kwargs)
-        if result.returncode != 0:
+    def wait_then_crash(child, *args, **kwargs):
+        if wait(child, *args, **kwargs) != 0:
             raise RuntimeError("fixture child failed")
         os._exit(73)
 
-    with patch.object(subprocess, "run", run_then_crash):
+    with patch.object(subprocess.Popen, "wait", wait_then_crash):
         submit(workspace, "paired-peer", "interrupted", payload)
 
 
@@ -166,6 +206,35 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual(submit(workspace, "paired-peer", "interrupted", payload),
                              (task, None))
             self.assertEqual(starts.read_text().splitlines(), [task])
+
+    def test_dispatch_denial_is_durable_after_acceptance(self):
+        payload = {"grant": "one-test", "capability": "project.test"}
+        adapter = Path(__file__).with_name("relay_worker.py")
+        for reason in ("expired", "revoked"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                initialize(workspace)
+                launch = launch_if_authorized
+
+                def lose_authority(db, *args):
+                    with closing(sqlite3.connect(workspace / "worker.sqlite")) as authority, authority:
+                        self.assertEqual(authority.execute("SELECT COUNT(*) FROM tasks").fetchone(), (1,))
+                        if reason == "revoked":
+                            authority.execute("INSERT INTO revoked_grants VALUES ('paired-peer', 'one-test')")
+                        else:
+                            authority.execute("UPDATE grants SET issued_at = 90, expires_at = 100")
+                    return launch(db, *args)
+
+                with patch(__name__ + ".launch_if_authorized", lose_authority):
+                    task, outcome = submit(workspace, "paired-peer", "race", payload)
+                self.assertEqual(outcome, "dispatch_denied")
+                for operation in ("lookup", "submit"):
+                    receipt = subprocess.check_output(
+                        [sys.executable, "-B", str(adapter), directory, operation, "paired-peer", "race"],
+                        text=True, timeout=5)
+                    self.assertEqual(receipt.strip(), f"{task} dispatch_denied")
+                self.assertFalse((workspace / "starts").exists())
+                self.assertFalse((workspace / f"{task}.json").exists())
 
     def test_grant_expiry_at_acceptance(self):
         payload = {"grant": "one-test", "capability": "project.test"}

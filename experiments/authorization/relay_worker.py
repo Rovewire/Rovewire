@@ -7,7 +7,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from test_single_use import initialize, submit
+from test_single_use import initialize, receipt_source, submit
 
 
 def verified_range(source, size, digest, offset, length):
@@ -103,7 +103,7 @@ def main(workspace, operation, peer, *arguments):
     elif operation == "lookup":
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
-            receipt = db.execute("SELECT task, exit_code FROM tasks WHERE peer = ? AND request = ?",
+            receipt = db.execute(f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?",
                                  (peer, request_id)).fetchone()
         if receipt is None:
             print("not_found")
