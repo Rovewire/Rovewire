@@ -1,6 +1,7 @@
 """Verify receipt recovery across requester processes against a supplied private relay."""
 
 import argparse
+import json
 from contextlib import closing
 import os
 from pathlib import Path
@@ -10,12 +11,12 @@ import tempfile
 import uuid
 
 
-def verify(probe, relay, fail_task=False):
+def verify(probe, relay, fail_task=False, task_record=False):
     key = os.urandom(32)
     request_id = uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as directory:
         worker = subprocess.Popen(
-            [probe, "serve-peer", relay, directory],
+            [probe, "serve-record" if task_record else "serve-peer", relay, directory],
             env={**os.environ, "ROVEWIRE_FAIL_PROJECT_TEST": "1" if fail_task else "0"},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
@@ -38,8 +39,11 @@ def verify(probe, relay, fail_task=False):
                 submit.kill()
                 submit.wait()
 
-            output = subprocess.check_output([probe, "lookup-peer", *command], input=key, timeout=65)
-            identity, receipt = output.decode().splitlines()
+            output = subprocess.check_output([probe, "lookup-task-record" if task_record else "lookup-peer", *command], input=key, timeout=65)
+            lines = output.decode().splitlines()
+            if len(lines) != (3 if task_record else 2):
+                raise RuntimeError("unexpected lookup response length")
+            identity, receipt = lines[:2]
             if endpoint_id(identity) != requester_id:
                 raise RuntimeError("new requester process has a different identity")
             summary, _ = worker.communicate(timeout=65)
@@ -47,6 +51,16 @@ def verify(probe, relay, fail_task=False):
                 raise RuntimeError("worker did not confirm exactly one start and the same receipt")
             with closing(sqlite3.connect(Path(directory) / "worker.sqlite")) as db:
                 tasks = db.execute("SELECT request, task, exit_code FROM tasks").fetchall()
+                if task_record:
+                    task, digest, attempt, code = db.execute(
+                        "SELECT task, digest, attempt, exit_code FROM tasks JOIN attempts USING (task)"
+                    ).fetchone()
+                    prefix, separator, payload = lines[2].partition("=")
+                    expected = {"version": 1, "task": task, "request": request_id,
+                                "attempt": attempt, "submission_digest": digest,
+                                "state": "exited", "exit_code": code}
+                    if prefix != "record" or not separator or json.loads(payload) != expected:
+                        raise RuntimeError("recovered task record differs from the persisted execution")
             expected_code = 17 if fail_task else 0
             if len(tasks) != 1 or tasks[0][0] != request_id or tasks[0][2] != expected_code:
                 raise RuntimeError("unexpected persisted task outcome")
@@ -70,6 +84,7 @@ if __name__ == "__main__":
     parser.add_argument("probe")
     parser.add_argument("relay")
     parser.add_argument("--fail-task", action="store_true")
+    parser.add_argument("--task-record", action="store_true")
     arguments = parser.parse_args()
-    verify(arguments.probe, arguments.relay, arguments.fail_task)
+    verify(arguments.probe, arguments.relay, arguments.fail_task, arguments.task_record)
     print("requester restarted; original identity, receipt and single worker start verified")
