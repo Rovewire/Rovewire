@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -37,3 +37,59 @@ test('peer activation isolates the linker path and preserves the host environmen
   await apply({ fiber: { effect: setup => t.after(setup()) } })
   assert.equal(process.env.LD_LIBRARY_PATH, '/fixture/host-libs')
 })
+
+test('disposing a pending activation stops its running peer process', {
+  skip: process.platform === 'win32' && 'requires a POSIX executable fixture',
+  timeout: 5000,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rovewire-child-disposal-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  for (const file of ['index.js', 'request-storage.js', 'package.json']) {
+    await copyFile(new URL(file, import.meta.url), join(dir, file))
+  }
+  const bin = join(dir, 'bin')
+  await mkdir(bin)
+  const pidFile = join(bin, 'pid')
+  await writeFile(join(bin, 'peer-connectivity'), [
+    '#!/bin/sh',
+    'printf "%s\\n" "$$" > "${0%/*}/pid.tmp"',
+    'mv "${0%/*}/pid.tmp" "${0%/*}/pid"',
+    'exec sleep 10',
+  ].join('\n') + '\n', { mode: 0o700 })
+  const { apply } = await import(pathToFileURL(join(dir, 'index.js')))
+  let dispose
+  const activation = apply({ fiber: { effect(setup) { dispose = setup() } } })
+  const rejected = assert.rejects(activation, { name: 'AbortError' })
+  try {
+    let pid
+    await waitFor(async () => {
+      try {
+        pid = Number(await readFile(pidFile, 'utf8'))
+        return Number.isSafeInteger(pid) && pid > 0
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        return false
+      }
+    })
+    process.kill(pid, 0)
+    dispose()
+    await rejected
+    await waitFor(() => {
+      try { process.kill(pid, 0); return false } catch (error) {
+        if (error.code !== 'ESRCH') throw error
+        return true
+      }
+    })
+  } finally {
+    dispose()
+  }
+})
+
+async function waitFor(predicate) {
+  const deadline = performance.now() + 2000
+  while (performance.now() < deadline) {
+    if (await predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error('Timed out waiting for the peer process')
+}
