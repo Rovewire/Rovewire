@@ -810,10 +810,72 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool,
     Ok(())
 }
 
+// The controller supplies the same disposable endpoint keys to both process lifetimes.
+async fn restarted_cancellation(
+    url: RelayUrl,
+    dir: &Path,
+    deadline: i64,
+    cancel: bool,
+) -> Result<()> {
+    use std::io::Read;
+    let mut keys = [[0; 32]; 2];
+    for key in &mut keys {
+        std::io::stdin().read_exact(key)?;
+    }
+    let endpoint = |key| {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(key))
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(url.clone().into()))
+            .alpns(vec![ALPN.to_vec()])
+    };
+    let requester = endpoint(&keys[0]).bind().await?;
+    let worker_node = endpoint(&keys[1]).bind().await?;
+    if cancel {
+        worker(dir, "init", requester.id(), &[])?;
+        worker(dir, "grant", requester.id(), &[])?;
+    }
+    tokio::join!(requester.online(), worker_node.online());
+    let (client, server) = connect(&requester, &worker_node).await?;
+    let payload = serde_json::to_string(&("restart-test", deadline))?;
+    let tag = if cancel { 7 } else { 6 };
+    let (response, ()) =
+        tokio::try_join!(send_request(&client, tag, &payload), dispatch(&server, dir))?;
+    ensure!(
+        response == "cancelled_before_acceptance",
+        "unexpected cancellation response"
+    );
+    ensure!(!dir.join("starts").try_exists()?, "cancelled task started");
+    println!(
+        "requester={} worker={} response={response}",
+        requester.id(),
+        worker_node.id()
+    );
+    tokio::join!(requester.close(), worker_node.close());
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, url, dir, deadline]
+            if matches!(
+                mode.as_str(),
+                "cancel-before-restart" | "submit-after-restart"
+            ) =>
+        {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                restarted_cancellation(
+                    url.parse()?,
+                    Path::new(dir),
+                    deadline.parse()?,
+                    mode == "cancel-before-restart",
+                ),
+            )
+            .await?;
+        }
         [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events", [value]) => {
