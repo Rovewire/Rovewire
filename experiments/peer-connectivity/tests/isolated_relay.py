@@ -5,6 +5,7 @@ Usage: python3 isolated_relay.py /path/to/iroh-relay /path/to/peer-connectivity
 
 import argparse
 import json
+import os
 import re
 import socket
 import subprocess
@@ -71,6 +72,13 @@ def run(relay, probe, receipt_probe=None):
                     if any(current[key] <= after[key] for key in after):
                         raise RuntimeError("no bidirectional relay traffic during grant recovery")
                     after = current
+
+                    failed_workspace = Path(tmp) / "failed-report"
+                    failed_workspace.mkdir()
+                    subprocess.run([receipt_probe, "verify-failed-report", url, failed_workspace],
+                                   env={**os.environ, "ROVEWIRE_FAIL_PROJECT_TEST": "1"},
+                                   check=True, timeout=70)
+                    after = counters()
 
                     from restarted_requester import verify
                     for fail_task in (False, True):
