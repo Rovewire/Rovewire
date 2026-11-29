@@ -11,11 +11,13 @@ test('partner adapter preserves all worker outcomes', () => {
   const states = {
     success: { state: 'exited', exitCode: 0 },
     failure: { state: 'exited', exitCode: 17 },
+    cooperativeStopExit: { state: 'exited', exitCode: 125 },
     signal: { state: 'exited', exitCode: -9 },
     running: { state: 'running' },
     uncertain: { state: 'outcome_unknown' },
     denied: { state: 'dispatch_denied' },
   }
+  assert.deepEqual(Object.keys(states).sort(), Object.keys(vectors.receipts).sort())
   for (const [name, state] of Object.entries(states)) {
     assert.deepEqual(decodeLookupOutput(frame(vectors.receipts[name]), requester), { taskId: vectors.task, ...state })
   }
@@ -25,7 +27,7 @@ test('partner adapter rejects a different requester, mixed frames and invalid st
   const valid = frame(vectors.receipts.success)
   assert.throws(() => decodeLookupOutput(valid, 'cd'.repeat(32)))
   for (const input of [valid + valid, valid + 'extra', 'submission_reply_lost=true',
-    ...['01', '-0', '2147483648', '-2147483649', 'unknown'].map(code => frame(`${vectors.task} ${code}`))]) {
+    frame(`${vectors.task} unknown`), ...vectors.invalidReceipts.map(frame)]) {
     assert.throws(() => decodeLookupOutput(input, requester))
   }
 })
