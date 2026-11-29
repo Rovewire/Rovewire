@@ -1,10 +1,8 @@
 """Authority freshness, offline leases and revision ordering across restart.
 
-An online-only member may not start work while the authority check is
-unreachable: the admission blocks without spending the grant. An offline cached
-lease may be used until its own expiry, and a reconnect reconciles the
-authoritative record before further work. Revision order, not arrival order,
-decides which authority record is current, and that rule survives a restart.
+An unreachable authority blocks online-only admission without spending the
+grant, an offline lease holds until its own expiry, and revision order rather
+than arrival order decides what a restart treats as current (ADR 003).
 """
 
 import json

@@ -1,8 +1,6 @@
 """Validate the v1 record draft against fixtures the campaign already trusts.
 
-The draft is only useful if a receipt rendered from it is the receipt the
-authorization fixture emits. These tests read the schema file itself, so the
-enumerations and bounds under test are the published ones, and compare them
+Enumerations and bounds are read from the published schema itself and compared
 with lookup-receipts-v1.json and the live worker output.
 """
 

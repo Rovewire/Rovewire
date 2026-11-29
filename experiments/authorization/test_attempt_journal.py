@@ -1,10 +1,7 @@
 """Durable recovery: a live attempt never looks like an orphaned one.
 
-A restart must separate an attempt that a current worker still owns from one
-whose owner is gone. The orphaned attempt becomes outcome_unknown exactly once,
-with a journal event of its own, and stays there, while the live attempt keeps
-its running state. The same receipt grammar as lookup-receipts-v1.json carries
-both outcomes, and folding the event stream reproduces the stored state.
+A restart keeps a live attempt at running and moves an orphan to outcome_unknown
+exactly once, with a journal event of its own (ADR 004).
 """
 
 import json

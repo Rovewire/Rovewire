@@ -197,10 +197,8 @@ def submit(workspace, authenticated_peer, request_id, payload):
                     raise SubmissionConflict(request_id)
                 return prior[1:]
             now = int(time.time())
-            # Refusal precedence: a recorded acceptance wins, then the lateness of
-            # the request itself, then the bound cancellation, then the forward
-            # window. Answering a stale cancellation first would hide why a late
-            # request was refused.
+            # Refusal precedence: acceptance, then lateness, then the bound
+            # cancellation, then the forward window (ADR 004).
             if "accept_by" in payload and delivered_after_deadline(payload["accept_by"], now):
                 raise InvalidAcceptanceDeadline("request delivered after its acceptance deadline")
             cancellation = db.execute(

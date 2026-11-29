@@ -1,15 +1,7 @@
 """Early cancellation at the acceptance-deadline replay window boundary.
 
-A cancellation binds the exact acceptance deadline of the request it refuses.
-The last valid deadline is five minutes after the cancellation record; one tick
-later the same request is a conflict, and at the deadline itself the request is
-too late to submit. These edges are exercised in process and through a
-restarted worker inside the window.
-
-Refusal order is fixed: a recorded acceptance, then the lateness of the request
-itself, then a bound cancellation, then the forward window. Lateness is decided
-on its own, so a cancellation record that outlived the retention window can be
-pruned without re-enabling the expired request it refused.
+The edges run in process and through a restarted worker inside the window. ADR
+004 fixes the refusal order and the retention sweep.
 """
 
 import json

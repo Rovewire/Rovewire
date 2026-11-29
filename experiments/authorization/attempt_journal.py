@@ -1,14 +1,8 @@
-"""Qualification fixture for attempt identity, recovery and receipts.
+"""Qualification fixture for attempt identity and recovery (ADR 004).
 
-The worker fixture in test_single_use.py ends one attempt with a child exit
-code or a refused dispatch. This fixture adds the records ADR 004 still needs:
-a boot epoch per worker, a heartbeat per running attempt, and a durable
-transition into outcome_unknown when the worker that owned an attempt is gone.
-A live attempt and an orphaned attempt therefore stay distinguishable after a
-restart instead of collapsing into one unknown exit code.
-
-The transition is journalled as an event of its own, so replaying the event
-stream reaches the same indeterminate state as the stored attempt record.
+Adds the boot epoch, the heartbeat and the journal that a child exit code cannot
+carry, so a live attempt and an orphaned one stay distinguishable after a
+restart, and replaying the journal reaches the stored state.
 """
 
 from contextlib import closing

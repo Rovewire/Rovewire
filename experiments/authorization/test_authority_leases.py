@@ -1,11 +1,7 @@
 """Independent member lease and task grant expiry across restart.
 
-Either deadline rejects a dispatch on its own: a live lease does not rescue an
-expired grant and a live grant does not rescue an expired lease. Expiry is
-recorded when a decision observes it so a backwards clock step cannot restore a
-record the worker already refused. A durable clock floor covers the window a
-decision never observed: heartbeats and decisions advance it, and a rollback
-between decisions is clamped to it instead of outrunning an expiry.
+Either deadline rejects a dispatch on its own, and the stored clock floor stops a
+rollback from re-admitting a window no decision observed (ADR 003).
 """
 
 import json

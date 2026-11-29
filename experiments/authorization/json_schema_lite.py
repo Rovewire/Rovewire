@@ -1,8 +1,8 @@
 """A small JSON Schema 2020-12 subset for the v1 record draft.
 
-Only the keywords the draft uses are implemented, so the fixture tests carry no
-third-party dependency. Unknown keywords, including the x- annotations, are
-ignored.
+A fixture-local stand-in for a full validator: only the keywords the draft uses
+are implemented, so the tests carry no third-party dependency, and unknown
+keywords including the x- annotations are ignored.
 """
 
 import re

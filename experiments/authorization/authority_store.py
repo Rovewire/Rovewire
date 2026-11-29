@@ -1,20 +1,8 @@
-"""Qualification fixture for execution authority decisions.
+"""Qualification fixture for execution authority decisions (ADR 003).
 
-The worker fixture in test_single_use.py covers single-use consumption. This
-fixture adds the authorities ADR 003 leaves open: an independently expiring
-member lease, an online-only confirmation mode, an offline cached lease and a
-revision-ordered revocation record that survives a worker restart.
-
-Two independent deadlines gate one admission. A member lease answers "is this
-identity still a member" and a task grant answers "may this capability run
-once". Either deadline rejects the request on its own, and neither repairs the
-other. Expiry is recorded when a decision observes it, so a clock that steps
-backwards cannot re-admit a record the worker already refused.
-
-A decision only ever runs at or after the greatest wall-clock value any earlier
-decision or heartbeat has seen. That floor is stored with the authority state,
-so a rollback between decisions cannot re-admit a window that lapsed while the
-worker performed no admission.
+Adds the independently expiring member lease and task grant, the online-only and
+offline lease modes, revision-ordered revocation, and the stored monotonic
+decision clock that a rollback cannot outrun.
 """
 
 from contextlib import closing
