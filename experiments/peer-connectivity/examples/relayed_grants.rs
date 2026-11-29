@@ -288,6 +288,12 @@ fn report_attempt<'a>(report: &'a serde_json::Value, expected_task: &str) -> Res
         .context("invalid report attempt")
 }
 
+fn verify_resumed_manifest(original: &serde_json::Value, wire: &str) -> Result<()> {
+    let current: serde_json::Value = serde_json::from_str(wire)?;
+    ensure!(current == *original, "terminal report manifest changed on reconnect");
+    Ok(())
+}
+
 async fn append_until(
     client: &Connection,
     server: &Connection,
@@ -682,6 +688,11 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         "replay skipped or duplicated events"
     );
     println!("event_cursor={cursor} replayed_events={}", replay.len());
+    let (resumed_manifest, ()) = tokio::try_join!(
+        send_request(&reconnected, 2, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    verify_resumed_manifest(&report, &resumed_manifest)?;
     let offset = fs::metadata(&partial)?.len();
     ensure!(offset == cut, "unexpected prefix length");
     append_until(
@@ -1761,6 +1772,29 @@ mod tests {
 
 
     use super::{event_query_args, operation_name};
+
+    #[test]
+    fn report_resume_requires_the_same_manifest() -> anyhow::Result<()> {
+        use serde_json::json;
+
+        let original = json!({
+            "task": "task-a", "attempt": "attempt-a", "exit_code": 0,
+            "artifact": {"name": "report.json", "size": 128, "sha256": "ab".repeat(32)}
+        });
+        let wire = serde_json::to_string_pretty(&original)?;
+        super::verify_resumed_manifest(&original, &wire)?;
+        for (pointer, value) in [
+            ("/task", json!("task-b")), ("/attempt", json!("attempt-b")),
+            ("/exit_code", json!(17)), ("/artifact/name", json!("other.json")),
+            ("/artifact/size", json!(129)), ("/artifact/sha256", json!("cd".repeat(32))),
+        ] {
+            let mut changed = original.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(super::verify_resumed_manifest(&original, &changed.to_string()).is_err());
+        }
+        assert!(super::verify_resumed_manifest(&original, "not_found").is_err());
+        Ok(())
+    }
 
     #[test]
     fn report_attempt_requires_distinct_canonical_ids_and_the_expected_task() {
