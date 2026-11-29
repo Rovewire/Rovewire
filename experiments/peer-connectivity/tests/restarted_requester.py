@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ def verify(probe, relay, fail_task=False, task_record=False):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         try:
-            worker_id = endpoint_id(worker.stdout.readline())
+            worker_id = read_identity(worker, "worker")
             command = [relay, worker_id, request_id]
             submit = subprocess.Popen(
                 [probe, "submit-peer", *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -29,7 +30,7 @@ def verify(probe, relay, fail_task=False, task_record=False):
             try:
                 submit.stdin.write(key)
                 submit.stdin.flush()
-                requester_id = endpoint_id(submit.stdout.readline().decode())
+                requester_id = read_identity(submit, "requester")
                 worker.stdin.write(requester_id + "\n")
                 worker.stdin.flush()
                 output, _ = submit.communicate(timeout=65)
@@ -69,6 +70,22 @@ def verify(probe, relay, fail_task=False, task_record=False):
         finally:
             worker.kill()
             worker.wait()
+
+
+def read_identity(process, role, timeout=65):
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        line = reader.submit(process.stdout.readline, 69)
+        completed, _ = wait([line], timeout=timeout)
+        if not completed:
+            process.kill()
+            process.wait()
+            raise TimeoutError(f"{role} identity handshake timed out")
+        value = line.result()
+    if isinstance(value, bytes):
+        value = value.decode("ascii")
+    if not value.endswith("\n"):
+        raise ValueError(f"incomplete {role} identity line")
+    return endpoint_id(value)
 
 
 def endpoint_id(line):
