@@ -455,6 +455,11 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
                         && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
                     "invalid attempt"
                 );
+                let (receipt, ()) = tokio::try_join!(
+                    send_request(&observer, 1, "live"), dispatch(&observation, dir)
+                )?;
+                let task = fs::read_to_string(dir.join("starts"))?;
+                ensure!(receipt == format!("{} running", task.trim()), "live receipt mismatch");
                 if stop {
                     let target = serde_json::to_string(&("live", attempt))?;
                     let (reply, ()) = tokio::try_join!(
@@ -501,7 +506,7 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
         ensure!(replay[0]["reason"] == "cooperative_stop", "missing child stop observation");
         println!("stop_requested=true exit={expected_exit}");
     }
-    println!("live_events=accepted,started replay=exited starts=1");
+    println!("live_events=accepted,started replay=exited starts=1 live_receipt=running");
     tokio::join!(client.close(), server.close());
     Ok(())
 }
