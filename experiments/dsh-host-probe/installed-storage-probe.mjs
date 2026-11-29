@@ -51,6 +51,13 @@ async function verify(root, write) {
         delayed.resolve(frame({ ...terminal, exit_code: 0 }))
         await assert.rejects(lateLookup, /Conflicting terminal receipt/)
       }
+      const offline = () => recoverOfflineTerminalReceipt({ storage, requesterId }, binding.requestId)
+      const missing = await recover(() => `id=${requesterId}\nreceipt=not_found\nrecord=not_found`)
+      assert.deepEqual(missing, { state: 'not_found' })
+      assert.deepEqual(await offline(), terminal)
+      const disconnected = new Error('Worker disconnected')
+      await assert.rejects(recover(() => Promise.reject(disconnected)), error => error === disconnected)
+      assert.deepEqual(await offline(), terminal)
     }
     assert.deepEqual(await listPendingRequests(storage), [binding])
     assert.deepEqual(await recoverOfflineTerminalReceipt({ storage, requesterId }, binding.requestId), terminal)
