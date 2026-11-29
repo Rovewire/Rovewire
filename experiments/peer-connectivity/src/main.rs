@@ -19,6 +19,16 @@ async fn endpoint(
     bind: Option<SocketAddrV4>,
 ) -> Result<Endpoint> {
     let builder = Endpoint::builder(presets::Minimal);
+    let builder = match (relay, std::env::var_os("ROVEWIRE_RELAY_CA_DER")) {
+        (Some(url), Some(path)) => {
+            ensure!(url.scheme() == "https", "private CA requires HTTPS");
+            let certificate = std::fs::read(path)?;
+            builder.ca_tls_config(iroh_relay::tls::CaTlsConfig::custom_roots([
+                certificate.into()
+            ]))
+        }
+        _ => builder,
+    };
     let builder = match relay {
         Some(url) => builder
             .clear_ip_transports()

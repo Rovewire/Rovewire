@@ -1859,6 +1859,7 @@ dependencies = [
  "anyhow",
  "data-encoding",
  "iroh",
+ "iroh-relay",
  "protocol-negotiation",
  "serde_json",
  "sha2",
