@@ -56,3 +56,27 @@ for (const [name, overrides] of [
     assert.equal(closed, true)
   })
 }
+
+test('concurrent approvals cannot overwrite the first request binding', async () => {
+  const records = {}
+  let writes = 0
+  const unit = {
+    loadAll: async () => ({ tables: { requests: { ...records } } }),
+    putRecord: async (_table, key, record) => {
+      writes++
+      records[key] = record
+    },
+    close: async () => {},
+  }
+  const storage = { backend: { get: () => ({ kv: { open: async () => unit } }) } }
+  const write = digest => probeRequestStorage(storage, {
+    operation: 'write', requestId, workerId, inputDigest: digest,
+  })
+  const [first, conflicting] = await Promise.allSettled([write(inputDigest), write('d'.repeat(64))])
+  assert.equal(first.status, 'fulfilled')
+  assert.equal(conflicting.status, 'rejected')
+  assert.match(conflicting.reason.message, /different worker or input/)
+  await write(inputDigest)
+  assert.equal(writes, 1)
+  assert.equal(records[requestId].inputDigest, inputDigest)
+})
