@@ -1,6 +1,6 @@
 # 004. Request identity, task acceptance and durable receipts
 
-Status — proposed. The worker fixture covers lost replies, early cancellation and a crash after an external effect. Attempt identity, restart recovery and the acceptance-deadline replay window have bounded evidence. The wire vocabulary does not yet represent every state the journal records.
+Status — proposed. The worker fixture covers lost replies, early cancellation and a crash after an external effect. Attempt identity, restart recovery, the acceptance-deadline replay window, a fixed refusal order and a bounded retention policy have evidence. The live adapter reaches every state of the wire vocabulary.
 
 ## Decision
 
@@ -14,6 +14,10 @@ An attempt record carries the boot epoch of the worker that accepted it and a he
 
 This separates two cases that a single unknown exit code merges: an attempt a current worker still owns and reports as `running`, and an orphaned attempt whose execution may or may not have had an effect. Terminal records, an exit code or a refused dispatch, are never reinterpreted by recovery. The [recovery fixture](../../experiments/authorization/attempt_journal.py) and its [tests](../../experiments/authorization/test_attempt_journal.py) exercise a live attempt and an orphan side by side, and read both back through a separate process.
 
+The transition is journalled with a kind of its own, `outcome_unknown`, so replaying the event stream reaches the same indeterminate receipt as the stored attempt. It happens exactly once: afterwards the stored state no longer matches the recovery predicate, so a second restart adds no event.
+
+The live adapter applies the same distinction without a restart. Acceptance records the boot epoch of the worker, and the epoch names that worker's process. A lookup reports `running` while the process exists and `outcome_unknown` once it is gone without an exit code, and a boot sweep adopts the departed attempts durably so the receipt and the journal agree.
+
 The versioned record draft in [task-attempt-event-v1.json](../schemas/task-attempt-event-v1.json) fixes the identifiers, the cursor, the deadlines, the state enumerations and the signed 32-bit exit-code bound. Its [tests](../../experiments/authorization/test_schema_draft.py) validate fixture examples and show that every canonical and invalid receipt in [lookup-receipts-v1.json](../../experiments/authorization/lookup-receipts-v1.json) parses or is refused under the published grammar.
 
 ## Observed failure behavior
@@ -24,12 +28,35 @@ The relay experiment at `65de81b` ran two Linux endpoints on one host through a 
 
 ## Acceptance deadline and replay
 
-A cancellation binds the exact acceptance deadline carried by the request it refuses, and the deadline must fall inside the five-minute acceptance window measured at the worker. The [replay-window tests](../../experiments/authorization/test_replay_window.py) fix the boundaries: the last valid deadline is the window edge, one tick beyond it is an invalid deadline, a submission carrying the bound deadline is refused as cancelled, one tick later is a conflict, and at the deadline itself the request is too late to submit unless a cancellation record answers first. The binding survives a restarted worker and a late delivery after the window still refuses the request.
+A cancellation binds the exact acceptance deadline carried by the request it refuses, and the deadline must fall inside the five-minute acceptance window measured at the worker. The [replay-window tests](../../experiments/authorization/test_replay_window.py) fix the boundaries: the last valid deadline is the window edge, one tick beyond it is an invalid deadline, a submission carrying the bound deadline is refused as cancelled, and one tick later is a conflict. The binding survives a restarted worker.
+
+### Refusal precedence
+
+A submission is answered by the first rule that applies:
+
+1. A recorded acceptance answers a retry. The identical fingerprint returns the stored receipt and a different fingerprint is a conflict; a receipt outlives every window.
+2. A request delivered at or after its own acceptance deadline is too late to judge on its merits, and is refused as an invalid deadline whether or not a cancellation record exists.
+3. A cancellation bound to a different deadline is a conflict.
+4. A cancellation bound to the same deadline refuses the request as cancelled.
+5. A deadline beyond the forward window is an invalid deadline.
+6. A grant that cannot admit the request denies it.
+
+Lateness precedes the recorded cancellation, so the reason for a late delivery
+no longer depends on how old the record is.
+
+### Retention and pruning
+
+A cancellation record is kept for one acceptance window past the deadline it
+binds, published as `x-cancellation-retention-seconds` in the
+[record draft](../schemas/task-attempt-event-v1.json). A bounded sweep deletes
+at most 64 deadline-bound records whose deadline plus retention is older than
+the decision clock. Records without a bound deadline are kept because nothing
+proves them expired, and accepted receipts are never pruned. Pruning cannot
+re-enable an expired request: the window check refuses a late delivery on its
+own, so only a genuinely new request whose deadline lies inside the window can
+reuse the identifier. The executor runs the sweep during its boot recovery.
 
 ## Remaining gaps
 
-- The live worker renders every attempt without an exit code as `outcome_unknown`, so the canonical `running` receipt is unreachable there even while the process is demonstrably running. The recovery fixture reports `running`, but the earlier fixture must change before the two agree.
-- The event journal has no kind for the transition into `outcome_unknown`. A consumer replaying events cannot observe the recovery decision, so the state and the journal disagree.
 - An attempt that was accepted but never started is reported as `outcome_unknown` when its worker is lost. No external effect occurred, so this over-approximates uncertainty; the wire vocabulary has no queued token to express the narrower claim.
-- Nothing prunes cancellation records. A Request ID stays refused long after its window, and a requester that legitimately reuses the identifier cannot obtain a new task. A pruning rule, and the reconciliation it requires, is missing.
-- A recorded cancellation is answered before deadline validity, so a request past its own deadline is reported as cancelled rather than too late. That ordering is convenient for deduplication but hides why the request was refused.
+- The live adapter proves liveness with the process table of one host, which suits a local executor. Rendering a receipt on another host would need an explicit worker lease instead of a PID, and the fixture does not model that case.
