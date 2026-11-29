@@ -1,20 +1,51 @@
 """Verify artifact identity survives worker restart and later file changes."""
 
+from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 
 
-from relay_worker import verified_range
+from relay_worker import receipt, verified_range
+from test_single_use import initialize, submit
 
 
 class ReportReceiptTest(unittest.TestCase):
+    def test_worker_lookup_emits_shared_receipts(self):
+        vectors = json.loads(Path(__file__).with_name("lookup-receipts-v1.json").read_text())
+        outcomes = {
+            "success": 0, "failure": 17, "signal": -9, "cooperativeStopExit": 125,
+            "running": None, "uncertain": "outcome_unknown", "denied": "dispatch_denied",
+        }
+        self.assertEqual(outcomes.keys(), vectors["receipts"].keys())
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace, "owner")
+            task, code = submit(workspace, "owner", "request",
+                                {"grant": "one-test", "capability": "project.test"})
+            self.assertEqual(code, 0)
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                for name, outcome in outcomes.items():
+                    with self.subTest(name=name):
+                        try:
+                            db.execute("DELETE FROM events WHERE kind = 'exited'")
+                            db.execute("UPDATE tasks SET exit_code = ? WHERE task = ?",
+                                       (outcome if isinstance(outcome, int) else None, task))
+                            if isinstance(outcome, str):
+                                db.execute("INSERT INTO events SELECT attempt, 3, ? FROM attempts WHERE task = ?",
+                                           (outcome, task))
+                            expected = vectors["receipts"][name].replace(vectors["task"], task)
+                            self.assertEqual(receipt(db, "owner", "request"), expected)
+                        finally:
+                            db.rollback()
+
     def test_large_report_cross_block_range(self):
         data = bytes(range(256)) * 16384
         digest = sha256(data).hexdigest()
