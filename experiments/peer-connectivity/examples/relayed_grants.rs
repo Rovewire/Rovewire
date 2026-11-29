@@ -809,10 +809,11 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query
         let accept_admitted = || async {
             loop {
                 let conn = accept().await?;
-                if admit_connection(&conn).await? {
-                    return Ok::<_, anyhow::Error>(conn);
+                match admit_connection(&conn).await {
+                    Ok(true) => return Ok::<_, anyhow::Error>(conn),
+                    Ok(false) => conn.close(0u8.into(), b"feature unavailable"),
+                    Err(_) => conn.close(1u8.into(), b"negotiation interrupted"),
                 }
-                conn.close(0u8.into(), b"feature unavailable");
             }
         };
         let original = handle(&accept_admitted().await?, dir, ReplyDelivery::Disconnect).await?;
@@ -832,6 +833,8 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query
         println!("receipt_matched=true starts=1");
     } else {
         let address = EndpointAddr::new(peer).with_relay_url(url);
+        let interrupted = ep.connect(address.clone(), PAIRED_ALPN).await?;
+        interrupted.close(0u8.into(), b"requester disconnected");
         let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
         ensure!(
             offer_feature(&rejected, "unknown").await?
