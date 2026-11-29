@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
-    endpoint::{Connection, presets},
+    endpoint::{Connection, SendStream, presets},
 };
 use std::{
     env, fs,
@@ -45,6 +45,23 @@ fn retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(40 * u64::from(attempt.min(8)))
 }
 
+// R0 transitional: a relay outage can outlive the first readiness wait, so the
+// dial retry loop owns the backoff across the outage window instead of this call.
+const ONLINE_BUDGET: Duration = Duration::from_secs(5);
+
+// R0 transitional: one dial attempt cannot outlast the relay outage it waits on,
+// so each attempt is bounded and the retry loop owns the backoff schedule.
+const DIAL_BUDGET: Duration = Duration::from_secs(4);
+
+async fn wait_online(endpoint: &Endpoint) {
+    if tokio::time::timeout(ONLINE_BUDGET, endpoint.online())
+        .await
+        .is_err()
+    {
+        eprintln!("relay online timeout after {}s", ONLINE_BUDGET.as_secs());
+    }
+}
+
 fn event_query_args(frame: &[u8]) -> Result<Vec<String>> {
     let (request, cursor): (String, i64) = serde_json::from_slice(frame)?;
     ensure!(request.len() <= 64, "request ID too long");
@@ -52,11 +69,8 @@ fn event_query_args(frame: &[u8]) -> Result<Vec<String>> {
     Ok(vec![request, cursor.to_string()])
 }
 
-async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let frame = recv.read_to_end(193).await?;
-    let (tag, id) = frame.split_first().context("missing operation")?;
-    let operation = match tag {
+fn operation_name(tag: u8) -> Result<&'static str> {
+    Ok(match tag {
         0 | 6 => "submit",
         7 => "cancel",
         1 => "lookup",
@@ -65,7 +79,21 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         3 => "range",
         4 => "events",
         _ => anyhow::bail!("unsupported operation"),
-    };
+    })
+}
+
+// The frame is parsed before any dispatch, so a transport failure while reading
+// it has no observable effect on the worker.
+struct RequestFrame {
+    tag: u8,
+    args: Vec<String>,
+}
+
+async fn read_frame(conn: &Connection) -> Result<(RequestFrame, SendStream)> {
+    let (send, mut recv) = conn.accept_bi().await?;
+    let frame = recv.read_to_end(193).await?;
+    let (tag, id) = frame.split_first().context("missing operation")?;
+    operation_name(*tag)?;
     let args = if matches!(*tag, 6 | 7) {
         let (request, deadline): (String, i64) = serde_json::from_slice(id)?;
         ensure!(
@@ -83,9 +111,23 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         ensure!(id.len() <= 64, "request ID too long");
         vec![std::str::from_utf8(id)?.to_owned()]
     };
-    let peer = conn.remote_id();
+    Ok((RequestFrame { tag: *tag, args }, send))
+}
+
+async fn dispatch_frame(dir: &Path, frame: RequestFrame, peer: EndpointId) -> Result<String> {
     let dir = dir.to_owned();
-    let reply = tokio::task::spawn_blocking(move || worker(&dir, operation, peer, &args)).await??;
+    tokio::task::spawn_blocking(move || worker(&dir, operation_name(frame.tag)?, peer, &frame.args))
+        .await?
+}
+
+// A reply that cannot be written is not fatal: the requester re-queries the
+// receipt, and the worker store returns the same receipt without a second start.
+async fn deliver(
+    conn: &Connection,
+    mut send: SendStream,
+    reply: &str,
+    delivery: ReplyDelivery,
+) -> Result<()> {
     match delivery {
         ReplyDelivery::Send => {
             send.write_all(reply.as_bytes()).await?;
@@ -93,12 +135,82 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         }
         ReplyDelivery::Disconnect => conn.close(1u8.into(), b"receipt withheld"),
     }
+    Ok(())
+}
+
+async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
+    let (frame, send) = read_frame(conn).await?;
+    let reply = dispatch_frame(dir, frame, conn.remote_id()).await?;
+    if let Err(error) = deliver(conn, send, &reply, delivery).await {
+        eprintln!("reply delivery failed: {error}");
+    }
     Ok(reply)
 }
 
 async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
     handle(conn, dir, ReplyDelivery::Send).await?;
     Ok(())
+}
+
+// Accept and admit the next requester connection; nothing has been requested yet.
+async fn admit_next(ep: &Endpoint, peers: &[EndpointId]) -> Result<Connection> {
+    let conn = ep.accept().await.context("endpoint closed")?.await?;
+    ensure!(peers.contains(&conn.remote_id()), "unexpected requester");
+    if !admit_connection(&conn).await? {
+        conn.close(0u8.into(), b"feature unavailable");
+        anyhow::bail!("requester did not offer the fixture feature");
+    }
+    Ok(conn)
+}
+
+// R0 transitional: the fault ladder resets relay sockets, so a connection can die
+// before the request frame is complete. Re-admitting instead of exiting keeps the
+// serve-* fixtures alive; the frame read is what makes the retry side-effect free.
+async fn serve_request(
+    ep: &Endpoint,
+    peers: &[EndpointId],
+    dir: &Path,
+    delivery: ReplyDelivery,
+    mut connection: Option<Connection>,
+) -> Result<(String, Connection)> {
+    let started = Instant::now();
+    let mut attempt = 0;
+    loop {
+        let current = match connection.take() {
+            Some(conn) => conn,
+            None => match admit_next(ep, peers).await {
+                Ok(conn) => conn,
+                Err(error) => {
+                    attempt += 1;
+                    ensure!(
+                        started.elapsed() < TRANSPORT_BUDGET,
+                        "worker admission failed after {attempt} attempts: {error}"
+                    );
+                    eprintln!("worker admission retry {attempt}: {error}");
+                    tokio::time::sleep(retry_delay(attempt)).await;
+                    continue;
+                }
+            },
+        };
+        match read_frame(&current).await {
+            Ok((frame, send)) => {
+                let reply = dispatch_frame(dir, frame, current.remote_id()).await?;
+                if let Err(error) = deliver(&current, send, &reply, delivery).await {
+                    eprintln!("reply delivery failed: {error}");
+                }
+                return Ok((reply, current));
+            }
+            Err(error) => {
+                attempt += 1;
+                ensure!(
+                    started.elapsed() < TRANSPORT_BUDGET,
+                    "worker request failed after {attempt} attempts: {error}"
+                );
+                eprintln!("worker request retry {attempt}: {error}");
+                tokio::time::sleep(retry_delay(attempt)).await;
+            }
+        }
+    }
 }
 
 async fn request(conn: &Connection, id: &str) -> Result<String> {
@@ -792,44 +904,14 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query
         );
         worker(dir, "init", peer, &[])?;
         worker(dir, "grant", peer, &[])?;
-        let accept = || async {
-            let connection = ep.accept().await.context("endpoint closed")?.await?;
-            ensure!(connection.remote_id() == peer, "unexpected requester");
-            Ok::<_, anyhow::Error>(connection)
-        };
-        let accept_admitted = || async {
-            loop {
-                let conn = accept().await?;
-                if admit_connection(&conn).await? {
-                    return Ok::<_, anyhow::Error>(conn);
-                }
-                conn.close(0u8.into(), b"feature unavailable");
-            }
-        };
-        // Admission has no observable effect on the worker, so it retries as a unit.
-        let admitted = {
-            let started = Instant::now();
-            let mut attempt = 0;
-            loop {
-                match accept_admitted().await {
-                    Ok(conn) => break conn,
-                    Err(error) => {
-                        attempt += 1;
-                        ensure!(
-                            started.elapsed() < TRANSPORT_BUDGET,
-                            "worker admission failed after {attempt} attempts: {error}"
-                        );
-                        eprintln!("worker admission retry {attempt}: {error}");
-                        tokio::time::sleep(retry_delay(attempt)).await;
-                    }
-                }
-            }
-        };
-        let original = handle(&admitted, dir, ReplyDelivery::Disconnect).await?;
-        let next = accept_admitted().await?;
-        let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
+        let (original, _) =
+            serve_request(&ep, &[peer], dir, ReplyDelivery::Disconnect, None).await?;
+        let (recovered, mut next) =
+            serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
         if followup_query {
-            dispatch(&next, dir).await?;
+            let (_, followup) =
+                serve_request(&ep, &[peer], dir, ReplyDelivery::Send, Some(next)).await?;
+            next = followup;
         }
         next.closed().await;
         let starts = fs::read_to_string(dir.join("starts"))?;
@@ -920,7 +1002,12 @@ async fn admit_stream(endpoint: &Endpoint, destination: EndpointAddr) -> Result<
     let mut attempt = 0;
     loop {
         let step = async {
-            let conn = endpoint.connect(destination.clone(), ALPN).await?;
+            let conn = tokio::time::timeout(
+                DIAL_BUDGET,
+                endpoint.connect(destination.clone(), ALPN),
+            )
+            .await
+            .context("relay dial timed out")??;
             ensure!(
                 offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
                 "stream negotiation failed"
@@ -945,10 +1032,15 @@ async fn admit_stream(endpoint: &Endpoint, destination: EndpointAddr) -> Result<
 // Serve the request streams a requester opens on one connection until it leaves.
 async fn serve_requests(conn: &Connection, dir: &Path) -> Result<u32> {
     let mut served = 0;
-    while handle(conn, dir, ReplyDelivery::Send).await.is_ok() {
-        served += 1;
+    loop {
+        match handle(conn, dir, ReplyDelivery::Send).await {
+            Ok(_) => served += 1,
+            Err(error) => {
+                eprintln!("request stream ended after {served} requests: {error}");
+                return Ok(served);
+            }
+        }
     }
-    Ok(served)
 }
 
 async fn stream_service(url: RelayUrl, dir: &Path) -> Result<()> {
@@ -1013,20 +1105,30 @@ async fn stream_client(
     let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), ALPN).await?;
     println!("id={}", endpoint.id());
     std::io::Write::flush(&mut std::io::stdout())?;
-    endpoint.online().await;
+    wait_online(&endpoint).await;
     let destination = EndpointAddr::new(peer).with_relay_url(url);
     // The submission reply arrives only once the child exits, so it uses its own
-    // connection and runs beside the event stream.
+    // connection and runs beside the event stream. A relay outage can still lose
+    // that reply, so the task falls back to looking the receipt up by request ID.
     let submission = {
         let endpoint = endpoint.clone();
         let destination = destination.clone();
         let request_id = request_id.to_owned();
         tokio::spawn(async move {
-            let conn = admit_stream(&endpoint, destination).await?;
+            let conn = admit_stream(&endpoint, destination.clone()).await?;
             let started = Instant::now();
-            let receipt = request(&conn, &request_id).await?;
-            println!("submit_reply_us={}", started.elapsed().as_micros());
-            Ok::<_, anyhow::Error>(receipt)
+            match request(&conn, &request_id).await {
+                Ok(receipt) => {
+                    println!("submit_reply_us={}", started.elapsed().as_micros());
+                    Ok::<_, anyhow::Error>(receipt)
+                }
+                Err(error) => {
+                    eprintln!("submission reply lost: {error}");
+                    let receipt = recover_receipt(&endpoint, destination, &request_id).await?;
+                    println!("submit_recovered_us={}", started.elapsed().as_micros());
+                    Ok(receipt)
+                }
+            }
         })
     };
     let observer = admit_stream(&endpoint, destination.clone()).await?;
@@ -1058,25 +1160,35 @@ async fn stream_client(
     // Drop mid-stream: the requester keeps its identity but abandons this connection.
     observer.close(1u8.into(), b"drop mid-stream");
     observer.closed().await;
+    // The cursor is committed here. A fixture that arms a long outage writes the
+    // go file once the relay is unreachable and the requester must back off.
+    let gate = marker.with_extension("gate");
+    let go = marker.with_extension("go");
+    fs::write(&gate, [])?;
+    let armed = Instant::now() + Duration::from_secs(120);
+    while !go.exists() {
+        ensure!(Instant::now() < armed, "controller never armed the outage");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let reconnected = Instant::now();
 
-    let replay = admit_stream(&endpoint, destination).await?;
+    let mut replay = admit_stream(&endpoint, destination.clone()).await?;
     // Release the held child only after the cursor is committed and the new
     // connection is serving, so the exit is genuinely incremental.
     let mut exited = advance_replay(
-        &event_request(&replay, request_id, cursor).await?,
+        &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
         &attempt,
         &mut cursor,
         &mut received,
     )?;
     fs::write(marker, [])?;
     println!("reconnect_us={}", reconnected.elapsed().as_micros());
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while exited == 0 {
         ensure!(Instant::now() < deadline, "exit replay timed out");
         tokio::time::sleep(Duration::from_millis(50)).await;
         exited += advance_replay(
-            &event_request(&replay, request_id, cursor).await?,
+            &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
             &attempt,
             &mut cursor,
             &mut received,
@@ -1096,6 +1208,185 @@ async fn stream_client(
     Ok(())
 }
 
+// Query from the committed cursor, re-admitting the stream when the relay drops.
+// Re-reading the same cursor cannot duplicate an event: history is cursor-ordered.
+async fn events_from(
+    endpoint: &Endpoint,
+    destination: EndpointAddr,
+    conn: &mut Connection,
+    request: &str,
+    cursor: i64,
+) -> Result<Vec<serde_json::Value>> {
+    let started = Instant::now();
+    let mut attempt = 0;
+    loop {
+        match event_request(conn, request, cursor).await {
+            Ok(events) => return Ok(events),
+            Err(error) => {
+                attempt += 1;
+                ensure!(
+                    started.elapsed() < TRANSPORT_BUDGET,
+                    "event stream failed after {attempt} attempts: {error}"
+                );
+                eprintln!("event stream re-admission {attempt}: {error}");
+                tokio::time::sleep(retry_delay(attempt)).await;
+                *conn = admit_stream(endpoint, destination.clone()).await?;
+            }
+        }
+    }
+}
+
+// Recover a receipt whose reply was lost with the transport. The lookup repeats
+// until the store records a terminal status, so a running attempt is not accepted.
+async fn recover_receipt(
+    endpoint: &Endpoint,
+    destination: EndpointAddr,
+    request: &str,
+) -> Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut attempt = 0;
+    loop {
+        let conn = admit_stream(endpoint, destination.clone()).await?;
+        match send_request(&conn, 1, request).await {
+            Ok(receipt) => {
+                if parse_exit_receipt(&receipt).is_ok() {
+                    return Ok(receipt);
+                }
+                eprintln!("receipt not terminal yet: {receipt}");
+            }
+            Err(error) => {
+                attempt += 1;
+                eprintln!("receipt lookup retry {attempt}: {error}");
+            }
+        }
+        ensure!(Instant::now() < deadline, "receipt recovery timed out");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// Submit one request, race a duplicate submission on a second connection, then
+// look the receipt up. Only the worker store decides whether a task starts.
+async fn submit_retry(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
+    use std::io::Read;
+    let mut key = [0; 32];
+    std::io::stdin().read_exact(&mut key)?;
+    let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), PAIRED_ALPN).await?;
+    println!("id={}", endpoint.id());
+    std::io::Write::flush(&mut std::io::stdout())?;
+    wait_online(&endpoint).await;
+    let destination = EndpointAddr::new(peer).with_relay_url(url);
+    // A submission whose connection or fixture adapter fails is retried; the
+    // request ID alone decides whether the worker starts a task.
+    let submit = || {
+        let endpoint = endpoint.clone();
+        let destination = destination.clone();
+        let id = id.to_owned();
+        async move {
+            let started = Instant::now();
+            let mut attempt = 0;
+            loop {
+                let outcome = async {
+                    let conn = admit_stream(&endpoint, destination.clone()).await?;
+                    let receipt = request(&conn, &id).await?;
+                    conn.close(0u8.into(), b"submission complete");
+                    Ok::<_, anyhow::Error>(receipt)
+                }
+                .await;
+                match outcome {
+                    Ok(receipt) => return Ok(receipt),
+                    Err(error) => {
+                        attempt += 1;
+                        ensure!(
+                            started.elapsed() < TRANSPORT_BUDGET,
+                            "submission failed after {attempt} attempts: {error}"
+                        );
+                        eprintln!("submission retry {attempt}: {error}");
+                        tokio::time::sleep(retry_delay(attempt)).await;
+                    }
+                }
+            }
+        }
+    };
+    // Both submissions carry the same request ID at the same time.
+    let (first, duplicate) = tokio::try_join!(submit(), submit())?;
+    let lookup = admit_stream(&endpoint, destination).await?;
+    let receipt = send_request(&lookup, 1, id).await?;
+    lookup.close(0u8.into(), b"receipt received");
+    let task_of = |receipt: &str| receipt.split(' ').next().unwrap_or_default().to_owned();
+    let same = task_of(&first) == task_of(&duplicate) && task_of(&first) == task_of(&receipt);
+    println!("submit_receipt={first}");
+    println!("duplicate_receipt={duplicate}");
+    println!("receipt={receipt}");
+    println!("same_task={same}");
+    endpoint.close().await;
+    Ok(())
+}
+
+// Serve independent requester connections until the controller writes `stop`.
+async fn concurrent_service(url: RelayUrl, dir: &Path, count: usize) -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
+    ensure!(count > 0, "expected at least one requester");
+    let worker_key = SecretKey::generate();
+    let requester_keys = (0..count).map(|_| SecretKey::generate()).collect::<Vec<_>>();
+    for key in &requester_keys {
+        println!(
+            "requester_key={}",
+            data_encoding::HEXLOWER.encode(&key.to_bytes())
+        );
+    }
+    let peers = requester_keys.iter().map(|key| key.public()).collect::<Vec<_>>();
+    // The fixture store binds one member at init; further members are enrolled.
+    worker(dir, "init", peers[0], &[])?;
+    worker(dir, "grant", peers[0], &[])?;
+    for peer in &peers[1..] {
+        worker(dir, "enroll-control", *peer, &[])?;
+    }
+    let endpoint = relay_endpoint(&url, worker_key, ALPN).await?;
+    println!("id={}", endpoint.id());
+    std::io::Write::flush(&mut std::io::stdout())?;
+    endpoint.online().await;
+    let stop = dir.join("stop");
+    let served = Arc::new(AtomicU32::new(0));
+    let mut connections = 0u32;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if stop.exists() {
+                    break;
+                }
+            }
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { break };
+                connections += 1;
+                let dir = dir.to_owned();
+                let peers = peers.clone();
+                let served = served.clone();
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else { return };
+                    if !peers.contains(&conn.remote_id()) {
+                        conn.close(0u8.into(), b"unexpected requester");
+                        return;
+                    }
+                    if admit_connection(&conn).await.unwrap_or(false) {
+                        if let Ok(count) = serve_requests(&conn, &dir).await {
+                            served.fetch_add(count, Ordering::Relaxed);
+                        }
+                    } else {
+                        eprintln!("requester admission failed");
+                        conn.close(0u8.into(), b"feature unavailable");
+                    }
+                });
+            }
+        }
+    }
+    println!("concurrent_connections={connections}");
+    println!("concurrent_requests={}", served.load(Ordering::Relaxed));
+    endpoint.close().await;
+    Ok(())
+}
+
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
 async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>) -> Result<()> {
     use std::io::Read;
@@ -1103,7 +1394,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
     std::io::stdin().read_exact(&mut key)?;
     let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), PAIRED_ALPN).await?;
     println!("id={}", endpoint.id());
-    endpoint.online().await;
+    wait_online(&endpoint).await;
     let destination = EndpointAddr::new(peer).with_relay_url(url);
     // Negotiation has no observable effect on the worker, so it retries as a unit.
     let admitted = {
@@ -1111,7 +1402,12 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
         let mut attempt = 0;
         loop {
             let step = async {
-                let conn = endpoint.connect(destination.clone(), PAIRED_ALPN).await?;
+                let conn = tokio::time::timeout(
+                    DIAL_BUDGET,
+                    endpoint.connect(destination.clone(), PAIRED_ALPN),
+                )
+                .await
+                .context("relay dial timed out")??;
                 ensure!(
                     offer_feature(&conn, FEATURE).await?
                         == serde_json::json!(["accepted", [FEATURE]]),
@@ -1249,6 +1545,24 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        [mode, url, dir, count] if mode == "serve-concurrent" => {
+            return tokio::time::timeout(
+                Duration::from_secs(180),
+                concurrent_service(url.parse()?, Path::new(dir), count.parse()?),
+            )
+            .await?;
+        }
+        [mode, url, peer, id] if mode == "submit-retry" => {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "expected a 128-bit lowercase hexadecimal request ID"
+            );
+            return tokio::time::timeout(
+                Duration::from_secs(120),
+                submit_retry(url.parse()?, peer.parse()?, id),
+            )
+            .await?;
+        }
         [mode, url, dir] if mode == "observe-live" => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
@@ -1276,7 +1590,7 @@ async fn main() -> Result<()> {
                 "expected a 128-bit lowercase hexadecimal request ID"
             );
             return tokio::time::timeout(
-                Duration::from_secs(90),
+                Duration::from_secs(180),
                 stream_client(url.parse()?, peer.parse()?, id, Path::new(marker)),
             )
             .await?;
@@ -1304,7 +1618,17 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::event_query_args;
+    use super::{event_query_args, operation_name};
+
+    #[test]
+    fn unsupported_operations_are_rejected_before_dispatch() {
+        for tag in [0u8, 1, 2, 3, 4, 6, 7, 10] {
+            assert!(operation_name(tag).is_ok(), "tag {tag}");
+        }
+        for tag in [5u8, 8, 9, 11, 255] {
+            assert!(operation_name(tag).is_err(), "tag {tag}");
+        }
+    }
 
     #[test]
     fn recovered_task_record_agrees_with_the_lookup_outcome() {
