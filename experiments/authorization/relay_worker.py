@@ -18,6 +18,16 @@ def main(workspace, operation, peer, *arguments):
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
             db.execute("INSERT INTO revoked_grants VALUES (?, 'one-test') ON CONFLICT DO NOTHING",
                        (peer,))
+    elif operation == "lookup":
+        request_id, = arguments
+        with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+            receipt = db.execute("SELECT task, exit_code FROM tasks WHERE peer = ? AND request = ?",
+                                 (peer, request_id)).fetchone()
+        if receipt is None:
+            print("not_found")
+        else:
+            task, code = receipt
+            print(f"{task} {code}" if code is not None else f"{task} outcome_unknown")
     elif operation == "submit":
         request_id, = arguments
         try:
