@@ -680,16 +680,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         send_request(&reconnected, 10, request_id),
         dispatch(&serving, &recovery_dir)
     )?;
-    let record: serde_json::Value = serde_json::from_str(&record)?;
-    ensure!(
-        record["version"] == 1
-            && record["request"] == request_id
-            && record["task"] == report.task
-            && record["attempt"] == attempt
-            && record["state"] == "exited"
-            && record["exit_code"] == report.exit_code,
-        "task record differs from recovered receipt and manifest"
-    );
+    verify_report_binding(&report, &record, request_id, &recovered)?;
     println!("task_record_recovered=true foreign_record_visible=false");
     let event_query = serde_json::to_string(&(request_id, 0))?;
     let (history, ()) = tokio::try_join!(
@@ -968,12 +959,31 @@ fn validate_lookup_receipt(receipt: &str, checkpoint: Option<i64>) -> Result<()>
 }
 
 fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()> {
-    use sha2::{Digest, Sha256};
     if receipt == "not_found" {
         ensure!(record == "not_found", "unexpected task record");
         return Ok(());
     }
-    let value: serde_json::Value = serde_json::from_str(record)?;
+    validate_bound_record(&serde_json::from_str(record)?, request, receipt)
+}
+
+fn verify_report_binding(
+    report: &rovewire_protocol::report::ReportManifest,
+    record: &str,
+    request: &str,
+    receipt: &str,
+) -> Result<()> {
+    let record = serde_json::from_str(record)?;
+    validate_bound_record(&record, request, receipt)?;
+    ensure!(
+        record["state"] == "exited" && record["task"] == report.task
+            && record["attempt"] == report.attempt && record["exit_code"] == report.exit_code,
+        "task record differs from recovered receipt and manifest"
+    );
+    Ok(())
+}
+
+fn validate_bound_record(value: &serde_json::Value, request: &str, receipt: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
     let (task, outcome) = receipt.split_once(' ').context("invalid receipt")?;
     ensure!(value["version"] == 1 && value["request"] == request && value["task"] == task,
         "task record binding mismatch");
@@ -2013,6 +2023,32 @@ assert outcome == sys.argv[2], outcome
         assert!(super::terminal_event_suffix(&history, 3, attempt, 0).is_err());
         history[1]["attempt"] = serde_json::json!(task);
         assert!(super::terminal_event_suffix(&history, 3, task, 0).is_err());
+    }
+
+    #[test]
+    fn report_recovery_requires_the_original_submission_and_attempt() -> anyhow::Result<()> {
+        let task = "00000000-0000-0000-0000-000000000001";
+        let attempt = "00000000-0000-0000-0000-000000000002";
+        let manifest = serde_json::json!({"task":task,"attempt":attempt,"exit_code":0,
+            "artifact":{"name":"report.json","size":1,"sha256":"ab".repeat(32)}});
+        let report = rovewire_protocol::report::ReportManifest::decode(&manifest.to_string())?;
+        let valid = serde_json::json!({"version":1,"request":"r","task":task,"attempt":attempt,
+            "exit_code":0,"state":"exited",
+            "submission_digest":"6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"});
+        let check = |record: &serde_json::Value| {
+            super::verify_report_binding(&report, &record.to_string(), "r", &format!("{task} 0"))
+        };
+        check(&valid)?;
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("submission_digest");
+        assert!(check(&missing).is_err());
+        for (key, value) in [("submission_digest", "ff".repeat(32)),
+                             ("attempt", "00000000-0000-0000-0000-000000000003".to_owned())] {
+            let mut changed = valid.clone();
+            changed[key] = value.into();
+            assert!(check(&changed).is_err());
+        }
+        Ok(())
     }
 
     #[test]
