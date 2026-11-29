@@ -62,10 +62,22 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt):
         )
 
 
-def cancel_before_acceptance(workspace, authenticated_peer, request_id):
+def ensure_cancellation_deadline_column(db):
+    # Both callers hold the writer lock, including when reopening an older fixture.
+    if not any(column[1] == "deadline" for column in db.execute("PRAGMA table_info(cancellations)")):
+        db.execute("ALTER TABLE cancellations ADD COLUMN deadline INTEGER")
+
+
+def validate_acceptance_deadline(deadline, now):
+    if type(deadline) is not int or not now < deadline <= now + 300:
+        raise ValueError("acceptance deadline outside the five-minute fixture window")
+
+
+def cancel_before_acceptance(workspace, authenticated_peer, request_id, *, deadline=None):
     """Record a cancellation for an unseen request. An accepted task keeps its receipt."""
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        ensure_cancellation_deadline_column(db)
         key = authenticated_peer, request_id
         accepted = db.execute(
             f"SELECT task, outcome FROM {receipt_source(db)} WHERE peer = ? AND request = ?", key
@@ -74,7 +86,14 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id):
             if accepted[1] is not None:
                 return accepted
             raise SubmissionConflict("task already accepted")
-        db.execute("INSERT INTO cancellations VALUES (?, ?) ON CONFLICT DO NOTHING", key)
+        previous = db.execute("SELECT deadline FROM cancellations WHERE peer = ? AND request = ?", key).fetchone()
+        if previous is not None:
+            if previous[0] != deadline:
+                raise SubmissionConflict(request_id)
+            return
+        if deadline is not None:
+            validate_acceptance_deadline(deadline, int(time.time()))
+        db.execute("INSERT INTO cancellations VALUES (?, ?, ?)", (*key, deadline))
 
 
 REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS reports(task TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -93,6 +112,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
             db.execute("""CREATE TABLE IF NOT EXISTS events(
                 attempt TEXT NOT NULL, cursor INTEGER NOT NULL, kind TEXT NOT NULL,
                 PRIMARY KEY(attempt, cursor))""")
+            ensure_cancellation_deadline_column(db)
             prior = db.execute(
                 f"SELECT digest, task, outcome FROM {RECEIPTS} WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -101,12 +121,17 @@ def submit(workspace, authenticated_peer, request_id, payload):
                 if prior[0] != digest:
                     raise SubmissionConflict(request_id)
                 return prior[1:]
-            if db.execute(
-                "SELECT 1 FROM cancellations WHERE peer = ? AND request = ?",
+            cancellation = db.execute(
+                "SELECT deadline FROM cancellations WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
-            ).fetchone():
+            ).fetchone()
+            if cancellation is not None:
+                if cancellation[0] is not None and cancellation[0] != payload.get("accept_by"):
+                    raise SubmissionConflict(request_id)
                 raise CancelledBeforeAcceptance(request_id)
             now = int(time.time())
+            if "accept_by" in payload:
+                validate_acceptance_deadline(payload["accept_by"], now)
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
                    WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND ? >= issued_at AND expires_at > ?
@@ -163,7 +188,7 @@ def initialize(workspace, granted_peer="paired-peer"):
                                 issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL CHECK(expires_at > issued_at),
                                 consumed INTEGER NOT NULL DEFAULT 0,
                                 PRIMARY KEY(peer, id));
-            CREATE TABLE cancellations(peer TEXT, request TEXT, PRIMARY KEY(peer, request));
+            CREATE TABLE cancellations(peer TEXT, request TEXT, deadline INTEGER, PRIMARY KEY(peer, request));
             CREATE TABLE tasks(peer TEXT, request TEXT, digest TEXT, task TEXT UNIQUE,
                                exit_code INTEGER, PRIMARY KEY(peer, request));
         """)
@@ -184,6 +209,39 @@ def crash_after_child_exit(workspace, payload):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_bound_cancellation_rejects_reordered_and_extended_requests(self):
+        with tempfile.TemporaryDirectory() as directory, patch("time.time", return_value=100):
+            workspace = Path(directory)
+            initialize(workspace)
+            args = workspace, "paired-peer", "reordered"
+            payload = {"capability": "project.test", "grant": "one-test", "accept_by": 110}
+            cancel_before_acceptance(*args, deadline=110)
+            cancel_before_acceptance(*args, deadline=110)
+            with self.assertRaises(SubmissionConflict):
+                cancel_before_acceptance(*args, deadline=111)
+            with self.assertRaises(SubmissionConflict):
+                submit(*args, {**payload, "accept_by": 111})
+            with self.assertRaises(CancelledBeforeAcceptance):
+                submit(*args, payload)
+            self.assertFalse((workspace / "starts").exists())
+
+    def test_expiry_gates_new_acceptance_and_preserves_existing_receipts(self):
+        with tempfile.TemporaryDirectory() as directory, patch("time.time", return_value=100) as clock:
+            workspace = Path(directory)
+            initialize(workspace)
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
+                db.execute("UPDATE grants SET issued_at = 99, expires_at = 200")
+            args = workspace, "paired-peer", "deadline"
+            payload = {"capability": "project.test", "grant": "one-test"}
+            for invalid in (100, 401, True, None):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    submit(*args, {**payload, "accept_by": invalid})
+            bound = {**payload, "accept_by": 101}
+            task, code = submit(*args, bound)
+            clock.return_value = 101
+            self.assertEqual(submit(*args, bound), (task, code))
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [task])
+
     def test_worker_crash_after_effect_preserves_uncertain_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
