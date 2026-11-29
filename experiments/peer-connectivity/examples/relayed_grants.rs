@@ -221,6 +221,25 @@ async fn serve_request(
     }
 }
 
+async fn compete_for_grant(client: &Connection, server: &Connection, dir: &Path) -> Result<(&'static str, String)> {
+    let (one, two, (), ()) = tokio::try_join!(
+        request(client, "a"),
+        request(client, "b"),
+        dispatch(server, dir),
+        dispatch(server, dir)
+    )?;
+    ensure!(
+        (one == "denied") != (two == "denied"),
+        "expected one accepted request"
+    );
+    let (id, receipt) = if one == "denied" {
+        ("b", two)
+    } else {
+        ("a", one)
+    };
+    Ok((id, receipt))
+}
+
 async fn request(conn: &Connection, id: &str) -> Result<String> {
     send_request(conn, 0, id).await
 }
@@ -440,21 +459,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         impersonation == "denied" && !dir.join("starts").exists(),
         "request bytes conferred authority"
     );
-    let (one, two, (), ()) = tokio::try_join!(
-        request(&client, "a"),
-        request(&client, "b"),
-        dispatch(&server, &dir),
-        dispatch(&server, &dir)
-    )?;
-    ensure!(
-        (one == "denied") != (two == "denied"),
-        "expected one accepted request"
-    );
-    let (id, receipt) = if one == "denied" {
-        ("b", two)
-    } else {
-        ("a", one)
-    };
+    let (id, receipt) = compete_for_grant(&client, &server, &dir).await?;
     let (foreign_receipt, ()) =
         tokio::try_join!(request(&other_client, id), dispatch(&other_server, &dir))?;
     ensure!(
@@ -1685,6 +1690,35 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn direct_grant_competition_starts_one_child() -> anyhow::Result<()> {
+        use super::*;
+        let directory = env::temp_dir().join(format!("rove-grant-{}", SecretKey::generate().public()));
+        fs::create_dir(&directory)?;
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            let endpoint = || Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()])
+                .bind();
+            let (a, b) = tokio::try_join!(endpoint(), endpoint())?;
+            worker(&directory, "init", a.id(), &[])?;
+            worker(&directory, "grant", a.id(), &[])?;
+            let (client, server) = connect(&a, &b).await?;
+            let (winner, receipt) = compete_for_grant(&client, &server, &directory).await?;
+            let (retry, ()) = tokio::try_join!(request(&client, winner), dispatch(&server, &directory))?;
+            ensure!(parse_exit_receipt(&retry)?.1 == 0, "winner did not exit successfully");
+            ensure!(retry == receipt);
+            let starts = fs::read_to_string(directory.join("starts"))?;
+            ensure!(starts.lines().count() == 1 && receipt == format!("{} 0", starts.trim()));
+            ensure!(client.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
+            tokio::join!(a.close(), b.close());
+            Ok::<_, anyhow::Error>(())
+        }).await;
+        fs::remove_dir_all(directory)?;
+        result?
+    }
+
+
     use super::{event_query_args, operation_name};
 
     #[test]
