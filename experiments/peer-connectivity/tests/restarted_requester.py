@@ -53,15 +53,20 @@ def verify(probe, relay, fail_task=False, task_record=False):
             with closing(sqlite3.connect(Path(directory) / "worker.sqlite")) as db:
                 tasks = db.execute("SELECT request, task, exit_code FROM tasks").fetchall()
                 if task_record:
+                    node_id = (Path(directory) / "node-id").read_text().strip()
                     task, digest, attempt, code = db.execute(
-                        "SELECT task, digest, attempt, exit_code FROM tasks JOIN attempts USING (task)"
+                        "SELECT task, digest, attempt, exit_code FROM tasks JOIN attempts USING (task) "
+                        "WHERE peer = ? AND request = ?", (node_id, request_id),
                     ).fetchone()
-                    prefix, separator, payload = lines[2].partition("=")
+                    decoder = Path(__file__).with_name("decode-relayed-record.mjs")
+                    decoded = json.loads(subprocess.check_output(
+                        ["node", decoder, requester_id, request_id], input=output, timeout=10,
+                    ))
                     expected = {"version": 1, "task": task, "request": request_id,
                                 "attempt": attempt, "submission_digest": digest,
                                 "state": "exited", "exit_code": code}
-                    if prefix != "record" or not separator or json.loads(payload) != expected:
-                        raise RuntimeError("recovered task record differs from the persisted execution")
+                    if decoded != expected:
+                        raise RuntimeError("adapter record differs from the persisted execution")
             expected_code = 17 if fail_task else 0
             if len(tasks) != 1 or tasks[0][0] != request_id or tasks[0][2] != expected_code:
                 raise RuntimeError("unexpected persisted task outcome")
