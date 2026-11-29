@@ -137,6 +137,17 @@ async fn append_until(
     Ok(())
 }
 
+async fn live_events(
+    observer: &Connection,
+    worker: &Connection,
+    dir: &Path,
+    cursor: i64,
+) -> Result<Vec<serde_json::Value>> {
+    let frame = serde_json::to_string(&("live", cursor))?;
+    let (reply, ()) = tokio::try_join!(send_request(observer, 4, &frame), dispatch(worker, dir))?;
+    Ok(serde_json::from_str(&reply)?)
+}
+
 async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
     ensure!(
         fs::read_dir(dir)?.next().is_none(),
@@ -166,20 +177,9 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
     worker(dir, "grant", client.id(), &[])?;
     let (submission, execution) = connect(&client, &server).await?;
     let (observer, observation) = connect(&client, &server).await?;
-    let query = |cursor: u32| {
-        let frame = serde_json::to_string(&("live", cursor));
-        async {
-            let frame = frame?;
-            let (reply, ()) = tokio::try_join!(
-                send_request(&observer, 4, &frame),
-                dispatch(&observation, dir)
-            )?;
-            Ok::<Vec<serde_json::Value>, anyhow::Error>(serde_json::from_str(&reply)?)
-        }
-    };
     let observe = async {
         loop {
-            let events = query(0).await?;
+            let events = live_events(&observer, &observation, dir, 0).await?;
             if let [accepted, started] = events.as_slice() {
                 ensure!(
                     accepted["kind"] == "accepted" && started["kind"] == "started",
@@ -191,6 +191,8 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
                         && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
                     "invalid attempt"
                 );
+                observer.close(0u8.into(), b"observer disconnected");
+                observation.closed().await;
                 fs::write(dir.join(format!("{attempt}.release")), [])?;
                 return Ok::<_, anyhow::Error>(started.clone());
             }
@@ -207,8 +209,9 @@ async fn live_observation(url: RelayUrl, dir: &Path) -> Result<()> {
         receipt == format!("{} 0", fs::read_to_string(dir.join("starts"))?.trim()),
         "receipt mismatch"
     );
-    let cursor = u32::try_from(started["cursor"].as_u64().context("missing cursor")?)?;
-    let replay = query(cursor).await?;
+    let cursor = started["cursor"].as_i64().context("missing cursor")?;
+    let (resumed, serving) = connect(&client, &server).await?;
+    let replay = live_events(&resumed, &serving, dir, cursor).await?;
     ensure!(
         replay.len() == 1
             && replay[0]["kind"] == "exited"
