@@ -593,6 +593,19 @@ fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
     Ok((task, code))
 }
 
+fn validate_lookup_receipt(receipt: &str) -> Result<()> {
+    if receipt == "not_found" {
+        return Ok(());
+    }
+    if let Some((task, "running" | "outcome_unknown" | "dispatch_denied")) = receipt.split_once(' ')
+    {
+        ensure!(canonical_uuid(task), "invalid task identifier in receipt");
+    } else {
+        parse_exit_receipt(receipt)?;
+    }
+    Ok(())
+}
+
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
@@ -693,7 +706,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool)
     );
     if lookup {
         let receipt = send_request(&conn, 1, id).await?;
-        parse_exit_receipt(&receipt)?;
+        validate_lookup_receipt(&receipt)?;
         println!("receipt={receipt}");
         conn.close(0u8.into(), b"receipt received");
     } else {
@@ -757,6 +770,23 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::event_query_args;
+
+    #[test]
+    fn lookup_matches_shared_receipt_vectors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../authorization/lookup-receipts-v1.json"))
+                .unwrap();
+        for receipt in vectors["receipts"].as_object().unwrap().values() {
+            super::validate_lookup_receipt(receipt.as_str().unwrap()).unwrap();
+        }
+        super::validate_lookup_receipt("not_found").unwrap();
+        for receipt in vectors["invalidReceipts"].as_array().unwrap() {
+            assert!(
+                super::validate_lookup_receipt(receipt.as_str().unwrap()).is_err(),
+                "{receipt}"
+            );
+        }
+    }
 
     #[test]
     fn event_cursors_preserve_the_worker_integer_range() {
