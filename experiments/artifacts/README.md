@@ -16,6 +16,9 @@ standard library are sufficient.
 | `bench_workers.py` | Sender and writer subprocesses, including bounded writer retries and the staged-prefix handshake. |
 | `bench_runner.py` | Orchestrates disconnects, writer kills, resume accounting, audits, repeat medians and JSONL metrics. |
 | `gateway_stress.py` | Launches the sibling fault-injection gateway and drives the L0-L3 and tamper scenarios. |
+| `concurrent_stress.py` | Runs simultaneous large transfers, one private staging directory and one gateway per stream, into a shared published directory. |
+| `long_outage.py` | Drives a sustained outage mid-transfer: one gateway stopped on the same port, one writer that must survive it, one writer that must stop inside its retry budget. |
+| `stress_support.py` | Port reservation inside the assigned range, non-blocking worker event reads and live RSS/CPU sampling for the stress drivers. |
 
 ## Tier ladder
 
@@ -104,6 +107,7 @@ the artifact; `reader` is the sending process that reads the local payload.
 | `retry_count` | Writer attempts abandoned for a transient fault. |
 | `rejected` | Verification verdict when a transfer was refused. |
 | `staging_fstype` | Filesystem backing the staging path, where discoverable. |
+| `retry_budget_exhausted` | Whether a writer stopped because its outage budget ran out. |
 
 ## Interruption modes
 
@@ -123,9 +127,19 @@ never races a closed listener.
 `--writer-attempts N` lets one writer process open up to N connections. A
 connection that ends early resumes from the staged prefix; refusals (gateway
 outage windows), resets, clean mid-stream closes and read stalls (`--writer-read-timeout`)
-are retried with exponential backoff that resets on staged progress. Digest
-mismatches are terminal: a tampered stream is discarded rather than retried, so
-a corrupting path can never publish.
+are retried with bounded exponential backoff that resets on staged progress.
+Digest mismatches are terminal: a tampered stream is discarded rather than
+retried, so a corrupting path can never publish.
+
+`--retry-ms` sets the first delay and `--retry-max-ms` caps it. `--retry-jitter RATIO`
+shortens each delay by up to that fraction, and the jitter source is seeded per
+process so writers started together do not retry in lockstep; because jitter only
+subtracts, the cap stays a hard bound. Only an attempt that shortened a stream
+without any fault resumes with no delay at all, so a clean close cannot turn into
+a tight reconnect loop. `--max-outage SECONDS` bounds how long a writer tolerates
+retrying without staged progress: it flushes, reports `retry_budget_exhausted`,
+keeps its staged prefix and exits with status 3, so a later process can resume the
+same prefix without receiving a single byte twice.
 
 ## Proxy hook
 
@@ -166,6 +180,72 @@ Gateway runs use `--interrupts clean`; the injected faults supply every resume.
 The driver reports the gateway telemetry counters (`connections_total`,
 `injected_fin`, `injected_rst`, `injected_blackholes`, `injected_outages`).
 
+## Concurrent large transfers
+
+`concurrent_stress.py` runs several large transfers at once through
+`fault_gateway.py`. A gateway instance relays exactly one upstream address, so a
+concurrency level of N uses N gateway processes, each on its own reserved port
+pair; every stream keeps a private staging directory while all streams publish
+into one shared content-addressed directory. Streams are released behind one
+barrier, so the transfer windows really overlap.
+
+| Scenario | Streams | Tiers | Purpose |
+| --- | --- | --- | --- |
+| `medium` | 8 | T17, T18, T20, T21 (two each) | Mixed aligned and unaligned 4-16 MiB transfers. |
+| `heavy` | 4 | T23, T24 (two each) | 32 MiB and 64 MiB transfers, the widest staging load. |
+
+Each scenario runs under `l0` (L0-Baseline, transparent proxy) and `l2`
+(L2-Flaky: 5% FIN and 5% RST per chunk at `--rate 8MiB`, so the tier ladder
+completes through real drops rather than a clean path).
+
+```bash
+python3 -B concurrent_stress.py --gateway ../fault-gateway/fault_gateway.py \
+    --all --jsonl concurrent.jsonl
+```
+
+A scenario passes only when every stream publishes its own digest, the published
+directory contains exactly the expected digests, no staging file survives, and no
+worker outlived its deadline. The report adds what single-stream runs cannot
+show: aggregate throughput, the summed resume, retry and attempt counts, the
+largest per-process peak RSS, the peak of the *summed* RSS of every live sender,
+gateway and writer (sampled twice per poll interval, so a transient spike is not
+missed), and the longest gap between writer events, which exposes pipe
+starvation or a deadlock.
+
+## Long outage
+
+`long_outage.py` measures what happens when the network disappears for 20
+seconds in the middle of a transfer. The gateway's own outage window closes only
+its listener while live relays keep forwarding, so the driver models a full
+outage instead: it stops the gateway process at the planned staged fraction,
+which resets the live connection, and restarts a gateway on the same reserved port
+after the outage. Every connection attempt in between is refused at the TCP
+boundary, and the writer must stay alive inside its jittered backoff.
+
+| Case | Tier | Gate | Verdict |
+| --- | --- | --- | --- |
+| `recover-t17` | T17, 512 KiB/s | 35% staged, 20 s outage | Writer resumes at the flushed offset and publishes. |
+| `recover-t21` | T21, 2 MiB/s | 35% staged, 20 s outage | Same contract at 16 MiB. |
+| `budget-t17` | T17, 512 KiB/s | 35% staged, 20 s outage, `--max-outage 6` | Writer stops inside its budget, keeps its prefix, and a restarted writer finishes it. |
+
+```bash
+python3 -B long_outage.py --gateway ../fault-gateway/fault_gateway.py --all \
+    --jsonl outage.jsonl
+```
+
+The report records the staged fraction at the cut, the refused and restored
+outage lengths, the attempt and retry counts during the outage, the observed
+backoff bounds (which must stay under `--retry-max-ms`), the offset every
+attempt asked for while the network was down, the offset of the first resumed
+connection, the writer's CPU seconds while the outage lasted, the final SHA-256
+and length, and any staging residue. The budget case also proves that a published
+artifact kept its inode, size and modification time while a later writer reused
+the preserved prefix.
+
+The staged fraction is sampled from the file, so it trails the gateway by one
+socket buffer: the writer reports the flushed prefix itself, and the offset it
+resumes from is the authority.
+
 ## Tests
 
 From the repository root:
@@ -173,3 +253,14 @@ From the repository root:
 ```bash
 python3 -m unittest discover -s experiments/artifacts -p "test_*.py" -v
 ```
+
+`test_concurrent_stress.py` covers concurrent staging isolation, sibling-safe
+publication, idempotent publication of identical content, concurrent rejection
+that must not touch a published artifact, and descriptor accounting.
+`test_long_outage.py` covers the bounded jittered delay contract plus a writer
+that survives a sustained refusal window and one that stops inside its outage
+budget and hands its prefix to a fresh process. Neither suite needs the sibling
+fault gateway; the stress drivers do.
+
+The stress drivers report their own metrics; pass `--jsonl` to keep one record
+per scenario or case.
