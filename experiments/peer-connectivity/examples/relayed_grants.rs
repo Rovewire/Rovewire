@@ -288,6 +288,19 @@ fn verify_resumed_manifest(original: &rovewire_protocol::report::ReportManifest,
     Ok(())
 }
 
+// Keep this handle for the whole transfer, including reconnection and publication.
+// A stable lock file prevents a new staging inode from acquiring a separate lock.
+fn lock_report_receiver(directory: &Path) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".report-receiver.lock"))?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 fn publish_report(partial: &Path, directory: &Path, artifact: &rovewire_protocol::report::ReportArtifact) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -692,6 +705,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     // Simulate a consumer that committed only its first event before disconnecting.
     let cursor_file = dir.join("event-cursor");
     fs::write(&cursor_file, events[0]["cursor"].to_string())?;
+    let _receiver_lock = lock_report_receiver(&dir)?;
     let partial = dir.join("received-report.partial");
     fs::File::create_new(&partial)?;
     let cut = (size / 2).min(70001);
@@ -1779,6 +1793,40 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn python_receiver_observes_rust_transfer_lock() -> anyhow::Result<()> {
+        let directory = std::env::temp_dir().join(format!("rove-lock-{}", iroh::SecretKey::generate().public()));
+        std::fs::create_dir(&directory)?;
+        let probe = |expected: &str| -> anyhow::Result<()> {
+            let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+                .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../artifacts"))
+                .args(["-B", "-c", r#"
+import sys
+from pathlib import Path
+from test_resume import Manifest, Receiver
+
+receiver = Receiver(Path(sys.argv[1]), Manifest(0, "0" * 64))
+try:
+    with receiver.exclusive_access():
+        outcome = "acquired"
+except BlockingIOError:
+    outcome = "busy"
+assert outcome == sys.argv[2], outcome
+"#])
+                .arg(&directory)
+                .arg(expected)
+                .output()?;
+            anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            Ok(())
+        };
+        let owner = super::lock_report_receiver(&directory)?;
+        probe("busy")?;
+        drop(owner);
+        probe("acquired")?;
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
     #[test]
     fn corrupted_download_preserves_published_report() -> anyhow::Result<()> {
         use super::publish_report;
