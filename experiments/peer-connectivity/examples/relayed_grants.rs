@@ -1685,7 +1685,8 @@ mod tests {
         for tag in [0u8, 1, 2, 3, 4, 6, 7, 10] {
             assert!(operation_name(tag).is_ok(), "tag {tag}");
         }
-        for tag in [5u8, 8, 9, 11, 255] {
+        assert_eq!(operation_name(9).unwrap(), "cancel-attempt");
+        for tag in [5u8, 8, 11, 255] {
             assert!(operation_name(tag).is_err(), "tag {tag}");
         }
     }
