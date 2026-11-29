@@ -14,7 +14,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 
@@ -75,6 +75,7 @@ def ensure_attempt_epoch_column(db):
 
 
 def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline=None):
+    trace_launch = os.environ.get("ROVEWIRE_MEASURE_LAUNCH") == "1"
     with db:
         db.execute("BEGIN IMMEDIATE")
         sampled_ns = time.monotonic_ns()
@@ -93,11 +94,19 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
         # Serialize local revocation with process creation, then unlock before waiting.
         expiry = valid[0] if membership_deadline is None else min(valid[0], membership_deadline)
         deadline_ns = sampled_ns + int((expiry - wall_time) * 1_000_000_000)
-        return subprocess.Popen(
+        if trace_launch:
+            authorized_ns = time.monotonic_ns()
+        child = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
              task, attempt, str(deadline_ns)],
             cwd=workspace,
         )
+        if trace_launch:
+            returned_ns = time.monotonic_ns()
+    if trace_launch:
+        with suppress(OSError):
+            (workspace / f"{attempt}.launch").write_text(f"{sampled_ns} {authorized_ns} {returned_ns}")
+    return child
 
 
 def ensure_cancellation_deadline_column(db):
@@ -306,6 +315,22 @@ def crash_after_child_exit(workspace, payload, expected_exit):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_unwritable_timing_samples_preserve_receipt_and_single_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            worker_epoch()
+            task, attempt = uuid.uuid4(), uuid.uuid4()
+            for suffix in ("entry", "launch"):
+                (workspace / f"{attempt}.{suffix}").mkdir()
+            payload = {"grant": "one-test", "capability": "project.test"}
+            with patch.dict(os.environ, {"ROVEWIRE_MEASURE_LAUNCH": "1"}), patch.object(
+                    uuid, "uuid4", side_effect=[task, attempt]):
+                receipt = submit(workspace, "paired-peer", "measured", payload)
+            self.assertEqual(receipt, (str(task), 0))
+            self.assertEqual(submit(workspace, "paired-peer", "measured", payload), receipt)
+            self.assertEqual((workspace / "starts").read_text().splitlines(), [str(task)])
+
     def test_expired_membership_cannot_cancel_or_recover_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
