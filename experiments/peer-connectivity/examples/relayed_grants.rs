@@ -418,7 +418,166 @@ async fn relay_endpoint(url: &RelayUrl, key: SecretKey, alpn: &[u8]) -> Result<E
         .await?)
 }
 
-async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
+async fn exchange(client: &Connection, server: &Connection, dir: &Path, tag: u8, frame: &str) -> Result<String> {
+    let (reply, ()) = tokio::try_join!(send_request(client, tag, frame), dispatch(server, dir))?;
+    Ok(reply)
+}
+
+const BULK_BLOCKS: usize = 512;
+const BULK_BLOCK_SIZE: usize = 65536;
+
+async fn transfer_background_report(
+    server: &Connection, client: &Connection, received: &std::cell::Cell<usize>,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let send = async {
+        let mut stream = server.open_uni().await?;
+        stream.write_all(&((BULK_BLOCKS * BULK_BLOCK_SIZE) as u64).to_be_bytes()).await?;
+        // Pace the fixture payload so local control exchanges see sustained traffic.
+        for index in 0..BULK_BLOCKS {
+            tokio::time::sleep(Duration::from_millis(8)).await;
+            stream.write_all(&vec![index as u8; BULK_BLOCK_SIZE]).await?;
+        }
+        stream.finish()?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let receive = async {
+        let mut stream = client.accept_uni().await?;
+        let mut size = [0; 8];
+        stream.read_exact(&mut size).await?;
+        ensure!(u64::from_be_bytes(size) == (BULK_BLOCKS * BULK_BLOCK_SIZE) as u64);
+        let mut block = vec![0; BULK_BLOCK_SIZE];
+        let mut checksum = Sha256::new();
+        for index in 0..BULK_BLOCKS {
+            stream.read_exact(&mut block).await?;
+            checksum.update(&block);
+            received.set((index + 1) * BULK_BLOCK_SIZE);
+        }
+        ensure!(stream.read_to_end(0).await?.is_empty());
+        let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
+        ensure!(digest == "23e725cac5fd7866ef5fdc8c3cfa150bd9e9d43ae9f5b460799af0f3c517c0a3", "background artifact digest mismatch");
+        println!("background_verified_bytes={} sha256={digest}", received.get());
+        Ok(())
+    };
+    tokio::try_join!(send, receive)?;
+    Ok(())
+}
+
+async fn approval_round_trip(
+    server: &Connection, client: &Connection, received: &std::cell::Cell<usize>,
+) -> Result<()> {
+    let request = async {
+        let before = received.get();
+        let start = std::time::Instant::now();
+        let (mut tx, mut rx) = server.open_bi().await?;
+        tx.write_all(b"1 fixture.report sample-a").await?;
+        tx.finish()?;
+        ensure!(rx.read_to_end(64).await? == b"1 approved");
+        println!("approval_ack_us={} approval_bytes_before={} approval_bytes_after={}",
+            start.elapsed().as_micros(), before, received.get());
+        Ok::<_, anyhow::Error>(())
+    };
+    let policy = async {
+        let (mut tx, mut rx) = client.accept_bi().await?;
+        ensure!(rx.read_to_end(64).await? == b"1 fixture.report sample-a");
+        tx.write_all(b"1 approved").await?;
+        tx.finish()?;
+        Ok(())
+    };
+    tokio::try_join!(request, policy)?;
+    Ok(())
+}
+
+async fn multiplex_stop(client: &Connection, server: &Connection, dir: &Path, loaded: bool) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    async fn wait_for_start(dir: &Path) -> Result<String> {
+        loop {
+            let ledger = dir.join("starts");
+            if ledger.exists() {
+                let task = fs::read_to_string(ledger)?;
+                if canonical_uuid(task.trim()) {
+                    return Ok(task.trim().to_owned());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    let survivor = dir.join("survivor");
+    fs::create_dir(&survivor)?;
+    worker(&survivor, "init", server.remote_id(), &[])?;
+    worker(&survivor, "grant", server.remote_id(), &[])?;
+    // Each workspace has its own one-use grant. Wait for admission before
+    // assigning the next incoming fixture stream to its workspace.
+    let second = async {
+        wait_for_start(dir).await?;
+        exchange(client, server, &survivor, 0, "survivor").await
+    };
+    let received = std::cell::Cell::new(0);
+    let control = async {
+        let survivor_task = wait_for_start(&survivor).await?;
+        let mut attempts = Vec::new();
+        for (workspace, id) in [(dir, "stopped"), (survivor.as_path(), "survivor")] {
+            let frame = serde_json::to_string(&(id, 0))?;
+            let reply = exchange(client, server, workspace, 4, &frame).await?;
+            let events: Vec<serde_json::Value> = serde_json::from_str(&reply)?;
+            ensure!(events.len() == 2 && events[0]["kind"] == "accepted" && events[1]["kind"] == "started");
+            attempts.push(events[1]["attempt"].as_str().context("missing attempt")?.to_owned());
+        }
+        ensure!(attempts[0] != attempts[1] && attempts.iter().all(|id| canonical_uuid(id)));
+        let target = serde_json::to_string(&("stopped", &attempts[0]))?;
+        while loaded && received.get() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let before = received.get();
+        let start = std::time::Instant::now();
+        let stop = async {
+            ensure!(exchange(client, server, dir, 9, &target).await? == "stop_requested");
+            Ok::<_, anyhow::Error>(start.elapsed())
+        };
+        let (delivered, ()) = tokio::try_join!(stop, approval_round_trip(server, client, &received))?;
+        let stopped_task = wait_for_start(dir).await?;
+        loop {
+            let receipt = exchange(client, server, dir, 1, "stopped").await?;
+            if receipt == format!("{stopped_task} 125") { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let confirmed = start.elapsed();
+        let after = received.get();
+        ensure!(!loaded || (before < after && after < BULK_BLOCKS * BULK_BLOCK_SIZE), "background transfer did not overlap cancellation");
+        println!("bulk_bytes_before={before} bulk_bytes_after={after}");
+        ensure!(exchange(client, server, &survivor, 1, "survivor").await? == format!("{survivor_task} running"));
+        fs::write(survivor.join(format!("{}.release", attempts[1])), [])?;
+        println!("stop_delivery_us={} exit_confirmation_us={}", delivered.as_micros(), confirmed.as_micros());
+        Ok::<_, anyhow::Error>((stopped_task, survivor_task, attempts))
+    };
+    let background = async {
+        if loaded { transfer_background_report(server, client, &received).await?; }
+        Ok::<_, anyhow::Error>(())
+    };
+    let (stopped, completed, (stopped_task, survivor_task, attempts), ()) = tokio::try_join!(
+        exchange(client, server, dir, 0, "stopped"), second, control, background
+    )?;
+    ensure!(stopped == format!("{stopped_task} 125") && completed == format!("{survivor_task} 0"));
+    ensure!(exchange(client, server, dir, 2, "stopped").await? == "not_found");
+    let wire = exchange(client, server, &survivor, 2, "survivor").await?;
+    let report = rovewire_protocol::report::ReportManifest::decode(&wire)?;
+    ensure!(report.task == survivor_task && report.exit_code == 0);
+    ensure!(report.attempt == attempts[1] && report.artifact.size <= 65536);
+    let range = serde_json::to_string(&("survivor", 0, report.artifact.size))?;
+    let hex = exchange(client, server, &survivor, 3, &range).await?;
+    let bytes = data_encoding::HEXLOWER.decode(hex.as_bytes())?;
+    ensure!(bytes.len() as u64 == report.artifact.size && data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes)) == report.artifact.sha256);
+    for (workspace, task) in [(dir, stopped_task), (survivor.as_path(), survivor_task)] {
+        ensure!(fs::read_to_string(workspace.join("starts"))?.lines().eq([task.as_str()]));
+    }
+    println!("tasks=2 starts=2 stopped_exit=125 survivor_exit=0 verified_bytes={} sha256={}", bytes.len(), report.artifact.sha256);
+    Ok(())
+}
+
+async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
+    let stop = mode == "stop-live";
     ensure!(
         fs::read_dir(dir)?.next().is_none(),
         "workspace must be empty"
@@ -446,6 +605,11 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
     }
     worker(dir, "grant", client.id(), &[])?;
     let (submission, execution) = connect(&client, &server).await?;
+    if matches!(mode, "stop-multiplexed" | "stop-under-load") {
+        multiplex_stop(&submission, &execution, dir, mode == "stop-under-load").await?;
+        tokio::join!(client.close(), server.close());
+        return Ok(());
+    }
     let (observer, observation) = connect(&client, &server).await?;
     let observe = async {
         loop {
@@ -2170,10 +2334,10 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir] if mode == "observe-live" || mode == "stop-live" => {
+        [mode, url, dir] if matches!(mode.as_str(), "observe-live" | "stop-live" | "stop-multiplexed" | "stop-under-load") => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                live_observation(url.parse()?, Path::new(dir), mode == "stop-live"),
+                live_observation(url.parse()?, Path::new(dir), mode),
             )
             .await?;
         }
