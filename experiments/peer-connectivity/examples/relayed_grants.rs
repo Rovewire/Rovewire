@@ -271,25 +271,19 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
 // The project.test fixture generates reports up to four MiB.
 const MAX_FIXTURE_REPORT_BYTES: u64 = 4 * 1024 * 1024;
 
-fn report_size(value: &serde_json::Value) -> Result<u64> {
-    value.as_u64()
-        .filter(|size| (1..=MAX_FIXTURE_REPORT_BYTES).contains(size))
-        .context("invalid report size")
+fn report_size(size: u64) -> Result<u64> {
+    ensure!((1..=MAX_FIXTURE_REPORT_BYTES).contains(&size), "invalid report size");
+    Ok(size)
 }
 
-fn report_attempt<'a>(report: &'a serde_json::Value, expected_task: &str) -> Result<&'a str> {
-    ensure!(
-        canonical_uuid(expected_task) && report["task"].as_str() == Some(expected_task),
-        "unexpected report task"
-    );
-    report["attempt"]
-        .as_str()
-        .filter(|attempt| canonical_uuid(attempt) && *attempt != expected_task)
-        .context("invalid report attempt")
+fn report_attempt<'a>(task: &str, attempt: &'a str, expected_task: &str) -> Result<&'a str> {
+    ensure!(canonical_uuid(task) && task == expected_task, "unexpected report task");
+    ensure!(canonical_uuid(attempt) && attempt != task, "invalid report attempt");
+    Ok(attempt)
 }
 
-fn verify_resumed_manifest(original: &serde_json::Value, wire: &str) -> Result<()> {
-    let current: serde_json::Value = serde_json::from_str(wire)?;
+fn verify_resumed_manifest(original: &rovewire_protocol::report::ReportManifest, wire: &str) -> Result<()> {
+    let current = rovewire_protocol::report::ReportManifest::decode(wire)?;
     ensure!(current == *original, "terminal report manifest changed on reconnect");
     Ok(())
 }
@@ -622,16 +616,16 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         send_request(&reconnected, 2, request_id),
         dispatch(&serving, &recovery_dir)
     )?;
-    let report: serde_json::Value = serde_json::from_str(&manifest)?;
-    let size = report_size(&report["artifact"]["size"])?;
+    let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
+    let size = report_size(report.artifact.size)?;
     ensure!(
-        report["exit_code"] == 0
-            && report["artifact"]["name"] == "report.json"
-            && report["artifact"]["sha256"].as_str().is_some_and(|hash|
-                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+        report.exit_code == 0
+            && report.artifact.name == "report.json"
+            && report.artifact.sha256.len() == 64
+            && data_encoding::HEXLOWER.decode(report.artifact.sha256.as_bytes()).is_ok(),
         "invalid terminal report manifest"
     );
-    let attempt = report_attempt(&report, starts.trim())?;
+    let attempt = report_attempt(&report.task, &report.attempt, starts.trim())?;
     let (record, ()) = tokio::try_join!(
         send_request(&reconnected, 10, request_id),
         dispatch(&serving, &recovery_dir)
@@ -640,10 +634,10 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(
         record["version"] == 1
             && record["request"] == request_id
-            && record["task"] == report["task"]
+            && record["task"] == report.task
             && record["attempt"] == attempt
             && record["state"] == "exited"
-            && record["exit_code"] == report["exit_code"],
+            && record["exit_code"] == report.exit_code,
         "task record differs from recovered receipt and manifest"
     );
     println!("task_record_recovered=true foreign_record_visible=false");
@@ -720,7 +714,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     drop(input);
     let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
     ensure!(
-        report["artifact"]["sha256"] == digest,
+        report.artifact.sha256 == digest,
         "report integrity mismatch"
     );
     fs::rename(partial, dir.join(&digest))?;
@@ -1782,7 +1776,8 @@ mod tests {
             "artifact": {"name": "report.json", "size": 128, "sha256": "ab".repeat(32)}
         });
         let wire = serde_json::to_string_pretty(&original)?;
-        super::verify_resumed_manifest(&original, &wire)?;
+        let decoded = rovewire_protocol::report::ReportManifest::decode(&wire)?;
+        super::verify_resumed_manifest(&decoded, &wire)?;
         for (pointer, value) in [
             ("/task", json!("task-b")), ("/attempt", json!("attempt-b")),
             ("/exit_code", json!(17)), ("/artifact/name", json!("other.json")),
@@ -1790,38 +1785,33 @@ mod tests {
         ] {
             let mut changed = original.clone();
             *changed.pointer_mut(pointer).unwrap() = value;
-            assert!(super::verify_resumed_manifest(&original, &changed.to_string()).is_err());
+            assert!(super::verify_resumed_manifest(&decoded, &changed.to_string()).is_err());
         }
-        assert!(super::verify_resumed_manifest(&original, "not_found").is_err());
+        assert!(super::verify_resumed_manifest(&decoded, "not_found").is_err());
         Ok(())
     }
 
     #[test]
     fn report_attempt_requires_distinct_canonical_ids_and_the_expected_task() {
-        use serde_json::json;
-
         let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
         let attempt = "2f70c384-0805-4435-b610-d157159f77bb";
-        let report = json!({"task": task, "attempt": attempt});
-        assert_eq!(super::report_attempt(&report, task).unwrap(), attempt);
-        assert!(super::report_attempt(&report, attempt).is_err());
-        for invalid in [json!(task), json!(attempt.to_uppercase()), json!(null), json!("")] {
-            assert!(super::report_attempt(&json!({"task": task, "attempt": invalid}), task).is_err());
+        assert_eq!(super::report_attempt(task, attempt, task).unwrap(), attempt);
+        assert!(super::report_attempt(task, attempt, attempt).is_err());
+        for invalid in [task, &attempt.to_uppercase(), ""] {
+            assert!(super::report_attempt(task, invalid, task).is_err());
         }
-        assert!(super::report_attempt(&json!({"task": "short", "attempt": attempt}), "short").is_err());
+        assert!(super::report_attempt("short", attempt, "short").is_err());
     }
 
     #[test]
     fn report_size_rejects_invalid_lengths_before_receiving_ranges() {
-        use serde_json::json;
         use super::{report_size, MAX_FIXTURE_REPORT_BYTES};
 
         for size in [1, MAX_FIXTURE_REPORT_BYTES] {
-            assert_eq!(report_size(&json!(size)).unwrap(), size);
+            assert_eq!(report_size(size).unwrap(), size);
         }
-        for invalid in [json!(0), json!(MAX_FIXTURE_REPORT_BYTES + 1), json!(u64::MAX),
-                        json!(-1), json!("1"), json!(null)] {
-            assert!(report_size(&invalid).is_err(), "{invalid}");
+        for invalid in [0, MAX_FIXTURE_REPORT_BYTES + 1, u64::MAX] {
+            assert!(report_size(invalid).is_err(), "{invalid}");
         }
     }
 
