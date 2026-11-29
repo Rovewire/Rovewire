@@ -326,7 +326,14 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
     let endpoint = |key| relay_endpoint(&url, key, ALPN);
     let (client, server) = tokio::try_join!(endpoint(client_key), endpoint(server_key))?;
     tokio::join!(client.online(), server.online());
-    worker(dir, "init", client.id(), &[])?;
+    if stop {
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() + 60;
+        worker(dir, "init", client.id(), &[expires_at.to_string()])?;
+    } else {
+        worker(dir, "init", client.id(), &[])?;
+    }
     worker(dir, "grant", client.id(), &[])?;
     let (submission, execution) = connect(&client, &server).await?;
     let (observer, observation) = connect(&client, &server).await?;
