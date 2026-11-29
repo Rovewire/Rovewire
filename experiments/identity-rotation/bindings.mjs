@@ -29,16 +29,22 @@ export function removalBytes(nodeId) {
 export class OwnerBindings {
   #owner;
   #db;
+  #readOnly;
 
-  constructor(ownerPublicKey, filename = ":memory:") {
+  constructor(ownerPublicKey, filename = ":memory:", { readOnly = false } = {}) {
     if (ownerPublicKey.type !== "public" || ownerPublicKey.asymmetricKeyType !== "ed25519") {
       throw new Error("Expected a paired Ed25519 owner public key");
     }
     this.#owner = ownerPublicKey;
-    this.#db = new DatabaseSync(filename);
+    this.#readOnly = readOnly;
+    this.#db = new DatabaseSync(filename, { readOnly });
     const owner = ownerPublicKey.export({ format: "jwk" }).x;
     try {
       this.#db.exec("PRAGMA busy_timeout = 5000");
+      if (readOnly) {
+        this.#verifyOwner(owner);
+        return;
+      }
       this.#transaction(() => {
         this.#db.exec(`
           CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK (id = 1), key TEXT NOT NULL);
@@ -49,9 +55,7 @@ export class OwnerBindings {
           );
         `);
         this.#db.prepare("INSERT INTO owner VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(owner);
-        if (this.#db.prepare("SELECT key FROM owner WHERE id = 1").get().key !== owner) {
-          throw new Error("Store belongs to a different owner");
-        }
+        this.#verifyOwner(owner);
       });
     } catch (error) {
       this.#db.close();
@@ -59,8 +63,14 @@ export class OwnerBindings {
     }
   }
 
+  #verifyOwner(owner) {
+    if (this.#db.prepare("SELECT key FROM owner WHERE id = 1").get()?.key !== owner) {
+      throw new Error("Store belongs to a different owner");
+    }
+  }
+
   #transaction(action) {
-    this.#db.exec("BEGIN IMMEDIATE");
+    this.#db.exec(this.#readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
     try {
       const result = action();
       this.#db.exec("COMMIT");

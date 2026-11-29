@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 
 if __name__ == "__main__":
@@ -13,6 +14,12 @@ if __name__ == "__main__":
         print(task, file=starts)
     with sqlite3.connect("worker.sqlite") as db:
         db.execute("INSERT INTO events VALUES (?, 2, 'started')", (attempt,))
+    if os.environ.get("ROVEWIRE_WAIT_FOR_RELEASE") == "1":
+        deadline = time.monotonic() + 8
+        while not Path(f"{attempt}.release").exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("fixture release deadline expired")
+            time.sleep(0.02)
     with Path(f"{task}.json").open("x", encoding="utf-8") as report:
         json.dump({"task": task, "attempt": attempt, "capability": "project.test"}, report)
         if os.environ.get("ROVEWIRE_LARGE_REPORT") == "1":
