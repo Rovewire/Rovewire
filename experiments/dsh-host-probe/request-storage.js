@@ -49,3 +49,43 @@ export async function readPendingRequest(storage, requestId) {
     await unit.close()
   }
 }
+
+export async function probeRequestStorage(storage, { operation, requestId, workerId, inputDigest }) {
+  if (!['write', 'read', 'remove'].includes(operation) || !matches(requestIdPattern, requestId)) {
+    throw new Error('Expected a storage probe operation and a 128-bit request ID')
+  }
+  const bound = workerId !== undefined || inputDigest !== undefined
+  if (bound && ![workerId, inputDigest].every(value =>
+    matches(digestPattern, value))) {
+    throw new Error('Expected both a worker identity and an approved input digest')
+  }
+  const unit = await storage.backend.get('json').kv.open(descriptor)
+  try {
+    const existing = (await unit.loadAll()).tables.requests[requestId]
+    if (existing !== undefined && (existing?.requestId !== requestId || existing.state !== 'pending')) {
+      throw new Error('Stored record does not identify this pending request')
+    }
+    if (existing !== undefined &&
+        (existing.workerId !== workerId || existing.inputDigest !== inputDigest)) {
+      throw new Error('Pending request already belongs to a different worker or input')
+    }
+    if (operation === 'write') {
+      if (existing === undefined) {
+        const record = { requestId, state: 'pending' }
+        if (bound) Object.assign(record, { workerId, inputDigest })
+        await unit.putRecord('requests', requestId, record)
+      }
+    } else if (operation === 'remove') {
+      await unit.deleteRecord('requests', requestId)
+    }
+    const { tables } = await unit.loadAll()
+    const stored = tables.requests[requestId]
+    if (operation === 'remove' ? stored !== undefined :
+      stored?.requestId !== requestId || stored?.state !== 'pending' ||
+      stored.workerId !== workerId || stored.inputDigest !== inputDigest) {
+      throw new Error('Host request storage did not match the expected record')
+    }
+  } finally {
+    await unit.close()
+  }
+}
