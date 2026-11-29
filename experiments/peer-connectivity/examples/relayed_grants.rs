@@ -495,6 +495,46 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
     Ok(())
 }
 
+async fn verify_failed_report(url: RelayUrl, directory: &Path) -> Result<()> {
+    ensure!(fs::read_dir(directory)?.next().is_none(), "workspace must be empty");
+    let a = relay_endpoint(&url, SecretKey::generate(), ALPN).await?;
+    let b = relay_endpoint(&url, SecretKey::generate(), ALPN).await?;
+    tokio::join!(a.online(), b.online());
+    let workspace = directory.join("worker");
+    fs::create_dir(&workspace)?;
+    worker(&workspace, "init", a.id(), &[])?;
+    worker(&workspace, "grant", a.id(), &[])?;
+    let id = "failed-report";
+    let (client, server) = connect(&a, &b).await?;
+    let (lost, persisted) = tokio::join!(
+        request(&client, id), handle(&server, &workspace, ReplyDelivery::Disconnect)
+    );
+    ensure!(lost.is_err(), "unexpected submission reply");
+    let original = persisted?;
+    let (client, server) = connect(&a, &b).await?;
+    let (receipt, ()) = tokio::try_join!(send_request(&client, 1, id), dispatch(&server, &workspace))?;
+    let (task, code) = parse_exit_receipt(&receipt)?;
+    ensure!(receipt == original && code == 17, "expected the failed fixture receipt");
+    let (record, ()) = tokio::try_join!(send_request(&client, 10, id), dispatch(&server, &workspace))?;
+    let (manifest, ()) = tokio::try_join!(send_request(&client, 2, id), dispatch(&server, &workspace))?;
+    let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
+    report_size(report.artifact.size)?;
+    verify_report_binding(&report, &record, id, &receipt)?;
+    let _lock = lock_report_receiver(directory)?;
+    let partial = directory.join("received-report.partial");
+    fs::File::create_new(&partial)?;
+    append_until(&client, &server, &workspace, &partial, id, report.artifact.size).await?;
+    publish_report(&partial, directory, &report.artifact)?;
+    let body: serde_json::Value = serde_json::from_slice(&fs::read(directory.join(&report.artifact.sha256))?)?;
+    ensure!(body["task"] == task && body["attempt"] == report.attempt && body["exit_code"] == code);
+    ensure!(fs::read_to_string(workspace.join("starts"))?.lines().eq([task]));
+    ensure!(client.paths().iter().any(|path| path.is_selected() && path.is_relay()));
+    println!("route=relay exit_code={code} starts=1 verified_report_bytes={}", report.artifact.size);
+    a.close().await;
+    b.close().await;
+    Ok(())
+}
+
 async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let keys = [(); 5].map(|_| SecretKey::generate());
     let ids = keys.each_ref().map(|key| key.public().to_string());
@@ -1759,6 +1799,10 @@ async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&P
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, url, dir] if mode == "verify-failed-report" => {
+            return tokio::time::timeout(Duration::from_secs(60),
+                verify_failed_report(url.parse()?, Path::new(dir))).await?;
+        }
         [mode, address, rest @ ..] if mode == "direct-contention" => {
             let workspace = match rest {
                 [] => None,
