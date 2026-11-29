@@ -30,12 +30,26 @@ export function removalBytes(nodeId) {
   return Buffer.from(JSON.stringify(["rovewire.experimental.membership-removal.v1", nodeId]));
 }
 
+export function ownerThumbprint(key) {
+  if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") {
+    throw new Error("Expected a paired Ed25519 owner public key");
+  }
+  const { crv, kty, x } = key.export({ format: "jwk" });
+  return createHash("sha256").update(JSON.stringify({ crv, kty, x })).digest("base64url");
+}
+
 // One verifier represents one owner trust domain. Pairing supplies the trusted
 // owner key out of band. Callers supply peer keys from authenticated connections.
 export class OwnerBindings {
   #owner;
   #db;
   #readOnly;
+
+  // Obtain the expected thumbprint over the operator's trusted pairing channel.
+  static pair(ownerPublicKey, expectedThumbprint, filename) {
+    if (ownerThumbprint(ownerPublicKey) !== expectedThumbprint) throw new Error("Owner thumbprint mismatch");
+    return new OwnerBindings(ownerPublicKey, filename);
+  }
 
   constructor(ownerPublicKey, filename = ":memory:", { readOnly = false } = {}) {
     if (ownerPublicKey.type !== "public" || ownerPublicKey.asymmetricKeyType !== "ed25519") {

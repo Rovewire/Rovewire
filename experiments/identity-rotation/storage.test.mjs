@@ -1,12 +1,25 @@
 import { restoreBindings } from './restore.mjs';
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { bindingBytes, removalBytes, OwnerBindings } from "./bindings.mjs";
+
+test("pairing checks the RFC 8037 thumbprint before creating the store", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-pairing-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "bindings.sqlite");
+  const jwk = { kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
+  const key = createPublicKey({ key: jwk, format: "jwk" });
+  const pin = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k";
+  assert.throws(() => OwnerBindings.pair(generateKeyPairSync("ed25519").publicKey, pin, file), /thumbprint mismatch/);
+  assert.deepEqual(readdirSync(dir), []);
+  OwnerBindings.pair(key, pin, file).close();
+  new OwnerBindings(key, file, { readOnly: true }).close();
+});
 
 test("reopening preserves the owner and the last committed rotation", t => {
   const dir = mkdtempSync(join(tmpdir(), "rovewire-bindings-"));
