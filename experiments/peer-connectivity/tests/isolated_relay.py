@@ -82,7 +82,7 @@ def run(relay, probe, receipt_probe=None):
 
                     from restarted_requester import verify
                     for fail_task in (False, True):
-                        verify(receipt_probe, url, fail_task=fail_task, task_record=True)
+                        verify(receipt_probe, url, fail_task=fail_task, task_record=True, check_unpaired=True)
                         current = counters()
                         traffic = {key: current[key] - after[key] for key in after}
                         if min(traffic.values()) <= 0:

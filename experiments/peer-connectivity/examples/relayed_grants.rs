@@ -169,7 +169,10 @@ async fn dispatch(conn: &Connection, dir: &Path) -> Result<()> {
 // Accept and admit the next requester connection; nothing has been requested yet.
 async fn admit_next(ep: &Endpoint, peers: &[EndpointId]) -> Result<Connection> {
     let conn = ep.accept().await.context("endpoint closed")?.await?;
-    ensure!(peers.contains(&conn.remote_id()), "unexpected requester");
+    if !peers.contains(&conn.remote_id()) {
+        conn.close(1u8.into(), b"peer not paired");
+        anyhow::bail!("peer not paired");
+    }
     if !admit_connection(&conn).await? {
         conn.close(0u8.into(), b"feature unavailable");
         anyhow::bail!("requester did not offer the fixture feature");
@@ -1665,15 +1668,22 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
                 if checkpoint.is_some() && env::var_os("ROVEWIRE_TRACE_LOOKUP_CONNECT").is_some() {
                     println!("lookup_connected");
                 }
+                let response = offer_feature(&conn, FEATURE).await;
+                if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = conn.close_reason() {
+                    if close.error_code == 1u8.into() && close.reason.as_ref() == b"peer not paired" {
+                        return Ok(None);
+                    }
+                }
                 ensure!(
-                    offer_feature(&conn, FEATURE).await?
+                    response?
                         == serde_json::json!(["accepted", [FEATURE]]),
                     "request negotiation failed"
                 );
-                Ok::<_, anyhow::Error>(conn)
+                Ok::<_, anyhow::Error>(Some(conn))
             };
             match step.await {
-                Ok(conn) => break (conn, started.elapsed()),
+                Ok(Some(conn)) => break (conn, started.elapsed()),
+                Ok(None) => anyhow::bail!("peer not paired"),
                 Err(error) => {
                     attempt += 1;
                     ensure!(

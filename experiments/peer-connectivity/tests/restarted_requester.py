@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 
-def verify(probe, relay, fail_task=False, task_record=False):
+def verify(probe, relay, fail_task=False, task_record=False, check_unpaired=False):
     key = os.urandom(32)
     request_id = uuid.uuid4().hex
     with tempfile.TemporaryDirectory() as directory:
@@ -39,6 +39,14 @@ def verify(probe, relay, fail_task=False, task_record=False):
             finally:
                 submit.kill()
                 submit.wait()
+
+            if check_unpaired:
+                stranger = subprocess.run([probe, "lookup-peer", *command], input=os.urandom(32),
+                                          capture_output=True, timeout=30)
+                if (stranger.returncode == 0 or b"peer not paired" not in stranger.stderr
+                        or len(stranger.stdout.splitlines()) != 1
+                        or endpoint_id(stranger.stdout.decode()) == requester_id):
+                    raise RuntimeError("unpaired requester did not receive an admission rejection")
 
             output = subprocess.check_output([probe, "lookup-task-record" if task_record else "lookup-peer", *command], input=key, timeout=65)
             lines = output.decode().splitlines()
