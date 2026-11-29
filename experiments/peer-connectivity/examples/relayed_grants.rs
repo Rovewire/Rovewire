@@ -51,6 +51,7 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         0 | 6 => "submit",
         7 => "cancel",
         1 => "lookup",
+        10 => "task-record",
         2 => "manifest",
         3 => "range",
         4 => "events",
@@ -103,7 +104,7 @@ async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<Stri
     Ok(String::from_utf8(
         recv.read_to_end(match operation {
             3 => 131072,
-            2 | 4 => 1024,
+            2 | 4 | 10 => 1024,
             _ => 128,
         })
         .await?,
@@ -364,6 +365,14 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         foreign_lookup == "not_found",
         "control peer could read another peer's task"
     );
+    let (foreign_record, ()) = tokio::try_join!(
+        send_request(&other_client, 10, "bounded-test"),
+        dispatch(&other_server, &bounded)
+    )?;
+    ensure!(
+        foreign_record == "not_found",
+        "task record crossed peer identities"
+    );
     other_client.close(0u8.into(), b"verified");
     other.close().await;
 
@@ -431,6 +440,21 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let attempt = report["attempt"]
         .as_str()
         .context("missing attempt identity")?;
+    let (record, ()) = tokio::try_join!(
+        send_request(&reconnected, 10, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let record: serde_json::Value = serde_json::from_str(&record)?;
+    ensure!(
+        record["version"] == 1
+            && record["request"] == request_id
+            && record["task"] == report["task"]
+            && record["attempt"] == attempt
+            && record["state"] == "exited"
+            && record["exit_code"] == report["exit_code"],
+        "task record differs from recovered receipt and manifest"
+    );
+    println!("task_record_recovered=true foreign_record_visible=false");
     let event_query = serde_json::to_string(&(request_id, 0))?;
     let (history, ()) = tokio::try_join!(
         send_request(&reconnected, 4, &event_query),
