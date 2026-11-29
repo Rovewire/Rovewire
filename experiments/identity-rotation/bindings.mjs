@@ -38,6 +38,12 @@ export function ownerThumbprint(key) {
   return createHash("sha256").update(JSON.stringify({ crv, kty, x })).digest("base64url");
 }
 
+export class InvalidRemovalSignature extends Error {
+  constructor() {
+    super("Invalid owner signature");
+  }
+}
+
 // One verifier represents one owner trust domain. Pairing supplies the trusted
 // owner key out of band. Callers supply peer keys from authenticated connections.
 export class OwnerBindings {
@@ -136,7 +142,7 @@ export class OwnerBindings {
 
   recordRemoval(nodeId, signature) {
     if (!verify(null, removalBytes(nodeId), this.#owner, signature)) {
-      throw new Error("Invalid owner signature");
+      throw new InvalidRemovalSignature();
     }
     this.#db.prepare("INSERT INTO removed_nodes VALUES (?) ON CONFLICT(node) DO NOTHING").run(nodeId);
   }

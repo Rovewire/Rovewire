@@ -45,6 +45,26 @@ test("a removal delivered during recovery persists in the active store", t => {
   assert.equal(receipt, readFileSync(join(dir, "starts"), "utf8").trim() + " 0");
 });
 
+test("invalid removal returns a denial and preserves the member's receipt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-removal-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adapter = fileURLToPath(new URL("./relay-fixture.mjs", import.meta.url));
+  const key = randomBytes(32).toString("hex");
+  const invoke = (operation, ...args) => execFileSync(process.execPath,
+    [adapter, dir, operation, key, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+  invoke("init");
+  invoke("grant");
+  const receipt = invoke("submit", "build");
+  assert.match(receipt, /^[a-f0-9-]{36} 0$/);
+  const signed = invoke("sign-removal");
+  const altered = Buffer.from(signed, "base64");
+  altered[altered.length - 1] ^= 1;
+  assert.equal(invoke("receive-removal", altered.toString("base64")), "denied");
+  assert.equal(invoke("lookup", "build"), receipt);
+  assert.equal(invoke("receive-removal", signed), "applied");
+  assert.equal(invoke("lookup", "build"), "denied");
+});
+
 test("restored membership gates actual worker starts with independently valid grants", async t => {
   const dir = mkdtempSync(join(tmpdir(), "rovewire-worker-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
