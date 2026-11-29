@@ -318,7 +318,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     ensure!(
         starts.lines().count() == 1
             && recovered == original
-            && recovered == format!("{} 0", starts.trim()),
+            && parse_exit_receipt(&recovered)?.0 == starts.trim(),
         "lost-reply recovery mismatch"
     );
     ensure!(
@@ -577,6 +577,22 @@ async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::V
     Ok(serde_json::from_slice(body)?)
 }
 
+fn canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
+    let (task, status) = receipt.split_once(' ').context("missing exit status")?;
+    ensure!(canonical_uuid(task), "invalid task identifier in receipt");
+    let code: i32 = status.parse().context("invalid exit status")?;
+    ensure!(code.to_string() == status, "noncanonical exit status");
+    Ok((task, code))
+}
+
 async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
@@ -618,7 +634,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>) -> Result<()> 
         ensure!(
             starts.lines().count() == 1
                 && original == recovered
-                && recovered == format!("{} 0", starts.trim()),
+                && parse_exit_receipt(&recovered)?.0 == starts.trim(),
             "receipt recovery mismatch"
         );
         println!("receipt_matched=true starts=1");
@@ -677,7 +693,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool)
     );
     if lookup {
         let receipt = send_request(&conn, 1, id).await?;
-        ensure!(receipt.ends_with(" 0"), "missing successful receipt");
+        parse_exit_receipt(&receipt)?;
         println!("receipt={receipt}");
         conn.close(0u8.into(), b"receipt received");
     } else {
