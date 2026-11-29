@@ -441,7 +441,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         send_request(&client, 1, "unsubmitted"),
         dispatch(&server, &dir)
     )?;
-    validate_lookup_receipt(&missing)?;
+    validate_lookup_receipt(&missing, None)?;
     ensure!(
         missing == "not_found" && !dir.join("starts").exists(),
         "lookup of an unsubmitted request must return not_found without starting work"
@@ -907,8 +907,9 @@ fn terminal_event_suffix<'a>(
     history.get(usize::try_from(cursor)?..).context("checkpoint beyond terminal history")
 }
 
-fn validate_lookup_receipt(receipt: &str) -> Result<()> {
+fn validate_lookup_receipt(receipt: &str, checkpoint: Option<i64>) -> Result<()> {
     if receipt == "not_found" {
+        ensure!(checkpoint.is_none(), "checkpoint request not found");
         return Ok(());
     }
     if let Some((task, "running" | "outcome_unknown" | "dispatch_denied")) = receipt.split_once(' ')
@@ -1499,7 +1500,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
     if mode != "submit-peer" {
         let started = Instant::now();
         let receipt = send_request(&conn, 1, id).await?;
-        validate_lookup_receipt(&receipt)?;
+        validate_lookup_receipt(&receipt, checkpoint)?;
         eprintln!("lookup_us={}", started.elapsed().as_micros());
         println!("receipt={receipt}");
         if mode == "lookup-task-record" {
@@ -1815,12 +1816,15 @@ mod tests {
             serde_json::from_str(include_str!("../../authorization/lookup-receipts-v1.json"))
                 .unwrap();
         for receipt in vectors["receipts"].as_object().unwrap().values() {
-            super::validate_lookup_receipt(receipt.as_str().unwrap()).unwrap();
+            super::validate_lookup_receipt(receipt.as_str().unwrap(), None).unwrap();
         }
-        super::validate_lookup_receipt("not_found").unwrap();
+        super::validate_lookup_receipt("not_found", None).unwrap();
+        for cursor in [0, 1, 3] {
+            assert!(super::validate_lookup_receipt("not_found", Some(cursor)).is_err());
+        }
         for receipt in vectors["invalidReceipts"].as_array().unwrap() {
             assert!(
-                super::validate_lookup_receipt(receipt.as_str().unwrap()).is_err(),
+                super::validate_lookup_receipt(receipt.as_str().unwrap(), None).is_err(),
                 "{receipt}"
             );
         }
