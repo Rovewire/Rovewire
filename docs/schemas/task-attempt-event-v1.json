@@ -1,0 +1,593 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://roverire.dev/schemas/task-attempt-event-v1.json",
+  "title": "Rovewire task, attempt, receipt and event records (v1)",
+  "description": "Versioned records for one accepted request. Task, Attempt, Receipt and Event share the canonical identifiers and the receipt vocabulary already exercised by the authorization fixture, so a receipt rendered from these records parses as a v1 lookup receipt.",
+  "x-record-version": 1,
+  "x-acceptance-window-seconds": 300,
+  "type": "object",
+  "$defs": {
+    "TaskId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Lowercase canonical UUID assigned by the executor when it accepts a request."
+    },
+    "AttemptId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Lowercase canonical UUID assigned once per actual execution."
+    },
+    "NodeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Authenticated transport identity of the requester or executor."
+    },
+    "RequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "description": "Requester-chosen identifier, scoped to the authenticated node by the executor."
+    },
+    "Capability": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9]*(?:\\.[a-z][a-z0-9]*)+$",
+      "description": "Dotted capability name, for example project.test."
+    },
+    "GrantId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Identifier of the single-use task grant spent by the acceptance."
+    },
+    "Fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase SHA-256 of the canonical submission payload."
+    },
+    "WorkerEpoch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Boot identity of one worker process; a restart always mints a new epoch."
+    },
+    "EpochSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 253402300799,
+      "description": "UTC seconds since the Unix epoch, bounded to year 9999."
+    },
+    "Cursor": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854776000,
+      "description": "Per-attempt event position, starting at 1 and increasing by one per event."
+    },
+    "ExitCode": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647,
+      "description": "Signed 32-bit child exit status; a signal is reported as its negative number."
+    },
+    "TaskState": {
+      "enum": [
+        "accepted",
+        "running",
+        "exited",
+        "dispatch_denied",
+        "outcome_unknown"
+      ]
+    },
+    "AttemptState": {
+      "enum": [
+        "accepted",
+        "running",
+        "exited",
+        "dispatch_denied",
+        "outcome_unknown"
+      ]
+    },
+    "ReceiptState": {
+      "enum": [
+        "exited",
+        "running",
+        "outcome_unknown",
+        "dispatch_denied"
+      ],
+      "description": "Wire-visible receipt states. exited carries the exit code; the other three replace it."
+    },
+    "EventKind": {
+      "enum": [
+        "accepted",
+        "started",
+        "exited",
+        "dispatch_denied"
+      ],
+      "description": "Journal kinds the live worker fixture emits. The transition into outcome_unknown has no kind yet; see ADR 004."
+    },
+    "ReceiptWire": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} (?:0|-?[1-9][0-9]{0,9}|running|outcome_unknown|dispatch_denied)$",
+      "x-exit-code-range": [
+        -2147483648,
+        2147483647
+      ],
+      "description": "Text form of one lookup receipt. The numeric branch must also satisfy ExitCode, which rejects 2147483648 and -2147483649."
+    },
+    "ReceiptWireExitCode": {
+      "type": "string",
+      "pattern": "^(?:0|-?[1-9][0-9]{0,9})$",
+      "description": "Canonical decimal exit code text: no leading zero, no sign for zero."
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "task_id",
+        "request_id",
+        "peer",
+        "capability",
+        "grant_id",
+        "fingerprint",
+        "accepted_at",
+        "attempt_id",
+        "deadline",
+        "state",
+        "exit_code"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.task.v1"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "peer": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "capability": {
+          "$ref": "#/$defs/Capability"
+        },
+        "grant_id": {
+          "$ref": "#/$defs/GrantId"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/Fingerprint"
+        },
+        "accepted_at": {
+          "$ref": "#/$defs/EpochSeconds"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "deadline": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "exit_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExitCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "exited"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "exit_code"
+            ],
+            "properties": {
+              "exit_code": {
+                "$ref": "#/$defs/ExitCode"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exit_code": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "attempt_id",
+        "task_id",
+        "peer",
+        "epoch",
+        "state",
+        "admitted_at",
+        "started_at",
+        "heartbeat",
+        "exit_code",
+        "deadline"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.attempt.v1"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "peer": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "epoch": {
+          "$ref": "#/$defs/WorkerEpoch"
+        },
+        "state": {
+          "$ref": "#/$defs/AttemptState"
+        },
+        "admitted_at": {
+          "$ref": "#/$defs/EpochSeconds"
+        },
+        "started_at": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "heartbeat": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exit_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExitCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deadline": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "exited"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "exit_code"
+            ],
+            "properties": {
+              "exit_code": {
+                "$ref": "#/$defs/ExitCode"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exit_code": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "accepted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "started_at": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "enum": [
+                  "running",
+                  "exited",
+                  "outcome_unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "started_at"
+            ],
+            "properties": {
+              "started_at": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "task_id",
+        "attempt_id",
+        "request_id",
+        "state",
+        "exit_code"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.receipt.v1"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "attempt_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ReceiptState"
+        },
+        "exit_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExitCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "exited"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "exit_code"
+            ],
+            "properties": {
+              "exit_code": {
+                "$ref": "#/$defs/ExitCode"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exit_code": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "cursor",
+        "task_id",
+        "attempt_id",
+        "request_id",
+        "kind",
+        "at",
+        "deadline"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.event.v1"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        },
+        "at": {
+          "$ref": "#/$defs/EpochSeconds"
+        },
+        "deadline": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EpochSeconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exit_code": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ExitCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "exited"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "exit_code"
+            ],
+            "properties": {
+              "exit_code": {
+                "$ref": "#/$defs/ExitCode"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exit_code": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "EventWire": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt",
+        "cursor",
+        "kind"
+      ],
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        }
+      },
+      "description": "Projection the live worker fixture returns from its events operation."
+    },
+    "EventWireList": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "$ref": "#/$defs/EventWire"
+      }
+    }
+  }
+}
