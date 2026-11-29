@@ -9,6 +9,7 @@ backoff, and publishes only after length and SHA-256 verification.
 import argparse
 import json
 import os
+import random
 import socket
 import struct
 import sys
@@ -22,6 +23,7 @@ OFFSET = struct.Struct("!Q")
 READ_BLOCK = 64 * 1024
 DEFAULT_BATCH = 256 * 1024
 STALL_POLL = 0.05
+BACKOFF_EXPONENT_LIMIT = 24
 COMPLETE = b"\x01"
 PARTIAL = b"\x00"
 EXIT_INCOMPLETE = 3
@@ -32,6 +34,34 @@ def emit(event):
     """Write one JSON event for the orchestrator."""
     sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
     sys.stdout.flush()
+
+
+def retry_delay_ms(streak, retry_ms, retry_max_ms, jitter=0.0, rng=None):
+    """Return a bounded exponential retry delay with downward jitter.
+
+    `streak` counts consecutive attempts without staged progress, so a transfer
+    that keeps making progress never waits. Jitter only ever shortens a delay,
+    which keeps the configured cap a hard upper bound.
+    """
+    if type(streak) is not int or streak < 0:
+        raise ValueError("stalled streak must be a non-negative integer")
+    if retry_ms <= 0 or retry_max_ms <= 0:
+        raise ValueError("retry delays must be positive")
+    if not 0.0 <= jitter <= 1.0:
+        raise ValueError("retry jitter must stay between 0 and 1")
+    ceiling = min(retry_max_ms, retry_ms * (2 ** min(streak, BACKOFF_EXPONENT_LIMIT)))
+    if jitter <= 0.0 or rng is None:
+        return float(ceiling)
+    return ceiling * (1.0 - jitter * rng.random())
+
+
+def backoff_rng(seed):
+    """Return a jitter source that decorrelates writers sharing a seed.
+
+    The per-process offset keeps two writers started together from drawing the
+    same jitter sequence, which is what a thundering-herd retry avoids.
+    """
+    return random.Random((int(seed) & 0xFFFFFFFF) ^ (os.getpid() << 8))
 
 
 def peak_rss_kib():
@@ -177,9 +207,16 @@ def stage(options):
                                batch_bytes=options.batch_bytes)
     attempts = max(1, int(options.attempts))
     deadline = (time.monotonic() + options.deadline) if options.deadline > 0 else None
+    budget = max(0.0, float(options.max_outage))
+    jitter = float(options.retry_jitter)
+    if not 0.0 <= jitter <= 1.0:
+        raise ValueError("retry jitter must stay between 0 and 1")
+    rng = backoff_rng(options.retry_seed)
     first_offset = receiver.offset
     resume_events = 1 if first_offset else 0
     progress_offset = first_offset
+    progress_at = time.monotonic()
+    no_progress_max_ms = 0.0
     stalled_streak = 0
     transfer_ms = 0.0
     retries = 0
@@ -187,6 +224,7 @@ def stage(options):
     staged_end = first_offset
     complete = False
     rejected = None
+    budget_exhausted = False
     sha256_ms = 0.0
     publish_ms = 0.0
     published_digest = None
@@ -209,26 +247,38 @@ def stage(options):
         if staged_end >= options.size:
             complete = True
             break
-        if attempt == attempts or (deadline is not None and time.monotonic() >= deadline):
-            break
-        retries += 1
-        if staged_end > progress_offset:
+        now = time.monotonic()
+        made_progress = staged_end > progress_offset
+        if made_progress:
             progress_offset = staged_end
+            progress_at = now
             stalled_streak = 0
         else:
             stalled_streak += 1
-        delay = min(options.retry_max_ms,
-                    options.retry_ms * (2 ** max(0, stalled_streak - 1))) / 1000.0
-        if failure is None:
-            delay = 0.0
+        no_progress_ms = (now - progress_at) * 1000
+        no_progress_max_ms = max(no_progress_max_ms, no_progress_ms)
+        if budget > 0 and now - progress_at >= budget:
+            budget_exhausted = True
+        if (attempt == attempts or budget_exhausted
+                or (deadline is not None and now >= deadline)):
+            break
+        retries += 1
+        # Bounded exponential backoff that resets on staged progress; the cap
+        # keeps a long outage from tripping a tight reconnect loop.
+        delay_ms = retry_delay_ms(max(0, stalled_streak - 1), options.retry_ms,
+                                  options.retry_max_ms, jitter, rng)
+        if made_progress and failure is None:
+            # A shortened but progressing stream needs no backoff at all.
+            delay_ms = 0.0
         if deadline is not None:
-            delay = min(delay, max(0.0, deadline - time.monotonic()))
+            delay_ms = min(delay_ms, max(0.0, deadline - now) * 1000)
         emit({"role": "writer", "event": "retry", "attempt": attempt,
               "offset": staged_end,
               "reason": type(failure).__name__ if failure is not None else "incomplete stream",
-              "delay_ms": round(delay * 1000, 3)})
-        if delay > 0:
-            time.sleep(delay)
+              "delay_ms": round(delay_ms, 3),
+              "no_progress_ms": round(no_progress_ms, 3)})
+        if delay_ms > 0.0:
+            time.sleep(delay_ms / 1000.0)
     if complete:
         try:
             publication = receiver.verify_and_publish()
@@ -253,6 +303,8 @@ def stage(options):
         "retry_count": retries,
         "complete": bool(complete and not rejected),
         "rejected": rejected,
+        "retry_budget_exhausted": budget_exhausted,
+        "no_progress_max_ms": round(no_progress_max_ms, 3),
         "sha256_ms": sha256_ms,
         "publish_ms": publish_ms,
         "published_sha256": published_digest,
@@ -294,6 +346,12 @@ def main(argv=None):
                         help="connections this process may open, including the first")
     writer.add_argument("--retry-ms", type=float, default=25.0)
     writer.add_argument("--retry-max-ms", type=float, default=1000.0)
+    writer.add_argument("--retry-jitter", type=float, default=0.0,
+                        help="fraction of each backoff delay randomized away (0..1)")
+    writer.add_argument("--retry-seed", type=int, default=0,
+                        help="seed for the jitter source; decorrelated per process")
+    writer.add_argument("--max-outage", type=float, default=0.0, metavar="SECONDS",
+                        help="give up after this long without staged progress; 0 disables")
     writer.add_argument("--deadline", type=float, default=0.0,
                         help="total seconds budget for all attempts; 0 disables")
     writer.add_argument("--batch-bytes", type=int, default=DEFAULT_BATCH)

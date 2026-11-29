@@ -58,6 +58,8 @@ class Options:
     workdir: Path
     writer_attempts: int = 1
     writer_retry_ms: float = 25.0
+    writer_retry_jitter: float = 0.0
+    writer_max_outage: float = 0.0
     writer_read_timeout: float = 0.0
     batch_bytes: int = DEFAULT_BATCH_BYTES
     repeats: int = 1
@@ -246,6 +248,7 @@ def run_tier(tier, options):
     kills = 0
     kill_wait_ms = 0.0
     rejected = None
+    budget_exhausted = False
     counters = {"attempts": 0, "resumes": 0, "retries": 0, "offsets": []}
     started = time.perf_counter()
     elapsed = 0.0
@@ -271,6 +274,8 @@ def run_tier(tier, options):
                     "--timeout", str(options.timeout),
                     "--attempts", str(options.writer_attempts),
                     "--retry-ms", str(options.writer_retry_ms),
+                    "--retry-jitter", str(options.writer_retry_jitter),
+                    "--max-outage", str(options.writer_max_outage),
                     "--read-timeout", str(options.writer_read_timeout or options.timeout),
                     "--batch-bytes", str(options.batch_bytes),
                     "--deadline", str(options.timeout),
@@ -314,6 +319,8 @@ def run_tier(tier, options):
                 transfer_ms += float(event.get("transfer_ms") or 0)
                 if event.get("rejected"):
                     rejected = event["rejected"]
+                if event.get("retry_budget_exhausted"):
+                    budget_exhausted = True
                 if event.get("complete"):
                     sha256_ms += float(event.get("sha256_ms") or 0)
                     publish_ms += float(event.get("publish_ms") or 0)
@@ -391,6 +398,7 @@ def run_tier(tier, options):
             "attempt_count": counters["attempts"],
             "retry_count": counters["retries"],
             "max_attempts": options.writer_attempts,
+            "retry_budget_exhausted": budget_exhausted,
             "rejected": rejected,
             "startup_ms": round(startup_ms, 3),
             "transfer_ms": round(transfer_ms, 3),
@@ -442,7 +450,7 @@ def run_suite(tiers, interrupts="both", seed=DEFAULT_SEED, proxy=None, listen_ho
               listen_port=0, timeout=120.0, workdir=None, jsonl=None, progress=None,
               repeats=1, warmups=0, writer_attempts=1, writer_retry_ms=25.0,
               batch_bytes=DEFAULT_BATCH_BYTES, workdir_fstype=None,
-              writer_read_timeout=0.0):
+              writer_read_timeout=0.0, writer_retry_jitter=0.0, writer_max_outage=0.0):
     """Run selected tiers in ladder order and optionally append JSONL metrics."""
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
@@ -458,7 +466,9 @@ def run_suite(tiers, interrupts="both", seed=DEFAULT_SEED, proxy=None, listen_ho
                       workdir=workdir, writer_attempts=writer_attempts,
                       writer_retry_ms=writer_retry_ms, batch_bytes=batch_bytes,
                       repeats=repeats, warmups=warmups, workdir_fstype=workdir_fstype,
-                      writer_read_timeout=writer_read_timeout)
+                      writer_read_timeout=writer_read_timeout,
+                      writer_retry_jitter=writer_retry_jitter,
+                      writer_max_outage=writer_max_outage)
     interrupt_plan(1, interrupts)
     sink = None
     records = []
@@ -538,6 +548,10 @@ def main(argv=None):
                         help="connections one writer process may open (default 1)")
     parser.add_argument("--retry-ms", type=float, default=25.0, metavar="MS",
                         help="first retry backoff for a faulted writer connection")
+    parser.add_argument("--retry-jitter", type=float, default=0.0, metavar="RATIO",
+                        help="fraction of each retry delay randomized away (0..1)")
+    parser.add_argument("--max-outage", type=float, default=0.0, metavar="SECONDS",
+                        help="stop retrying after this long without staged progress; 0 disables")
     parser.add_argument("--writer-read-timeout", type=float, default=0.0, metavar="SECONDS",
                         help="per-read deadline that turns a stall into a resume; 0 uses --timeout")
     parser.add_argument("--batch-bytes", type=int, default=DEFAULT_BATCH_BYTES, metavar="N",
@@ -558,6 +572,10 @@ def main(argv=None):
         parser.error("--writer-attempts must be positive")
     if arguments.batch_bytes < 1:
         parser.error("--batch-bytes must be positive")
+    if not 0.0 <= arguments.retry_jitter <= 1.0:
+        parser.error("--retry-jitter must stay between 0 and 1")
+    if arguments.max_outage < 0:
+        parser.error("--max-outage must not be negative")
     try:
         tiers = TIERS if arguments.all else select_tiers(arguments.tiers)
     except ValueError as failure:
@@ -587,7 +605,9 @@ def main(argv=None):
                         writer_attempts=arguments.writer_attempts,
                         writer_retry_ms=arguments.retry_ms, batch_bytes=arguments.batch_bytes,
                         workdir_fstype=fstype,
-                        writer_read_timeout=arguments.writer_read_timeout)
+                        writer_read_timeout=arguments.writer_read_timeout,
+                        writer_retry_jitter=arguments.retry_jitter,
+                        writer_max_outage=arguments.max_outage)
     print(format_table(records))
     return 0 if all(record["passed"] for record in records) else 1
 
