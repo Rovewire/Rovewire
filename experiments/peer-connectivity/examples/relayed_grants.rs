@@ -1036,6 +1036,22 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn terminal_replay_contract_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/protocol/fixtures/terminal-replay-v1.json"
+        )).unwrap();
+        assert_eq!(vectors["version"], 1);
+        for case in vectors["cases"].as_array().unwrap() {
+            let (task, code) = super::parse_exit_receipt(case["receipt"].as_str().unwrap()).unwrap();
+            assert_eq!(task, vectors["task"].as_str().unwrap());
+            let events = case["events"].as_array().unwrap();
+            assert_eq!(events[0]["attempt"], vectors["attempt"]);
+            let result = super::terminal_event_suffix(events, 0, task, code);
+            assert_eq!(result.is_ok(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
     fn terminal_checkpoint_requires_a_distinct_consistent_attempt() {
         let task = "00000000-0000-0000-0000-000000000001";
         let attempt = "00000000-0000-0000-0000-000000000002";

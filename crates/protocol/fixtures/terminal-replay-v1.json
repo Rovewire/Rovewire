@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "task": "f7d1fac3-7e81-41fd-afeb-b47daf02639e",
+  "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+  "cases": [
+    {
+      "name": "completed",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 0",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "legacy-exit",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 125",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "cooperative-stop",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 125",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited",
+          "reason": "cooperative_stop"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "name": "successful-stop",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 0",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited",
+          "reason": "cooperative_stop"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "stop-before-start",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 125",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted",
+          "reason": "cooperative_stop"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "stop-at-start",
+      "receipt": "f7d1fac3-7e81-41fd-afeb-b47daf02639e 125",
+      "events": [
+        {
+          "cursor": 1,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "accepted"
+        },
+        {
+          "cursor": 2,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "started",
+          "reason": "cooperative_stop"
+        },
+        {
+          "cursor": 3,
+          "attempt": "2f70c384-0805-4435-b610-d157159f77bb",
+          "kind": "exited"
+        }
+      ],
+      "valid": false
+    }
+  ]
+}
