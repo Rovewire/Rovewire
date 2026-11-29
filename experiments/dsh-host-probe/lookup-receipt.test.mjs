@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { decodeLookupOutput } from './lookup-receipt.js'
+import { decodeLookupOutput, recoverPendingTest } from './lookup-receipt.js'
 
 const vectors = JSON.parse(readFileSync(new URL('../authorization/lookup-receipts-v1.json', import.meta.url)))
 const requester = 'ab'.repeat(32)
@@ -36,4 +36,28 @@ test('a missing request has no task identity or exit status', () => {
     assert.throws(() => decodeLookupOutput(frame(invalid), requester))
   }
   assert.throws(() => decodeLookupOutput(frame('not_found'), 'cd'.repeat(32)))
+})
+
+test('recovery queries only the persisted worker and retains the binding when no receipt exists', async () => {
+  const requestId = '12'.repeat(16)
+  const binding = { requestId, workerId: '34'.repeat(32), inputDigest: '56'.repeat(32) }
+  const record = Object.freeze({ ...binding, state: 'pending' })
+  const requests = Object.freeze({ [requestId]: record })
+  let closed = 0
+  let queries = 0
+  const storage = { backend: { get: () => ({ kv: { open: async () => ({
+    loadAll: async () => ({ tables: { requests } }),
+    close: async () => { closed++ },
+  }) } }) } }
+  const host = { storage, requesterId: requester, async lookup(target) {
+    assert.deepEqual(target, { requestId, workerId: binding.workerId })
+    assert.equal(closed, 2)
+    queries++
+    return frame('not_found')
+  } }
+  assert.equal(await recoverPendingTest(host, '78'.repeat(16)), null)
+  assert.equal(queries, 0)
+  assert.deepEqual(await recoverPendingTest(host, requestId), { ...binding, receipt: { state: 'not_found' } })
+  assert.equal(queries, 1)
+  assert.equal(requests[requestId], record)
 })

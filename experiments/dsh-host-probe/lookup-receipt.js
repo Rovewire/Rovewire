@@ -1,3 +1,4 @@
+import { readPendingRequest } from './request-storage.js'
 const taskId = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 const lookupOutput = new RegExp(
   `^id=([a-f0-9]{64})\\r?\\nreceipt=(?:not_found|(${taskId}) (running|outcome_unknown|dispatch_denied|0|-?[1-9][0-9]{0,9}))(?:\\r?\\n)?$`,
@@ -20,4 +21,13 @@ export function decodeLookupOutput(stdout, expectedRequesterId) {
       return { taskId, state: 'exited', exitCode }
     }
   }
+}
+
+
+// The host supplies lookup for its enrolled requester. The caller supplies only the saved request ID.
+export async function recoverPendingTest({ storage, lookup, requesterId }, requestId) {
+  const binding = await readPendingRequest(storage, requestId)
+  if (!binding) return null
+  const output = await lookup({ requestId: binding.requestId, workerId: binding.workerId })
+  return { ...binding, receipt: decodeLookupOutput(output, requesterId) }
 }
