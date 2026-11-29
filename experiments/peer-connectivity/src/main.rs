@@ -185,6 +185,9 @@ async fn run() -> Result<()> {
         [mode, flag, address] if mode == "listen" && flag == "--bind" => {
             (&args[..1], Some(address.parse::<SocketAddrV4>()?))
         }
+        [mode, _, flag, address] if mode == "connect" && flag == "--bind" => {
+            (&args[..2], Some(address.parse::<SocketAddrV4>()?))
+        }
         _ => (args, None),
     };
     let (listen, direct, relay): (bool, Option<SocketAddr>, Option<RelayUrl>) = match args {
@@ -194,7 +197,7 @@ async fn run() -> Result<()> {
             (mode == "listen", None, Some(url.parse()?))
         }
         _ => anyhow::bail!(
-            "usage: peer-connectivity [listen [--bind IPv4:PORT] | connect IP:PORT | relay URL | (listen|connect) --relay URL]"
+            "usage: peer-connectivity [listen [--bind IPv4:PORT] | connect IP:PORT [--bind IPv4:PORT] | relay URL | (listen|connect) --relay URL]"
         ),
     };
     let protocol = if measuring {

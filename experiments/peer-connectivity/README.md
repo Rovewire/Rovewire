@@ -1,5 +1,7 @@
 # Peer connectivity probe
 
+For a direct connection with a fixed local UDP port, use `connect IP:PORT --bind IPv4:PORT`. The startup line reports the bound port.
+
 Build the probe with `cargo build --locked -p peer-connectivity`. Run it without arguments to exchange two capability queries over a direct connection between ephemeral endpoints in one process. The endpoint that accepted the connection sends the first query. Each response must carry the expected request identifier and capability.
 
 ## Connect two processes
