@@ -57,3 +57,37 @@ class LiveEventTest(unittest.TestCase):
             self.assertEqual(code, "0")
             self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
             self.assertEqual(json.loads(invoke("manifest", "request"))["attempt"], attempt)
+
+    def test_only_request_owner_can_stop_the_matching_attempt(self):
+        adapter = Path(__file__).with_name("relay_worker.py")
+        with tempfile.TemporaryDirectory() as directory:
+            command = [sys.executable, "-B", adapter, directory]
+
+            def invoke(operation, peer, *arguments):
+                return subprocess.check_output(command + [operation, peer, *arguments],
+                                               text=True, timeout=5).strip()
+
+            invoke("init", "owner")
+            invoke("grant", "owner")
+            with subprocess.Popen(command + ["submit", "owner", "job"], stdout=subprocess.PIPE,
+                                  text=True, env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1"}) as worker:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    events = json.loads(invoke("events", "owner", "job", "0"))
+                    if len(events) == 2:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual([event["kind"] for event in events], ["accepted", "started"])
+                attempt = events[1]["attempt"]
+                self.assertEqual(invoke("cancel-attempt", "other", "job", attempt), "not_found")
+                self.assertEqual(invoke("cancel-attempt", "owner", "other-job", attempt), "not_found")
+                self.assertEqual(invoke("cancel-attempt", "owner", "job", "other-attempt"), "not_found")
+                self.assertIsNone(worker.poll())
+                self.assertEqual(invoke("cancel-attempt", "owner", "job", attempt), "stop_requested")
+                receipt = worker.communicate(timeout=5)[0].strip()
+            task, code = receipt.split()
+            self.assertEqual(code, "125")
+            self.assertEqual(invoke("submit", "owner", "job"), receipt)
+            self.assertEqual(invoke("cancel-attempt", "owner", "job", attempt), receipt)
+            self.assertEqual(invoke("manifest", "owner", "job"), "not_found")
+            self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
