@@ -557,6 +557,19 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         retired_lookup == "denied",
         "retired key retained read access"
     );
+    let (retired_record, ()) = tokio::try_join!(
+        send_request(&reconnected, 10, request_id),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    ensure!(retired_record == "denied", "retired key retained task record access");
+    let (successor_record, ()) = tokio::try_join!(
+        send_request(&new_client, 10, request_id),
+        dispatch(&new_server, &recovery_dir)
+    )?;
+    ensure!(
+        serde_json::from_str::<serde_json::Value>(&successor_record)? == record,
+        "task record changed after transport key rotation"
+    );
     let (retired_manifest, ()) = tokio::try_join!(
         send_request(&reconnected, 2, request_id),
         dispatch(&serving, &recovery_dir)
