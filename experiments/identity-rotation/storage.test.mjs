@@ -145,7 +145,16 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
   const removal = sign(null, removalBytes(b.nodeId), privateKey);
   source.recordRemoval(b.nodeId, removal);
   const destination = join(dir, "imported.sqlite");
-  const challenge = await restoreBindings(publicKey, backup, destination);
+  const imports = await Promise.allSettled([
+    restoreBindings(publicKey, backup, destination),
+    restoreBindings(publicKey, backup, destination),
+  ]);
+  const published = imports.filter(result => result.status === "fulfilled");
+  const refused = imports.filter(result => result.status === "rejected");
+  assert.equal(published.length, 1);
+  assert.equal(refused.length, 1);
+  assert.equal(refused[0].reason.code, "EEXIST");
+  const challenge = published[0].value;
   await assert.rejects(restoreBindings(publicKey, backup, destination), { code: "EEXIST" });
   const restored = new OwnerBindings(publicKey, destination);
 
