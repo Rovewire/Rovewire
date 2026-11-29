@@ -544,7 +544,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     other_client.close(0u8.into(), b"verified");
     other.close().await;
 
-    ensure!(receipt.ends_with(" 0"), "expected successful task");
+    ensure!(parse_exit_receipt(&receipt)?.1 == 0, "expected successful task");
     ensure!(
         bounded_request(6, "bounded-test", now + 121).await? == "conflict",
         "changed deadline accepted"
@@ -1012,7 +1012,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query
             "lookup negotiation failed"
         );
         let receipt = send_request(&next, 1, "paired-recovery").await?;
-        ensure!(receipt.ends_with(" 0"), "missing successful receipt");
+        ensure!(parse_exit_receipt(&receipt)?.1 == 0, "missing successful receipt");
         println!("lookup_exit=0");
         next.close(0u8.into(), b"receipt received");
     }
@@ -1827,6 +1827,22 @@ mod tests {
                 super::validate_lookup_receipt(receipt.as_str().unwrap(), None).is_err(),
                 "{receipt}"
             );
+        }
+    }
+
+    #[test]
+    fn successful_receipts_require_a_canonical_task_id() {
+        let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
+        assert_eq!(super::parse_exit_receipt(&format!("{task} 0")).unwrap(), (task, 0));
+        for malformed in [
+            " 0".to_owned(),
+            "not_found 0".to_owned(),
+            format!("{task} bogus 0"),
+            format!("{task}\n{task} 0"),
+            format!("{} 0", task.replace('-', "")),
+            format!("{} 0", task.to_uppercase()),
+        ] {
+            assert!(super::parse_exit_receipt(&malformed).is_err(), "{malformed:?}");
         }
     }
 
