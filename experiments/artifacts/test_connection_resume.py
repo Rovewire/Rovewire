@@ -38,9 +38,32 @@ def download(address, receiver):
         while block := conn.recv(65536):
             receiver.append(offset, block)
             offset += len(block)
+        if receiver.manifest.size == 0:
+            receiver.append(0, b"")
 
 
 class ConnectionResumeTest(unittest.TestCase):
+    def test_empty_transfer_publishes_only_for_the_empty_content_digest(self):
+        for digest in (sha256(b"").hexdigest(), sha256(b"x").hexdigest()):
+            with self.subTest(digest=digest), tempfile.TemporaryDirectory() as directory:
+                receiver = Receiver(Path(directory), Manifest(0, digest))
+                with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(1) as pool:
+                    listener.settimeout(5)
+                    transfer = pool.submit(download, listener.getsockname(), receiver)
+                    conn, _ = listener.accept()
+                    with conn, conn.makefile("rb") as request:
+                        conn.settimeout(5)
+                        self.assertEqual(OFFSET.unpack(request.read(OFFSET.size)), (0,))
+                        self.assertFalse(receiver.complete.exists())
+                    transfer.result(timeout=5)
+                if digest == sha256(b"").hexdigest():
+                    self.assertEqual(receiver.publish().read_bytes(), b"")
+                else:
+                    with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                        receiver.publish()
+                    self.assertFalse(receiver.complete.exists())
+                self.assertFalse(receiver.partial.exists())
+
     def test_receiver_process_dies_with_connection_open(self):
         content = bytes(range(256)) * 16384
         manifest = Manifest(len(content), sha256(content).hexdigest())
