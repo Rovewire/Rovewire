@@ -116,6 +116,17 @@ class BenchRunnerTest(unittest.TestCase):
                 self.assertGreater(record["reader_peak_rss_kib"], 0)
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
+    def test_batched_staging_does_not_delay_the_planned_kill(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            records = run_suite([self.tier("T14")], interrupts="both", seed=53, timeout=60,
+                                workdir=temporary)
+            record = records[0]
+            self.assertTrue(record["passed"], record["error"])
+            self.assertEqual(record["writer_kills"], 1)
+            self.assertEqual(record["resume_count"], 2)
+            self.assertLess(record["kill_wait_ms"], 1000)
+            self.assertEqual(list(Path(temporary).iterdir()), [])
+
     def test_interrupt_modes_and_jsonl_schema(self):
         with tempfile.TemporaryDirectory() as temporary:
             metrics = Path(temporary) / "metrics.jsonl"
