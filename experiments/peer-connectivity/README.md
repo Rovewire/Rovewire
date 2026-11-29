@@ -4,6 +4,13 @@ For a direct connection with a fixed local UDP port, use `connect IP:PORT --bind
 
 Build the probe with `cargo build --locked -p peer-connectivity`. Run it without arguments to exchange two capability queries over a direct connection between ephemeral endpoints in one process. The endpoint that accepted the connection sends the first query. Each response must carry the expected request identifier and capability.
 
+When deploying the `relayed_grants` probe to another worker, copy the
+`identity-rotation` and `authorization` directories together. Set
+`ROVEWIRE_WORKER_ADAPTER` on the worker to the absolute path of its
+`identity-rotation/relay-fixture.mjs`. By default the probe resolves the
+adapter from the build checkout. The worker requires Node.js with
+`node:sqlite` and Python.
+
 ## Connect two processes
 
 1. Start `peer-connectivity listen` on a host reachable over IPv4. Note the printed endpoint ID and UDP port.
