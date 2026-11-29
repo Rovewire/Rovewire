@@ -29,3 +29,11 @@ test('partner adapter rejects a different requester, mixed frames and invalid st
     assert.throws(() => decodeLookupOutput(input, requester))
   }
 })
+
+test('a missing request has no task identity or exit status', () => {
+  assert.deepEqual(decodeLookupOutput(frame('not_found'), requester), { state: 'not_found' })
+  for (const invalid of ['not_found 0', 'denied', 'not_found extra']) {
+    assert.throws(() => decodeLookupOutput(frame(invalid), requester))
+  }
+  assert.throws(() => decodeLookupOutput(frame('not_found'), 'cd'.repeat(32)))
+})
