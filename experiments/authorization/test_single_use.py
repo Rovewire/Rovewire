@@ -406,15 +406,21 @@ class SingleUseGrantTest(unittest.TestCase):
             self.assertEqual(submit(workspace, "paired-peer", "interrupted", payload),
                              (task, None))
             adapter = Path(__file__).with_name("relay_worker.py")
-            for operation, arguments, expected in (
-                ("lookup", [], f"{task} outcome_unknown"),
-                ("manifest", [], "not_found"),
-                ("range", ["0", "1"], "not_found"),
-            ):
-                result = subprocess.check_output(
+            def query(operation, *arguments):
+                return subprocess.check_output(
                     [sys.executable, str(adapter), str(workspace), operation,
-                     "paired-peer", "interrupted", *arguments], text=True)
-                self.assertEqual(result.strip(), expected)
+                     "paired-peer", "interrupted", *arguments], text=True, timeout=10).strip()
+
+            history = json.loads(query("events", "0"))
+            self.assertEqual([event["kind"] for event in history], ["accepted", "started"])
+            attempt = history[1]["attempt"]
+            self.assertEqual(query("cancel-attempt", attempt), "stop_requested")
+            self.assertEqual(query("lookup"), f"{task} outcome_unknown")
+            self.assertEqual(query("submit"), f"{task} outcome_unknown")
+            self.assertEqual(json.loads(query("events", "0")), history)
+            self.assertEqual(json.loads(query("events", "1")), history[1:])
+            self.assertEqual(query("manifest"), "not_found")
+            self.assertEqual(query("range", "0", "1"), "not_found")
             self.assertEqual(starts.read_text().splitlines(), [task])
 
     def test_dispatch_denial_is_durable_after_acceptance(self):
