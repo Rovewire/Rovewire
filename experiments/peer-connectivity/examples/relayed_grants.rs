@@ -1515,8 +1515,13 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
             if let Some((task, code)) = terminal {
                 let history: Vec<serde_json::Value> = serde_json::from_str(&events)?;
                 let suffix = terminal_event_suffix(&history, cursor, task, code)?;
+                if mode == "lookup-attempt-events" {
+                    let attempt = history[0]["attempt"].as_str().context("missing attempt identity")?;
+                    println!("attempt={attempt}");
+                }
                 println!("events={}", serde_json::to_string(suffix)?);
             } else {
+                ensure!(mode != "lookup-attempt-events", "attempt lookup requires a terminal receipt");
                 println!("events={events}");
             }
         }
@@ -1597,9 +1602,9 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events") => {
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
             let checkpoint = match (mode.as_str(), tail) {
-                ("lookup-events", [value]) => {
+                ("lookup-events" | "lookup-attempt-events", [value]) => {
                     let cursor: i64 = value.parse()?;
                     ensure!(cursor >= 0, "negative event cursor");
                     Some(cursor)
