@@ -8,6 +8,37 @@ Within one trust domain, an owner signs the association between a stable Node ID
 
 Using the transport public key as the permanent requester identifier would change receipt ownership on rotation. Keeping old transport keys as permanent aliases would let a retired credential retrieve receipts. A signed revision chain preserves the requester identifier while allowing the worker to reject the retired key.
 
+## Pair a receiver with its owner
+
+Use Node.js with `node:sqlite` support. From the repository root, the owner
+displays the fingerprint of the Ed25519 **public** key:
+
+```sh
+node experiments/identity-rotation/pair-owner.mjs fingerprint owner-public.pem
+```
+
+The receiver obtains the public PEM and confirms the entire fingerprint with
+the owner over an independently trusted channel. Substitute the confirmed
+value for `TRUSTED_THUMBPRINT`, then run:
+
+```sh
+node experiments/identity-rotation/pair-owner.mjs pair owner-public.pem TRUSTED_THUMBPRINT membership.sqlite
+```
+
+A mismatched fingerprint exits before creating a database. A match creates a
+store or reopens one bound to that owner. Pairing with another owner's valid
+fingerprint cannot replace the owner of an existing store. Node enrollment
+and workspace capability grants are separate steps.
+
+At runtime revision `e69c1c1`, ten Windows trials raced two CLI processes with
+different owners against a fresh database. Every trial produced one owner row,
+one successful pairing and one rejection. The winner reopened the database,
+the other owner was refused again, and SQLite's integrity check passed.
+On an API 35 emulator the CLI ran under the DSH app UID. Separate processes
+displayed the reference fingerprint, rejected a mismatch before file creation,
+created the store and reopened it. First contact between independent operators
+on separate physical devices remains open.
+
 ## Removal and restoration
 
 A signed removal applies to the node across transport revisions. Importing a snapshot creates a fresh recovery challenge before publishing the receiver database. Membership-dependent operations wait until an owner signature binds that challenge to the complete binding and removal projection. The owner must have an independently current view. Restoring both sides from the same stale backup would invalidate that assumption.
