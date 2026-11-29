@@ -41,11 +41,11 @@ async fn main() -> Result<()> {
             let conn = endpoint
                 .connect(EndpointAddr::new(peer).with_relay_url(relay), ALPN)
                 .await?;
-            streams::request(&conn).await?;
+            let verified = streams::request(&conn).await?;
             if !conn.paths().iter().any(|p| p.is_selected() && p.is_relay()) {
                 return Err("no selected relay".into());
             }
-            println!("route=relay cases=4");
+            println!("route=relay cases={verified}");
             conn.close(0u8.into(), b"verified");
         }
         Result::Ok(())
