@@ -198,6 +198,7 @@ try {
       const record = { nodeId: node, revision: initial ? 1 : 2,
         previousKey: initial ? null : arg, nextKey: peerKey };
       const key = createPrivateKey(readFileSync(file("owner.pem")));
+      if (initial && arg !== undefined) record.expiresAt = Number(arg);
       store.apply(record, sign(null, bindingBytes(record), key));
       if (initial) worker("init", node);
     } else {
