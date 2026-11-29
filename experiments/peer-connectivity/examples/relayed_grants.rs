@@ -1875,6 +1875,30 @@ async fn concurrent_service(url: RelayUrl, dir: &Path, count: usize) -> Result<(
 
 const REPORT_CHECKPOINT: u64 = 70_001;
 
+/// Owns only the staging file created by this download. Older partials may
+/// belong to an interrupted process and have no authenticated resume metadata.
+struct ReportStagingFile(PathBuf);
+
+impl ReportStagingFile {
+    fn create(directory: &Path) -> std::io::Result<Self> {
+        for index in 0..=u32::MAX {
+            let path = directory.join(format!("received-report-{index}.partial"));
+            match fs::File::create_new(&path) {
+                Ok(_) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no available report staging name"))
+    }
+}
+
+impl Drop for ReportStagingFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 async fn receive_peer_report(
     endpoint: &Endpoint, destination: EndpointAddr, conn: &Connection,
     id: &str, receipt: &str, record: &str, directory: &Path,
@@ -1884,23 +1908,23 @@ async fn receive_peer_report(
     let size = report_size(report.artifact.size)?;
     verify_report_binding(&report, record, id, receipt)?;
     let _lock = lock_report_receiver(directory)?;
-    let partial = directory.join("received-report.partial");
-    fs::File::create_new(&partial)?;
+    let staging = ReportStagingFile::create(directory)?;
+    let partial = staging.0.as_path();
     let prefix = size.min(REPORT_CHECKPOINT);
-    append_ranges(&partial, id, prefix, async |range: String| send_request(conn, 3, &range).await).await?;
+    append_ranges(partial, id, prefix, async |range: String| send_request(conn, 3, &range).await).await?;
     ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected relay path");
     if prefix < size {
         conn.close(0u8.into(), b"resume from checkpoint");
         let resumed = endpoint.connect(destination, PAIRED_ALPN).await?;
         ensure!(offer_feature(&resumed, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
         verify_resumed_manifest(&report, &send_request(&resumed, 2, id).await?)?;
-        ensure!(fs::metadata(&partial)?.len() == prefix, "unexpected checkpoint length");
-        append_ranges(&partial, id, size, async |range: String| send_request(&resumed, 3, &range).await).await?;
+        ensure!(fs::metadata(partial)?.len() == prefix, "unexpected checkpoint length");
+        append_ranges(partial, id, size, async |range: String| send_request(&resumed, 3, &range).await).await?;
         ensure!(resumed.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected resumed relay path");
         resumed.close(0u8.into(), b"report received");
         println!("resumed_offset={prefix} resumed_bytes={}", size - prefix);
     }
-    publish_report(&partial, directory, &report.artifact)?;
+    publish_report(partial, directory, &report.artifact)?;
     println!("verified_bytes={size} sha256={}", report.artifact.sha256);
     Ok(())
 }
@@ -2403,6 +2427,29 @@ assert outcome == sys.argv[2], outcome
         probe("busy")?;
         drop(owner);
         probe("acquired")?;
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn retry_preserves_preexisting_partials() -> anyhow::Result<()> {
+        let directory = std::env::temp_dir().join(format!("rove-retry-{}", iroh::SecretKey::generate().public()));
+        std::fs::create_dir(&directory)?;
+        let legacy = directory.join("received-report.partial");
+        let abandoned = directory.join("received-report-0.partial");
+        for path in [&legacy, &abandoned] {
+            std::fs::write(path, b"existing")?;
+        }
+        for _ in 0..2 {
+            let staging = super::ReportStagingFile::create(&directory)?;
+            let path = staging.0.clone();
+            std::fs::write(&path, b"unverified")?;
+            drop(staging);
+            assert!(!path.exists());
+        }
+        for path in [&legacy, &abandoned] {
+            assert_eq!(std::fs::read(path)?, b"existing");
+        }
         std::fs::remove_dir_all(directory)?;
         Ok(())
     }
