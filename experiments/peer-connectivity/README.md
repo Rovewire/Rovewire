@@ -128,3 +128,128 @@ Both used relay-only endpoints. The second Android process retained the requeste
 identity and returned the task ID from the worker's sole start record with exit
 code zero. Recovery inside the running DSH plugin and physical Wi-Fi to cellular
 handover require separate qualification.
+
+## MuMu x86_64 requester across a private relay and a fault ladder
+
+The requester runs inside a MuMu emulator (`SM-G9900`, API 35, `x86_64`) whose only
+interface is `wlan0=10.0.2.15/24` behind QEMU user-mode networking. The worker runs in
+WSL. Both peers use the same self-hosted relay with a private certificate authority,
+so the requester trusts only `ROVEWIRE_RELAY_CA_DER` and every public root is rejected.
+
+### Recorded topology
+
+| Hop | Endpoint | Notes |
+| --- | --- | --- |
+| Emulator requester | `https://127.0.0.1:19101` | guest loopback, the port the fixture publishes |
+| ADB reverse | `adb -s SERIAL reverse tcp:19101 tcp:HOST` | the fixtures remove only their own `tcp:191xx` tunnel |
+| Host forwarding | Windows loopback to the WSL interface | a WSL listener on `0.0.0.0` is reachable from the host loopback |
+| Fault gateway | `0.0.0.0:19102` to `127.0.0.1:19101` | byte-level TCP/TLS proxy, inserted for the ladder only |
+| Private relay | `0.0.0.0:19101`, `cert_mode="Manual"` | manual certificate, address discovery disabled |
+| WSL worker | relay-only endpoint | dials the relay directly, outside the gateway |
+
+The guest routes only `10.0.2.0/24`, yet it reached the WSL interface address over UDP
+in the direct runs below, so QEMU user-mode networking hands traffic that leaves its
+own subnet to the host stack. No inbound guest mapping (`emu redir`) was required, and
+the emulator console rejected the redirection commands that were attempted.
+
+### Receipt recovery under the fault ladder
+
+The P1 fault gateway is read-only input: point `ROVEWIRE_FAULT_GATEWAY` at the script
+and the fixture starts and stops it. Each profile runs with a fixed seed, a fresh
+worker workspace and a fresh requester identity.
+
+```sh
+export ROVEWIRE_FAULT_GATEWAY=/path/to/fault-gateway/fault_gateway.py
+cargo build --locked --target x86_64-linux-android --example relayed_grants
+llvm-strip --strip-all target/x86_64-linux-android/debug/examples/relayed_grants
+python3 experiments/peer-connectivity/tests/mumu_receipt_ladder.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay \
+  --profiles L0-Baseline L1-Throttle L2-Flaky L3-Chaos
+```
+
+The device leg is `adb -s 127.0.0.1:16672 reverse tcp:19101 tcp:19102`; the worker leg
+is a direct `https://127.0.0.1:19101` connection. Each cycle negotiates `project.test`,
+submits, loses the receipt because the worker withholds the reply and closes the
+connection, and then looks the receipt up again by request ID in a second requester
+process. Measured with seed `20251129`:
+
+| Profile | Result | Cycles | Submit (ms) | Recovery (ms) | Starts | Gateway bytes up/down | FIN | RST | Blackholes | Outages | Relay bytes recv/sent |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0-Baseline | pass | 1 | 5746.3 | 3593.1 | 1 | 26062 / 28864 | 0 | 0 | 0 | 0 | 38563 / 38563 |
+| L1-Throttle | pass | 1 | 5344.2 | 2390.5 | 1 | 26426 / 29218 | 0 | 0 | 0 | 0 | 38717 / 38717 |
+| L2-Flaky | pass | 1 | 6930.8 | 3480.1 | 1 | 32970 / 49477 | 5 | 6 | 0 | 0 | 40056 / 39280 |
+| L3-Chaos | pass | 2 | 25355.4 | 24475.4 | 1 | 105623 / 108745 | 0 | 17 | 4 | 391 | 136216 / 91310 |
+
+Recovery is the second requester process only: `lookup-peer` in milliseconds of wall
+clock including the ADB round trip and any lookup the fixture had to repeat, with the
+probe's own successful `lookup_us` ranging from 0.79 s at L3 to 1.72 s at L0. The relay
+counters moved by the same order as the gateway bytes, so the requester leg really
+crossed the gateway and the private relay, and the L2 and L3 rows injected faults on
+that leg.
+
+At L3 the first cycle lost the worker itself: `serve-peer` exited with status one while
+the relay socket was reset during admission, and the controller re-ran the whole cycle
+in a fresh workspace. The recovered cycle kept exactly one worker start, so the retry
+never duplicated execution. A repeat L3 run completed in a single cycle (submit 4.3 s,
+recovery 41.5 s, 2 blackholes, 13 resets, 70 outages), so that first-cycle loss is
+intermittent rather than systematic. Bounded transport retry covers connection
+acquisition only; a withheld receipt still needs the explicit second lookup, which is
+what the fixture measures.
+
+### Live event cursor streaming
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_event_stream.py \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/examples/relayed_grants \
+  --relay /path/to/iroh-relay --profiles L0-Baseline L2-Flaky
+```
+
+The worker holds the child until a release file appears. The requester submits on one
+connection, reads `accepted` and `started` on a second one, drops that connection
+mid-stream, reconnects and resumes from the last cursor. It writes a device marker so
+the controller releases the child only after the cursor is committed, then accepts the
+replayed exit as the next cursor.
+
+| Profile | Result | Initial events | Cursor on drop | Replayed | Duplicates and gaps | Connections | Starts | Reconnect (ms) | Exit replay (ms) |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| L0-Baseline | pass | 2 | 2 | 1 (`exited`) | 0 / 0, `accepted,started,exited` | 3 | 1 | 1151.8 | 2170.2 |
+| L2-Flaky | pass | 2 | 2 | 1 (`exited`) | 0 / 0, `accepted,started,exited` | 3 | 1 | 1154.5 | 2171.5 |
+
+The L2 row injected five clean closes and six resets on the same leg and still replayed
+a single incremental event.
+
+### Direct path versus private relay
+
+Both directions use the same relay and the same probe. Warm queries are ten sequential
+queries on one established connection; the direct path disables relays entirely.
+
+| Path | Connect (ms) | First query (ms) | Warm median (ms) |
+| --- | ---: | ---: | ---: |
+| WSL loopback, direct UDP | 120.7, 123.3, 196.1 | 20.7, 28.2, 24.6 | 2.09 |
+| WSL loopback, private TLS relay | 81.8, 92.8, 111.3 | 14.1, 19.8, 28.3 | 3.82 |
+| Emulator to WSL, direct UDP | 112.9 | 56.3 | 7.74 |
+| Emulator to WSL, private TLS relay | 79.9, 90.4, 91.6 | 29.1, 42.7, 73.4 | 30.61 |
+
+The relay costs about 1.7 ms per warm query on loopback and about 23 ms on the emulator
+path, where every query crosses the ADB reverse tunnel twice. Connection setup does not
+grow with the relay in these samples. Receipt recovery is only available over the relay:
+the paired fixture binds relay-only endpoints, so the direct column has no equivalent
+recovery row. A full local recovery cycle over the same private relay took 4.75 s,
+4.81 s and 5.80 s, while the emulator lookup leg took 0.70-1.72 s once the worker was
+already running.
+
+```sh
+python3 experiments/peer-connectivity/tests/mumu_topology.py \
+  --benchmark target/debug/peer-connectivity \
+  --worker target/debug/examples/relayed_grants \
+  --android target/x86_64-linux-android/debug/peer-connectivity \
+  --relay /path/to/iroh-relay
+```
+
+The fixtures default to ADB serial `127.0.0.1:16672` and device directory
+`/data/local/tmp/rovewire-r0-p2`; override with `ROVEWIRE_ADB_SERIAL` and
+`ROVEWIRE_DEVICE_DIR`. They remove their own reverse tunnels and that directory on
+exit, and never clear the shared ADB forwarding table.
