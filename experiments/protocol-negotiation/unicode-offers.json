@@ -1,0 +1,8 @@
+[
+  {"name": "unpaired high surrogate in a required feature", "hello": {"revision": "1", "required": ["\ud800"], "optional": []}, "supported": ["build.\ud83d\udd27"], "expect": ["invalid_hello"]},
+  {"name": "unpaired low surrogate in an optional feature", "hello": {"revision": "1", "required": [], "optional": ["\udfff"]}, "supported": ["build.\ud83d\udd27"], "expect": ["invalid_hello"]},
+  {"name": "unpaired surrogate in a revision", "hello": {"revision": "2\udabc", "required": [], "optional": []}, "supported": ["build.\ud83d\udd27"], "expect": ["invalid_hello"]},
+  {"name": "supplementary character in a required feature", "hello": {"revision": "1", "required": ["build.\ud83d\udd27"], "optional": []}, "supported": ["build.\ud83d\udd27"], "expect": ["accepted", ["build.\ud83d\udd27"]]},
+  {"name": "canonically equivalent spelling does not satisfy a requirement", "hello": {"revision": "1", "required": ["build.caf\u00e9"], "optional": []}, "supported": ["build.cafe\u0301"], "expect": ["unsupported_feature", "build.caf\u00e9"]},
+  {"name": "distinct scalar sequences retain their offer order", "hello": {"revision": "1", "required": ["build.caf\u00e9"], "optional": ["build.cafe\u0301"]}, "supported": ["build.cafe\u0301", "build.caf\u00e9"], "expect": ["accepted", ["build.caf\u00e9", "build.cafe\u0301"]]}
+]
