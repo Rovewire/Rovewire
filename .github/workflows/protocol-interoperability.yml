@@ -49,3 +49,6 @@ jobs:
         env:
           ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation.exe
         run: node --test --test-concurrency=1 experiments/protocol-negotiation/adapter.test.mjs experiments/protocol-negotiation/wire.test.mjs
+      - name: Check Windows artifact publication and recovery
+        working-directory: experiments/artifacts
+        run: python -B -m unittest test_resume test_crash_resume test_receiver_hardening test_staging_batches
