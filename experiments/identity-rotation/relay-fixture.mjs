@@ -10,7 +10,8 @@ import { bindingBytes, OwnerBindings, removalBytes } from "./bindings.mjs";
 const [dir, operation, peerKey, arg] = process.argv.slice(2);
 const file = name => join(dir, name);
 const adapter = fileURLToPath(new URL("../authorization/relay_worker.py", import.meta.url));
-const worker = (action, node, ...args) => execFileSync("python3",
+const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+const worker = (action, node, ...args) => execFileSync(python,
   ["-B", adapter, dir, action, node, ...args], { encoding: "utf8", timeout: 15000 }).trim();
 
 // Administrative operations are invoked by the test harness outside the QUIC connection.
