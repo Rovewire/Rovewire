@@ -808,7 +808,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         dispatch(&new_server, &recovery_dir)
     )?;
     ensure!(
-        serde_json::from_str::<serde_json::Value>(&successor_record)? == record,
+        serde_json::from_str::<serde_json::Value>(&successor_record)? == serde_json::from_str::<serde_json::Value>(&record)?,
         "task record changed after transport key rotation"
     );
     let (retired_manifest, ()) = tokio::try_join!(
