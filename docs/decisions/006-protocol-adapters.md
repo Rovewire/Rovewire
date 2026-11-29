@@ -10,7 +10,7 @@ Keep host lifecycle, storage and user approval in the host adapter. Keep peer id
 
 ## Evidence
 
-The [shared vectors](../../experiments/protocol-negotiation/vectors.json) cover revision mismatch, unknown requirements, optional features, duplicate names and malformed offers. The JavaScript adapter and Rust negotiator consume the same expectations. The [DSH host experiment](../../experiments/dsh-host-probe/index.js) demonstrates activation and disposal of a bounded native probe. Its capability exchange uses a separate experimental message format.
+The [shared vectors](../../crates/protocol/fixtures/vectors.json) cover revision mismatch, unknown requirements, optional features, duplicate names and malformed offers. The JavaScript adapter and Rust negotiator consume the same expectations. The [DSH host experiment](../../experiments/dsh-host-probe/index.js) demonstrates activation and disposal of a bounded native probe. Its capability exchange uses a separate experimental message format.
 
 On the API 35 x86_64 emulator running DSH Mobile 0.15.0-preview-DEV-FAST (version code 85), the installed probe bundle started disabled with no inventory entry. Enabling it through the running engine's `pluginManager/setBundleEnabled` returned `applied`. The engine then listed one enabled probe with an active fiber. Disabling the bundle through the same interface returned `applied` and removed its inventory entry. This run covers plugin lifecycle and local peer exchange. Remote job recovery through the plugin remains open.
 

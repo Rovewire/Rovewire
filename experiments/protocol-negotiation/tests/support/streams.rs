@@ -1,5 +1,5 @@
 use iroh::endpoint::Connection;
-use protocol_negotiation::frame::exchange;
+use rovewire_protocol::frame::exchange;
 use serde_json::{Value, json};
 use std::error::Error;
 pub const ALPN: &[u8] = b"rovewire/experiments/negotiation/1";

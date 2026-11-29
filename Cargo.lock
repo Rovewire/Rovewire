@@ -1860,7 +1860,7 @@ dependencies = [
  "data-encoding",
  "iroh",
  "iroh-relay",
- "protocol-negotiation",
+ "rovewire-protocol",
  "serde_json",
  "sha2",
  "tokio",
@@ -2023,7 +2023,7 @@ name = "protocol-negotiation"
 version = "0.1.0"
 dependencies = [
  "iroh",
- "serde",
+ "rovewire-protocol",
  "serde_json",
  "tokio",
 ]
@@ -2144,6 +2144,14 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rovewire-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
