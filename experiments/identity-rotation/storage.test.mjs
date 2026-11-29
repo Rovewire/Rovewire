@@ -1,7 +1,7 @@
 import { restoreBindings } from './restore.mjs';
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -144,7 +144,12 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
   source = new OwnerBindings(publicKey, db);
   const removal = sign(null, removalBytes(b.nodeId), privateKey);
   source.recordRemoval(b.nodeId, removal);
-  const destination = join(dir, "imported.sqlite");
+  const incoming = join(dir, "incoming");
+  mkdirSync(incoming);
+  const destination = join(incoming, "imported.sqlite");
+  const replacementOwner = generateKeyPairSync("ed25519");
+  await assert.rejects(restoreBindings(replacementOwner.publicKey, backup, destination), /different owner/);
+  assert.deepEqual(readdirSync(incoming), []);
   const imports = await Promise.allSettled([
     restoreBindings(publicKey, backup, destination),
     restoreBindings(publicKey, backup, destination),
@@ -172,6 +177,9 @@ test("a restored store remains unavailable until it matches a fresh owner checkp
     assert.throws(() => reopened.completeRecovery(proof), /checkpoint mismatch/);
     reopened.recordRemoval(b.nodeId, removal);
     assert.throws(() => reopened.completeRecovery(sign(null, source.checkpointBytes(id()), privateKey)), /mismatch/);
+    assert.equal(reopened.matchesPeer(a.nodeId, a.nextKey), false);
+    const replacementProof = sign(null, source.checkpointBytes(challenge), replacementOwner.privateKey);
+    assert.throws(() => reopened.completeRecovery(replacementProof), /checkpoint mismatch/);
     assert.equal(reopened.matchesPeer(a.nodeId, a.nextKey), false);
     reopened.completeRecovery(proof);
     assert.equal(reopened.matchesPeer(a.nodeId, a.nextKey), true);
