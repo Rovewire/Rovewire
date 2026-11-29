@@ -69,6 +69,16 @@ A subsequent lookup returned exit code 0. The worker compared that receipt
 with its original result and counted one child start. Both processes exited
 successfully. This run exercised negotiation recovery on a fixed route.
 
+### Receipt recovery through a private WAN relay
+
+At `6baeb58`, a Linux worker on a workstation and a requester on the remote
+relay host used separate peer identities. After the submission reply was
+lost, lookup by Request ID returned exit code 0 and replay delivered one
+event. The worker matched the recovered receipt to the original and recorded
+one child start. Reconnection through receipt recovery took 465,462 µs in
+this sample. The relay's receive and send counters each increased by 73,193
+bytes. Both peers kept their original network interfaces throughout.
+
 ## Evidence required for acceptance
 
 On separate residential and cellular networks, record selected paths before and after switching interfaces during an accepted task. Recover the receipt by Request ID and count worker starts. Exercise forced private relay with official discovery and relay endpoints blocked. Retain failed direct attempts and record which topology produced each result. Review those observations before accepting the transport choice.

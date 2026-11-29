@@ -18,6 +18,15 @@ The [authenticated report experiment](../../experiments/peer-connectivity/exampl
 
 With `ROVEWIRE_LARGE_REPORT=1`, the worker produced a 4,194,304-byte JSON report. The same public-relay topology delivered ranges of at most 65,536 bytes. The requester synchronized its partial file, closed its connection at byte 70,001, reopened the file on reconnection and requested the remaining 4,124,303 bytes. It streamed the file through SHA-256 before publication. An independent read verified the published file's length and digest. The report task started once. The byte counts describe artifact payload, excluding encoding and transport overhead.
 
+At `6baeb58`, the worker and requester ran on separate hosts. The requester
+shared a host with the private relay. With `ROVEWIRE_LARGE_REPORT=1`, the
+requester reopened the transfer at byte 70,001 and published 4,194,304 bytes.
+Independent reads of the worker's report and the published file produced the
+same SHA-256, `fe061f4e8119fb8fcbce1d89cb844cbf788e190e76c60579e5767b6a362c6052`.
+The worker recorded one task start. Each relay byte counter increased by
+8,662,439 bytes across the exchange, including protocol traffic. This
+cross-host run covered a valid report over a fixed uplink.
+
 ## Evidence required for acceptance
 
 Transfer a receipt-identified output between separate peers. Interrupt the connection after a persisted prefix, reconnect and record the requested offset and total bytes resent. Compare the published output digest with the executor receipt. Repeat with an altered suffix and a conflicting manifest. Check that failed publication leaves existing verified content accessible. Establish storage and transfer limits, concurrent writer behavior, cleanup policy and power-loss durability before qualifying a production receiver.
