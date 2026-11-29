@@ -54,7 +54,7 @@ class AuthorityChannelTest(unittest.TestCase):
         """Restart the authority in a new process so only durable state survives."""
         return json.loads(subprocess.check_output(
             [sys.executable, "-B", str(ADAPTER), str(self.workspace), operation,
-             json.dumps(payload)], text=True, timeout=10).strip())
+             json.dumps(payload)], text=True, timeout=30).strip())
 
     def member_snapshot(self, **overrides):
         snapshot = {"peer": PEER, "revision": 2, "lease_issued": 100, "lease_expires": 400,

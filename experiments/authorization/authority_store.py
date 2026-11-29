@@ -10,6 +10,11 @@ identity still a member" and a task grant answers "may this capability run
 once". Either deadline rejects the request on its own, and neither repairs the
 other. Expiry is recorded when a decision observes it, so a clock that steps
 backwards cannot re-admit a record the worker already refused.
+
+A decision only ever runs at or after the greatest wall-clock value any earlier
+decision or heartbeat has seen. That floor is stored with the authority state,
+so a rollback between decisions cannot re-admit a window that lapsed while the
+worker performed no admission.
 """
 
 from contextlib import closing
@@ -54,6 +59,12 @@ CREATE TABLE IF NOT EXISTS admissions(
     capability TEXT NOT NULL,
     admitted_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS clock(
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    observed INTEGER NOT NULL,
+    rollbacks INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO clock(id, observed, rollbacks) VALUES (1, 0, 0);
 """
 
 MEMBER_COLUMNS = "lease_issued, lease_expires, mode, revision, revoked, expired_observed"
@@ -85,6 +96,28 @@ class AuthorityStore:
     def _grant(self, db, peer, grant_id):
         return db.execute(f"SELECT {GRANT_COLUMNS} FROM grants WHERE peer = ? AND id = ?",
                           (peer, grant_id)).fetchone()
+
+    @staticmethod
+    def _observe(db, now):
+        """Advance the durable clock floor and report the effective decision time.
+
+        The floor is the greatest wall-clock value a decision or heartbeat has
+        already seen. A clock that steps backwards is clamped to it, and the
+        clamp is counted so a rollback can be told from ordinary time passing.
+        """
+        observed, = db.execute("SELECT observed FROM clock WHERE id = 1").fetchone()
+        if now < observed:
+            db.execute("UPDATE clock SET rollbacks = rollbacks + 1 WHERE id = 1")
+            return observed
+        if now > observed:
+            db.execute("UPDATE clock SET observed = ? WHERE id = 1", (now,))
+        return now
+
+    def heartbeat(self, *, now):
+        """Persist the wall-clock floor without deciding anything."""
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._observe(db, now)
 
     def apply_member(self, peer, *, revision, lease_issued, lease_expires, mode=ONLINE, revoked=False):
         """Install authority membership state, ignoring a stale revision.
@@ -158,10 +191,12 @@ class AuthorityStore:
 
         Precedence is fixed so a reason is reproducible: unknown member, then
         freshness for an online-only member, then lease validity, then grant
-        validity. Only the last check spends the grant.
+        validity. Only the last check spends the grant. The decision runs at the
+        durable clock floor, so a rollback cannot outrun an earlier observation.
         """
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            now = self._observe(db, now)
             member = self._member(db, peer)
             if member is None:
                 return Decision(False, "member_unknown")
@@ -209,12 +244,15 @@ class AuthorityStore:
             grants = db.execute(f"SELECT {GRANT_COLUMNS} FROM grants WHERE peer = ? ORDER BY id",
                                 (peer,)).fetchall()
             admissions = db.execute("SELECT COUNT(*) FROM admissions").fetchone()[0]
+            observed, rollbacks = db.execute("SELECT observed, rollbacks FROM clock WHERE id = 1"
+                                             ).fetchone()
         return {
             "member": None if member is None else dict(zip(
                 ("lease_issued", "lease_expires", "mode", "revision", "revoked", "expired_observed"),
                 member)),
             "grants": [dict(zip(GRANT_COLUMNS.split(", "), grant)) for grant in grants],
             "admissions": admissions,
+            "clock": {"observed": observed, "rollbacks": rollbacks},
             "grant": None if grant_id is None else next(
                 (dict(zip(GRANT_COLUMNS.split(", "), grant)) for grant in grants
                  if grant[0] == grant_id), None),
@@ -239,6 +277,8 @@ def main(workspace, command, payload=None):
             else:
                 raise ValueError(kind)
         print(json.dumps(results))
+    elif command == "heartbeat":
+        print(json.dumps({"observed": store.heartbeat(**request)}))
     elif command == "admit":
         decision = store.admit(**request)
         print(json.dumps({"allowed": decision.allowed, "reason": decision.reason,

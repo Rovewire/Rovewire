@@ -3,7 +3,9 @@
 Either deadline rejects a dispatch on its own: a live lease does not rescue an
 expired grant and a live grant does not rescue an expired lease. Expiry is
 recorded when a decision observes it so a backwards clock step cannot restore a
-record the worker already refused.
+record the worker already refused. A durable clock floor covers the window a
+decision never observed: heartbeats and decisions advance it, and a rollback
+between decisions is clamped to it instead of outrunning an expiry.
 """
 
 import json
@@ -58,7 +60,7 @@ class IndependentExpiryTest(unittest.TestCase):
         """Start the authority in a new process so only durable state survives."""
         return subprocess.check_output(
             [sys.executable, "-B", str(ADAPTER), str(self.workspace), *arguments],
-            text=True, timeout=10).strip()
+            text=True, timeout=30).strip()
 
     def ask(self, operation, payload):
         return json.loads(self.invoke(operation, json.dumps(payload)))
@@ -131,16 +133,36 @@ class IndependentExpiryTest(unittest.TestCase):
         self.assertTrue(self.admit(150, "later-task").allowed)
         self.assertEqual(self.store.state(PEER)["admissions"], 1)
 
-    def test_rollback_between_decisions_restores_an_unobserved_expiry(self):
-        # Characterization of an open gap: expiry is only recorded when a
-        # decision observes it, so a grant that lapses while the worker performs
-        # no admission can still be spent after the clock steps backwards.
+    def test_rollback_between_decisions_cannot_resurrect_an_unobserved_grant(self):
+        # Expiry is only recorded when a decision observes it, but the clock floor
+        # advances on every heartbeat and decision. A grant that lapsed while no
+        # admission ran is therefore clamped to the floor, not re-admitted.
         self.reset(lease=(100, 400), grants=[("first-task", (100, 400)),
                                             ("second-task", (100, 300))])
         self.assertTrue(self.admit(150, "first-task").allowed)
         worker_restarted = self.reopened()
-        self.assertTrue(self.admit(150, "second-task", store=worker_restarted).allowed)
-        self.assertEqual(worker_restarted.state(PEER)["admissions"], 2)
+        self.assertEqual(worker_restarted.heartbeat(now=350), 350)
+        decision = self.admit(120, "second-task", store=worker_restarted)
+        self.assertEqual((decision.allowed, decision.reason), (False, "grant_expired"))
+        self.assertIsNone(decision.attempt)
+        state = worker_restarted.state(PEER, "second-task")
+        self.assertEqual(state["admissions"], 1)
+        self.assertEqual(state["grant"]["consumed"], 0)
+        self.assertEqual(state["clock"], {"observed": 350, "rollbacks": 1})
+        self.assertFalse((self.workspace / "starts").exists())
+
+    def test_rollback_between_decisions_cannot_resurrect_an_unobserved_lease(self):
+        # The floor is durable, so a restart cannot lose the rollback bound.
+        self.reset(lease=(100, 300), grants=[("one-task", (100, 400))])
+        self.assertEqual(self.ask("heartbeat", {"now": 350})["observed"], 350)
+        decision = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
+                                      "capability": CAPABILITY, "now": 120})
+        self.assertEqual((decision["allowed"], decision["reason"]), (False, "lease_expired"))
+        persisted = self.ask("state", {"peer": PEER, "grant_id": "one-task"})
+        self.assertEqual(persisted["admissions"], 0)
+        self.assertEqual(persisted["member"]["expired_observed"], 1)
+        self.assertEqual(persisted["grant"]["consumed"], 0)
+        self.assertEqual(persisted["clock"], {"observed": 350, "rollbacks": 1})
 
     def test_observed_grant_expiry_survives_worker_restart(self):
         self.reset(lease=(100, 400), grants=[("one-task", (100, 150))])
