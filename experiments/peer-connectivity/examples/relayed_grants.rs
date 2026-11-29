@@ -36,6 +36,13 @@ enum ReplyDelivery {
     Disconnect,
 }
 
+fn event_query_args(frame: &[u8]) -> Result<Vec<String>> {
+    let (request, cursor): (String, i64) = serde_json::from_slice(frame)?;
+    ensure!(request.len() <= 64, "request ID too long");
+    ensure!(cursor >= 0, "invalid event cursor");
+    Ok(vec![request, cursor.to_string()])
+}
+
 async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let frame = recv.read_to_end(193).await?;
@@ -53,9 +60,7 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         ensure!(request.len() <= 64, "request ID too long");
         vec![request, offset.to_string(), length.to_string()]
     } else if *tag == 4 {
-        let (request, cursor): (String, u32) = serde_json::from_slice(id)?;
-        ensure!(request.len() <= 64, "request ID too long");
-        vec![request, cursor.to_string()]
+        event_query_args(id)?
     } else {
         ensure!(id.len() <= 64, "request ID too long");
         vec![std::str::from_utf8(id)?.to_owned()]
@@ -287,7 +292,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     .await?;
     reconnected.close(0u8.into(), b"interrupt report transfer");
     let (reconnected, serving) = connect(&a, &b).await?;
-    let cursor: u32 = fs::read_to_string(&cursor_file)?.parse()?;
+    let cursor: i64 = fs::read_to_string(&cursor_file)?.parse()?;
     let event_query = serde_json::to_string(&(request_id, cursor))?;
     let (replay, ()) = tokio::try_join!(
         send_request(&reconnected, 4, &event_query),
@@ -594,4 +599,27 @@ async fn main() -> Result<()> {
         "workspace must be empty"
     );
     tokio::time::timeout(Duration::from_secs(180), run(args[0].parse()?, dir)).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_query_args;
+
+    #[test]
+    fn event_cursors_preserve_the_worker_integer_range() {
+        for cursor in [0, i64::from(u32::MAX) + 1, i64::MAX] {
+            let frame = serde_json::to_vec(&("live", cursor)).unwrap();
+            assert_eq!(
+                event_query_args(&frame).unwrap(),
+                ["live", &cursor.to_string()]
+            );
+        }
+        for frame in [
+            r#"["live",-1]"#,
+            r#"["live",9223372036854775808]"#,
+            r#"["live",1.5]"#,
+        ] {
+            assert!(event_query_args(frame.as_bytes()).is_err());
+        }
+    }
 }
