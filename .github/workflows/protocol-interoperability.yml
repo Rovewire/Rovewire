@@ -1,0 +1,47 @@
+name: Protocol interoperability
+
+on: [pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  shared-vectors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the negotiation CLI
+        run: cargo build --locked --package protocol-negotiation
+      - name: Check peer connectivity and protocol recovery
+        run: cargo test --locked --workspace --all-targets
+      - name: Check protocol and adapter experiments
+        env:
+          ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation
+        run: node --test --test-concurrency=1 experiments/*/*.test.mjs
+      - name: Check authorization and dispatch
+        working-directory: experiments/authorization
+        run: python3 -B -m unittest discover
+      - name: Check artifact transfer and recovery
+        working-directory: experiments/artifacts
+        run: python3 -B -m unittest discover
+
+  windows-wire:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the Windows negotiation CLI
+        run: cargo build --locked --package protocol-negotiation --bin protocol-negotiation
+      - name: Check adapter decisions and binary frames
+        env:
+          ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation.exe
+        run: node --test --test-concurrency=1 experiments/protocol-negotiation/adapter.test.mjs experiments/protocol-negotiation/wire.test.mjs
