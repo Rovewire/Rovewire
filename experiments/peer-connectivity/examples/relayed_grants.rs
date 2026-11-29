@@ -1036,6 +1036,24 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn task_record_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/protocol/fixtures/task-records-v1.json"
+        )).unwrap();
+        let request = vectors["binding"]["requestId"].as_str().unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let record = &case["record"];
+            let payload = match record.as_str() {
+                Some(sentinel) => sentinel.to_owned(),
+                None => record.to_string(),
+            };
+            let receipt = case["receipt"].as_str().unwrap();
+            let valid = super::validate_task_record(&payload, request, receipt).is_ok();
+            assert_eq!(valid, case["valid"].as_bool().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
     fn terminal_replay_contract_matches_shared_vectors() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../crates/protocol/fixtures/terminal-replay-v1.json"
