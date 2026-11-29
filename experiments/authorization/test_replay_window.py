@@ -5,6 +5,11 @@ The last valid deadline is five minutes after the cancellation record; one tick
 later the same request is a conflict, and at the deadline itself the request is
 too late to submit. These edges are exercised in process and through a
 restarted worker inside the window.
+
+Refusal order is fixed: a recorded acceptance, then the lateness of the request
+itself, then a bound cancellation, then the forward window. Lateness is decided
+on its own, so a cancellation record that outlived the retention window can be
+pruned without re-enabling the expired request it refused.
 """
 
 import json
@@ -16,8 +21,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from test_single_use import (CancelledBeforeAcceptance, InvalidAcceptanceDeadline, SubmissionConflict,
-                            cancel_before_acceptance, initialize, submit)
+from test_single_use import (REPLAY_RETENTION, CancelledBeforeAcceptance, InvalidAcceptanceDeadline,
+                            SubmissionConflict, cancel_before_acceptance,
+                            prune_expired_cancellations, initialize, submit)
 
 
 PEER = "paired-peer"
@@ -110,14 +116,14 @@ class ReplayWindowTest(unittest.TestCase):
             with self.assertRaises(CancelledBeforeAcceptance):
                 submit(self.workspace, PEER, "boundary", {**PAYLOAD, "accept_by": 1300})
         for now in (1300, 1301):
-            # The recorded cancellation is answered before deadline validity, so
-            # a request past its own deadline is still reported as cancelled.
-            with self.subTest(now=now, request="recorded"), patch("time.time", return_value=now), \
-                    self.assertRaises(CancelledBeforeAcceptance):
-                submit(self.workspace, PEER, "boundary", {**PAYLOAD, "accept_by": 1300})
-            with self.subTest(now=now, request="unrecorded"), patch("time.time", return_value=now), \
-                    self.assertRaises(InvalidAcceptanceDeadline):
-                submit(self.workspace, PEER, f"unrecorded-{now}", {**PAYLOAD, "accept_by": 1300})
+            # Lateness is decided before a recorded cancellation can answer, so a
+            # request past its own deadline is too late to judge on its merits.
+            # The recorded and the unrecorded request now agree on the refusal.
+            for request in ("boundary", f"unrecorded-{now}"):
+                with self.subTest(now=now, request=request), \
+                        patch("time.time", return_value=now), \
+                        self.assertRaises(InvalidAcceptanceDeadline):
+                    submit(self.workspace, PEER, request, {**PAYLOAD, "accept_by": 1300})
         self.assertFalse((self.workspace / "starts").exists())
 
     def test_cancellation_survives_restart_inside_the_replay_window(self):
@@ -131,21 +137,44 @@ class ReplayWindowTest(unittest.TestCase):
         self.assertEqual(self.cancelled_rows(), [(PEER, "durable", 1300)])
         self.assertFalse((self.workspace / "starts").exists())
 
-    def test_late_delivery_after_the_window_still_refuses_the_request(self):
-        # Characterization of an open gap: nothing prunes the cancellation
-        # record, so the request identifier stays refused long after its
-        # deadline and a requester cannot reuse it for a new task.
+    def test_late_delivery_after_the_window_is_too_late_rather_than_cancelled(self):
+        # A record that long outlived its deadline no longer answers a late
+        # delivery: the request is refused because it is past its own deadline,
+        # which is the reason that also holds once the record is pruned.
         with patch("time.time", return_value=1000):
             cancel_before_acceptance(self.workspace, PEER, "replayed", deadline=1300)
-        self.assertEqual(self.restart_and_submit("replayed", 1300, 1700),
-                         ["cancelled_before_acceptance"])
+        self.assertEqual(self.restart_and_submit("replayed", 1300, 1700), ["invalid_deadline"])
         with patch("time.time", return_value=1700):
-            with self.assertRaises(SubmissionConflict):
-                cancel_before_acceptance(self.workspace, PEER, "replayed", deadline=2000)
             with self.assertRaises(SubmissionConflict):
                 submit(self.workspace, PEER, "replayed", {**PAYLOAD, "accept_by": 2000})
         self.assertEqual(self.cancelled_rows(), [(PEER, "replayed", 1300)])
         self.assertFalse((self.workspace / "starts").exists())
+
+    def test_pruning_outside_the_retention_window_keeps_expired_requests_refused(self):
+        with patch("time.time", return_value=1000):
+            cancel_before_acceptance(self.workspace, PEER, "replayed", deadline=1300)
+        # Inside the retention window the binding record is kept.
+        self.assertEqual(
+            prune_expired_cancellations(self.workspace, now=1300 + REPLAY_RETENTION), 0)
+        self.assertEqual(self.cancelled_rows(), [(PEER, "replayed", 1300)])
+        # One tick beyond it a single bounded sweep removes the record.
+        self.assertEqual(
+            prune_expired_cancellations(self.workspace, now=1301 + REPLAY_RETENTION), 1)
+        self.assertEqual(self.cancelled_rows(), [])
+        self.assertFalse((self.workspace / "starts").exists())
+        # Pruning does not re-enable the expired request: the window check
+        # refuses a late delivery on its own, with or without the record.
+        self.assertEqual(self.restart_and_submit("replayed", 1300, 1301 + REPLAY_RETENTION),
+                         ["invalid_deadline"])
+        # A genuinely new request may reuse the identifier, which the record no
+        # longer covers, once its own deadline and a live grant admit it.
+        with sqlite3.connect(self.workspace / "worker.sqlite") as db, db:
+            db.execute("UPDATE grants SET issued_at = 1700, expires_at = 2000 "
+                       "WHERE id = 'one-test' AND consumed = 0")
+        accepted = self.restart_and_submit("replayed", 1900, 1700)
+        self.assertEqual(accepted[:1], ["accepted"])
+        self.assertEqual(accepted[2], 0)
+        self.assertEqual((self.workspace / "starts").read_text().splitlines(), [accepted[1]])
 
 
 if __name__ == "__main__":
