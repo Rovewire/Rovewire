@@ -12,6 +12,7 @@ import time
 from urllib.error import URLError
 
 from isolated_relay import counters
+from private_relay_tls import make_certificates
 
 
 def run(*args):
@@ -29,7 +30,7 @@ def configure_peer(name, subnet):
     run("ip", "-n", name, "link", "set", "lo", "up")
 
 
-def exercise(relay, probe):
+def exercise(relay, probe, https):
     if os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"):
         raise RuntimeError("expected a private mount namespace")
     if socket.if_nameindex() != [(1, "lo")]:
@@ -50,15 +51,28 @@ def exercise(relay, probe):
 
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         config = Path(tmp) / "relay.toml"
-        config.write_text('http_bind_addr="10.77.1.1:19091"\n'
-                          'enable_metrics=true\nmetrics_bind_addr="127.0.0.1:19092"\n')
+        address = "10.77.1.1"
+        env = os.environ.copy()
+        if https:
+            make_certificates(Path(tmp), address)
+            env["ROVEWIRE_RELAY_CA_DER"] = str(Path(tmp) / "root.der")
+            url = f"https://{address}:19091"
+            settings = ('http_bind_addr="127.0.0.1:19090"\nenable_quic_addr_discovery=false\n'
+                        f'[tls]\ncert_mode="Manual"\nhttps_bind_addr="{address}:19091"\n')
+            server_args = [relay, "-c", config]
+        else:
+            env.pop("ROVEWIRE_RELAY_CA_DER", None)
+            url = f"http://{address}:19091"
+            settings = f'http_bind_addr="{address}:19091"\n'
+            server_args = [relay, "--dev", "-c", config]
+        config.write_text('enable_metrics=true\nmetrics_bind_addr="127.0.0.1:19092"\n' + settings)
 
         def start(args, **kwargs):
             process = stack.enter_context(subprocess.Popen(args, **kwargs))
             stack.callback(process.kill)
             return process
 
-        server = start([relay, "--dev", "-c", config])
+        server = start(server_args, cwd=tmp)
         deadline = time.monotonic() + 10
         while True:
             try:
@@ -70,8 +84,8 @@ def exercise(relay, probe):
                 time.sleep(0.1)
 
         def peer(name, mode):
-            args = ["ip", "netns", "exec", name, probe, mode, "--relay", "http://10.77.1.1:19091"]
-            process = start(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            args = ["ip", "netns", "exec", name, probe, mode, "--relay", url]
+            process = start(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             header = process.stdout.readline().strip()
             if not header.startswith("id="):
                 raise RuntimeError(f"missing peer identity on {name}")
@@ -102,11 +116,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relay", type=Path)
     parser.add_argument("probe", type=Path)
+    parser.add_argument("--https", action="store_true", help="use a private CA and a TLS relay")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.isolated:
-        exercise(args.relay.resolve(), args.probe.resolve())
+        exercise(args.relay.resolve(), args.probe.resolve(), args.https)
     else:
         os.environ["LC_ALL"] = "C"
         run("unshare", "--mount", "--net", "--propagation", "private",
-            sys.executable, __file__, args.relay.resolve(), args.probe.resolve(), "--isolated")
+            sys.executable, __file__, args.relay.resolve(), args.probe.resolve(), "--isolated",
+            *(["--https"] if args.https else []))

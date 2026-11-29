@@ -4,6 +4,7 @@ Usage: python3 isolated_relay.py /path/to/iroh-relay /path/to/peer-connectivity
 """
 
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -28,6 +29,14 @@ def counters():
     return values
 
 
+def verified_exchange(lines):
+    if len(lines) != 3 or lines[2] != "route=relay":
+        return False
+    report = re.fullmatch(r"peer=([0-9a-f]{64}) query=1 capability=fixture\.report", lines[0])
+    test = re.fullmatch(r"peer=([0-9a-f]{64}) query=2 capability=fixture\.test", lines[1])
+    return report is not None and test is not None and report[1] != test[1]
+
+
 def run(relay, probe):
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         raise RuntimeError("expected an isolated loopback-only network namespace")
@@ -50,7 +59,7 @@ def run(relay, probe):
                 replies = subprocess.check_output(command, text=True, timeout=40).splitlines()
                 after = counters()
                 delta = {key: after[key] - before[key] for key in before}
-                if len(replies) != 3 or replies[-1] != "route=relay" or min(delta.values()) <= 0:
+                if not verified_exchange(replies) or min(delta.values()) <= 0:
                     raise RuntimeError(f"unexpected exchange evidence: {replies}, {delta}")
             finally:
                 server.terminate()

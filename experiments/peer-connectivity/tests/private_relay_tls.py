@@ -15,12 +15,12 @@ def openssl(directory, *args):
     subprocess.run(["openssl", *args], cwd=directory, capture_output=True, check=True)
 
 
-def make_certificates(directory):
+def make_certificates(directory, address="127.0.0.1"):
     openssl(directory, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=Relay test root", "-keyout", "ca.key", "-out", "ca.pem")
     openssl(directory, "req", "-new", "-newkey", "rsa:2048", "-nodes",
             "-subj", "/CN=Relay", "-keyout", "default.key", "-out", "leaf.csr")
-    (directory / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+    (directory / "extensions").write_text(f"subjectAltName=IP:{address}\nextendedKeyUsage=serverAuth\n")
     openssl(directory, "x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "default.crt")
     openssl(directory, "x509", "-in", "ca.pem", "-outform", "DER", "-out", "root.der")
