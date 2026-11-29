@@ -1,5 +1,5 @@
-import { linkSync, mkdtempSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { linkSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { OwnerBindings } from "./bindings.mjs";
 
@@ -7,6 +7,7 @@ import { OwnerBindings } from "./bindings.mjs";
 export async function restoreBindings(ownerPublicKey, snapshot, destination) {
   const stage = mkdtempSync(join(dirname(destination), ".restore-"));
   const file = join(stage, "bindings.sqlite");
+  let publishedBySymlink = false;
   try {
     const source = new DatabaseSync(snapshot, { readOnly: true });
     try {
@@ -25,9 +26,16 @@ export async function restoreBindings(ownerPublicKey, snapshot, destination) {
     } finally {
       store.close();
     }
-    linkSync(file, destination);
+    if (process.platform === "android") {
+      // The app UID can publish a relative symlink exclusively in its private directory.
+      // Its target directory becomes part of the restored store.
+      symlinkSync(join(basename(stage), basename(file)), destination);
+      publishedBySymlink = true;
+    } else {
+      linkSync(file, destination);
+    }
     return challenge;
   } finally {
-    rmSync(stage, { recursive: true, force: true });
+    if (!publishedBySymlink) rmSync(stage, { recursive: true, force: true });
   }
 }
