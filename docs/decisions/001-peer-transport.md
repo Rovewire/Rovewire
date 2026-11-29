@@ -29,6 +29,46 @@ exchange and ten warm queries against Ubuntu. These results qualify this public
 listener topology. The earlier packet captures describe the preceding network
 configuration. Neither run switched interfaces during a task.
 
+### Private HTTPS relay with isolated peers
+
+The [split-network experiment](../../experiments/peer-connectivity/tests/split_network_relay.py)
+accepts `--https` to run a TLS relay with a private CA. The peers occupy separate
+subnets with routes to the relay and no route to each other or the Internet.
+Each peer originated one query and verified the reply from the other identity.
+The dialer reported the relay path. The relay counted 14,949 bytes sent and
+16,193 bytes received. The HTTP control also returned both replies.
+
+### Receipt recovery through a public HTTPS relay
+
+At `4ef1367`, the requester and worker ran on one WSL host and used a
+temporary HTTPS relay on a separate public Ubuntu server. Both peers disabled
+direct transport and verified the relay certificate against the private CA.
+The worker withheld the submission reply. A fresh requester process used
+the original credential and Request ID to retrieve the task record.
+
+| Test fixture | Recovered exit code | Worker starts |
+| --- | ---: | ---: |
+| Passing | 0 | 1 |
+| Deliberately failing | 17 | 1 |
+
+In both runs the JavaScript adapter decoded the Rust requester's response.
+Its task ID, attempt ID, submission digest and exit code matched the worker's
+persisted row. The public listener closed after the experiment. Both peers
+used the same fixed uplink throughout.
+
+### Interruption before the first capability offer
+
+At `a03609e`, two paired processes communicated through a private relay in
+a loopback-only Linux network namespace. The requester connected and closed
+the connection before sending its first offer. On a new connection, the
+same worker rejected an unsupported capability. It then accepted the
+supported task on a third connection and disconnected before delivering
+the submission reply.
+
+A subsequent lookup returned exit code 0. The worker compared that receipt
+with its original result and counted one child start. Both processes exited
+successfully. This run exercised negotiation recovery on a fixed route.
+
 ## Evidence required for acceptance
 
 On separate residential and cellular networks, record selected paths before and after switching interfaces during an accepted task. Recover the receipt by Request ID and count worker starts. Exercise forced private relay with official discovery and relay endpoints blocked. Retain failed direct attempts and record which topology produced each result. Review those observations before accepting the transport choice.

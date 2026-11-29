@@ -9,7 +9,11 @@ import time
 
 
 if __name__ == "__main__":
-    task, attempt = sys.argv[1:]
+    task, attempt, deadline_ns = sys.argv[1:]
+    if time.monotonic_ns() >= int(deadline_ns):
+        with sqlite3.connect("worker.sqlite") as db:
+            db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
+        raise SystemExit(0)
     with Path("starts").open("a", encoding="utf-8") as starts:
         print(task, file=starts)
     with sqlite3.connect("worker.sqlite") as db:

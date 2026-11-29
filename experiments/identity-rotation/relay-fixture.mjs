@@ -1,13 +1,26 @@
 import { execFileSync } from "node:child_process";
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
+import { confirmPendingRequest } from "../authorization/online-confirmation.mjs";
+import { applyDecision } from "../authorization/worker-decision.mjs";
 import { restoreBindings } from "./restore.mjs";
 import { bindingBytes, OwnerBindings, removalBytes } from "./bindings.mjs";
 
 const [dir, operation, peerKey, arg] = process.argv.slice(2);
+function verifiedAuthorityUrl(value) {
+  const url = new URL(value);
+  const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    throw new Error("Remote authority requires HTTPS");
+  }
+  return url.href;
+}
+
+const configuredAuthority = operation === "init" && process.env.ROVEWIRE_FIXTURE_AUTHORITY_URL
+  ? verifiedAuthorityUrl(process.env.ROVEWIRE_FIXTURE_AUTHORITY_URL) : null;
 const file = name => join(dir, name);
 const adapter = fileURLToPath(new URL("../authorization/relay_worker.py", import.meta.url));
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -17,22 +30,124 @@ const worker = (action, node, ...args) => execFileSync(python,
 // Administrative operations are invoked by the test harness outside the QUIC connection.
 if (operation === "init") {
   writeFileSync(file("active-store"), "identity.sqlite", { flag: "wx" });
+  if (configuredAuthority) {
+    const db = new DatabaseSync(file("worker.sqlite"));
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      db.exec("CREATE TABLE online_authority(id INTEGER PRIMARY KEY, url TEXT NOT NULL)");
+      db.prepare("INSERT INTO online_authority VALUES (1, ?)").run(configuredAuthority);
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+  }
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   writeFileSync(file("owner.pem"), privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
   writeFileSync(file("owner.pub"), publicKey.export({ type: "spki", format: "pem" }), { flag: "wx" });
+  const issuer = generateKeyPairSync("ed25519");
+  writeFileSync(file("grant-issuer.pem"), issuer.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
+  writeFileSync(file("grant-issuer.pub"), issuer.publicKey.export({ type: "spki", format: "pem" }), { flag: "wx" });
+  writeFileSync(file("workspace-id"), randomBytes(32).toString("hex"), { flag: "wx" });
   writeFileSync(file("node-id"), randomBytes(32).toString("hex"), { flag: "wx" });
 }
 const owner = createPublicKey(readFileSync(file("owner.pub")));
 const active = readFileSync(file("active-store"), "utf8");
 if (!["identity.sqlite", "restored.sqlite"].includes(active)) throw new Error("Invalid fixture store");
 const peerOperation = ["submit", "cancel", "lookup", "task-record", "manifest", "range", "events"].includes(operation);
-const store = new OwnerBindings(owner, file(peerOperation ? active : "identity.sqlite"), {
+const store = new OwnerBindings(owner, file(peerOperation || operation === "receive-removal" ? active : "identity.sqlite"), {
   readOnly: peerOperation && operation !== "submit" && operation !== "cancel",
 });
+function authorityUrl() {
+  const db = new DatabaseSync(file("worker.sqlite"), { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'online_authority'").get()) return null;
+    const policy = db.prepare("SELECT url FROM online_authority WHERE id = 1").get();
+    if (!policy?.url) throw new Error("Missing online authority");
+    return verifiedAuthorityUrl(policy.url);
+  } finally {
+    db.close();
+  }
+}
+
+class AuthorityUnavailable extends Error {}
+
+async function dispatchPeer() {
+  let confirmationDeadline;
+  let confirmedNode;
+  const url = operation === "submit" && authorityUrl();
+  if (url) {
+    confirmedNode = store.dispatchSync(peerKey, node => node);
+    const prior = worker("lookup", confirmedNode, arg);
+    if (prior === "not_found") {
+      const payload = { capability: "project.test", grant: "one-test" };
+      if (process.argv[6] !== undefined) {
+        const deadline = Number(process.argv[6]);
+        if (!Number.isSafeInteger(deadline) || String(deadline) !== process.argv[6]) return "invalid_deadline";
+        payload.accept_by = deadline;
+      }
+      const inputDigest = createHash("sha256").update(JSON.stringify(payload, Object.keys(payload).sort())).digest("hex");
+      const binding = { workspace: readFileSync(file("workspace-id"), "utf8"), peer: confirmedNode,
+        requestId: arg, inputDigest };
+      confirmationDeadline = Math.floor(Date.now() / 1000) + 5;
+      const exchange = async (request, signal) => {
+        const response = await fetch(url, {
+          method: "POST", redirect: "error", body: JSON.stringify(request), signal,
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          if ([502, 503, 504].includes(response.status)) throw new AuthorityUnavailable();
+          throw new Error(`Authority returned HTTP ${response.status}`);
+        }
+        const { outcome, signature } = await response.json();
+        if (typeof signature !== "string" || signature.length !== 128 || /[^0-9a-f]/i.test(signature)) {
+          throw new Error("Invalid authority confirmation signature encoding");
+        }
+        return { outcome, signature: Buffer.from(signature, "hex") };
+      };
+      let outcome;
+      try {
+        outcome = await confirmPendingRequest(binding,
+          createPublicKey(readFileSync(file("grant-issuer.pub"))), exchange, 5000);
+      } catch (error) {
+        if (error instanceof AuthorityUnavailable || error.cause?.code === "ECONNREFUSED" ||
+            error.name === "TimeoutError") return "awaiting_authority";
+        throw error;
+      }
+      if (outcome === "revoked") worker("revoke", confirmedNode);
+    }
+  }
+  return store.dispatchSync(peerKey, node => {
+    if (confirmedNode && confirmedNode !== node) throw new Error("Peer membership unavailable");
+    if (confirmationDeadline !== undefined) {
+      return worker("submit-leased", node, String(confirmationDeadline), ...process.argv.slice(5));
+    }
+    return worker(operation, node, ...process.argv.slice(5));
+  });
+}
+
 try {
-  if (peerOperation) {
+  if (operation === "receive-decision") {
+    if (typeof arg !== "string" || Buffer.byteLength(arg) > 1024) throw new Error("Invalid decision envelope");
+    const { decision, signature } = JSON.parse(arg);
+    if (typeof signature !== "string" || signature.length !== 128 || !/^[a-f0-9]+$/.test(signature)) {
+      throw new Error("Invalid decision signature encoding");
+    }
+    const db = new DatabaseSync(file("worker.sqlite"));
     try {
-      console.log(store.dispatchSync(peerKey, node => worker(operation, node, ...process.argv.slice(5))));
+      const issuer = createPublicKey(readFileSync(file("grant-issuer.pub")));
+      applyDecision(db, readFileSync(file("workspace-id"), "utf8"), issuer, decision, Buffer.from(signature, "hex"));
+      console.log("applied");
+    } finally {
+      db.close();
+    }
+  } else if (operation === "receive-removal") {
+    if (!/^[A-Za-z0-9+/]{128}$/.test(arg)) throw new Error("Invalid removal envelope");
+    const bytes = Buffer.from(arg, "base64");
+    store.recordRemoval(bytes.subarray(0, 32).toString("hex"), bytes.subarray(32));
+    console.log("applied");
+  } else if (peerOperation) {
+    try {
+      console.log(await dispatchPeer());
     } catch (error) {
       if (error.message !== "Peer membership unavailable") throw error;
       console.log("denied");
@@ -52,9 +167,10 @@ try {
       } finally {
         source.close();
       }
-    } else if (operation === "remove") {
+    } else if (operation === "sign-removal" || operation === "remove") {
       const signature = sign(null, removalBytes(node), createPrivateKey(readFileSync(file("owner.pem"))));
-      store.recordRemoval(node, signature);
+      if (operation === "remove") store.recordRemoval(node, signature);
+      else console.log(Buffer.concat([Buffer.from(node, "hex"), signature]).toString("base64"));
       writeFileSync(file("removal.sig"), signature, { flag: "wx" });
     } else if (operation === "restore") {
       const challenge = await restoreBindings(owner, file("snapshot.sqlite"), file("restored.sqlite"));

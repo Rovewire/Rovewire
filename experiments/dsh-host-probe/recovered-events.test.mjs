@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -36,22 +36,17 @@ test('partner decoder validates a completed worker attempt at each checkpoint', 
     }
   }
 })
-test('cooperative stop evidence agrees with the terminal event and receipt', () => {
-  const requesterId = 'ab'.repeat(32)
-  const taskId = '00000000-0000-0000-0000-000000000001'
-  const attemptId = '00000000-0000-0000-0000-000000000002'
-  function recover(exitCode, reasonAt) {
-    const events = ['accepted', 'started', 'exited'].map((kind, index) => ({
-      kind, cursor: index + 1, attempt: attemptId,
-      ...(kind === reasonAt && { reason: 'cooperative_stop' }),
-    }))
-    const frame = `id=${requesterId}\nreceipt=${taskId} ${exitCode}\nattempt=${attemptId}\nevents=${JSON.stringify(events)}`
-    return decodeRecoveredEvents(frame, { requesterId, taskId, attemptId, cursor: 0 })
-  }
-  assert.equal(recover(125, 'exited').events[2].reason, 'cooperative_stop')
-  assert.equal(recover(125).events[2].reason, undefined)
-  assert.throws(() => recover(0, 'exited'), /Inconsistent recovered event history/)
-  for (const kind of ['accepted', 'started']) {
-    assert.throws(() => recover(125, kind), /Inconsistent recovered event history/)
-  }
-})
+const vectors = JSON.parse(readFileSync(
+  new URL('../../crates/protocol/fixtures/terminal-replay-v1.json', import.meta.url), 'utf8',
+))
+assert.equal(vectors.version, 1)
+for (const vector of vectors.cases) {
+  test(`terminal replay contract: ${vector.name}`, () => {
+    const requesterId = 'ab'.repeat(32)
+    const checkpoint = { requesterId, taskId: vectors.task, attemptId: vectors.attempt, cursor: 0 }
+    const frame = `id=${requesterId}\nreceipt=${vector.receipt}\nattempt=${vectors.attempt}\nevents=${JSON.stringify(vector.events)}`
+    const recover = () => decodeRecoveredEvents(frame, checkpoint)
+    if (vector.valid) assert.deepEqual(recover().events, vector.events)
+    else assert.throws(recover, /Inconsistent recovered event history/)
+  })
+}

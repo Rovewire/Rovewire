@@ -8,9 +8,35 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { bindingBytes, OwnerBindings, removalBytes } from "./bindings.mjs";
 import { restoreBindings } from "./restore.mjs";
+import { DatabaseSync } from "node:sqlite";
 
 const worker = fileURLToPath(new URL("../authorization/relay_worker.py", import.meta.url));
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+
+test("a removal delivered during recovery persists in the active store", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rovewire-active-store-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const adapter = fileURLToPath(new URL("./relay-fixture.mjs", import.meta.url));
+  const peer = randomBytes(32).toString("hex");
+  const invoke = (operation, ...args) => execFileSync(process.execPath,
+    [adapter, dir, operation, peer, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+  invoke("init");
+  invoke("snapshot");
+  const envelope = invoke("sign-removal");
+  invoke("restore");
+  assert.equal(invoke("receive-removal", envelope), "applied");
+  const node = readFileSync(join(dir, "node-id"), "utf8");
+  for (const [filename, expected] of [["restored.sqlite", 1], ["identity.sqlite", 0]]) {
+    const db = new DatabaseSync(join(dir, filename), { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM removed_nodes WHERE node = ?").get(node).n, expected);
+    } finally {
+      db.close();
+    }
+  }
+  assert.equal(invoke("submit", "pending-recovery"), "denied");
+  assert.equal(existsSync(join(dir, "starts")), false);
+});
 
 test("restored membership gates actual worker starts with independently valid grants", async t => {
   const dir = mkdtempSync(join(tmpdir(), "rovewire-worker-"));

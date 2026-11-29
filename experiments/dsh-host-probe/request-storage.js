@@ -22,7 +22,11 @@ function pendingBinding(requestId, record) {
 }
 
 // Legacy storage probes have no worker binding and cannot be reopened.
-export async function listPendingRequests(storage) {
+export function listPendingRequests(storage) {
+  return withStorageTurn(() => loadHistory(storage))
+}
+
+async function loadHistory(storage) {
   const unit = await storage.backend.get('json').kv.open(descriptor)
   try {
     const { tables } = await unit.loadAll()
@@ -39,7 +43,11 @@ export async function listPendingRequests(storage) {
   }
 }
 
-export async function readPendingRequest(storage, requestId) {
+export function readPendingRequest(storage, requestId) {
+  return withStorageTurn(() => loadPendingRequest(storage, requestId))
+}
+
+async function loadPendingRequest(storage, requestId) {
   if (!matches(requestIdPattern, requestId)) throw new Error('Invalid request ID')
   const unit = await storage.backend.get('json').kv.open(descriptor)
   try {
@@ -50,7 +58,68 @@ export async function readPendingRequest(storage, requestId) {
   }
 }
 
-export async function probeRequestStorage(storage, { operation, requestId, workerId, inputDigest }) {
+// Reload the binding under the storage turn after the peer lookup completes.
+export function saveTerminalReceipt(storage, binding, requesterId, receipt) {
+  return withStorageTurn(async () => {
+    const unit = await storage.backend.get('json').kv.open(descriptor)
+    try {
+      const { requestId } = binding
+      const record = (await unit.loadAll()).tables.requests[requestId]
+      const current = pendingBinding(requestId, record)
+      if (!current || current.workerId !== binding.workerId || current.inputDigest !== binding.inputDigest) {
+        throw new Error('Task binding changed during lookup')
+      }
+      const confirmed = { ...current, requesterId, task: receipt.task, attempt: receipt.attempt, exitCode: receipt.exit_code }
+      if (record.confirmed !== undefined) {
+        if (!Object.keys(confirmed).every(key => record.confirmed?.[key] === confirmed[key])) {
+          throw new Error('Conflicting terminal receipt')
+        }
+        return
+      }
+      await unit.putRecord('requests', requestId, { ...record, confirmed })
+    } finally {
+      await unit.close()
+    }
+  })
+}
+
+export function readTerminalReceipt(storage, requestId, requesterId) {
+  return withStorageTurn(async () => {
+    if (!matches(requestIdPattern, requestId) || !matches(digestPattern, requesterId)) {
+      throw new Error('Invalid receipt lookup identity')
+    }
+    const unit = await storage.backend.get('json').kv.open(descriptor)
+    try {
+      const record = (await unit.loadAll()).tables.requests[requestId]
+      const binding = pendingBinding(requestId, record)
+      if (!binding || record.confirmed?.requesterId !== requesterId) return null
+      if (!Object.keys(binding).every(key => record.confirmed[key] === binding[key])) {
+        throw new Error('Stored terminal receipt binding mismatch')
+      }
+      const { task, attempt, exitCode } = record.confirmed
+      return { version: 1, request: requestId, submission_digest: binding.inputDigest,
+        task, attempt, state: 'exited', exit_code: exitCode }
+    } finally {
+      await unit.close()
+    }
+  })
+}
+
+// The host KV API separates lookup and write. Order binding checks and mutations
+// within this plugin instance so competing approvals cannot replace a binding.
+let storageTail = Promise.resolve()
+
+function withStorageTurn(access) {
+  const result = storageTail.then(access)
+  storageTail = result.catch(() => {})
+  return result
+}
+
+export function probeRequestStorage(storage, { operation, requestId, workerId, inputDigest }) {
+  return withStorageTurn(() => accessRequest(storage, operation, requestId, workerId, inputDigest))
+}
+
+async function accessRequest(storage, operation, requestId, workerId, inputDigest) {
   if (!['write', 'read', 'remove'].includes(operation) || !matches(requestIdPattern, requestId)) {
     throw new Error('Expected a storage probe operation and a 128-bit request ID')
   }
