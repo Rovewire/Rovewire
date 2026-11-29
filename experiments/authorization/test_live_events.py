@@ -79,11 +79,13 @@ class LiveEventTest(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual([event["kind"] for event in events], ["accepted", "started"])
                 attempt = events[1]["attempt"]
+                self.assertEqual(invoke("cancel-attempt-leased", "owner", "1", "job", attempt), "denied")
                 self.assertEqual(invoke("cancel-attempt", "other", "job", attempt), "not_found")
                 self.assertEqual(invoke("cancel-attempt", "owner", "other-job", attempt), "not_found")
                 self.assertEqual(invoke("cancel-attempt", "owner", "job", "other-attempt"), "not_found")
                 self.assertIsNone(worker.poll())
-                self.assertEqual(invoke("cancel-attempt", "owner", "job", attempt), "stop_requested")
+                self.assertEqual(invoke("cancel-attempt-leased", "owner", str(int(time.time()) + 60),
+                                        "job", attempt), "stop_requested")
                 receipt = worker.communicate(timeout=5)[0].strip()
             task, code = receipt.split()
             self.assertEqual(code, "125")

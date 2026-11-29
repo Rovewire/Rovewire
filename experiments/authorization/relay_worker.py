@@ -251,10 +251,17 @@ def main(workspace, operation, peer, *arguments):
     elif operation == "recover":
         # One executor boot: adopt departed workers' attempts and prune the window.
         print(json.dumps(recover_local_attempts(workspace, now=int(time.time()))))
-    elif operation == "cancel-attempt":
+    elif operation in ("cancel-attempt", "cancel-attempt-leased"):
+        membership_deadline = None
+        if operation == "cancel-attempt-leased":
+            lease_end, *arguments = arguments
+            membership_deadline = int(lease_end)
         request_id, attempt = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if membership_deadline is not None and int(time.time()) >= membership_deadline:
+                print("denied")
+                return
             row = None
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempts'").fetchone():
                 row = db.execute(
