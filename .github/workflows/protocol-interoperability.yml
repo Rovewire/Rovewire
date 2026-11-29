@@ -28,6 +28,12 @@ jobs:
         run: |
           cargo build --locked --example relayed_grants
           timeout 90s python3 -B experiments/peer-connectivity/tests/direct_contention.py target/debug/examples/relayed_grants
+      - name: Check grant recovery through an isolated private relay
+        run: |
+          cargo install --locked --debug --version 1.5.0 --features server iroh-relay --root "$RUNNER_TEMP/relay"
+          sudo env PATH="$PATH" unshare --net sh -ec 'ip link set lo up && exec python3 -B "$@"' sh \
+            experiments/peer-connectivity/tests/isolated_relay.py "$RUNNER_TEMP/relay/bin/iroh-relay" \
+            "$PWD/target/debug/peer-connectivity" --receipt-probe "$PWD/target/debug/examples/relayed_grants"
       - name: Check protocol and adapter experiments
         env:
           ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation
