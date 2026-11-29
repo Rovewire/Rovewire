@@ -41,6 +41,10 @@ def cancel_before_acceptance(workspace, authenticated_peer, request_id):
         db.execute("INSERT INTO cancellations VALUES (?, ?) ON CONFLICT DO NOTHING", key)
 
 
+REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS reports(task TEXT PRIMARY KEY, name TEXT NOT NULL,
+                                 size INTEGER NOT NULL, sha256 TEXT NOT NULL);"""
+
+
 def submit(workspace, authenticated_peer, request_id, payload):
     """Exercise one fixed capability within this fixture's temporary workspace."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
@@ -48,6 +52,7 @@ def submit(workspace, authenticated_peer, request_id, payload):
     with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute(REPORT_SCHEMA)
             prior = db.execute(
                 "SELECT digest, task, exit_code FROM tasks WHERE peer = ? AND request = ?",
                 (authenticated_peer, request_id),
@@ -84,13 +89,14 @@ def submit(workspace, authenticated_peer, request_id, payload):
 
         # The child records its own start independently of the acceptance transaction.
         child = subprocess.run(
-            [sys.executable, "-c",
-             "import sys; from pathlib import Path; "
-             "Path(sys.argv[1]).open('a').write(sys.argv[2] + '\\n')",
-             str(workspace / "starts"), task],
+            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task],
             cwd=workspace, timeout=10, check=False,
         )
         with db:
+            if child.returncode == 0:
+                report = (workspace / f"{task}.json").read_bytes()
+                db.execute("INSERT INTO reports VALUES (?, ?, ?, ?)",
+                           (task, "report.json", len(report), hashlib.sha256(report).hexdigest()))
             db.execute("UPDATE tasks SET exit_code = ? WHERE task = ?", (child.returncode, task))
         return task, child.returncode
 
