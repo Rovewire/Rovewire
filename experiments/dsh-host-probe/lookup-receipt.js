@@ -31,3 +31,31 @@ export async function recoverPendingTest({ storage, lookup, requesterId }, reque
   const output = await lookup({ requestId: binding.requestId, workerId: binding.workerId })
   return { ...binding, receipt: decodeLookupOutput(output, requesterId) }
 }
+
+const identifier = new RegExp(`^${taskId}$`)
+
+export function decodeRecoveredEvents(stdout, { requesterId, taskId: expectedTask, attemptId, cursor }) {
+  const kinds = ['accepted', 'started', 'exited']
+  if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > kinds.length ||
+      attemptId === expectedTask || typeof attemptId !== 'string' || attemptId.length !== 36 || !identifier.test(attemptId)) {
+    throw new Error('Invalid saved event checkpoint')
+  }
+  const lines = typeof stdout === 'string' && stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+  const hasAttempt = lines?.length === 4
+  if (!lines || !(hasAttempt || lines.length === 3) || !lines.at(-1).startsWith('events=')) {
+    throw new Error('Invalid recovery output')
+  }
+  if (hasAttempt ? lines[2] !== `attempt=${attemptId}` : cursor === kinds.length) {
+    throw new Error('Unconfirmed recovery attempt')
+  }
+  const receipt = decodeLookupOutput(lines.slice(0, 2).join('\n'), requesterId)
+  if (receipt.state !== 'exited' || receipt.taskId !== expectedTask) throw new Error('Unexpected recovered task')
+  const events = JSON.parse(lines.at(-1).slice('events='.length))
+  if (!Array.isArray(events) || events.length !== kinds.length - cursor ||
+      !events.every((event, index) => event?.attempt === attemptId &&
+        event.cursor === cursor + index + 1 && event.kind === kinds[cursor + index] &&
+        (event.reason !== 'cooperative_stop' || (event.kind === 'exited' && receipt.exitCode === 125)))) {
+    throw new Error('Inconsistent recovered event history')
+  }
+  return { receipt, events }
+}
