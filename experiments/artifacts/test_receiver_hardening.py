@@ -142,6 +142,7 @@ class StagingHardeningTest(unittest.TestCase):
         self.assertEqual(store.staged(), [secondary.partial.name])
         self.assertEqual(store.published_files(), [manifest.digest])
 
+        secondary.close()
         resumed = store.receiver(update)
         self.assertEqual(resumed.offset, secondary.offset)
         resumed.append(resumed.offset, second[resumed.offset:])
