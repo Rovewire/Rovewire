@@ -1,3 +1,4 @@
+use rovewire_protocol::events::{canonical_uuid, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
@@ -944,44 +945,12 @@ async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::V
     Ok(serde_json::from_slice(body)?)
 }
 
-fn canonical_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => byte == b'-',
-            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
-        })
-}
-
 fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
     let (task, status) = receipt.split_once(' ').context("missing exit status")?;
     ensure!(canonical_uuid(task), "invalid task identifier in receipt");
     let code: i32 = status.parse().context("invalid exit status")?;
     ensure!(code.to_string() == status, "noncanonical exit status");
     Ok((task, code))
-}
-
-fn terminal_event_suffix<'a>(
-    history: &'a [serde_json::Value],
-    cursor: i64,
-    task: &str,
-    exit_code: i32,
-) -> Result<&'a [serde_json::Value]> {
-    let kinds = ["accepted", "started", "exited"];
-    ensure!(history.len() == kinds.len(), "incomplete terminal history");
-    let attempt = history[0]["attempt"].as_str().context("missing attempt ID")?;
-    ensure!(canonical_uuid(attempt) && attempt != task, "invalid attempt ID");
-    for (index, (event, kind)) in history.iter().zip(kinds).enumerate() {
-        ensure!(
-            event["cursor"].as_i64() == Some(index as i64 + 1)
-                && event["attempt"].as_str() == Some(attempt)
-                && event["kind"].as_str() == Some(kind),
-            "inconsistent terminal history"
-        );
-        if event["reason"].as_str() == Some("cooperative_stop") {
-            ensure!(kind == "exited" && exit_code == 125, "inconsistent stop evidence");
-        }
-    }
-    history.get(usize::try_from(cursor)?..).context("checkpoint beyond terminal history")
 }
 
 fn validate_lookup_receipt(receipt: &str, checkpoint: Option<i64>) -> Result<()> {

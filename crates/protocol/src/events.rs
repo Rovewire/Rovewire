@@ -1,0 +1,72 @@
+//! Validation of event replay for a single completed project.test attempt.
+
+use serde_json::Value;
+use std::io::{Error, ErrorKind};
+
+/// Check the canonical lowercase text representation used by task and attempt identifiers.
+pub fn canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// Validate the full history before returning events after the saved cursor.
+pub fn terminal_event_suffix<'a>(
+    history: &'a [Value],
+    cursor: i64,
+    task: &str,
+    exit_code: i32,
+) -> Result<&'a [Value], Error> {
+    let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
+    let kinds = ["accepted", "started", "exited"];
+    if history.len() != kinds.len() {
+        return Err(invalid("incomplete terminal history"));
+    }
+    let attempt = history[0]["attempt"].as_str().ok_or_else(|| invalid("missing attempt ID"))?;
+    if !canonical_uuid(attempt) || attempt == task {
+        return Err(invalid("invalid attempt ID"));
+    }
+    for (index, (event, kind)) in history.iter().zip(kinds).enumerate() {
+        if event["cursor"].as_i64() != Some(index as i64 + 1)
+            || event["attempt"].as_str() != Some(attempt)
+            || event["kind"].as_str() != Some(kind)
+        {
+            return Err(invalid("inconsistent terminal history"));
+        }
+        if event["reason"].as_str() == Some("cooperative_stop") && (kind != "exited" || exit_code != 125) {
+            return Err(invalid("inconsistent stop evidence"));
+        }
+    }
+    let offset = usize::try_from(cursor).map_err(|_| invalid("negative checkpoint"))?;
+    history.get(offset..).ok_or_else(|| invalid("checkpoint beyond terminal history"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_the_prefix_even_when_the_requested_suffix_is_empty() {
+        let attempt = "00000000-0000-0000-0000-000000000002";
+        let task = "00000000-0000-0000-0000-000000000001";
+        let history: Vec<_> = ["accepted", "started", "exited"].iter().enumerate()
+            .map(|(i, kind)| json!({"kind": kind, "attempt": attempt, "cursor": i + 1}))
+            .collect();
+        for offset in 0..=history.len() {
+            assert_eq!(terminal_event_suffix(&history, offset as i64, task, 0).unwrap(), &history[offset..]);
+        }
+        for cursor in [-1, 4] {
+            assert!(terminal_event_suffix(&history, cursor, task, 0).is_err());
+        }
+        assert!(terminal_event_suffix(&history[..2], 2, task, 0).is_err());
+        for (field, value) in [("cursor", json!(1)), ("cursor", Value::Null),
+                               ("attempt", json!(task)), ("kind", json!("exited"))] {
+            let mut broken = history.clone();
+            broken[1][field] = value;
+            assert!(terminal_event_suffix(&broken, 3, task, 0).is_err());
+        }
+    }
+}
