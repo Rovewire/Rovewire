@@ -38,6 +38,24 @@ Each peer originated one query and verified the reply from the other identity.
 The dialer reported the relay path. The relay counted 14,949 bytes sent and
 16,193 bytes received. The HTTP control also returned both replies.
 
+### Receipt recovery through a public HTTPS relay
+
+At `4ef1367`, the requester and worker ran on one WSL host and used a
+temporary HTTPS relay on a separate public Ubuntu server. Both peers disabled
+direct transport and verified the relay certificate against the private CA.
+The worker withheld the submission reply. A fresh requester process used
+the original credential and Request ID to retrieve the task record.
+
+| Test fixture | Recovered exit code | Worker starts |
+| --- | ---: | ---: |
+| Passing | 0 | 1 |
+| Deliberately failing | 17 | 1 |
+
+In both runs the JavaScript adapter decoded the Rust requester's response.
+Its task ID, attempt ID, submission digest and exit code matched the worker's
+persisted row. The public listener closed after the experiment. Both peers
+used the same fixed uplink throughout.
+
 ## Evidence required for acceptance
 
 On separate residential and cellular networks, record selected paths before and after switching interfaces during an accepted task. Recover the receipt by Request ID and count worker starts. Exercise forced private relay with official discovery and relay endpoints blocked. Retain failed direct attempts and record which topology produced each result. Review those observations before accepting the transport choice.
