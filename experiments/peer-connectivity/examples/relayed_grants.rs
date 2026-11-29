@@ -268,6 +268,15 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
     Ok((client, server))
 }
 
+// The project.test fixture generates reports up to four MiB.
+const MAX_FIXTURE_REPORT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn report_size(value: &serde_json::Value) -> Result<u64> {
+    value.as_u64()
+        .filter(|size| (1..=MAX_FIXTURE_REPORT_BYTES).contains(size))
+        .context("invalid report size")
+}
+
 async fn append_until(
     client: &Connection,
     server: &Connection,
@@ -597,11 +606,11 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         dispatch(&serving, &recovery_dir)
     )?;
     let report: serde_json::Value = serde_json::from_str(&manifest)?;
+    let size = report_size(&report["artifact"]["size"])?;
     ensure!(
         report["task"].as_str() == Some(starts.trim())
             && report["exit_code"] == 0
             && report["artifact"]["name"] == "report.json"
-            && report["artifact"]["size"].as_u64().is_some_and(|n| n > 0)
             && report["artifact"]["sha256"].as_str().is_some_and(|hash|
                 hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
         "invalid terminal report manifest"
@@ -640,9 +649,6 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let cursor_file = dir.join("event-cursor");
     fs::write(&cursor_file, events[0]["cursor"].to_string())?;
     let partial = dir.join("received-report.partial");
-    let size = report["artifact"]["size"]
-        .as_u64()
-        .context("missing report size")?;
     fs::File::create_new(&partial)?;
     let cut = (size / 2).min(70001);
     append_until(
@@ -1747,6 +1753,20 @@ mod tests {
 
 
     use super::{event_query_args, operation_name};
+
+    #[test]
+    fn report_size_rejects_invalid_lengths_before_receiving_ranges() {
+        use serde_json::json;
+        use super::{report_size, MAX_FIXTURE_REPORT_BYTES};
+
+        for size in [1, MAX_FIXTURE_REPORT_BYTES] {
+            assert_eq!(report_size(&json!(size)).unwrap(), size);
+        }
+        for invalid in [json!(0), json!(MAX_FIXTURE_REPORT_BYTES + 1), json!(u64::MAX),
+                        json!(-1), json!("1"), json!(null)] {
+            assert!(report_size(&invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn unsupported_operations_are_rejected_before_dispatch() {
