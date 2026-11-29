@@ -25,6 +25,9 @@ if __name__ == "__main__":
         release = Path(f"{attempt}.release")
         while True:
             if db.execute("SELECT 1 FROM attempt_stops WHERE attempt = ?", (attempt,)).fetchone():
+                db.execute("CREATE TABLE IF NOT EXISTS observed_stops(attempt TEXT PRIMARY KEY)")
+                db.execute("INSERT INTO observed_stops VALUES (?)", (attempt,))
+                db.commit()
                 raise SystemExit(125)
             if os.environ.get("ROVEWIRE_FAIL_PROJECT_TEST") == "1":
                 raise SystemExit(17)

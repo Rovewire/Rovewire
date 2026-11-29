@@ -413,6 +413,7 @@ async fn live_observation(url: RelayUrl, dir: &Path, stop: bool) -> Result<()> {
         "exit replay mismatch"
     );
     if stop {
+        ensure!(replay[0]["reason"] == "cooperative_stop", "missing child stop observation");
         println!("stop_requested=true exit={expected_exit}");
     }
     println!("live_events=accepted,started replay=exited starts=1");

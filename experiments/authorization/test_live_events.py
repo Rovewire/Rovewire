@@ -1,8 +1,10 @@
 """Read events from a live worker and resume the cursor after completion."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -93,3 +95,11 @@ class LiveEventTest(unittest.TestCase):
             self.assertEqual(invoke("cancel-attempt", "owner", "job", attempt), receipt)
             self.assertEqual(invoke("manifest", "owner", "job"), "not_found")
             self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
+
+            terminal = {"attempt": attempt, "cursor": 3, "kind": "exited"}
+            self.assertEqual(json.loads(invoke("events", "owner", "job", "2")),
+                             [{**terminal, "reason": "cooperative_stop"}])
+            self.assertEqual(json.loads(invoke("events", "other", "job", "2")), [])
+            with closing(sqlite3.connect(Path(directory, "worker.sqlite"))) as db, db:
+                db.execute("DROP TABLE observed_stops")
+            self.assertEqual(json.loads(invoke("events", "owner", "job", "2")), [terminal])
