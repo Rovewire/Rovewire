@@ -36,6 +36,13 @@ enum ReplyDelivery {
     Disconnect,
 }
 
+fn event_query_args(frame: &[u8]) -> Result<Vec<String>> {
+    let (request, cursor): (String, i64) = serde_json::from_slice(frame)?;
+    ensure!(request.len() <= 64, "request ID too long");
+    ensure!(cursor >= 0, "invalid event cursor");
+    Ok(vec![request, cursor.to_string()])
+}
+
 async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Result<String> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let frame = recv.read_to_end(193).await?;
@@ -45,12 +52,15 @@ async fn handle(conn: &Connection, dir: &Path, delivery: ReplyDelivery) -> Resul
         1 => "lookup",
         2 => "manifest",
         3 => "range",
+        4 => "events",
         _ => anyhow::bail!("unsupported operation"),
     };
     let args = if *tag == 3 {
         let (request, offset, length): (String, u32, u32) = serde_json::from_slice(id)?;
         ensure!(request.len() <= 64, "request ID too long");
         vec![request, offset.to_string(), length.to_string()]
+    } else if *tag == 4 {
+        event_query_args(id)?
     } else {
         ensure!(id.len() <= 64, "request ID too long");
         vec![std::str::from_utf8(id)?.to_owned()]
@@ -85,7 +95,7 @@ async fn send_request(conn: &Connection, operation: u8, id: &str) -> Result<Stri
     Ok(String::from_utf8(
         recv.read_to_end(match operation {
             3 => 131072,
-            2 => 1024,
+            2 | 4 => 1024,
             _ => 128,
         })
         .await?,
@@ -247,6 +257,24 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
                 hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
         "invalid terminal report manifest"
     );
+    let attempt = report["attempt"]
+        .as_str()
+        .context("missing attempt identity")?;
+    let event_query = serde_json::to_string(&(request_id, 0))?;
+    let (history, ()) = tokio::try_join!(
+        send_request(&reconnected, 4, &event_query),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let events: Vec<serde_json::Value> = serde_json::from_str(&history)?;
+    let expected = ["accepted", "started", "exited"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| serde_json::json!({"attempt":attempt, "cursor":index+1, "kind":kind}))
+        .collect::<Vec<_>>();
+    ensure!(events == expected, "unexpected attempt history");
+    // Simulate a consumer that committed only its first event before disconnecting.
+    let cursor_file = dir.join("event-cursor");
+    fs::write(&cursor_file, events[0]["cursor"].to_string())?;
     let partial = dir.join("received-report.partial");
     let size = report["artifact"]["size"]
         .as_u64()
@@ -264,6 +292,18 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     .await?;
     reconnected.close(0u8.into(), b"interrupt report transfer");
     let (reconnected, serving) = connect(&a, &b).await?;
+    let cursor: i64 = fs::read_to_string(&cursor_file)?.parse()?;
+    let event_query = serde_json::to_string(&(request_id, cursor))?;
+    let (replay, ()) = tokio::try_join!(
+        send_request(&reconnected, 4, &event_query),
+        dispatch(&serving, &recovery_dir)
+    )?;
+    let replay: Vec<serde_json::Value> = serde_json::from_str(&replay)?;
+    ensure!(
+        replay == expected[1..],
+        "replay skipped or duplicated events"
+    );
+    println!("event_cursor={cursor} replayed_events={}", replay.len());
     let offset = fs::metadata(&partial)?.len();
     ensure!(offset == cut, "unexpected prefix length");
     append_until(
@@ -559,4 +599,27 @@ async fn main() -> Result<()> {
         "workspace must be empty"
     );
     tokio::time::timeout(Duration::from_secs(180), run(args[0].parse()?, dir)).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_query_args;
+
+    #[test]
+    fn event_cursors_preserve_the_worker_integer_range() {
+        for cursor in [0, i64::from(u32::MAX) + 1, i64::MAX] {
+            let frame = serde_json::to_vec(&("live", cursor)).unwrap();
+            assert_eq!(
+                event_query_args(&frame).unwrap(),
+                ["live", &cursor.to_string()]
+            );
+        }
+        for frame in [
+            r#"["live",-1]"#,
+            r#"["live",9223372036854775808]"#,
+            r#"["live",1.5]"#,
+        ] {
+            assert!(event_query_args(frame.as_bytes()).is_err());
+        }
+    }
 }
