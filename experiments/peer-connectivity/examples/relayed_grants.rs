@@ -1,3 +1,4 @@
+use rovewire_protocol::receipt::LookupReceipt;
 use rovewire_protocol::events::{canonical_uuid, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -1272,24 +1273,12 @@ async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::V
 }
 
 fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
-    let (task, status) = receipt.split_once(' ').context("missing exit status")?;
-    ensure!(canonical_uuid(task), "invalid task identifier in receipt");
-    let code: i32 = status.parse().context("invalid exit status")?;
-    ensure!(code.to_string() == status, "noncanonical exit status");
-    Ok((task, code))
+    LookupReceipt::decode(receipt)?.exit().context("expected an exit receipt")
 }
 
 fn validate_lookup_receipt(receipt: &str, checkpoint: Option<i64>) -> Result<()> {
-    if receipt == "not_found" {
-        ensure!(checkpoint.is_none(), "checkpoint request not found");
-        return Ok(());
-    }
-    if let Some((task, "running" | "outcome_unknown" | "dispatch_denied")) = receipt.split_once(' ')
-    {
-        ensure!(canonical_uuid(task), "invalid task identifier in receipt");
-    } else {
-        parse_exit_receipt(receipt)?;
-    }
+    let outcome = LookupReceipt::decode(receipt)?;
+    ensure!(outcome != LookupReceipt::NotFound || checkpoint.is_none(), "checkpoint request not found");
     Ok(())
 }
 
