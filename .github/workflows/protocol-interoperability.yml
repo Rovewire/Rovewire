@@ -27,6 +27,12 @@ jobs:
       - name: Check grant contention from the listening peer
         run: |
           cargo build --locked --example relayed_grants
+          deployment=$(mktemp -d)
+          cp -R experiments/authorization experiments/identity-rotation "$deployment/"
+          adapter=experiments/identity-rotation/relay-fixture.mjs
+          mv "$adapter" "$deployment/original.mjs"
+          trap 'mv "$deployment/original.mjs" "$adapter"' EXIT
+          export ROVEWIRE_WORKER_ADAPTER="$deployment/identity-rotation/relay-fixture.mjs"
           timeout 90s python3 -B experiments/peer-connectivity/tests/direct_contention.py target/debug/examples/relayed_grants
       - name: Check grant recovery through an isolated private relay
         run: |
