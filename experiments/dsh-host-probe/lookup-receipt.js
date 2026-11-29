@@ -1,4 +1,6 @@
 import { readPendingRequest } from './request-storage.js'
+export { listPendingRequests } from './request-storage.js'
+
 const taskId = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
 const lookupOutput = new RegExp(
   `^id=([a-f0-9]{64})\\r?\\nreceipt=(?:not_found|(${taskId}) (running|outcome_unknown|dispatch_denied|0|-?[1-9][0-9]{0,9}))(?:\\r?\\n)?$`,
