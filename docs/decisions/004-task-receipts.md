@@ -18,6 +18,8 @@ The transition is journalled with a kind of its own, `outcome_unknown`, so repla
 
 The live adapter applies the same distinction without a restart. Acceptance records the boot epoch of the worker, and the epoch names that worker's process. A lookup reports `running` while the process exists and `outcome_unknown` once it is gone without an exit code, and a boot sweep adopts the departed attempts durably so the receipt and the journal agree.
 
+The read-only task record a requesting peer recovers carries the same state, so a requester that lost the acceptance reply is not told that a live attempt is already indeterminate. The [cross-check](../../experiments/authorization/test_task_record_recovery.py) compares the record with the receipt across the live, orphaned and exited cases.
+
 The versioned record draft in [task-attempt-event-v1.json](../schemas/task-attempt-event-v1.json) fixes the identifiers, the cursor, the deadlines, the state enumerations and the signed 32-bit exit-code bound. Its [tests](../../experiments/authorization/test_schema_draft.py) validate fixture examples and show that every canonical and invalid receipt in [lookup-receipts-v1.json](../../experiments/authorization/lookup-receipts-v1.json) parses or is refused under the published grammar.
 
 ## Observed failure behavior

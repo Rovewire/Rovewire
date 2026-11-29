@@ -1,11 +1,8 @@
 """Local adapter for the relayed project.test fixture.
 
-A lookup must separate an attempt a live worker still owns from one whose owner
-is gone. Every accepted attempt records the boot epoch of the worker that took
-it, and the epoch names that worker's process. The process table is therefore a
-liveness proof inside this single-host fixture: while the process exists the
-attempt reports running, and once it is gone without an exit code the same
-record reports outcome_unknown.
+A lookup separates an attempt its worker still owns from one whose owner is
+gone, and the record a requesting peer reads back reports the same state. ADR
+004 records the single-host limit of the liveness proof.
 """
 
 from hashlib import sha256
@@ -49,9 +46,9 @@ def verified_range(source, size, digest, offset, length):
 def worker_process_alive(pid):
     """Report whether the process recorded as the owner of an epoch still exists.
 
-    A missing process is the proof that no live worker can still finish the
-    attempt. Opening the process on Windows keeps the probe read-only, because
-    os.kill(pid, 0) terminates the target there.
+    A fixture-local stand-in for a worker lease, bounded to one host. Opening the
+    process on Windows keeps the probe read-only, because os.kill(pid, 0)
+    terminates the target there.
     """
     if type(pid) is not int or pid <= 0:
         return False
@@ -93,6 +90,18 @@ def attempt_owner_pid(db, task):
     return None if row is None else row[0]
 
 
+def attempt_state(db, task, outcome):
+    """State a record carries: its own outcome, or the one its owner proves.
+
+    The wire vocabulary has no queued token, so an accepted attempt that its live
+    worker still owns borrows running; the same record is outcome_unknown once
+    that worker is gone without recording an exit code.
+    """
+    if outcome is not None:
+        return outcome
+    return "running" if worker_process_alive(attempt_owner_pid(db, task)) else "outcome_unknown"
+
+
 def receipt(db, peer, request_id):
     """Render one receipt, resolving a live attempt against its recorded owner."""
     tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -103,13 +112,7 @@ def receipt(db, peer, request_id):
     if row is None:
         return None
     task, outcome = row
-    if outcome is None:
-        # The wire vocabulary has no queued token, so an accepted attempt that its
-        # live worker still owns borrows running. The same record becomes
-        # outcome_unknown once that worker is gone without recording an exit code.
-        outcome = ("running" if worker_process_alive(attempt_owner_pid(db, task))
-                   else "outcome_unknown")
-    return f"{task} {outcome}"
+    return f"{task} {attempt_state(db, task, outcome)}"
 
 
 def recover_local_attempts(workspace, *, now):
@@ -231,12 +234,14 @@ def main(workspace, operation, peer, *arguments):
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'"
             ).fetchone()
             attempt = db.execute("SELECT attempt FROM attempts WHERE task = ?", (task,)).fetchone() if has_attempts else None
+            # The record states what the receipt states, so a live attempt is
+            # running rather than an unresolved outcome.
+            state = "exited" if isinstance(outcome, int) else attempt_state(db, task, outcome)
         record = {"version": 1, "request": request_id, "task": task,
-                  "attempt": attempt[0] if attempt else None, "submission_digest": digest}
+                  "attempt": attempt[0] if attempt else None, "submission_digest": digest,
+                  "state": state}
         if isinstance(outcome, int):
-            record.update(state="exited", exit_code=outcome)
-        else:
-            record["state"] = outcome or "outcome_unknown"
+            record["exit_code"] = outcome
         print(json.dumps(record))
     elif operation == "lookup":
         request_id, = arguments
