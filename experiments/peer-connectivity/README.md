@@ -72,6 +72,19 @@ was `relay`. The probe exited successfully. This exercise covers the public
 relay path with a private trust anchor. Certificate renewal, deployment
 persistence, and handover between physical access networks require separate tests.
 
+## Direct single-use grant contention
+
+Build with `cargo build --locked --example relayed_grants`. Run
+`relayed_grants direct-contention BIND_IPV4:PORT` on the requester and
+`relayed_grants direct-contention LISTENER_IPV4:PORT EMPTY_WORKSPACE` on the
+worker. Exchange the printed endpoint identities over a trusted channel and
+enter each peer's identity on the other process's standard input.
+
+The worker dials the requester and issues a local single-use grant. The
+requester submits two concurrent requests and retries the accepted one.
+The worker checks its start ledger and the requester checks the replayed
+receipt and the selected direct path. CI exercises both processes on loopback.
+
 ## Public UDP direct exchange
 
 A WSL peer dialed a public Ubuntu listener bound with `listen --bind 0.0.0.0:8765`.
