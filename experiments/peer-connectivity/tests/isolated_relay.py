@@ -3,11 +3,11 @@
 Usage: python3 isolated_relay.py /path/to/iroh-relay /path/to/peer-connectivity
 """
 
+import argparse
 import json
 import re
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -37,10 +37,12 @@ def verified_exchange(lines):
     return report is not None and test is not None and report[1] != test[1]
 
 
-def run(relay, probe):
+def run(relay, probe, receipt_probe=None):
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         raise RuntimeError("expected an isolated loopback-only network namespace")
-    command = [probe, "relay", "http://127.0.0.1:19091"]
+    url = "http://127.0.0.1:19091"
+    command = [probe, "relay", url]
+    recovered = []
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "relay.toml"
         config.write_text('http_bind_addr="127.0.0.1:19091"\n'
@@ -61,6 +63,17 @@ def run(relay, probe):
                 delta = {key: after[key] - before[key] for key in before}
                 if not verified_exchange(replies) or min(delta.values()) <= 0:
                     raise RuntimeError(f"unexpected exchange evidence: {replies}, {delta}")
+                if receipt_probe:
+                    from restarted_requester import verify
+                    for fail_task in (False, True):
+                        verify(receipt_probe, url, fail_task=fail_task, task_record=True)
+                        current = counters()
+                        traffic = {key: current[key] - after[key] for key in after}
+                        if min(traffic.values()) <= 0:
+                            raise RuntimeError("no relay traffic during receipt recovery")
+                        recovered.append({"exit_code": 17 if fail_task else 0,
+                                          "starts": 1, "relay_bytes": traffic})
+                        after = current
             finally:
                 server.terminate()
                 server.wait(timeout=10)
@@ -68,8 +81,13 @@ def run(relay, probe):
     if offline.returncode == 0 or offline.stdout or "relay exchange timed out" not in offline.stderr:
         raise RuntimeError(f"unexpected offline result: {offline}")
     print(json.dumps({"interfaces": ["lo"], "exchange": replies, "relay_bytes": delta,
-                      "offline_exit": offline.returncode, "offline_replies": 0}))
+                      "recovered_receipts": recovered, "offline_exit": offline.returncode, "offline_replies": 0}))
 
 
 if __name__ == "__main__":
-    run(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("relay")
+    parser.add_argument("probe")
+    parser.add_argument("--receipt-probe", help="path to the relayed_grants example")
+    args = parser.parse_args()
+    run(args.relay, args.probe, args.receipt_probe)
