@@ -1,6 +1,7 @@
 """Read events from a live worker and resume the cursor after completion."""
 
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,10 @@ class LiveEventTest(unittest.TestCase):
                 self.assertIsNone(worker.poll())
                 self.assertEqual(invoke("manifest", "request"), "not_found")
                 self.assertEqual(json.loads(invoke("events", "request", cursor)), [])
+                cancel_deadline = str(int(time.time()) + 60)
                 try:
+                    self.assertEqual(invoke("cancel", "request", cancel_deadline), "conflict")
+                    self.assertIsNone(worker.poll())
                     invoke("revoke")
                     self.assertIsNone(worker.poll())
                     self.assertEqual(invoke("submit", "another-request"), "denied")
@@ -58,7 +62,15 @@ class LiveEventTest(unittest.TestCase):
             task, code = receipt.split()
             self.assertEqual(code, "0")
             self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
-            self.assertEqual(json.loads(invoke("manifest", "request"))["attempt"], attempt)
+            manifest = json.loads(invoke("manifest", "request"))
+            self.assertEqual(manifest["attempt"], attempt)
+            report = Path(directory, f"{task}.json")
+            digest = manifest["artifact"]["sha256"]
+            self.assertEqual(sha256(report.read_bytes()).hexdigest(), digest)
+            self.assertEqual(invoke("cancel", "request", cancel_deadline), receipt.strip())
+            self.assertEqual(json.loads(invoke("manifest", "request")), manifest)
+            self.assertEqual(sha256(report.read_bytes()).hexdigest(), digest)
+            self.assertEqual(Path(directory, "starts").read_text().splitlines(), [task])
 
     def test_only_request_owner_can_stop_the_matching_attempt(self):
         adapter = Path(__file__).with_name("relay_worker.py")
