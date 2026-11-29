@@ -6,7 +6,7 @@ Status — proposed. Two languages agree on the experimental hello vectors. Task
 
 A node advertises operations it can provide. Either authenticated peer can initiate an exchange. The hello declares the protocol revision, required features and optional features. Unknown required features reject the exchange. Accepted features describe what the peers can exchange. The executor still evaluates its local grant for each requested operation.
 
-Keep host lifecycle, storage and user approval in the host adapter. Keep peer identity, request correlation, authorization decisions and recovery semantics explicit at the Rovewire boundary. A tool-only worker can implement this boundary directly. Requiring every worker to embed a specific agent harness would introduce a dependency even for a node offering a single fixed operation.
+Keep host lifecycle, storage and user approval in the host adapter. Keep peer identity, request correlation, authorization decisions and recovery semantics explicit at the Rovewire boundary. A tool-only worker can implement this boundary directly. Requiring every worker to embed a specific agent harness would introduce a dependency even for a node offering a single fixed operation. The [interoperability mapping](../interop-a2a-mcp.md) records how peer features, request IDs, task states, events, artifacts, deadlines and cancellations map to A2A and MCP primitives, and the rejection an adapter returns for a semantic it cannot carry.
 
 ## Evidence
 
@@ -22,4 +22,4 @@ At `ecf108d`, a DSH validation plugin on the x86_64 emulator submitted a fixed t
 
 ## Qualification before acceptance
 
-Specify how peer capabilities, request IDs, terminal receipts and artifact references map to A2A tasks and MCP tool calls. For each mapping, record unsupported semantics and the receiver's observable response. Exercise the same task through a CLI and a generic adapter, drop the acceptance reply, and compare the recovered receipt and artifact digest. Verify a missing required feature produces zero worker starts. Repeat the agreed partner subset in DSH. Independent client qualification requires an implementation using only the public specification and fixtures.
+Specify how peer capabilities, request IDs, terminal receipts and artifact references map to A2A tasks and MCP tool calls. For each mapping, record unsupported semantics and the receiver's observable response. The [mapping's conformance vectors](../interop-a2a-mcp.md) enumerate the observations R1 implements. Exercise the same task through a CLI and a generic adapter, drop the acceptance reply, and compare the recovered receipt and artifact digest. Verify a missing required feature produces zero worker starts. Repeat the agreed partner subset in DSH. Independent client qualification requires an implementation using only the public specification and fixtures.
