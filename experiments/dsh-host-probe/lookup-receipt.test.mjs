@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { decodeLookupOutput, recoverBoundTaskRecord, recoverPendingTest } from './lookup-receipt.js'
+import { decodeLookupOutput, recoverBoundTaskRecord, recoverOfflineTerminalReceipt, recoverPendingTest } from './lookup-receipt.js'
 
 const vectors = JSON.parse(readFileSync(new URL('../authorization/lookup-receipts-v1.json', import.meta.url)))
 const requester = 'ab'.repeat(32)
@@ -93,8 +93,14 @@ const taskRecords = JSON.parse(readFileSync(new URL('../../crates/protocol/fixtu
 for (const vector of taskRecords.cases) {
   test(vector.name, async () => {
     const binding = { ...taskRecords.binding, state: 'pending', workerId: '34'.repeat(32) }
+    const requests = { [binding.requestId]: binding }
     const unit = {
-      loadAll: async () => ({ tables: { requests: { [binding.requestId]: binding } } }),
+      loadAll: async () => ({ tables: { requests } }),
+      putRecord: async (table, key, value) => {
+        assert.equal(table, 'requests')
+        assert.equal(key, binding.requestId)
+        requests[key] = value
+      },
       close: async () => {},
     }
     const storage = { backend: { get: () => ({ kv: { open: async () => unit } }) } }
@@ -107,6 +113,8 @@ for (const vector of taskRecords.cases) {
     if (vector.valid) {
       const expected = vector.record === 'not_found' ? { state: 'not_found' } : vector.record
       assert.deepEqual(await recover(requester), expected)
+      const offline = await recoverOfflineTerminalReceipt({ storage, requesterId: requester }, binding.requestId)
+      assert.deepEqual(offline, expected.state === 'exited' ? expected : null)
       await assert.rejects(recover('cd'.repeat(32)), /Invalid requester lookup output/)
     } else {
       await assert.rejects(recover(requester))
