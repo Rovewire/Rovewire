@@ -953,68 +953,80 @@ fn validate_task_record(record: &str, request: &str, receipt: &str) -> Result<()
     Ok(())
 }
 
-async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query: bool) -> Result<()> {
+enum PairedRole<'a> {
+    Worker { directory: &'a Path, followup_query: bool },
+    Requester { request_id: &'a str },
+}
+
+fn valid_request_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
     let ep = relay_endpoint(&url, SecretKey::generate(), PAIRED_ALPN).await?;
     println!("id={}", ep.id());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     let peer: EndpointId = line.trim().parse()?;
     ep.online().await;
-    if let Some(dir) = workspace {
-        ensure!(
-            fs::read_dir(dir)?.next().is_none(),
-            "workspace must be empty"
-        );
-        worker(dir, "init", peer, &[])?;
-        worker(dir, "grant", peer, &[])?;
-        let (original, _) =
-            serve_request(&ep, &[peer], dir, ReplyDelivery::Disconnect, None).await?;
-        let (recovered, mut next) =
-            serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
-        if followup_query {
-            let (_, followup) =
-                serve_request(&ep, &[peer], dir, ReplyDelivery::Send, Some(next)).await?;
-            next = followup;
+    match role {
+        PairedRole::Worker { directory: dir, followup_query } => {
+            ensure!(
+                fs::read_dir(dir)?.next().is_none(),
+                "workspace must be empty"
+            );
+            worker(dir, "init", peer, &[])?;
+            worker(dir, "grant", peer, &[])?;
+            let (original, _) =
+                serve_request(&ep, &[peer], dir, ReplyDelivery::Disconnect, None).await?;
+            let (recovered, mut next) =
+                serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
+            if followup_query {
+                let (_, followup) =
+                    serve_request(&ep, &[peer], dir, ReplyDelivery::Send, Some(next)).await?;
+                next = followup;
+            }
+            next.closed().await;
+            let starts = fs::read_to_string(dir.join("starts"))?;
+            ensure!(
+                starts.lines().count() == 1
+                    && original == recovered
+                    && parse_exit_receipt(&recovered)?.0 == starts.trim(),
+                "receipt recovery mismatch"
+            );
+            println!("receipt_matched=true starts=1");
         }
-        next.closed().await;
-        let starts = fs::read_to_string(dir.join("starts"))?;
-        ensure!(
-            starts.lines().count() == 1
-                && original == recovered
-                && parse_exit_receipt(&recovered)?.0 == starts.trim(),
-            "receipt recovery mismatch"
-        );
-        println!("receipt_matched=true starts=1");
-    } else {
-        let address = EndpointAddr::new(peer).with_relay_url(url);
-        let interrupted = ep.connect(address.clone(), PAIRED_ALPN).await?;
-        interrupted.close(0u8.into(), b"requester disconnected");
-        let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
-        ensure!(
-            offer_feature(&rejected, "unknown").await?
-                == serde_json::json!(["unsupported_feature", "unknown"]),
-            "missing feature rejection"
-        );
-        rejected.close(0u8.into(), b"rejection received");
-        let first = ep.connect(address.clone(), PAIRED_ALPN).await?;
-        let accepted = serde_json::json!(["accepted", [FEATURE]]);
-        ensure!(
-            offer_feature(&first, FEATURE).await? == accepted,
-            "submission negotiation failed"
-        );
-        ensure!(
-            request(&first, "paired-recovery").await.is_err(),
-            "expected lost reply"
-        );
-        let next = ep.connect(address, PAIRED_ALPN).await?;
-        ensure!(
-            offer_feature(&next, FEATURE).await? == accepted,
-            "lookup negotiation failed"
-        );
-        let receipt = send_request(&next, 1, "paired-recovery").await?;
-        ensure!(parse_exit_receipt(&receipt)?.1 == 0, "missing successful receipt");
-        println!("lookup_exit=0");
-        next.close(0u8.into(), b"receipt received");
+        PairedRole::Requester { request_id } => {
+            let address = EndpointAddr::new(peer).with_relay_url(url);
+            let interrupted = ep.connect(address.clone(), PAIRED_ALPN).await?;
+            interrupted.close(0u8.into(), b"requester disconnected");
+            let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
+            ensure!(
+                offer_feature(&rejected, "unknown").await?
+                    == serde_json::json!(["unsupported_feature", "unknown"]),
+                "missing feature rejection"
+            );
+            rejected.close(0u8.into(), b"rejection received");
+            let first = ep.connect(address.clone(), PAIRED_ALPN).await?;
+            let accepted = serde_json::json!(["accepted", [FEATURE]]);
+            ensure!(
+                offer_feature(&first, FEATURE).await? == accepted,
+                "submission negotiation failed"
+            );
+            ensure!(
+                request(&first, request_id).await.is_err(),
+                "expected lost reply"
+            );
+            let next = ep.connect(address, PAIRED_ALPN).await?;
+            ensure!(
+                offer_feature(&next, FEATURE).await? == accepted,
+                "lookup negotiation failed"
+            );
+            let receipt = send_request(&next, 1, request_id).await?;
+            ensure!(parse_exit_receipt(&receipt)?.1 == 0, "missing successful receipt");
+            println!("lookup_exit=0");
+            next.close(0u8.into(), b"receipt received");
+        }
     }
     ep.close().await;
     Ok(())
@@ -1614,7 +1626,7 @@ async fn main() -> Result<()> {
                 _ => anyhow::bail!("unexpected lookup arguments"),
             };
             ensure!(
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                valid_request_id(id),
                 "expected a 128-bit lowercase hexadecimal request ID"
             );
             return tokio::time::timeout(
@@ -1632,7 +1644,7 @@ async fn main() -> Result<()> {
         }
         [mode, url, peer, id] if mode == "submit-retry" => {
             ensure!(
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                valid_request_id(id),
                 "expected a 128-bit lowercase hexadecimal request ID"
             );
             return tokio::time::timeout(
@@ -1648,10 +1660,15 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url] if mode == "query-peer" => {
+        [mode, url, ids @ ..] if mode == "query-peer" => {
+            let request_id = match ids {
+                [] => "paired-recovery",
+                [id] if valid_request_id(id) => id,
+                _ => anyhow::bail!("expected one 128-bit lowercase hexadecimal request ID"),
+            };
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, None, false),
+                paired_exchange(url.parse()?, PairedRole::Requester { request_id }),
             )
             .await?;
         }
@@ -1664,7 +1681,7 @@ async fn main() -> Result<()> {
         }
         [mode, url, peer, id, marker] if mode == "stream-events" => {
             ensure!(
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                valid_request_id(id),
                 "expected a 128-bit lowercase hexadecimal request ID"
             );
             return tokio::time::timeout(
@@ -1676,7 +1693,7 @@ async fn main() -> Result<()> {
         [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record") => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, Some(Path::new(dir)), mode != "serve-peer"),
+                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup_query: mode != "serve-peer" }),
             )
             .await?;
         }
