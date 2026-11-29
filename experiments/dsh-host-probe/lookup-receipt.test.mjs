@@ -61,3 +61,28 @@ test('recovery queries only the persisted worker and retains the binding when no
   assert.equal(queries, 1)
   assert.equal(requests[requestId], record)
 })
+
+test('invalid saved bindings close storage without contacting a worker', async t => {
+  const requestId = '12'.repeat(16)
+  const valid = { requestId, state: 'pending', workerId: requester, inputDigest: '56'.repeat(32) }
+  for (const [name, override] of Object.entries({
+    missingWorker: { workerId: undefined },
+    missingDigest: { inputDigest: undefined },
+    differentRequest: { requestId: '78'.repeat(16) },
+    terminalRecord: { state: 'exited' },
+  })) {
+    await t.test(name, async () => {
+      const record = Object.freeze({ ...valid, ...override })
+      const unit = {
+        loadAll: async () => ({ tables: { requests: { [requestId]: record } } }),
+        close: t.mock.fn(),
+      }
+      const storage = { backend: { get: () => ({ kv: { open: async () => unit } }) } }
+      const lookup = t.mock.fn()
+      await assert.rejects(recoverPendingTest({ storage, lookup, requesterId: requester }, requestId),
+        /Incomplete pending request binding/)
+      assert.equal(unit.close.mock.callCount(), 1)
+      assert.equal(lookup.mock.callCount(), 0)
+    })
+  }
+})
