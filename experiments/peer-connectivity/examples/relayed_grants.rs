@@ -715,7 +715,7 @@ fn validate_lookup_receipt(receipt: &str) -> Result<()> {
     Ok(())
 }
 
-async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, replay_events: bool) -> Result<()> {
+async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, followup_query: bool) -> Result<()> {
     let ep = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
         .relay_mode(RelayMode::Custom(url.clone().into()))
@@ -751,7 +751,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, replay_events:
         let original = handle(&accept_admitted().await?, dir, ReplyDelivery::Disconnect).await?;
         let next = accept_admitted().await?;
         let recovered = handle(&next, dir, ReplyDelivery::Send).await?;
-        if replay_events {
+        if followup_query {
             dispatch(&next, dir).await?;
         }
         next.closed().await;
@@ -797,7 +797,7 @@ async fn paired_exchange(url: RelayUrl, workspace: Option<&Path>, replay_events:
 }
 
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
-async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool, checkpoint: Option<i64>) -> Result<()> {
+async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
@@ -816,10 +816,22 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, lookup: bool,
         offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
         "request negotiation failed"
     );
-    if lookup {
+    if mode != "submit-peer" {
         let receipt = send_request(&conn, 1, id).await?;
         validate_lookup_receipt(&receipt)?;
         println!("receipt={receipt}");
+        if mode == "lookup-task-record" {
+            let record = send_request(&conn, 10, id).await?;
+            if receipt == "not_found" {
+                ensure!(record == "not_found", "unexpected task record");
+            } else {
+                let value: serde_json::Value = serde_json::from_str(&record)?;
+                let (task, _) = receipt.split_once(' ').context("invalid receipt")?;
+                ensure!(value["version"] == 1 && value["request"] == id && value["task"] == task,
+                    "task record binding mismatch");
+            }
+            println!("record={record}");
+        }
         if let Some(cursor) = checkpoint {
             let query = serde_json::to_string(&(id, cursor))?;
             let events = send_request(&conn, 4, &query).await?;
@@ -900,14 +912,14 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-events") => {
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events", [value]) => {
                     let cursor: i64 = value.parse()?;
                     ensure!(cursor >= 0, "negative event cursor");
                     Some(cursor)
                 }
-                ("submit-peer" | "lookup-peer", []) => None,
+                ("submit-peer" | "lookup-peer" | "lookup-task-record", []) => None,
                 _ => anyhow::bail!("unexpected lookup arguments"),
             };
             ensure!(
@@ -916,7 +928,7 @@ async fn main() -> Result<()> {
             );
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                requester_step(url.parse()?, peer.parse()?, id, mode != "submit-peer", checkpoint),
+                requester_step(url.parse()?, peer.parse()?, id, mode, checkpoint),
             )
             .await?;
         }
@@ -934,10 +946,10 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir] if mode == "serve-peer" || mode == "serve-events" => {
+        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record") => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, Some(Path::new(dir)), mode == "serve-events"),
+                paired_exchange(url.parse()?, Some(Path::new(dir)), mode != "serve-peer"),
             )
             .await?;
         }
