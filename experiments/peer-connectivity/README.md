@@ -48,5 +48,44 @@ In a separate exchange, Ubuntu dialed the WSL peer. WSL originated query 1
 for `fixture.report`, then Ubuntu originated query 2 for `fixture.test` on the
 same connection. Both replies matched the expected identity, query and
 capability. The dialer reported a selected relay path and both processes
-exited with status zero. Cellular handover, public UDP direct paths and
-production relay TLS require separate measurements.
+exited with status zero.
+
+## Public UDP direct exchange
+
+A WSL peer dialed a public Ubuntu listener bound with `listen --bind 0.0.0.0:8765`.
+Both endpoints used direct mode, which disables relays. They exchanged ephemeral
+endpoint IDs over a separate channel before opening one QUIC connection.
+
+| Query | Initiator | Verified response |
+| --- | --- | --- |
+| 1 | Ubuntu listener | `fixture.report` |
+| 2 | WSL dialer | `fixture.test` |
+
+Both processes exited with status zero. This run covers one dialing direction
+and application requests in both directions on the established connection.
+Reverse dialing over public UDP, cellular handover and production relay TLS
+remain open validation cases.
+
+Three subsequent benchmark runs used the same WSL-to-Ubuntu topology with fresh
+endpoints per run. Each dialer verified the response and selected direct path
+after each of ten sequential warm queries. All six processes exited successfully.
+Connection timing starts after endpoint readiness.
+
+| Run | Connect (ms) | First query (ms) | Warm median (ms) | Warm samples in order (µs) |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 27.764 | 26.435 | 13.894 | 16384, 14735, 13595, 14127, 13660, 15515, 13391, 13076, 16225, 13584 |
+| 2 | 22.963 | 23.820 | 12.825 | 14949, 18192, 12111, 12857, 13446, 12419, 11185, 11596, 12887, 12793 |
+| 3 | 23.776 | 23.476 | 13.062 | 17591, 18121, 13757, 13110, 12379, 13674, 12392, 12678, 13014, 12383 |
+
+The earlier relay measurements were collected separately. A controlled estimate
+of relay overhead would require interleaving both routes under the same conditions.
+
+An x86_64 Android emulator also dialed the public Ubuntu listener directly.
+Ubuntu originated query 1 and received `fixture.report`. Android originated
+query 2 and received `fixture.test` on the same connection. A separate Android
+benchmark connection took 37.023 ms to establish and 47.297 ms for the first
+query. Its ten warm queries took 19290, 15550, 15657, 20133, 18424, 16108,
+30076, 18814, 15485 and 19807 µs in order (median 18.619 ms).
+Both peers exited successfully in each run. The Android executable ran under
+the ADB shell identity on the emulator's host-backed network. DSH plugin
+execution and physical cellular handover require separate device evidence.
