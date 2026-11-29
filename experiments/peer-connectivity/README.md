@@ -379,3 +379,17 @@ The fixtures default to ADB serial `127.0.0.1:16672` and device directory
 `/data/local/tmp/rovewire-r0-p2`; override with `ROVEWIRE_ADB_SERIAL` and
 `ROVEWIRE_DEVICE_DIR`. They remove their own reverse tunnels and that directory on
 exit, and never clear the shared ADB forwarding table.
+
+### Paired task receipt timing
+
+Run `relayed_grants benchmark-tasks ROUTE EMPTY_DIRECTORY` on the worker and
+`relayed_grants benchmark-tasks ROUTE` on the requester. Exchange the printed
+endpoint IDs on standard input. For direct UDP use the worker's reachable IPv4
+address and port. To force relay transport use the self-hosted relay URL.
+
+Each of the eleven samples measures submission through successful receipt on
+one established connection, after provisioning a separate workspace and grant.
+Report the first sample separately from the ten subsequent samples. Elapsed
+time includes authority retries, whose count appears on each sample. Three
+unsuccessful retries leave the request pending and end the run without a
+successful timing sample. These measurements include worker execution time.

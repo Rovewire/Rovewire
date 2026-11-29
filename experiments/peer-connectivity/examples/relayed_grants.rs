@@ -1845,10 +1845,131 @@ async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&P
     Ok(())
 }
 
+const BENCHMARK_SAMPLES: usize = 11;
+const AUTHORITY_RETRY_DELAYS_MS: [u64; 3] = [250, 500, 1000];
+
+async fn submit_waiting_for_authority(conn: &Connection, id: &str) -> Result<(String, usize)> {
+    let mut reply = request(conn, id).await?;
+    let mut retries = 0;
+    for delay in AUTHORITY_RETRY_DELAYS_MS {
+        if reply != "awaiting_authority" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        retries += 1;
+        reply = request(conn, id).await?;
+    }
+    Ok((reply, retries))
+}
+
+// Each workspace has an independent single-use grant, provisioned before timing.
+async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
+    let serving = directory.is_some();
+    let mut builder = Endpoint::builder(presets::Minimal).alpns(vec![PAIRED_ALPN.to_vec()]);
+    let address = if let Ok(address) = route.parse::<std::net::SocketAddrV4>() {
+        builder = builder.relay_mode(RelayMode::Disabled);
+        if serving {
+            builder = builder.clear_ip_transports().bind_addr(address)?;
+        }
+        Some(address)
+    } else {
+        let relay: RelayUrl = route.parse()?;
+        builder = builder
+            .clear_ip_transports()
+            .relay_mode(RelayMode::Custom(relay.into()));
+        None
+    };
+    let endpoint = builder.bind().await?;
+    println!("id={}", endpoint.id());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let peer: EndpointId = line.trim().parse()?;
+    if address.is_none() {
+        endpoint.online().await;
+    }
+    if let Some(directory) = directory {
+        let mut workspaces = Vec::new();
+        for index in 0..BENCHMARK_SAMPLES {
+            let path = directory.join(index.to_string());
+            fs::create_dir(&path)?;
+            worker(&path, "init", peer, &[])?;
+            worker(&path, "grant", peer, &[])?;
+            workspaces.push(path);
+        }
+        let conn = endpoint.accept().await.context("endpoint closed")?.await?;
+        ensure!(
+            conn.remote_id() == peer && admit_connection(&conn).await?,
+            "unexpected requester or feature"
+        );
+        for path in workspaces {
+            let mut receipt = handle(&conn, &path, ReplyDelivery::Send).await?;
+            for _ in AUTHORITY_RETRY_DELAYS_MS {
+                if receipt != "awaiting_authority" {
+                    break;
+                }
+                ensure!(!path.join("starts").exists(), "pending authorization started a child");
+                receipt = handle(&conn, &path, ReplyDelivery::Send).await?;
+            }
+            if receipt == "awaiting_authority" {
+                ensure!(!path.join("starts").exists(), "pending authorization started a child");
+                conn.closed().await;
+                anyhow::bail!("benchmark incomplete: request still awaiting authority");
+            }
+            let starts = fs::read_to_string(path.join("starts"))?;
+            ensure!(
+                starts.lines().count() == 1 && receipt == format!("{} 0", starts.trim()),
+                "worker receipt mismatch"
+            );
+        }
+        conn.closed().await;
+    } else {
+        let destination = match address {
+            Some(ip) => EndpointAddr::new(peer).with_ip_addr(ip.into()),
+            None => EndpointAddr::new(peer).with_relay_url(route.parse()?),
+        };
+        let conn = endpoint.connect(destination, PAIRED_ALPN).await?;
+        ensure!(offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
+        let mut seen = std::collections::HashSet::new();
+        for index in 0..BENCHMARK_SAMPLES {
+            let id = format!("{index:032x}");
+            let start = std::time::Instant::now();
+            let (receipt, retries) = submit_waiting_for_authority(&conn, &id).await?;
+            let elapsed = start.elapsed();
+            if receipt == "awaiting_authority" {
+                println!("request_id={id} state=awaiting_authority retries={retries}");
+                conn.close(0u8.into(), b"authority retry limit reached");
+                endpoint.close().await;
+                anyhow::bail!("benchmark incomplete: authority retry limit reached");
+            }
+            ensure!(parse_exit_receipt(&receipt)?.1 == 0, "expected a successful task");
+            ensure!(seen.insert(receipt), "duplicate task receipt");
+            ensure!(
+                conn.paths()
+                    .iter()
+                    .any(|p| p.is_selected() && p.is_relay() == address.is_none()),
+                "unexpected route"
+            );
+            println!("sample={index} elapsed_us={} authority_retries={retries}", elapsed.as_micros());
+        }
+        conn.close(0u8.into(), b"verified");
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, route, rest @ ..] if mode == "benchmark-tasks" => {
+            let directory = match rest {
+                [] => None,
+                [dir] => Some(Path::new(dir)),
+                _ => anyhow::bail!("usage: benchmark-tasks ROUTE [EMPTY_WORKER_DIRECTORY]"),
+            };
+            return tokio::time::timeout(Duration::from_secs(90), benchmark_tasks(route, directory)).await?;
+        }
+
         [mode, url, dir] if mode == "verify-failed-report" => {
             return tokio::time::timeout(Duration::from_secs(60),
                 verify_failed_report(url.parse()?, Path::new(dir))).await?;
