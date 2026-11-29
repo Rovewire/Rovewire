@@ -48,9 +48,11 @@ def receipt_source(db):
 def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline):
     with db:
         db.execute("BEGIN IMMEDIATE")
-        now = int(time.time())
+        sampled_ns = time.monotonic_ns()
+        wall_time = time.time()
+        now = int(wall_time)
         valid = db.execute(
-            """SELECT 1 FROM grants WHERE peer = ? AND id = ? AND capability = ?
+            """SELECT expires_at FROM grants WHERE peer = ? AND id = ? AND capability = ?
                AND consumed = 1 AND issued_at <= ? AND expires_at > ?
                AND NOT EXISTS (SELECT 1 FROM revoked_grants r
                                WHERE r.peer = grants.peer AND r.id = grants.id)""",
@@ -60,8 +62,11 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
             db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
             return None
         # Serialize local revocation with process creation, then unlock before waiting.
+        expiry = valid[0] if membership_deadline is None else min(valid[0], membership_deadline)
+        deadline_ns = sampled_ns + int((expiry - wall_time) * 1_000_000_000)
         return subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()), task, attempt],
+            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
+             task, attempt, str(deadline_ns)],
             cwd=workspace,
         )
 
@@ -172,6 +177,9 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 child.wait()
                 raise
         with db:
+            if db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'dispatch_denied'",
+                          (attempt,)).fetchone():
+                return task, "dispatch_denied"
             if child.returncode == 0:
                 checksum = hashlib.sha256()
                 size = 0
@@ -215,6 +223,27 @@ def crash_after_child_exit(workspace, payload):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_child_entry_after_membership_expiry_preserves_denial(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            expiry = int(time.time()) + 3
+            create_process = subprocess.Popen
+
+            def delay_creation(*args, **kwargs):
+                time.sleep(max(0, expiry + 0.05 - time.time()))
+                return create_process(*args, **kwargs)
+
+            payload = {"grant": "one-test", "capability": "project.test"}
+            with patch.object(subprocess, "Popen", side_effect=delay_creation) as create:
+                task, outcome = submit(workspace, "paired-peer", "delayed", payload,
+                                       membership_deadline=expiry)
+            create.assert_called_once()
+            self.assertEqual(outcome, "dispatch_denied")
+            self.assertEqual(submit(workspace, "paired-peer", "delayed", payload), (task, outcome))
+            self.assertFalse((workspace / "starts").exists())
+            self.assertFalse((workspace / f"{task}.json").exists())
+
     def test_legacy_cancellation_survives_deadline_migration(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
