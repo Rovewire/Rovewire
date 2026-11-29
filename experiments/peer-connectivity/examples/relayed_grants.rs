@@ -1308,28 +1308,12 @@ fn verify_report_binding(
 
 fn validate_bound_record(value: &serde_json::Value, request: &str, receipt: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
-    let (task, outcome) = receipt.split_once(' ').context("invalid receipt")?;
-    ensure!(value["version"] == 1 && value["request"] == request && value["task"] == task,
-        "task record binding mismatch");
     // submit-peer sends the fixed project.test request without an acceptance deadline.
     let submission = br#"{"capability":"project.test","grant":"one-test"}"#;
     let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(submission));
-    ensure!(value["submission_digest"].as_str() == Some(digest.as_str()),
-        "task record submission digest mismatch");
-    let attempt = value.get("attempt").context("missing attempt field")?;
-    let has_attempt = attempt.as_str().is_some_and(|id| canonical_uuid(id) && id != task);
-    ensure!(attempt.is_null() || has_attempt, "invalid attempt identity");
-    match outcome {
-        "running" | "outcome_unknown" | "dispatch_denied" => {
-            ensure!(value["state"] == outcome && value.get("exit_code").is_none(),
-                "task record differs from lookup receipt");
-        }
-        _ => {
-            let (_, code) = parse_exit_receipt(receipt)?;
-            ensure!(value["state"] == "exited" && value["exit_code"].as_i64() == Some(i64::from(code)),
-                "task record differs from exit receipt");
-        }
-    }
+    rovewire_protocol::task_record::validate_binding(
+        value, request, &digest, LookupReceipt::decode(receipt)?,
+    )?;
     Ok(())
 }
 
