@@ -51,8 +51,22 @@ export function decodeRecoveredEvents(stdout, { requesterId, taskId: expectedTas
     throw new Error('Unconfirmed recovery attempt')
   }
   const receipt = decodeLookupOutput(lines.slice(0, 2).join('\n'), requesterId)
-  if (receipt.state !== 'exited' || receipt.taskId !== expectedTask) throw new Error('Unexpected recovered task')
+  if (receipt.taskId !== expectedTask) throw new Error('Unexpected recovered task')
   const events = JSON.parse(lines.at(-1).slice('events='.length))
+  if (receipt.state === 'outcome_unknown') {
+    // An empty suffix cannot identify its attempt without the worker's bound record.
+    const histories = [
+      ['accepted'], ['accepted', 'started'],
+      ['accepted', 'outcome_unknown'], ['accepted', 'started', 'outcome_unknown'],
+    ]
+    const matches = hasAttempt && Array.isArray(events) && histories.some(history =>
+      history.length === cursor + events.length && events.every((event, index) =>
+        event?.attempt === attemptId && event.cursor === cursor + index + 1 &&
+        event.kind === history[cursor + index] && !Object.hasOwn(event, 'reason')))
+    if (!matches) throw new Error('Inconsistent uncertain event history')
+    return { receipt, events }
+  }
+  if (receipt.state !== 'exited') throw new Error('Unexpected recovered task')
   if (!Array.isArray(events) || events.length !== kinds.length - cursor ||
       !events.every((event, index) => event?.attempt === attemptId &&
         event.cursor === cursor + index + 1 && event.kind === kinds[cursor + index] &&

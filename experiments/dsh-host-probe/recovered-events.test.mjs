@@ -54,3 +54,19 @@ for (const vector of vectors.cases) {
     }
   })
 }
+
+test('uncertain replay preserves an empty checkpoint and requires the confirmed attempt', () => {
+  const requesterId = 'ab'.repeat(32)
+  const taskId = vectors.task
+  const attemptId = vectors.attempt
+  const checkpoint = { requesterId, taskId, attemptId, cursor: 2 }
+  const receipt = `id=${requesterId}\nreceipt=${taskId} outcome_unknown`
+  const frame = events => `${receipt}\nattempt=${attemptId}\nevents=${JSON.stringify(events)}`
+  assert.deepEqual(decodeRecoveredEvents(frame([]), checkpoint), {
+    receipt: { taskId, state: 'outcome_unknown' }, events: [],
+  })
+  const event = { attempt: attemptId, cursor: 3, kind: 'outcome_unknown' }
+  assert.deepEqual(decodeRecoveredEvents(frame([event]), checkpoint).events, [event])
+  assert.throws(() => decodeRecoveredEvents(`${receipt}\nevents=[]`, checkpoint))
+  assert.throws(() => decodeRecoveredEvents(frame([{ ...event, kind: 'exited' }]), checkpoint))
+})

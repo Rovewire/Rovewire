@@ -43,10 +43,67 @@ pub fn terminal_event_suffix<'a>(
     history.get(offset..).ok_or_else(|| invalid("checkpoint beyond terminal history"))
 }
 
+/// Recover a worker-loss history against the attempt in the bound task record.
+/// The recovery sweep can append outcome_unknown before or after the child starts.
+pub fn uncertain_event_suffix<'a>(
+    history: &'a [Value],
+    cursor: i64,
+    task: &str,
+    attempt: &str,
+) -> Result<&'a [Value], Error> {
+    let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
+    if !canonical_uuid(task) || !canonical_uuid(attempt) || attempt == task {
+        return Err(invalid("invalid uncertain attempt binding"));
+    }
+    let mut kinds = history.iter().map(|event| event["kind"].as_str()).peekable();
+    if kinds.next() != Some(Some("accepted")) {
+        return Err(invalid("missing acceptance"));
+    }
+    kinds.next_if_eq(&Some("started"));
+    kinds.next_if_eq(&Some("outcome_unknown"));
+    if kinds.next().is_some() {
+        return Err(invalid("unexpected uncertain attempt event"));
+    }
+    for (index, event) in history.iter().enumerate() {
+        if event["cursor"].as_i64() != Some(index as i64 + 1)
+            || event["attempt"].as_str() != Some(attempt)
+            || event.get("reason").is_some()
+        {
+            return Err(invalid("inconsistent uncertain attempt history"));
+        }
+    }
+    let offset = usize::try_from(cursor).map_err(|_| invalid("negative checkpoint"))?;
+    history.get(offset..).ok_or_else(|| invalid("checkpoint beyond uncertain history"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn uncertain_recovery_validates_the_history_before_slicing_it() {
+        let task = "00000000-0000-0000-0000-000000000001";
+        let attempt = "00000000-0000-0000-0000-000000000002";
+        for kinds in [
+            &["accepted"][..],
+            &["accepted", "started"],
+            &["accepted", "outcome_unknown"],
+            &["accepted", "started", "outcome_unknown"],
+        ] {
+            let mut history: Vec<_> = kinds.iter().enumerate().map(|(i, kind)| {
+                json!({"kind": kind, "cursor": i + 1, "attempt": attempt})
+            }).collect();
+            for cursor in 0..=history.len() {
+                let suffix = uncertain_event_suffix(&history, cursor as i64, task, attempt).unwrap();
+                assert_eq!(suffix, &history[cursor..]);
+            }
+            let end = history.len() as i64;
+            assert!(uncertain_event_suffix(&history, end + 1, task, attempt).is_err());
+            history[0]["attempt"] = json!(task);
+            assert!(uncertain_event_suffix(&history, end, task, attempt).is_err());
+        }
+    }
 
     #[test]
     fn validates_the_prefix_even_when_the_requested_suffix_is_empty() {

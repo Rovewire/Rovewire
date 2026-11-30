@@ -2010,7 +2010,10 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
         }
         if let Some(cursor) = checkpoint {
             let terminal = parse_exit_receipt(&receipt).ok();
-            let from = if terminal.is_some() { 0 } else { cursor };
+            let uncertain = matches!(LookupReceipt::decode(&receipt)?, LookupReceipt::Task {
+                outcome: rovewire_protocol::receipt::TaskOutcome::OutcomeUnknown, ..
+            }) && mode == "lookup-attempt-events";
+            let from = if terminal.is_some() || uncertain { 0 } else { cursor };
             let query = serde_json::to_string(&(id, from))?;
             let events = send_request(&conn, 4, &query).await?;
             if let Some((task, code)) = terminal {
@@ -2020,6 +2023,16 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
                     let attempt = history[0]["attempt"].as_str().context("missing attempt identity")?;
                     println!("attempt={attempt}");
                 }
+                println!("events={}", serde_json::to_string(suffix)?);
+            } else if uncertain {
+                let record = send_request(&conn, 10, id).await?;
+                let record: serde_json::Value = serde_json::from_str(&record)?;
+                validate_bound_record(&record, id, &receipt)?;
+                let task = record["task"].as_str().context("missing task identity")?;
+                let attempt = record["attempt"].as_str().context("missing attempt identity")?;
+                let history: Vec<serde_json::Value> = serde_json::from_str(&events)?;
+                let suffix = rovewire_protocol::events::uncertain_event_suffix(&history, cursor, task, attempt)?;
+                println!("attempt={attempt}");
                 println!("events={}", serde_json::to_string(suffix)?);
             } else {
                 ensure!(mode != "lookup-attempt-events", "attempt lookup requires a terminal receipt");
