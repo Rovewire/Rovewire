@@ -1357,14 +1357,14 @@ impl std::str::FromStr for RecoveryRoute {
 }
 
 impl RecoveryRoute {
-    async fn endpoint(&self, key: SecretKey, listen: bool) -> Result<Endpoint> {
+    async fn endpoint(&self, key: SecretKey, alpn: &[u8], listen: bool) -> Result<Endpoint> {
         match self {
-            Self::Relay(url) => relay_endpoint(url, key, PAIRED_ALPN).await,
+            Self::Relay(url) => relay_endpoint(url, key, alpn).await,
             Self::Direct(address) => {
                 let mut builder = Endpoint::builder(presets::Minimal)
                     .secret_key(key)
                     .relay_mode(RelayMode::Disabled)
-                    .alpns(vec![PAIRED_ALPN.to_vec()]);
+                    .alpns(vec![alpn.to_vec()]);
                 if listen {
                     builder = builder.clear_ip_transports().bind_addr(*address)?;
                 }
@@ -1382,7 +1382,7 @@ impl RecoveryRoute {
 }
 
 async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<()> {
-    let ep = route.endpoint(SecretKey::generate(), matches!(role, PairedRole::Worker { .. })).await?;
+    let ep = route.endpoint(SecretKey::generate(), PAIRED_ALPN, matches!(role, PairedRole::Worker { .. })).await?;
     println!("id={}", ep.id());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -1564,7 +1564,7 @@ async fn admit_stream(endpoint: &Endpoint, destination: EndpointAddr) -> Result<
                 endpoint.connect(destination.clone(), ALPN),
             )
             .await
-            .context("relay dial timed out")??;
+            .context("peer dial timed out")??;
             ensure!(
                 offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
                 "stream negotiation failed"
@@ -1600,7 +1600,7 @@ async fn serve_requests(conn: &Connection, dir: &Path) -> Result<u32> {
     }
 }
 
-async fn stream_service(url: RelayUrl, dir: &Path) -> Result<()> {
+async fn stream_service(route: RecoveryRoute, dir: &Path) -> Result<()> {
     ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
     ensure!(
         env::var("ROVEWIRE_WAIT_FOR_RELEASE").as_deref() == Ok("1"),
@@ -1610,7 +1610,7 @@ async fn stream_service(url: RelayUrl, dir: &Path) -> Result<()> {
     let requester = requester_key.public();
     worker(dir, "init", requester, &[])?;
     worker(dir, "grant", requester, &[])?;
-    let endpoint = relay_endpoint(&url, worker_key, ALPN).await?;
+    let endpoint = route.endpoint(worker_key, ALPN, true).await?;
     println!("id={}", endpoint.id());
     // The controller supplies this ephemeral key to the requester on standard input.
     println!(
@@ -1618,7 +1618,9 @@ async fn stream_service(url: RelayUrl, dir: &Path) -> Result<()> {
         data_encoding::HEXLOWER.encode(&requester_key.to_bytes())
     );
     std::io::Write::flush(&mut std::io::stdout())?;
-    endpoint.online().await;
+    if matches!(route, RecoveryRoute::Relay(_)) {
+        endpoint.online().await;
+    }
     // A stop file keeps shutdown deterministic without a blocking stdin reader,
     // so the fixture always exits when the controller asks it to.
     let stop = dir.join("stop");
@@ -1651,7 +1653,7 @@ async fn stream_service(url: RelayUrl, dir: &Path) -> Result<()> {
 }
 
 async fn stream_client(
-    url: RelayUrl,
+    route: RecoveryRoute,
     peer: EndpointId,
     request_id: &str,
     marker: &Path,
@@ -1659,11 +1661,13 @@ async fn stream_client(
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), ALPN).await?;
+    let endpoint = route.endpoint(SecretKey::from_bytes(&key), ALPN, false).await?;
     println!("id={}", endpoint.id());
     std::io::Write::flush(&mut std::io::stdout())?;
-    wait_online(&endpoint).await;
-    let destination = EndpointAddr::new(peer).with_relay_url(url);
+    if matches!(route, RecoveryRoute::Relay(_)) {
+        wait_online(&endpoint).await;
+    }
+    let destination = route.destination(peer);
     // The submission reply arrives only once the child exits, so it uses its own
     // connection and runs beside the event stream. A relay outage can still lose
     // that reply, so the task falls back to looking the receipt up by request ID.
@@ -2005,7 +2009,7 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = route.endpoint(SecretKey::from_bytes(&key), false).await?;
+    let endpoint = route.endpoint(SecretKey::from_bytes(&key), PAIRED_ALPN, false).await?;
     println!("id={}", endpoint.id());
     if matches!(route, RecoveryRoute::Relay(_)) {
         wait_online(&endpoint).await;
