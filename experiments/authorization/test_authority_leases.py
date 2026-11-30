@@ -152,7 +152,7 @@ class IndependentExpiryTest(unittest.TestCase):
         self.reset(lease=(100, 300), grants=[("one-task", (100, 400))])
         self.assertEqual(self.ask("heartbeat", {"now": 350})["observed"], 350)
         decision = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
-                                      "capability": CAPABILITY, "now": 120})
+                                      "capability": CAPABILITY, "connected": True, "now": 120})
         self.assertEqual((decision["allowed"], decision["reason"]), (False, "lease_expired"))
         persisted = self.ask("state", {"peer": PEER, "grant_id": "one-task"})
         self.assertEqual(persisted["admissions"], 0)
@@ -163,23 +163,23 @@ class IndependentExpiryTest(unittest.TestCase):
     def test_observed_grant_expiry_survives_worker_restart(self):
         self.reset(lease=(100, 400), grants=[("one-task", (100, 150))])
         refused = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
-                                     "capability": CAPABILITY, "now": 150})
+                                     "capability": CAPABILITY, "connected": True, "now": 150})
         self.assertEqual(refused["reason"], "grant_expired")
         persisted = self.ask("state", {"peer": PEER, "grant_id": "one-task"})
         self.assertEqual(persisted["grant"]["expired_observed"], 1)
         self.assertEqual(persisted["admissions"], 0)
         replayed = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
-                                      "capability": CAPABILITY, "now": 120})
+                                      "capability": CAPABILITY, "connected": True, "now": 120})
         self.assertEqual(replayed["reason"], "grant_expired")
         self.assertEqual(self.ask("state", {"peer": PEER, "grant_id": "one-task"})["admissions"], 0)
 
     def test_observed_lease_expiry_survives_worker_restart(self):
         self.reset(lease=(100, 150), grants=[("one-task", (100, 400))])
         refused = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
-                                     "capability": CAPABILITY, "now": 150})
+                                     "capability": CAPABILITY, "connected": True, "now": 150})
         self.assertEqual(refused["reason"], "lease_expired")
         replayed = self.ask("admit", {"peer": PEER, "grant_id": "one-task",
-                                      "capability": CAPABILITY, "now": 120})
+                                      "capability": CAPABILITY, "connected": True, "now": 120})
         self.assertEqual(replayed["reason"], "lease_expired")
         persisted = self.ask("state", {"peer": PEER, "grant_id": "one-task"})
         self.assertEqual(persisted["member"]["expired_observed"], 1)

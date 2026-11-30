@@ -60,6 +60,16 @@ class AuthorityChannelTest(unittest.TestCase):
         snapshot.update(overrides)
         return snapshot
 
+    def test_online_admission_requires_explicit_connectivity(self):
+        request = {"peer": PEER, "grant_id": "one-task", "capability": CAPABILITY, "now": 150}
+        for field in ({}, {"connected": None}, {"connected": "false"}, {"connected": 1}):
+            with self.subTest(field=field):
+                decision = self.invoke("admit", {**request, **field})
+                self.assertEqual(decision, {"allowed": False, "reason": "authority_disconnected",
+                                            "attempt": None})
+        self.assertEqual(self.store.state(PEER, "one-task")["grant"]["consumed"], 0)
+        self.assertTrue(self.invoke("admit", {**request, "connected": True})["allowed"])
+
     def test_online_grant_denies_while_the_authority_is_disconnected(self):
         self.reset(mode=ONLINE)
         for attempt in range(3):
@@ -129,7 +139,7 @@ class AuthorityChannelTest(unittest.TestCase):
         for restart in range(2):
             with self.subTest(restart=restart):
                 decision = self.invoke("admit", {"peer": PEER, "grant_id": "one-task",
-                                                 "capability": CAPABILITY, "now": 150})
+                                                 "capability": CAPABILITY, "now": 150, "connected": True})
                 self.assertEqual(decision["reason"], "grant_revoked")
         state = self.invoke("state", {"peer": PEER, "grant_id": "one-task"})
         self.assertEqual(state["grant"]["revision"], 3)
@@ -142,7 +152,7 @@ class AuthorityChannelTest(unittest.TestCase):
         stale = {"kind": "revoke", "peer": PEER, "grant_id": "one-task", "revision": 2}
         self.assertEqual(self.invoke("apply", [stale]), [False])
         decision = self.invoke("admit", {"peer": PEER, "grant_id": "one-task",
-                                         "capability": CAPABILITY, "now": 150})
+                                         "capability": CAPABILITY, "now": 150, "connected": True})
         self.assertTrue(decision["allowed"])
         self.assertEqual(self.invoke("state", {"peer": PEER, "grant_id": "one-task"})
                          ["grant"]["revision"], 3)
@@ -155,7 +165,7 @@ class AuthorityChannelTest(unittest.TestCase):
         for restart in range(2):
             with self.subTest(restart=restart):
                 decision = self.invoke("admit", {"peer": PEER, "grant_id": "one-task",
-                                                 "capability": CAPABILITY, "now": 150})
+                                                 "capability": CAPABILITY, "now": 150, "connected": True})
                 self.assertEqual(decision["reason"], "member_revoked")
         self.assertEqual(self.invoke("state", {"peer": PEER})["member"]["revision"], 3)
 
