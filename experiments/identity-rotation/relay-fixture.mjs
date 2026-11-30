@@ -72,9 +72,15 @@ if (operation === "init") {
   writeFileSync(file("workspace-id"), randomBytes(32).toString("hex"), { flag: "wx" });
   writeFileSync(file("node-id"), randomBytes(32).toString("hex"), { flag: "wx" });
 }
+function openWorkerPolicyReader() {
+  const db = new DatabaseSync(file("worker.sqlite"), { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
+  return db;
+}
+
 const owner = createPublicKey(readFileSync(file("owner.pub")));
 if (operation !== "init") {
-  const db = new DatabaseSync(file("worker.sqlite"), { readOnly: true });
+  const db = openWorkerPolicyReader();
   try {
     const paired = db.prepare("SELECT public_key FROM membership_owner WHERE id = 1").get();
     if (paired?.public_key !== owner.export({ format: "jwk" }).x) {
@@ -91,7 +97,7 @@ const store = new OwnerBindings(owner, file(peerOperation || operation === "rece
   readOnly: peerOperation && operation !== "submit" && operation !== "cancel",
 });
 function authorityUrl() {
-  const db = new DatabaseSync(file("worker.sqlite"), { readOnly: true });
+  const db = openWorkerPolicyReader();
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'online_authority'").get()) return null;
     const policy = db.prepare("SELECT url FROM online_authority WHERE id = 1").get();
