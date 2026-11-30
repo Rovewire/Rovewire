@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { decodeLookupOutput, recoverBoundTaskRecord, recoverOfflineTerminalReceipt, recoverPendingTest } from './lookup-receipt.js'
+import { decodeLookupOutput, decodeTaskRecordOutput, recoverBoundTaskRecord, recoverOfflineTerminalReceipt, recoverPendingTest } from './lookup-receipt.js'
 
 const vectors = JSON.parse(readFileSync(new URL('../authorization/lookup-receipts-v1.json', import.meta.url)))
 const requester = 'ab'.repeat(32)
 const frame = receipt => `id=${requester}\nreceipt=${receipt}\n`
+
+test('task record exit codes match the integer token carried by the receipt', () => {
+  const binding = { requestId: '12'.repeat(16), inputDigest: '34'.repeat(32) }
+  function decode(token, expected) {
+    const fields = { version: 1, request: binding.requestId, submission_digest: binding.inputDigest,
+      task: vectors.task, attempt: null, state: 'exited', extension: { exit_code: 1.5 } }
+    const record = JSON.stringify(fields).slice(0, -1) + `,"exit_code":${token}}`
+    return decodeTaskRecordOutput(frame(`${vectors.task} ${expected}`) + 'record=' + record, requester, binding)
+  }
+  for (const code of [-2147483648, -9, 0, 17, 2147483647]) {
+    assert.equal(decode(String(code), code).exit_code, code)
+  }
+  for (const [token, expected] of [['17.0000000000000001', 17], ['-1e-500', 0],
+    ['17.0', 17], ['1.7e1', 17], ['17.5', 17]]) {
+    assert.throws(() => decode(token, expected), /Invalid terminal task record/)
+  }
+})
 
 test('partner adapter preserves all worker outcomes', () => {
   const states = {

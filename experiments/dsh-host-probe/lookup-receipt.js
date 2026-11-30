@@ -67,14 +67,22 @@ function isTaskIdentifier(value) {
 }
 
 function decodeTaskRecord(output, binding) {
-  const record = JSON.parse(output)
+  // Compare the original token before a rounded JSON number can match a receipt.
+  // Only the top-level record participates in this check; extensions have their own schema.
+  const noncanonicalExitCodes = new WeakSet()
+  const record = JSON.parse(output, function (key, value, context) {
+    if (key === 'exit_code' && typeof value === 'number' && context?.source !== String(value)) {
+      noncanonicalExitCodes.add(this)
+    }
+    return value
+  })
   if (record?.version !== 1 || record.request !== binding.requestId ||
       record.submission_digest !== binding.inputDigest || !isTaskIdentifier(record.task) ||
       !(record.attempt === null || (isTaskIdentifier(record.attempt) && record.task !== record.attempt))) {
     throw new Error('Invalid task record binding')
   }
   if (record.state === 'exited') {
-    if (!Number.isInteger(record.exit_code) ||
+    if (noncanonicalExitCodes.has(record) || !Number.isInteger(record.exit_code) ||
         record.exit_code < -2147483648 || record.exit_code > 2147483647) {
       throw new Error('Invalid terminal task record')
     }
