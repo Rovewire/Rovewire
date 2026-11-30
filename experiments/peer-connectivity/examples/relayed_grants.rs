@@ -1536,20 +1536,18 @@ fn advance_replay(
     cursor: &mut i64,
     received: &mut usize,
 ) -> Result<usize> {
-    let mut exited = 0;
-    for event in events {
-        ensure!(event["attempt"] == attempt, "event from a different attempt");
-        let next = cursor.checked_add(1).context("event cursor exhausted")?;
-        ensure!(
-            event_cursor(event)? == next,
-            "event cursor gap or duplicate"
-        );
-        ensure!(event_kind(event)? == "exited", "unexpected replay kind");
-        *cursor = next;
-        *received += 1;
-        exited += 1;
-    }
-    Ok(exited)
+    let event = match events {
+        [] => return Ok(0),
+        [event] => event,
+        _ => anyhow::bail!("expected at most one terminal event"),
+    };
+    ensure!(event["attempt"] == attempt, "event from a different attempt");
+    let next = cursor.checked_add(1).context("event cursor exhausted")?;
+    ensure!(event_cursor(event)? == next, "event cursor gap or duplicate");
+    ensure!(event_kind(event)? == "exited", "unexpected replay kind");
+    *cursor = next;
+    *received += 1;
+    Ok(1)
 }
 
 // Connect, negotiate admission and return the connection. Retries acquire a new
@@ -2791,6 +2789,18 @@ assert outcome == sys.argv[2], outcome
             format!("{} 0", task.to_uppercase()),
         ] {
             assert!(super::parse_exit_receipt(&malformed).is_err(), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_extra_terminal_events_without_advancing_the_checkpoint() {
+        let first = serde_json::json!({"attempt": "a", "kind": "exited", "cursor": 3});
+        for second_cursor in [3, 4] {
+            let second = serde_json::json!({"attempt": "a", "kind": "exited", "cursor": second_cursor});
+            let mut cursor = 2;
+            let mut received = 2;
+            assert!(advance_replay(&[first.clone(), second], "a", &mut cursor, &mut received).is_err());
+            assert_eq!((cursor, received), (2, 2));
         }
     }
 
