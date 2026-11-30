@@ -1340,13 +1340,56 @@ fn valid_request_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
-    let ep = relay_endpoint(&url, SecretKey::generate(), PAIRED_ALPN).await?;
+enum RecoveryRoute {
+    Direct(std::net::SocketAddrV4),
+    Relay(RelayUrl),
+}
+
+impl std::str::FromStr for RecoveryRoute {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if let Ok(address) = value.parse() {
+            return Ok(Self::Direct(address));
+        }
+        Ok(Self::Relay(value.parse()?))
+    }
+}
+
+impl RecoveryRoute {
+    async fn endpoint(&self, key: SecretKey, listen: bool) -> Result<Endpoint> {
+        match self {
+            Self::Relay(url) => relay_endpoint(url, key, PAIRED_ALPN).await,
+            Self::Direct(address) => {
+                let mut builder = Endpoint::builder(presets::Minimal)
+                    .secret_key(key)
+                    .relay_mode(RelayMode::Disabled)
+                    .alpns(vec![PAIRED_ALPN.to_vec()]);
+                if listen {
+                    builder = builder.clear_ip_transports().bind_addr(*address)?;
+                }
+                Ok(builder.bind().await?)
+            }
+        }
+    }
+
+    fn destination(&self, peer: EndpointId) -> EndpointAddr {
+        match self {
+            Self::Direct(address) => EndpointAddr::new(peer).with_ip_addr((*address).into()),
+            Self::Relay(url) => EndpointAddr::new(peer).with_relay_url(url.clone()),
+        }
+    }
+}
+
+async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<()> {
+    let ep = route.endpoint(SecretKey::generate(), matches!(role, PairedRole::Worker { .. })).await?;
     println!("id={}", ep.id());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     let peer: EndpointId = line.trim().parse()?;
-    ep.online().await;
+    if matches!(route, RecoveryRoute::Relay(_)) {
+        ep.online().await;
+    }
     match role {
         PairedRole::Worker { directory: dir, followup } => {
             ensure!(
@@ -1418,7 +1461,7 @@ async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
             println!("receipt_matched=true starts=1");
         }
         PairedRole::Requester { request_id, replay } => {
-            let address = EndpointAddr::new(peer).with_relay_url(url);
+            let address = route.destination(peer);
             let interrupted = ep.connect(address.clone(), PAIRED_ALPN).await?;
             interrupted.close(0u8.into(), b"requester disconnected");
             let rejected = ep.connect(address.clone(), PAIRED_ALPN).await?;
@@ -1958,14 +2001,16 @@ async fn receive_peer_report(
 }
 
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
-async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>, report_dir: Option<&Path>) -> Result<()> {
+async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>, report_dir: Option<&Path>) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), PAIRED_ALPN).await?;
+    let endpoint = route.endpoint(SecretKey::from_bytes(&key), false).await?;
     println!("id={}", endpoint.id());
-    wait_online(&endpoint).await;
-    let destination = EndpointAddr::new(peer).with_relay_url(url);
+    if matches!(route, RecoveryRoute::Relay(_)) {
+        wait_online(&endpoint).await;
+    }
+    let destination = route.destination(peer);
     // Negotiation has no observable effect on the worker, so it retries as a unit.
     let admitted = {
         let started = Instant::now();
