@@ -1474,12 +1474,13 @@ fn advance_replay(
     let mut exited = 0;
     for event in events {
         ensure!(event["attempt"] == attempt, "event from a different attempt");
+        let next = cursor.checked_add(1).context("event cursor exhausted")?;
         ensure!(
-            event_cursor(event)? == *cursor + 1,
+            event_cursor(event)? == next,
             "event cursor gap or duplicate"
         );
         ensure!(event_kind(event)? == "exited", "unexpected replay kind");
-        *cursor += 1;
+        *cursor = next;
         *received += 1;
         exited += 1;
     }
@@ -2518,7 +2519,7 @@ assert outcome == sys.argv[2], outcome
     }
 
 
-    use super::{event_query_args, operation_name};
+    use super::{advance_replay, event_query_args, operation_name};
 
     #[test]
     fn report_resume_requires_the_same_manifest() -> anyhow::Result<()> {
@@ -2713,6 +2714,17 @@ assert outcome == sys.argv[2], outcome
         ] {
             assert!(super::parse_exit_receipt(&malformed).is_err(), "{malformed:?}");
         }
+    }
+
+    #[test]
+    fn replay_reaches_the_last_cursor_without_wrapping() {
+        let events = [serde_json::json!({"attempt": "a", "kind": "exited", "cursor": i64::MAX})];
+        let mut cursor = i64::MAX - 1;
+        let mut received = 0;
+        assert_eq!(advance_replay(&events, "a", &mut cursor, &mut received).unwrap(), 1);
+        assert_eq!(advance_replay(&[], "a", &mut cursor, &mut received).unwrap(), 0);
+        assert!(advance_replay(&events, "a", &mut cursor, &mut received).is_err());
+        assert_eq!((cursor, received), (i64::MAX, 1));
     }
 
     #[test]
