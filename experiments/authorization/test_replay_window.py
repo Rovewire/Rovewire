@@ -4,6 +4,7 @@ The edges run in process and through a restarted worker inside the window. ADR
 004 fixes the refusal order and the retention sweep.
 """
 
+from contextlib import closing
 import json
 import multiprocessing
 from pathlib import Path
@@ -47,11 +48,11 @@ class ReplayWindowTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.workspace = Path(self.directory.name)
         initialize(self.workspace)
-        with sqlite3.connect(self.workspace / "worker.sqlite") as db, db:
+        with closing(sqlite3.connect(self.workspace / "worker.sqlite")) as db, db:
             db.execute("UPDATE grants SET issued_at = 1000, expires_at = 1400")
 
     def cancelled_rows(self):
-        with sqlite3.connect(self.workspace / "worker.sqlite") as db:
+        with closing(sqlite3.connect(self.workspace / "worker.sqlite")) as db:
             return db.execute("SELECT peer, request, deadline FROM cancellations").fetchall()
 
     def restart_and_submit(self, request, accept_by, now):
@@ -160,7 +161,7 @@ class ReplayWindowTest(unittest.TestCase):
                          ["invalid_deadline"])
         # A genuinely new request may reuse the identifier, which the record no
         # longer covers, once its own deadline and a live grant admit it.
-        with sqlite3.connect(self.workspace / "worker.sqlite") as db, db:
+        with closing(sqlite3.connect(self.workspace / "worker.sqlite")) as db, db:
             db.execute("UPDATE grants SET issued_at = 1700, expires_at = 2000 "
                        "WHERE id = 'one-test' AND consumed = 0")
         accepted = self.restart_and_submit("replayed", 1900, 1700)
