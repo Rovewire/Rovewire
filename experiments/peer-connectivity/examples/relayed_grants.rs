@@ -1,4 +1,4 @@
-use rovewire_protocol::receipt::LookupReceipt;
+use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
 use rovewire_protocol::events::{canonical_uuid, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -1326,6 +1326,7 @@ fn validate_bound_record(value: &serde_json::Value, request: &str, receipt: &str
 enum Followup {
     None,
     Query,
+    Events,
     Replay,
     Report,
 }
@@ -1381,16 +1382,37 @@ async fn paired_exchange(url: RelayUrl, role: PairedRole<'_>) -> Result<()> {
                     next = resumed;
                 }
             }
+            let outcome = LookupReceipt::decode(&recovered)?;
+            if followup == Followup::Events && matches!(outcome, LookupReceipt::Task {
+                outcome: TaskOutcome::OutcomeUnknown, ..
+            }) {
+                // Plain event lookups close here. Attempt-bound lookups also fetch the task record.
+                tokio::select! {
+                    biased;
+                    _ = next.closed() => {}
+                    result = dispatch(&next, dir) => {
+                        if let Err(error) = result {
+                            if next.close_reason().is_none() {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+            }
             next.closed().await;
             if followup == Followup::Replay {
                 let (_, resumed) = serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
                 resumed.closed().await;
             }
+            let recovered_task = match outcome {
+                LookupReceipt::Task { id, outcome: TaskOutcome::OutcomeUnknown } if followup == Followup::Events => id,
+                _ => parse_exit_receipt(&recovered)?.0,
+            };
             let starts = fs::read_to_string(dir.join("starts"))?;
             ensure!(
                 starts.lines().count() == 1
                     && original == recovered
-                    && parse_exit_receipt(&recovered)?.0 == starts.trim(),
+                    && recovered_task == starts.trim(),
                 "receipt recovery mismatch"
             );
             println!("receipt_matched=true starts=1");
@@ -2011,7 +2033,7 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
         if let Some(cursor) = checkpoint {
             let terminal = parse_exit_receipt(&receipt).ok();
             let uncertain = matches!(LookupReceipt::decode(&receipt)?, LookupReceipt::Task {
-                outcome: rovewire_protocol::receipt::TaskOutcome::OutcomeUnknown, ..
+                outcome: TaskOutcome::OutcomeUnknown, ..
             }) && mode == "lookup-attempt-events";
             let from = if terminal.is_some() || uncertain { 0 } else { cursor };
             let query = serde_json::to_string(&(id, from))?;
@@ -2394,6 +2416,7 @@ async fn main() -> Result<()> {
         [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report") => {
             let followup = match mode.as_str() {
                 "serve-peer" => Followup::None,
+                "serve-events" => Followup::Events,
                 "serve-replay" => Followup::Replay,
                 "serve-report" => Followup::Report,
                 _ => Followup::Query,
