@@ -1,6 +1,6 @@
 # 003. Execution authority and dispatch
 
-Status — proposed. Single-use consumption, membership resolution, the independent member-lease versus task-grant expiry matrix and the documented refusal order have fixture evidence. Offline lease expiry, revision ordering and a monotonic decision clock hold across a restart in a bounded fixture. Cancellation of an already-running task remains open, and the replay-window retention policy is bounded in ADR 004.
+Status — proposed. Single-use consumption, membership resolution, the independent member-lease versus task-grant expiry matrix and the documented refusal order have fixture evidence. Offline lease expiry, revision ordering and a monotonic decision clock hold across a restart in a bounded fixture. The relayed worker fixture distinguishes a stop acknowledgement from a confirmed attempt exit. ADR 004 bounds replay-window retention.
 
 ## Authority
 
@@ -65,4 +65,4 @@ The [authority fixture](../../experiments/authorization/authority_store.py) adds
 
 - Natural expiry and operator revocation are rendered in the same record by the earlier worker fixture, which stores an expired grant in its revoked set. A consumer cannot then tell a revocation from an expiry, and the grant identifier is effectively blacklisted. The authority fixture keeps the two facts apart; the older fixture should follow.
 - Member and grant revisions are independent counters. Ordering between a membership revocation and a grant revocation is undefined, and nothing in the fixture relates them.
-- Cancellation of an already-running task still requires separate confirmation from the executor.
+- The [relayed worker fixture](../../experiments/peer-connectivity/examples/relayed_grants.rs) polls the executor after requesting a stop. The targeted attempt exits with code 125 while a second attempt continues. This covers the fixture process. Process-tree termination for general workloads still needs qualification.
