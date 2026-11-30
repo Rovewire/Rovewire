@@ -2022,7 +2022,7 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
                     endpoint.connect(destination.clone(), PAIRED_ALPN),
                 )
                 .await
-                .context("relay dial timed out")??;
+                .context("peer dial timed out")??;
                 if checkpoint.is_some() && env::var_os("ROVEWIRE_TRACE_LOOKUP_CONNECT").is_some() {
                     println!("lookup_connected");
                 }
