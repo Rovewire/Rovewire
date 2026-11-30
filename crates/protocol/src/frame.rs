@@ -3,6 +3,10 @@ use serde_json::json;
 use std::io::{self, Read, Write};
 
 const MAX_HELLO_BYTES: usize = 16 * 1024;
+const HEADER_BYTES: usize = size_of::<u32>();
+
+/// Maximum encoded hello size, including its big-endian length prefix.
+pub const MAX_HELLO_FRAME_BYTES: usize = HEADER_BYTES + MAX_HELLO_BYTES;
 
 pub fn exchange(
     reader: impl Read,
@@ -17,7 +21,7 @@ pub fn exchange_decision(
     mut writer: impl Write,
     features: &[&str],
 ) -> io::Result<Decision> {
-    let mut header = [0; 4];
+    let mut header = [0; HEADER_BYTES];
     reader.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;
     if size > MAX_HELLO_BYTES {

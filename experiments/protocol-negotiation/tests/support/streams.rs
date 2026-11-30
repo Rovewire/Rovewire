@@ -24,7 +24,7 @@ fn cases() -> [(Value, Value); 4] {
 pub async fn receive(conn: Connection) -> Result<()> {
     // A malformed stream must leave the connection available for the next hello.
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let malformed = recv.read_to_end(16 * 1024 + 4).await?;
+    let malformed = recv.read_to_end(rovewire_protocol::frame::MAX_HELLO_FRAME_BYTES).await?;
     let mut rejected = Vec::new();
     let error = exchange(malformed.as_slice(), &mut rejected, &["query"]).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -32,7 +32,7 @@ pub async fn receive(conn: Connection) -> Result<()> {
     send.finish()?;
     for _ in &cases() {
         let (mut send, mut recv) = conn.accept_bi().await?;
-        let frame = recv.read_to_end(16 * 1024 + 4).await?;
+        let frame = recv.read_to_end(rovewire_protocol::frame::MAX_HELLO_FRAME_BYTES).await?;
         let mut reply = Vec::new();
         exchange(frame.as_slice(), &mut reply, &["query"])?;
         send.write_all(&reply).await?;
