@@ -38,7 +38,7 @@ test('peer activation isolates the linker path and preserves the host environmen
   assert.equal(process.env.LD_LIBRARY_PATH, '/fixture/host-libs')
 })
 
-test('disposing a pending activation stops its running peer process', {
+test('only disposal of the activating fiber interrupts its peer process', {
   skip: process.platform === 'win32' && 'requires a POSIX executable fixture',
   timeout: 5000,
 }, async t => {
@@ -58,7 +58,12 @@ test('disposing a pending activation stops its running peer process', {
   ].join('\n') + '\n', { mode: 0o700 })
   const { apply } = await import(pathToFileURL(join(dir, 'index.js')))
   let dispose
-  const activation = apply({ fiber: { effect(setup) { dispose = setup() } } })
+  let notify
+  const fiber = { uid: 1, effect(setup) { dispose = setup() } }
+  const activation = apply({ fiber, on(event, handler) {
+    assert.equal(event, 'internal/plugin')
+    notify = handler
+  } })
   const rejected = assert.rejects(activation, { name: 'AbortError' })
   try {
     let pid
@@ -71,8 +76,17 @@ test('disposing a pending activation stops its running peer process', {
         return false
       }
     })
+    notify({ uid: null })
+    notify(fiber)
+    // An unrelated disposal and the live fiber's own registration must leave activation pending.
+    const status = await Promise.race([
+      activation.then(() => 'completed', () => 'rejected'),
+      new Promise(resolve => setTimeout(() => resolve('pending'), 50)),
+    ])
+    assert.equal(status, 'pending')
     process.kill(pid, 0)
-    dispose()
+    fiber.uid = null
+    notify(fiber)
     await rejected
     await waitFor(() => {
       try { process.kill(pid, 0); return false } catch (error) {
