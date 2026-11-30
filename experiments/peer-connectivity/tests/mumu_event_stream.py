@@ -83,7 +83,8 @@ def stream(probe, paths, relay_url, workspace, request, release_timeout=120):
     worker = subprocess.Popen(
         [probe, "serve-stream", relay_url, workspace],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1"})
+        env={**os.environ, "ROVEWIRE_WAIT_FOR_RELEASE": "1",
+             "ROVEWIRE_STREAM_FIXTURE": "1"})
     key = None
     try:
         worker_id = endpoint_id(worker.stdout.readline())

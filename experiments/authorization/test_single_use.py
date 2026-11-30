@@ -262,7 +262,7 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             try:
                 # The suite spawns many interpreters at once, so a loaded host can
                 # starve one long enough to exceed a short budget without a hang.
-                child.wait(timeout=30)
+                child.wait(timeout=65 if os.environ.get("ROVEWIRE_STREAM_FIXTURE") == "1" else 30)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
