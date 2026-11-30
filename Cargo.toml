@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/core", "crates/protocol", "experiments/peer-connectivity", "experiments/protocol-negotiation"]
+members = ["crates/core", "crates/gateway", "crates/protocol", "experiments/peer-connectivity", "experiments/protocol-negotiation"]
 resolver = "3"

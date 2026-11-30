@@ -1,0 +1,138 @@
+use std::env;
+use std::io::{self, Write};
+use std::net::SocketAddr;
+#[cfg(feature = "node-core")]
+use std::path::PathBuf;
+
+#[cfg(feature = "node-core")]
+use rovewire_core::authority::Authority;
+#[cfg(feature = "node-core")]
+use rovewire_gateway::CoreConfig;
+use rovewire_gateway::{DirectMode, EndpointId, Gateway, GatewayConfig, RelayMode, SecretKey};
+use serde::Deserialize;
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Configuration {
+    secret_key: Option<SecretKey>,
+    allowed_peers: Vec<EndpointId>,
+    bind_addr: Option<SocketAddr>,
+    #[serde(default)]
+    relay: bool,
+    #[cfg(feature = "node-core")]
+    database: Option<String>,
+    #[cfg(feature = "node-core")]
+    #[serde(default)]
+    workspaces: Vec<Workspace>,
+}
+
+#[cfg(feature = "node-core")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    id: String,
+    root: PathBuf,
+    peers: Vec<EndpointId>,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = env::args_os().skip(1);
+    let path = args
+        .next()
+        .ok_or("usage: rovewire-gateway CONFIG.json [--owned]")?;
+    let owned = match args.next() {
+        None => false,
+        Some(flag) if flag == "--owned" && args.next().is_none() => true,
+        _ => return Err("usage: rovewire-gateway CONFIG.json [--owned]".into()),
+    };
+    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(path)?)?;
+    let config = GatewayConfig {
+        secret_key: configuration.secret_key,
+        allowed_peers: configuration.allowed_peers.iter().copied().collect(),
+        relay_mode: if configuration.relay {
+            RelayMode::Default
+        } else {
+            RelayMode::Disabled
+        },
+        direct: configuration
+            .bind_addr
+            .map_or(DirectMode::Default, DirectMode::Bind),
+        ..GatewayConfig::default()
+    };
+    #[cfg(feature = "node-core")]
+    let gateway = if let Some(database) = configuration.database {
+        let mut authority = Authority::default();
+        for peer in configuration.allowed_peers {
+            authority.add_member(&peer.to_string());
+        }
+        for workspace in configuration.workspaces {
+            authority.add_workspace(&workspace.id, workspace.root);
+            for peer in workspace.peers {
+                authority.grant_workspace(&peer.to_string(), &workspace.id);
+            }
+        }
+        Gateway::bind_with_core(
+            config,
+            CoreConfig {
+                database,
+                authority,
+                executor: None,
+            },
+        )
+        .await?
+    } else {
+        Gateway::bind(config).await?
+    };
+    #[cfg(not(feature = "node-core"))]
+    let gateway = Gateway::bind(config).await?;
+
+    let handle = gateway.attach();
+    if configuration.relay {
+        handle.online().await?;
+    }
+    let address = serde_json::to_vec(&handle.addr())?;
+    {
+        let mut stdout = io::stdout().lock();
+        if owned {
+            stdout.write_all(&u32::try_from(address.len())?.to_be_bytes())?;
+            stdout.write_all(&address)?;
+        } else {
+            stdout.write_all(&address)?;
+            writeln!(stdout)?;
+        }
+        stdout.flush()?;
+    }
+
+    let mut listeners = JoinSet::new();
+    for _ in 0..4 {
+        let handle = handle.clone();
+        listeners.spawn(async move {
+            while !handle.is_closed() {
+                let _ = handle.accept().await;
+            }
+        });
+    }
+    if owned {
+        tokio::select! {
+            _ = stdin_closed() => {},
+            result = tokio::signal::ctrl_c() => result?,
+        }
+    } else {
+        tokio::signal::ctrl_c().await?;
+    }
+    gateway.dispose().await?;
+    listeners.shutdown().await;
+    Ok(())
+}
+
+async fn stdin_closed() {
+    let (done, wait) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        let _ = done.send(());
+    });
+    let _ = wait.await;
+}
