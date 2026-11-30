@@ -22,7 +22,7 @@ def measure(workspace):
             with db:
                 db.execute(
                     """INSERT INTO grants(id, peer, capability, issued_at, expires_at)
-                       VALUES (?, 'local', 'project.test', unixepoch(), unixepoch() + 300)""",
+                       VALUES (?, 'local', 'project.test', strftime('%s', 'now'), strftime('%s', 'now') + 300)""",
                     (grant,),
                 )
             start = time.perf_counter_ns()
