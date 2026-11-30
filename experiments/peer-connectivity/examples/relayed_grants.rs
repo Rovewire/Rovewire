@@ -337,7 +337,12 @@ fn publish_report(partial: &Path, directory: &Path, artifact: &rovewire_protocol
         fs::remove_file(partial)?;
         anyhow::bail!("report integrity mismatch");
     }
+    // Open the directory before publication so an open failure leaves the original intact.
+    #[cfg(unix)]
+    let parent = fs::File::open(directory)?;
     fs::rename(partial, directory.join(digest))?;
+    #[cfg(unix)]
+    parent.sync_all().context("report renamed but directory sync failed")?;
     Ok(())
 }
 
