@@ -1,5 +1,5 @@
 //! Host Adapter boundary: projection of native host events into the three
-//! event classes fixed by the R1-A design.
+//! event classes fixed by the R1-A design, plus the durable ingress identity.
 //!
 //! Classification happens before any shared cursor is assigned:
 //! - Canonical events enter the Session Log;
@@ -11,10 +11,19 @@
 //! An unknown host event that actually carries final answer text, tool call
 //! status, terminal state, a receipt or an authorization outcome must not be
 //! silently dropped: the adapter returns CoreError::AdaptationGap instead.
+//!
+//! Every projected event carries an adapter-minted `ingress_id` that stays
+//! stable across transport retries and adapter restarts. Core keys
+//! de-duplication on (session_id, ingress_id) and answers a re-delivery with
+//! the cursor assigned to the original delivery instead of appending a second
+//! entry.
 
 use crate::CoreError;
 use rovewire_protocol::session::HostEventEnvelope;
 use serde_json::Value;
+
+/// Upper bound on the byte length of one ingress identity.
+pub const INGRESS_ID_MAX_BYTES: usize = 128;
 
 #[derive(Clone, Debug)]
 pub struct RawHostEvent {
@@ -50,6 +59,30 @@ pub enum Projection {
     HostOnly,
 }
 
+/// One classified host event with its durable ingress identity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IngressEvent {
+    /// Stable identity minted by the adapter for this logical event. It must be
+    /// unique within a Session and survive adapter restarts.
+    pub ingress_id: String,
+    pub projection: Projection,
+}
+
+impl IngressEvent {
+    pub fn new(ingress_id: impl Into<String>, projection: Projection) -> Self {
+        Self {
+            ingress_id: ingress_id.into(),
+            projection,
+        }
+    }
+
+    pub fn is_valid_id(ingress_id: &str) -> bool {
+        !ingress_id.is_empty()
+            && ingress_id.len() <= INGRESS_ID_MAX_BYTES
+            && !ingress_id.chars().any(char::is_control)
+    }
+}
+
 pub struct AttemptContext {
     pub session_id: String,
     pub task_id: String,
@@ -58,9 +91,13 @@ pub struct AttemptContext {
 }
 
 /// Sink receiving events already classified by the adapter at projection
-/// time. Err(CoreError::AdaptationGap) marks an unknown host event that
-/// carries canonical semantics and must not be silently omitted.
-pub type EventSink<'a> = &'a mut dyn FnMut(Result<Projection, CoreError>);
+/// time. The returned cursor is the Session Log cursor assigned to that
+/// ingress event (0 for an omitted host-only event), or the cursor of the
+/// original delivery when the same ingress identity is re-delivered.
+/// Err(CoreError::AdaptationGap) marks an unknown host event that carries
+/// canonical semantics and must not be silently omitted.
+pub type EventSink<'a> =
+    &'a mut dyn FnMut(Result<IngressEvent, CoreError>) -> Result<u64, CoreError>;
 
 /// A Host Adapter maps one host Agent Core onto the shared domain model.
 /// Core never sees Cordis, DSH UI or MCP-specific internals.

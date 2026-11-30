@@ -1,9 +1,14 @@
 //! Rovewire Node Core: requester-scoped idempotency, Session/Task/Attempt/Step
 //! state, the session-cursor Session Log, fail-closed authority checks and
 //! outcome_unknown crash recovery. Host-neutral by construction (ADR 003/004,
-//! docs/design/r1-a-session-design.md).
+//! docs/design/r1-a-session-design.md, docs/design/r1-a-core-hardening.md).
+//!
+//! Storage is one SQLite engine built from the bundled amalgamation on every
+//! target; identifiers are UUID v4; request fingerprints are SHA-256 over a
+//! canonical JSON encoding.
 
 pub mod authority;
+pub mod canonical;
 pub mod host;
 mod ids;
 pub mod sqlite;
@@ -17,6 +22,11 @@ pub enum CoreError {
     ProfileEscalated,
     SessionNotFound,
     Forbidden,
+    /// Authorization was withdrawn after it had been granted. Reads fail
+    /// closed; already delivered replica data is not claimed to be erased.
+    Revoked,
+    /// The ingress identity attached by a Host Adapter is missing or unusable.
+    IngressRejected,
     Conflict,
     NotFound,
     InvalidCursor,

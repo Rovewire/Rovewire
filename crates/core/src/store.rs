@@ -1,12 +1,27 @@
 //! Durable Session/Task/Attempt/Step store with a session-scoped contiguous
 //! cursor log. All mutating operations persist before dispatch; replay and
 //! detail reads never execute anything.
+//!
+//! Transaction rules (R1-A hardening, docs/design/r1-a-core-hardening.md):
+//! - a Session Log append commits in the same transaction as the Task, Attempt
+//!   or Step state change it describes;
+//! - `events_after` reads the entries and the watermark in one read transaction;
+//! - `get_snapshot_page` reads Session metadata, Task/Attempt history, one log
+//!   page and its watermark in one read transaction;
+//! - admission decisions are taken inside the write transaction, so two
+//!   concurrent submissions cannot both claim an idle Session;
+//! - host ingress is de-duplicated by (session_id, ingress_id) inside the same
+//!   transaction that appends the entry, so a re-delivery returns the original
+//!   cursor and appends nothing.
 
 use crate::CoreError;
 use crate::authority::Authority;
-use crate::host::{AttemptContext, CanonicalEvent, HostAdapter, Projection, ToolCallProjection};
-use crate::ids::{new_uuid, now_seconds, sha256_hex};
-use crate::sqlite::{Connection, SqlValue};
+use crate::canonical::{fingerprint, legacy_fingerprint, sha256_hex};
+use crate::host::{
+    AttemptContext, CanonicalEvent, HostAdapter, IngressEvent, Projection, ToolCallProjection,
+};
+use crate::ids::{new_uuid, now_seconds};
+use crate::sqlite::{Connection, SqlValue, TxMode};
 use rovewire_protocol::session::{
     AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES, SESSION_EVENT_SCHEMA, SessionLogEntry,
     validate_increment, validate_snapshot,
@@ -17,6 +32,18 @@ use std::cell::RefCell;
 
 const MAX_DETAIL_BYTES: usize = 1024 * 1024;
 
+/// Current store schema version, recorded in `PRAGMA user_version`.
+///
+/// Version 1 is the pre-hardening store (identical tables, no
+/// `requests.scheme`, no `ingress`); it is upgraded additively in place.
+pub const STORE_SCHEMA_VERSION: u32 = 2;
+
+/// Maximum entries returned by one snapshot page.
+pub const SNAPSHOT_PAGE_ENTRIES: usize = 256;
+
+const LEGACY_FINGERPRINT_SCHEME: i64 = 1;
+const CANONICAL_FINGERPRINT_SCHEME: i64 = 2;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS requests(
     peer TEXT NOT NULL,
@@ -24,6 +51,7 @@ CREATE TABLE IF NOT EXISTS requests(
     fingerprint TEXT NOT NULL,
     kind TEXT NOT NULL,
     response_json TEXT NOT NULL,
+    scheme INTEGER NOT NULL DEFAULT 2,
     PRIMARY KEY(peer, request_id)
 );
 CREATE TABLE IF NOT EXISTS sessions(
@@ -95,6 +123,12 @@ CREATE TABLE IF NOT EXISTS details(
     content TEXT NOT NULL,
     PRIMARY KEY(session_id, detail_ref)
 );
+CREATE TABLE IF NOT EXISTS ingress(
+    session_id TEXT NOT NULL,
+    ingress_id TEXT NOT NULL,
+    session_cursor INTEGER NOT NULL,
+    PRIMARY KEY(session_id, ingress_id)
+);
 ";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -144,12 +178,25 @@ pub struct TaskView {
     pub attempts: Vec<AttemptView>,
 }
 
+/// One bounded, resumable snapshot page.
+///
+/// The four parts of a page (Session metadata, Task/Attempt history, log
+/// entries and `snapshot_cursor`) come from one consistent read. The log
+/// entries are exactly the cursors `(after_cursor, next_cursor]`; continue with
+/// `after_cursor = next_cursor` until `has_more` is false, at which point
+/// `next_cursor == snapshot_cursor` and the assembled log is the complete
+/// retained prefix required by the approved snapshot contract.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SessionSnapshot {
+pub struct SnapshotPage {
     pub session: SessionRecord,
     pub tasks: Vec<TaskView>,
     pub log: Vec<SessionLogEntry>,
+    /// Cursor of the last entry in this page, or `after_cursor` for an empty page.
+    pub next_cursor: u64,
+    /// Watermark of the retained log observed by the same consistent read.
     pub snapshot_cursor: u64,
+    /// True when entries after `next_cursor` still exist.
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,20 +246,32 @@ fn state_name(state: AgentTaskState) -> &'static str {
     }
 }
 
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, CoreError> {
+    let rows = conn
+        .run(
+            "SELECT name FROM pragma_table_info(?) WHERE name = ?",
+            &[SqlValue::text(table), SqlValue::text(column)],
+        )
+        .map_err(CoreError::Storage)?;
+    Ok(!rows.is_empty())
+}
+
 pub struct NodeCore {
     conn: Connection,
     epoch: String,
+    adopted_legacy_store: bool,
 }
 
 impl NodeCore {
-    /// Open the store, mint a new worker epoch and adopt orphaned active
-    /// attempts exactly once into outcome_unknown. Nothing is retried.
+    /// Open the store, apply additive schema migration and adopt orphaned
+    /// active attempts exactly once into outcome_unknown. Nothing is retried.
     pub fn open(path: &str) -> Result<Self, CoreError> {
         let conn = Connection::open(path).map_err(CoreError::Storage)?;
-        conn.execute_batch(SCHEMA).map_err(CoreError::Storage)?;
+        let adopted_legacy_store = migrate(&conn)?;
         let core = Self {
             conn,
             epoch: new_uuid(),
+            adopted_legacy_store,
         };
         core.recover_orphans()?;
         Ok(core)
@@ -220,6 +279,17 @@ impl NodeCore {
 
     pub fn epoch(&self) -> &str {
         &self.epoch
+    }
+
+    /// Schema version the store was opened at.
+    pub fn store_schema_version(&self) -> u32 {
+        STORE_SCHEMA_VERSION
+    }
+
+    /// True when the file already contained a pre-hardening store that was
+    /// upgraded in place by this open.
+    pub fn adopted_legacy_store(&self) -> bool {
+        self.adopted_legacy_store
     }
 
     fn one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<Vec<SqlValue>>, CoreError> {
@@ -232,6 +302,25 @@ impl NodeCore {
         Ok(())
     }
 
+    /// One consistent read. Every query inside the closure observes the same
+    /// database snapshot.
+    fn read<T>(&self, body: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreError> {
+        let tx = self.conn.begin(TxMode::Read).map_err(CoreError::Storage)?;
+        let value = body()?;
+        tx.commit().map_err(CoreError::Storage)?;
+        Ok(value)
+    }
+
+    /// One serialized write. Any error rolls the whole unit back.
+    fn write<T>(&self, body: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreError> {
+        let tx = self.conn.begin(TxMode::Write).map_err(CoreError::Storage)?;
+        let value = body()?;
+        tx.commit().map_err(CoreError::Storage)?;
+        Ok(value)
+    }
+
+    /// Append one entry, assigning the next Session cursor inside the caller's
+    /// transaction. Cursor assignment and the entry commit together.
     fn append_log(
         &self,
         session_id: &str,
@@ -241,18 +330,13 @@ impl NodeCore {
         step_id: Option<&str>,
         payload: Value,
     ) -> Result<u64, CoreError> {
-        let cursor =
-            self.one(
-                "SELECT COALESCE(MAX(session_cursor), 0) + 1 FROM session_log WHERE session_id = ?",
-                &[SqlValue::text(session_id)],
-            )?
-            .and_then(|row| row[0].as_int())
-            .ok_or_else(|| CoreError::Storage("cursor query failed".into()))? as u64;
-        self.none(
-            "INSERT INTO session_log VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        let row = self.one(
+            "INSERT INTO session_log (session_id, session_cursor, event_kind, occurred_at, task_id, attempt_id, step_id, payload_json)
+             VALUES (?, (SELECT COALESCE(MAX(session_cursor), 0) + 1 FROM session_log WHERE session_id = ?), ?, ?, ?, ?, ?, ?)
+             RETURNING session_cursor",
             &[
                 SqlValue::text(session_id),
-                SqlValue::Int(cursor as i64),
+                SqlValue::text(session_id),
                 SqlValue::text(kind),
                 SqlValue::Int(now_seconds() as i64),
                 task_id.map(SqlValue::text).unwrap_or(SqlValue::Null),
@@ -261,7 +345,9 @@ impl NodeCore {
                 SqlValue::text(payload.to_string()),
             ],
         )?;
-        Ok(cursor)
+        row.and_then(|row| row[0].as_int())
+            .map(|cursor| cursor as u64)
+            .ok_or_else(|| CoreError::Storage("cursor assignment failed".into()))
     }
 
     fn session(&self, session_id: &str) -> Result<SessionRecord, CoreError> {
@@ -279,42 +365,66 @@ impl NodeCore {
         })
     }
 
-    fn authorize_session(
+    /// Current-authorization check for one Session on the current call.
+    fn authorize_read(
         &self,
         requester: &str,
         session_id: &str,
+        authority: &Authority,
     ) -> Result<SessionRecord, CoreError> {
         let session = self.session(session_id)?;
-        if session.owner != requester {
-            // Fail closed without revealing the session to other requesters.
-            return Err(CoreError::Forbidden);
-        }
+        authority.check_read(requester, &session.owner, &session.workspace_id)?;
         Ok(session)
     }
 
+    /// Requester-scoped idempotency read. A pre-hardening row is recognized by
+    /// its legacy fingerprint, then re-stamped with the canonical one exactly
+    /// once so later calls use strict canonical comparison.
     fn idempotent<T: for<'de> Deserialize<'de>>(
         &self,
         requester: &str,
         request_id: &str,
-        fingerprint: &str,
+        canonical: &str,
+        legacy: &str,
     ) -> Result<Option<T>, CoreError> {
         let row = self.one(
-            "SELECT fingerprint, response_json FROM requests WHERE peer = ? AND request_id = ?",
+            "SELECT fingerprint, response_json, scheme FROM requests WHERE peer = ? AND request_id = ?",
             &[SqlValue::text(requester), SqlValue::text(request_id)],
         )?;
-        match row {
-            None => Ok(None),
-            Some(row) => {
-                if row[0].as_text() != Some(fingerprint) {
-                    return Err(CoreError::Conflict);
-                }
-                let value = serde_json::from_str(row[1].as_text().unwrap_or_default())
-                    .map_err(|_| CoreError::Storage("stored response is invalid".into()))?;
-                Ok(Some(value))
-            }
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let stored = row[0].as_text().unwrap_or_default();
+        let scheme = row[2].as_int().unwrap_or(LEGACY_FINGERPRINT_SCHEME);
+        let matches = if scheme == CANONICAL_FINGERPRINT_SCHEME {
+            stored == canonical
+        } else {
+            stored == legacy
+        };
+        if !matches {
+            return Err(CoreError::Conflict);
         }
+        let value = serde_json::from_str(row[1].as_text().unwrap_or_default())
+            .map_err(|_| CoreError::Storage("stored response is invalid".into()))?;
+        if scheme != CANONICAL_FINGERPRINT_SCHEME {
+            self.write(|| -> Result<(), CoreError> {
+                self.none(
+                    "UPDATE requests SET fingerprint = ?, scheme = ? WHERE peer = ? AND request_id = ?",
+                    &[
+                        SqlValue::text(canonical),
+                        SqlValue::Int(CANONICAL_FINGERPRINT_SCHEME),
+                        SqlValue::text(requester),
+                        SqlValue::text(request_id),
+                    ],
+                )
+            })?;
+        }
+        Ok(Some(value))
     }
 
+    /// Persist the idempotency record inside the caller's transaction. A
+    /// concurrent duplicate makes the whole unit roll back instead of leaving
+    /// a half-created Session or Task behind.
     fn record_request(
         &self,
         requester: &str,
@@ -323,19 +433,25 @@ impl NodeCore {
         kind: &str,
         response: &impl Serialize,
     ) -> Result<(), CoreError> {
+        let encoded = serde_json::to_string(response)
+            .map_err(|_| CoreError::Storage("response encoding failed".into()))?;
         self.none(
-            "INSERT INTO requests VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO requests (peer, request_id, fingerprint, kind, response_json, scheme)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(peer, request_id) DO NOTHING",
             &[
                 SqlValue::text(requester),
                 SqlValue::text(request_id),
                 SqlValue::text(fingerprint),
                 SqlValue::text(kind),
-                SqlValue::text(
-                    serde_json::to_string(response)
-                        .map_err(|_| CoreError::Storage("response encoding failed".into()))?,
-                ),
+                SqlValue::text(encoded),
+                SqlValue::Int(CANONICAL_FINGERPRINT_SCHEME),
             ],
-        )
+        )?;
+        if self.conn.changes() == 0 {
+            return Err(CoreError::Conflict);
+        }
+        Ok(())
     }
 
     /// Create a logical Session only: no Task, no Attempt, no Agent execution.
@@ -347,10 +463,17 @@ impl NodeCore {
         profile_json: &str,
         authority: &Authority,
     ) -> Result<SessionRecord, CoreError> {
-        let fingerprint =
-            sha256_hex(format!("create_session|{workspace_id}|{profile_json}").as_bytes());
+        // Structured canonical fingerprint: key order, whitespace and the
+        // serializer that produced profile_json cannot change the identity.
+        let profile_value: Value =
+            serde_json::from_str(profile_json).map_err(|_| CoreError::ProfileRejected)?;
+        let fingerprint = fingerprint(
+            "create_session",
+            &json!({"workspace_id": workspace_id, "profile": profile_value}),
+        );
+        let legacy = legacy_fingerprint("create_session", &[workspace_id, profile_json]);
         if let Some(record) =
-            self.idempotent::<SessionRecord>(requester, request_id, &fingerprint)?
+            self.idempotent::<SessionRecord>(requester, request_id, &fingerprint, &legacy)?
         {
             return Ok(record);
         }
@@ -366,32 +489,23 @@ impl NodeCore {
             created_at: now_seconds(),
             busy: false,
         };
-        self.none("BEGIN IMMEDIATE", &[])?;
-        let result = (|| {
+        let created = record.clone();
+        let fingerprint = fingerprint.clone();
+        self.write(|| -> Result<(), CoreError> {
             self.none(
                 "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, 0)",
                 &[
-                    SqlValue::text(&record.session_id),
+                    SqlValue::text(&created.session_id),
                     SqlValue::text(requester),
                     SqlValue::text(workspace_id),
                     SqlValue::text(profile_json),
-                    SqlValue::text(&record.profile_digest),
-                    SqlValue::Int(record.created_at as i64),
+                    SqlValue::text(&created.profile_digest),
+                    SqlValue::Int(created.created_at as i64),
                 ],
             )?;
-            self.record_request(requester, request_id, &fingerprint, "session", &record)?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.none("COMMIT", &[])?;
-                Ok(record)
-            }
-            Err(error) => {
-                let _ = self.none("ROLLBACK", &[]);
-                Err(error)
-            }
-        }
+            self.record_request(requester, request_id, &fingerprint, "session", &created)
+        })?;
+        Ok(record)
     }
 
     /// Submit one instruction. Idle admission creates exactly one Task and one
@@ -403,30 +517,42 @@ impl NodeCore {
         request_id: &str,
         session_id: &str,
         prompt: &str,
+        authority: &Authority,
         host: &mut dyn HostAdapter,
     ) -> Result<TurnOutcome, CoreError> {
-        let session = self.authorize_session(requester, session_id)?;
-        let fingerprint = sha256_hex(format!("submit_turn|{session_id}|{prompt}").as_bytes());
+        // Authorization on the current call also covers an idempotent replay of
+        // an earlier submission: a revoked requester never receives a stored
+        // outcome.
+        self.authorize_read(requester, session_id, authority)?;
+        let fingerprint = fingerprint(
+            "submit_turn",
+            &json!({"session_id": session_id, "prompt": prompt}),
+        );
+        let legacy = legacy_fingerprint("submit_turn", &[session_id, prompt]);
         if let Some(outcome) =
-            self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint)?
+            self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint, &legacy)?
         {
             let state = self.task_state(&outcome.task_id)?;
             return Ok(TurnOutcome { state, ..outcome });
         }
         let task_id = new_uuid();
-        let queued = session.busy;
-        let attempt_id = if queued { None } else { Some(new_uuid()) };
-        let outcome = TurnOutcome {
-            task_id: task_id.clone(),
-            attempt_id: attempt_id.clone(),
-            state: if queued {
+        // Admission and acceptance are one serialized write: the busy flag is
+        // read inside the transaction, so two concurrent submissions on an
+        // idle Session yield exactly one Attempt and one queued Task.
+        let outcome = self.write(|| -> Result<TurnOutcome, CoreError> {
+            let session = self.authorize_read(requester, session_id, authority)?;
+            let queued = session.busy;
+            let attempt_id = if queued { None } else { Some(new_uuid()) };
+            let state = if queued {
                 AgentTaskState::Queued
             } else {
                 AgentTaskState::Running
-            },
-        };
-        self.none("BEGIN IMMEDIATE", &[])?;
-        let accepted = (|| {
+            };
+            let outcome = TurnOutcome {
+                task_id: task_id.clone(),
+                attempt_id: attempt_id.clone(),
+                state,
+            };
             self.none(
                 "INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)",
                 &[
@@ -435,7 +561,7 @@ impl NodeCore {
                     SqlValue::text(requester),
                     SqlValue::text(request_id),
                     SqlValue::text(prompt),
-                    SqlValue::text(state_name(outcome.state)),
+                    SqlValue::text(state_name(state)),
                     SqlValue::Int(now_seconds() as i64),
                 ],
             )?;
@@ -482,17 +608,11 @@ impl NodeCore {
                 )?;
             }
             self.record_request(requester, request_id, &fingerprint, "task", &outcome)?;
-            Ok(())
-        })();
-        if let Err(error) = accepted {
-            let _ = self.none("ROLLBACK", &[]);
-            return Err(error);
-        }
-        self.none("COMMIT", &[])?;
-        let Some(attempt) = attempt_id else {
+            Ok(outcome)
+        })?;
+        let Some(attempt) = outcome.attempt_id.clone() else {
             return Ok(outcome);
         };
-
         let context = AttemptContext {
             session_id: session_id.into(),
             task_id: task_id.clone(),
@@ -501,14 +621,23 @@ impl NodeCore {
         };
         let projection_error: RefCell<Option<CoreError>> = RefCell::new(None);
         let run_result = {
-            let mut sink = |projected: Result<Projection, CoreError>| {
+            let mut sink = |projected: Result<IngressEvent, CoreError>| -> Result<u64, CoreError> {
+                // A failed attempt stops accepting further projections, so a
+                // host that ignores the error cannot partially apply the rest
+                // of the batch after an adaptation gap.
                 if projection_error.borrow().is_some() {
-                    return;
+                    return Err(CoreError::HostFailed("ingress already rejected".into()));
                 }
-                let result =
-                    projected.and_then(|projection| self.apply_projection(&context, projection));
-                if let Err(error) = result {
-                    *projection_error.borrow_mut() = Some(error);
+                let result = projected.and_then(|event| self.apply_ingress(&context, event));
+                match result {
+                    Ok(cursor) => Ok(cursor),
+                    Err(error) => {
+                        let mut slot = projection_error.borrow_mut();
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                        Err(CoreError::HostFailed("ingress rejected".into()))
+                    }
                 }
             };
             host.run(&context, &mut sink)
@@ -563,8 +692,7 @@ impl NodeCore {
             )?
             .and_then(|row| row[0].as_text().map(str::to_string))
             .ok_or(CoreError::NotFound)?;
-        self.none("BEGIN IMMEDIATE", &[])?;
-        let result = (|| {
+        self.write(|| -> Result<(), CoreError> {
             self.none(
                 "UPDATE attempts SET outcome = ?, ended_at = ? WHERE attempt_id = ?",
                 &[
@@ -598,58 +726,87 @@ impl NodeCore {
                 json!({"state": state_name(state)}),
             )?;
             Ok(())
-        })();
-        match result {
-            Ok(()) => self.none("COMMIT", &[]),
-            Err(error) => {
-                let _ = self.none("ROLLBACK", &[]);
-                Err(error)
-            }
-        }
+        })
     }
 
+    /// Apply one ingress event exactly once. The de-duplication record, the
+    /// state change and the log append share one transaction, so a lost ack
+    /// followed by a re-delivery returns the original cursor and appends
+    /// nothing.
+    fn apply_ingress(
+        &self,
+        context: &AttemptContext,
+        event: IngressEvent,
+    ) -> Result<u64, CoreError> {
+        let ingress_id = event.ingress_id.clone();
+        if !IngressEvent::is_valid_id(&ingress_id) {
+            return Err(CoreError::IngressRejected);
+        }
+        self.write(|| -> Result<u64, CoreError> {
+            if let Some(cursor) = self.ingress_cursor(&context.session_id, &ingress_id)? {
+                return Ok(cursor);
+            }
+            let cursor = self.apply_projection(context, event.projection)?;
+            self.none(
+                "INSERT INTO ingress (session_id, ingress_id, session_cursor) VALUES (?, ?, ?)",
+                &[
+                    SqlValue::text(&context.session_id),
+                    SqlValue::text(&ingress_id),
+                    SqlValue::Int(cursor as i64),
+                ],
+            )?;
+            Ok(cursor)
+        })
+    }
+
+    fn ingress_cursor(&self, session_id: &str, ingress_id: &str) -> Result<Option<u64>, CoreError> {
+        Ok(self
+            .one(
+                "SELECT session_cursor FROM ingress WHERE session_id = ? AND ingress_id = ?",
+                &[SqlValue::text(session_id), SqlValue::text(ingress_id)],
+            )?
+            .and_then(|row| row[0].as_int())
+            .map(|cursor| cursor.max(0) as u64))
+    }
+
+    /// Apply one classified projection. Runs inside the caller's transaction;
+    /// returns the assigned cursor, or 0 for an omitted host-only event.
     fn apply_projection(
         &self,
         context: &AttemptContext,
         projection: Projection,
-    ) -> Result<(), CoreError> {
+    ) -> Result<u64, CoreError> {
         let task = Some(context.task_id.as_str());
         let attempt = Some(context.attempt_id.as_str());
         match projection {
-            Projection::HostOnly => Ok(()),
-            Projection::OptionalHost(envelope) => self
-                .append_log(
-                    &context.session_id,
-                    "host.event",
-                    task,
-                    attempt,
-                    None,
-                    serde_json::to_value(envelope)
-                        .map_err(|_| CoreError::Storage("envelope encoding failed".into()))?,
-                )
-                .map(drop),
+            Projection::HostOnly => Ok(0),
+            Projection::OptionalHost(envelope) => self.append_log(
+                &context.session_id,
+                "host.event",
+                task,
+                attempt,
+                None,
+                serde_json::to_value(envelope)
+                    .map_err(|_| CoreError::Storage("envelope encoding failed".into()))?,
+            ),
             Projection::Canonical(event) => {
                 match event {
-                    CanonicalEvent::Reasoning { text } => self
-                        .append_log(
-                            &context.session_id,
-                            "reasoning_text",
-                            task,
-                            attempt,
-                            None,
-                            json!({"text": text}),
-                        )
-                        .map(drop),
-                    CanonicalEvent::Output { text } => self
-                        .append_log(
-                            &context.session_id,
-                            "agent_output",
-                            task,
-                            attempt,
-                            None,
-                            json!({"text": text}),
-                        )
-                        .map(drop),
+                    CanonicalEvent::Reasoning { text } => self.append_log(
+                        &context.session_id,
+                        "reasoning_text",
+                        task,
+                        attempt,
+                        None,
+                        json!({"text": text}),
+                    ),
+                    CanonicalEvent::Output { text } => self.append_log(
+                        &context.session_id,
+                        "agent_output",
+                        task,
+                        attempt,
+                        None,
+                        json!({"text": text}),
+                    ),
                     CanonicalEvent::StepStarted { step_id } => {
                         self.none(
                             "INSERT INTO steps VALUES (?, ?, 'running')",
@@ -666,7 +823,6 @@ impl NodeCore {
                             Some(&step_id),
                             json!({"state": "running"}),
                         )
-                        .map(drop)
                     }
                     CanonicalEvent::StepCompleted { step_id } => {
                         self.none("UPDATE steps SET state = 'completed' WHERE attempt_id = ? AND step_id = ?", &[SqlValue::text(&context.attempt_id), SqlValue::text(&step_id)])?;
@@ -678,19 +834,16 @@ impl NodeCore {
                             Some(&step_id),
                             json!({"state": "completed"}),
                         )
-                        .map(drop)
                     }
                     CanonicalEvent::ToolCall(call) => self.record_tool_call(context, &call),
-                    CanonicalEvent::ArtifactRef { name, detail_ref } => self
-                        .append_log(
-                            &context.session_id,
-                            "artifact_ref",
-                            task,
-                            attempt,
-                            None,
-                            json!({"name": name, "detail_ref": detail_ref}),
-                        )
-                        .map(drop),
+                    CanonicalEvent::ArtifactRef { name, detail_ref } => self.append_log(
+                        &context.session_id,
+                        "artifact_ref",
+                        task,
+                        attempt,
+                        None,
+                        json!({"name": name, "detail_ref": detail_ref}),
+                    ),
                 }
             }
         }
@@ -700,7 +853,7 @@ impl NodeCore {
         &self,
         context: &AttemptContext,
         call: &ToolCallProjection,
-    ) -> Result<(), CoreError> {
+    ) -> Result<u64, CoreError> {
         let summary = call.summary.to_string();
         if summary.len() > rovewire_protocol::session::INLINE_SUMMARY_MAX_BYTES {
             // Never silently truncate: oversized inline summaries are refused.
@@ -728,7 +881,6 @@ impl NodeCore {
             serde_json::to_value(call)
                 .map_err(|_| CoreError::Storage("tool call encoding failed".into()))?,
         )
-        .map(drop)
     }
 
     fn row_to_entry(
@@ -754,29 +906,33 @@ impl NodeCore {
     }
 
     /// Pull-based bounded increment. saved_cursor = 0 means nothing received.
+    /// The entries and the watermark come from one consistent read.
     pub fn events_after(
         &self,
         requester: &str,
         session_id: &str,
         saved_cursor: u64,
         max_entries: usize,
+        authority: &Authority,
     ) -> Result<EventBatch, CoreError> {
-        self.authorize_session(requester, session_id)?;
         let limit = max_entries.clamp(1, MAX_BATCH_ENTRIES);
-        let rows = self.conn.run(
-            "SELECT session_cursor, event_kind, occurred_at, task_id, attempt_id, step_id, payload_json FROM session_log WHERE session_id = ? AND session_cursor > ? ORDER BY session_cursor ASC LIMIT ?",
-            &[SqlValue::text(session_id), SqlValue::Int(saved_cursor as i64), SqlValue::Int(limit as i64)],
-        ).map_err(CoreError::Storage)?;
-        let mut entries = Vec::new();
-        for row in rows {
-            entries.push(self.row_to_entry(&row, session_id)?);
-        }
-        validate_increment(&entries, session_id, saved_cursor)
-            .map_err(|_| CoreError::InvalidCursor)?;
-        let latest_cursor = self.latest_cursor(session_id)?;
-        Ok(EventBatch {
-            entries,
-            latest_cursor,
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            let rows = self.conn.run(
+                "SELECT session_cursor, event_kind, occurred_at, task_id, attempt_id, step_id, payload_json FROM session_log WHERE session_id = ? AND session_cursor > ? ORDER BY session_cursor ASC LIMIT ?",
+                &[SqlValue::text(session_id), SqlValue::Int(saved_cursor as i64), SqlValue::Int(limit as i64)],
+            ).map_err(CoreError::Storage)?;
+            let mut entries = Vec::new();
+            for row in rows {
+                entries.push(self.row_to_entry(&row, session_id)?);
+            }
+            validate_increment(&entries, session_id, saved_cursor)
+                .map_err(|_| CoreError::InvalidCursor)?;
+            let latest_cursor = self.latest_cursor(session_id)?;
+            Ok(EventBatch {
+                entries,
+                latest_cursor,
+            })
         })
     }
 
@@ -797,49 +953,116 @@ impl NodeCore {
         requester: &str,
         session_id: &str,
         cursor: u64,
+        authority: &Authority,
     ) -> Result<(), CoreError> {
-        self.authorize_session(requester, session_id)?;
-        if cursor > self.latest_cursor(session_id)? {
-            return Err(CoreError::InvalidCursor);
-        }
-        let existing = self
-            .one(
-                "SELECT cursor FROM acks WHERE session_id = ? AND peer = ?",
-                &[SqlValue::text(session_id), SqlValue::text(requester)],
-            )?
-            .and_then(|row| row[0].as_int())
-            .unwrap_or(0) as u64;
-        if cursor < existing {
-            return Err(CoreError::InvalidCursor);
-        }
-        self.none(
-            "INSERT OR REPLACE INTO acks VALUES (?, ?, ?)",
-            &[
-                SqlValue::text(session_id),
-                SqlValue::text(requester),
-                SqlValue::Int(cursor as i64),
-            ],
-        )
+        self.write(|| -> Result<(), CoreError> {
+            self.authorize_read(requester, session_id, authority)?;
+            if cursor > self.latest_cursor(session_id)? {
+                return Err(CoreError::InvalidCursor);
+            }
+            let existing = self
+                .one(
+                    "SELECT cursor FROM acks WHERE session_id = ? AND peer = ?",
+                    &[SqlValue::text(session_id), SqlValue::text(requester)],
+                )?
+                .and_then(|row| row[0].as_int())
+                .unwrap_or(0) as u64;
+            if cursor < existing {
+                return Err(CoreError::InvalidCursor);
+            }
+            self.none(
+                "INSERT OR REPLACE INTO acks VALUES (?, ?, ?)",
+                &[
+                    SqlValue::text(session_id),
+                    SqlValue::text(requester),
+                    SqlValue::Int(cursor as i64),
+                ],
+            )
+        })
     }
 
-    pub fn last_ack(&self, requester: &str, session_id: &str) -> Result<u64, CoreError> {
-        Ok(self
-            .one(
-                "SELECT cursor FROM acks WHERE session_id = ? AND peer = ?",
-                &[SqlValue::text(session_id), SqlValue::text(requester)],
-            )?
-            .and_then(|row| row[0].as_int())
-            .unwrap_or(0) as u64)
+    pub fn last_ack(
+        &self,
+        requester: &str,
+        session_id: &str,
+        authority: &Authority,
+    ) -> Result<u64, CoreError> {
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            Ok(self
+                .one(
+                    "SELECT cursor FROM acks WHERE session_id = ? AND peer = ?",
+                    &[SqlValue::text(session_id), SqlValue::text(requester)],
+                )?
+                .and_then(|row| row[0].as_int())
+                .unwrap_or(0) as u64)
+        })
     }
 
-    /// One consistent read covering Session metadata, Task/Attempt history,
-    /// the retained log prefix and its watermark.
+    /// First page of a snapshot. Bounded and resumable: a log larger than one
+    /// page never fails, the caller continues with the returned
+    /// `next_cursor` until `has_more` is false.
     pub fn get_session_snapshot(
         &self,
         requester: &str,
         session_id: &str,
-    ) -> Result<SessionSnapshot, CoreError> {
-        let session = self.authorize_session(requester, session_id)?;
+        authority: &Authority,
+    ) -> Result<SnapshotPage, CoreError> {
+        self.get_snapshot_page(requester, session_id, 0, SNAPSHOT_PAGE_ENTRIES, authority)
+    }
+
+    /// One bounded, resumable snapshot page read from a single consistent
+    /// snapshot: Session metadata, Task/Attempt history, the log page and the
+    /// watermark all come from the same read transaction.
+    pub fn get_snapshot_page(
+        &self,
+        requester: &str,
+        session_id: &str,
+        after_cursor: u64,
+        max_entries: usize,
+        authority: &Authority,
+    ) -> Result<SnapshotPage, CoreError> {
+        let limit = max_entries.clamp(1, SNAPSHOT_PAGE_ENTRIES);
+        self.read(|| {
+            let session = self.authorize_read(requester, session_id, authority)?;
+            let tasks = self.history(session_id)?;
+            let watermark = self.latest_cursor(session_id)?;
+            if after_cursor > watermark {
+                return Err(CoreError::InvalidCursor);
+            }
+            let rows = self.conn.run(
+                "SELECT session_cursor, event_kind, occurred_at, task_id, attempt_id, step_id, payload_json FROM session_log WHERE session_id = ? AND session_cursor > ? ORDER BY session_cursor ASC LIMIT ?",
+                &[SqlValue::text(session_id), SqlValue::Int(after_cursor as i64), SqlValue::Int(limit as i64)],
+            ).map_err(CoreError::Storage)?;
+            let mut log = Vec::new();
+            for row in rows {
+                log.push(self.row_to_entry(&row, session_id)?);
+            }
+            for (index, entry) in log.iter().enumerate() {
+                if entry.session_cursor != after_cursor + index as u64 + 1 {
+                    return Err(CoreError::InvalidCursor);
+                }
+            }
+            let next_cursor = log.last().map(|entry| entry.session_cursor).unwrap_or(after_cursor);
+            let has_more = next_cursor < watermark;
+            if !has_more && after_cursor == 0 {
+                // A complete single-page snapshot must satisfy the approved
+                // contract: contiguous from cursor 1 and watermark equal to the
+                // newest included entry.
+                validate_snapshot(&log, watermark).map_err(|_| CoreError::InvalidCursor)?;
+            }
+            Ok(SnapshotPage {
+                session,
+                tasks,
+                log,
+                next_cursor,
+                snapshot_cursor: watermark,
+                has_more,
+            })
+        })
+    }
+
+    fn history(&self, session_id: &str) -> Result<Vec<TaskView>, CoreError> {
         let mut tasks = Vec::new();
         for row in self.conn.run("SELECT task_id, state FROM tasks WHERE session_id = ? ORDER BY created_at, task_id", &[SqlValue::text(session_id)]).map_err(CoreError::Storage)? {
             let task_id = row[0].as_text().unwrap_or_default().to_string();
@@ -853,61 +1076,57 @@ impl NodeCore {
             }
             tasks.push(TaskView { task_id, state: parse_state(row[1].as_text().unwrap_or_default())?, attempts });
         }
-        let batch = self.events_after(requester, session_id, 0, MAX_BATCH_ENTRIES)?;
-        // R1-A keeps full logs; snapshots beyond the batch cap are a later
-        // pruning concern. Fail closed instead of shipping a torn prefix.
-        if batch.entries.len() == MAX_BATCH_ENTRIES
-            && batch.latest_cursor > MAX_BATCH_ENTRIES as u64
-        {
-            return Err(CoreError::Storage(
-                "snapshot exceeds the R1-A log limit".into(),
-            ));
-        }
-        let snapshot_cursor = batch.latest_cursor;
-        validate_snapshot(&batch.entries, snapshot_cursor).map_err(|_| CoreError::InvalidCursor)?;
-        Ok(SessionSnapshot {
-            session,
-            tasks,
-            log: batch.entries,
-            snapshot_cursor,
-        })
+        Ok(tasks)
     }
 
-    /// Requester-scoped read-only recovery by original Request ID.
-    pub fn lookup(&self, requester: &str, request_id: &str) -> Result<LookupResult, CoreError> {
-        let row = self.one(
-            "SELECT kind, response_json FROM requests WHERE peer = ? AND request_id = ?",
-            &[SqlValue::text(requester), SqlValue::text(request_id)],
-        )?;
-        let Some(row) = row else {
-            return Ok(LookupResult::NotFound);
-        };
-        let response = row[1].as_text().unwrap_or_default();
-        match row[0].as_text() {
-            Some("session") => Ok(LookupResult::SessionCreated(
-                serde_json::from_str(response)
-                    .map_err(|_| CoreError::Storage("bad stored session".into()))?,
-            )),
-            Some("task") => {
-                let outcome: TurnOutcome = serde_json::from_str(response)
-                    .map_err(|_| CoreError::Storage("bad stored turn".into()))?;
-                let session_id = self
-                    .one(
-                        "SELECT session_id FROM tasks WHERE task_id = ?",
-                        &[SqlValue::text(&outcome.task_id)],
-                    )?
-                    .and_then(|row| row[0].as_text().map(str::to_string))
-                    .ok_or(CoreError::NotFound)?;
-                Ok(LookupResult::Task(AgentTaskReceipt {
-                    schema: "roverire.agent-receipt.v1".into(),
-                    task_id: outcome.task_id.clone(),
-                    session_id,
-                    request_id: request_id.into(),
-                    state: self.task_state(&outcome.task_id)?,
-                }))
+    /// Requester-scoped read-only recovery by original Request ID. Authorization
+    /// is re-checked on every call, so a revocation is observed immediately.
+    pub fn lookup(
+        &self,
+        requester: &str,
+        request_id: &str,
+        authority: &Authority,
+    ) -> Result<LookupResult, CoreError> {
+        authority.check_member(requester)?;
+        self.read(|| {
+            let row = self.one(
+                "SELECT kind, response_json FROM requests WHERE peer = ? AND request_id = ?",
+                &[SqlValue::text(requester), SqlValue::text(request_id)],
+            )?;
+            let Some(row) = row else {
+                return Ok(LookupResult::NotFound);
+            };
+            let response = row[1].as_text().unwrap_or_default();
+            match row[0].as_text() {
+                Some("session") => {
+                    let record: SessionRecord = serde_json::from_str(response)
+                        .map_err(|_| CoreError::Storage("bad stored session".into()))?;
+                    authority.check_read(requester, &record.owner, &record.workspace_id)?;
+                    Ok(LookupResult::SessionCreated(record))
+                }
+                Some("task") => {
+                    let outcome: TurnOutcome = serde_json::from_str(response)
+                        .map_err(|_| CoreError::Storage("bad stored turn".into()))?;
+                    let session_id = self
+                        .one(
+                            "SELECT session_id FROM tasks WHERE task_id = ?",
+                            &[SqlValue::text(&outcome.task_id)],
+                        )?
+                        .and_then(|row| row[0].as_text().map(str::to_string))
+                        .ok_or(CoreError::NotFound)?;
+                    let session = self.session(&session_id)?;
+                    authority.check_read(requester, &session.owner, &session.workspace_id)?;
+                    Ok(LookupResult::Task(AgentTaskReceipt {
+                        schema: "roverire.agent-receipt.v1".into(),
+                        task_id: outcome.task_id.clone(),
+                        session_id,
+                        request_id: request_id.into(),
+                        state: self.task_state(&outcome.task_id)?,
+                    }))
+                }
+                _ => Err(CoreError::Storage("unknown request kind".into())),
             }
-            _ => Err(CoreError::Storage("unknown request kind".into())),
-        }
+        })
     }
 
     /// Register a lazy detail payload (executor side). Digest is computed at
@@ -921,15 +1140,17 @@ impl NodeCore {
         if content.len() > MAX_DETAIL_BYTES {
             return Err(CoreError::ProfileRejected);
         }
-        self.none(
-            "INSERT OR REPLACE INTO details VALUES (?, ?, ?, ?)",
-            &[
-                SqlValue::text(session_id),
-                SqlValue::text(detail_ref),
-                SqlValue::text(sha256_hex(content.as_bytes())),
-                SqlValue::text(content),
-            ],
-        )
+        self.write(|| -> Result<(), CoreError> {
+            self.none(
+                "INSERT OR REPLACE INTO details VALUES (?, ?, ?, ?)",
+                &[
+                    SqlValue::text(session_id),
+                    SqlValue::text(detail_ref),
+                    SqlValue::text(sha256_hex(content.as_bytes())),
+                    SqlValue::text(content),
+                ],
+            )
+        })
     }
 
     /// Read-only detail fetch: no Task/Attempt/Step, no cursor movement, no
@@ -939,22 +1160,28 @@ impl NodeCore {
         requester: &str,
         session_id: &str,
         detail_ref: &str,
+        authority: &Authority,
     ) -> Result<String, CoreError> {
-        self.authorize_session(requester, session_id)?;
-        let row = self
-            .one(
-                "SELECT digest, content FROM details WHERE session_id = ? AND detail_ref = ?",
-                &[SqlValue::text(session_id), SqlValue::text(detail_ref)],
-            )?
-            .ok_or(CoreError::NotFound)?;
-        let digest = row[0].as_text().unwrap_or_default();
-        let content = row[1].as_text().unwrap_or_default();
-        if sha256_hex(content.as_bytes()) != digest {
-            return Err(CoreError::Integrity);
-        }
-        Ok(content.into())
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            let row = self
+                .one(
+                    "SELECT digest, content FROM details WHERE session_id = ? AND detail_ref = ?",
+                    &[SqlValue::text(session_id), SqlValue::text(detail_ref)],
+                )?
+                .ok_or(CoreError::NotFound)?;
+            let digest = row[0].as_text().unwrap_or_default();
+            let content = row[1].as_text().unwrap_or_default();
+            if sha256_hex(content.as_bytes()) != digest {
+                return Err(CoreError::Integrity);
+            }
+            Ok(content.to_string())
+        })
     }
 
+    /// Adopt every Attempt left running by a superseded worker epoch into
+    /// outcome_unknown exactly once. The conditional update makes a second
+    /// worker observe zero changed rows and journal nothing.
     fn recover_orphans(&self) -> Result<(), CoreError> {
         let rows = self
             .conn
@@ -967,10 +1194,15 @@ impl NodeCore {
             let attempt_id = row[0].as_text().unwrap_or_default().to_string();
             let task_id = row[1].as_text().unwrap_or_default().to_string();
             let session_id = row[2].as_text().unwrap_or_default().to_string();
-            self.none("BEGIN IMMEDIATE", &[])?;
-            let result = (|| {
-                self.none("UPDATE attempts SET outcome = 'outcome_unknown', ended_at = ? WHERE attempt_id = ?",
-                    &[SqlValue::Int(now_seconds() as i64), SqlValue::text(&attempt_id)])?;
+            self.write(|| -> Result<(), CoreError> {
+                self.none(
+                    "UPDATE attempts SET outcome = 'outcome_unknown', ended_at = ? WHERE attempt_id = ? AND outcome = 'running'",
+                    &[SqlValue::Int(now_seconds() as i64), SqlValue::text(&attempt_id)],
+                )?;
+                if self.conn.changes() == 0 {
+                    // Another worker adopted this Attempt first.
+                    return Ok(());
+                }
                 self.none(
                     "UPDATE tasks SET state = 'outcome_unknown' WHERE task_id = ?",
                     &[SqlValue::text(&task_id)],
@@ -996,17 +1228,48 @@ impl NodeCore {
                     json!({"state": "outcome_unknown"}),
                 )?;
                 Ok(())
-            })();
-            match result {
-                Ok(()) => self.none("COMMIT", &[])?,
-                Err(error) => {
-                    let _ = self.none("ROLLBACK", &[]);
-                    return Err(error);
-                }
-            }
+            })?;
         }
         Ok(())
     }
+}
+
+/// Apply the additive schema and stamp the store version. A pre-hardening
+/// store keeps every row; only new tables and the requests.scheme marker are
+/// added. A store written by a newer version is refused instead of downgraded.
+fn migrate(conn: &Connection) -> Result<bool, CoreError> {
+    let recorded = conn.user_version().map_err(CoreError::Storage)?;
+    if recorded > STORE_SCHEMA_VERSION {
+        return Err(CoreError::Storage(format!(
+            "store schema version {recorded} is newer than the supported {STORE_SCHEMA_VERSION}"
+        )));
+    }
+    let existing_tables = conn
+        .run(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            &[],
+        )
+        .map_err(CoreError::Storage)?
+        .first()
+        .and_then(|row| row[0].as_int())
+        .unwrap_or(0);
+    conn.execute_batch(SCHEMA).map_err(CoreError::Storage)?;
+    if !has_column(conn, "requests", "scheme")? {
+        // Version 1 rows were fingerprinted by string concatenation; mark them
+        // legacy so the first replay can re-stamp them canonically. A second
+        // process opening the same legacy file may win the ALTER first, which
+        // is a success for both of them.
+        let altered =
+            conn.execute_batch("ALTER TABLE requests ADD COLUMN scheme INTEGER NOT NULL DEFAULT 1");
+        if altered.is_err() && !has_column(conn, "requests", "scheme")? {
+            altered.map_err(CoreError::Storage)?;
+        }
+    }
+    if recorded < STORE_SCHEMA_VERSION {
+        conn.set_user_version(STORE_SCHEMA_VERSION)
+            .map_err(CoreError::Storage)?;
+    }
+    Ok(existing_tables > 0 && recorded < STORE_SCHEMA_VERSION)
 }
 
 #[cfg(test)]
@@ -1039,7 +1302,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            core.get_detail("alice", &session, "d"),
+            core.get_detail("alice", &session, "d", &authority),
             Err(CoreError::Integrity)
         );
         let _ = std::fs::remove_dir_all(&dir);

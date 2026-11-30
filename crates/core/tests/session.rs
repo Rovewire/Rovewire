@@ -4,9 +4,10 @@
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
 use rovewire_core::host::{
-    AttemptContext, CanonicalEvent, EventSink, HostAdapter, Projection, ToolCallProjection,
+    AttemptContext, CanonicalEvent, EventSink, HostAdapter, IngressEvent, Projection,
+    ToolCallProjection,
 };
-use rovewire_core::store::{LookupResult, NodeCore, TurnOutcome};
+use rovewire_core::store::{LookupResult, NodeCore, SnapshotPage, TurnOutcome};
 use rovewire_protocol::session::{
     AgentAttemptOutcome, AgentTaskState, HostEventEnvelope, validate_snapshot,
 };
@@ -53,33 +54,43 @@ fn profile() -> String {
     .to_string()
 }
 
-fn host_only(name: &str) -> Result<Projection, CoreError> {
+fn host_only(ingress_id: &str, name: &str) -> Result<IngressEvent, CoreError> {
     // Host-only internal events are omitted at projection time, before any
     // shared cursor exists.
     let _ = name;
-    Ok(Projection::HostOnly)
+    Ok(IngressEvent::new(ingress_id, Projection::HostOnly))
 }
 
-fn optional_host(name: &str) -> Result<Projection, CoreError> {
-    Ok(Projection::OptionalHost(HostEventEnvelope {
-        host: "fake".into(),
-        event: name.into(),
-        summary: Some(json!({"note": "diagnostic only"})),
-        detail_ref: None,
-        optional: true,
-        render_hint: Some("omit".into()),
-    }))
+fn optional_host(ingress_id: &str, name: &str) -> Result<IngressEvent, CoreError> {
+    Ok(IngressEvent::new(
+        ingress_id,
+        Projection::OptionalHost(HostEventEnvelope {
+            host: "fake".into(),
+            event: name.into(),
+            summary: Some(json!({"note": "diagnostic only"})),
+            detail_ref: None,
+            optional: true,
+            render_hint: Some("omit".into()),
+        }),
+    ))
 }
 
-fn output(text: &str) -> Result<Projection, CoreError> {
-    Ok(Projection::Canonical(CanonicalEvent::Output {
-        text: text.into(),
-    }))
+fn output(ingress_id: &str, text: &str) -> Result<IngressEvent, CoreError> {
+    Ok(IngressEvent::new(
+        ingress_id,
+        Projection::Canonical(CanonicalEvent::Output { text: text.into() }),
+    ))
 }
 
-fn tool_call(id: &str, name: &str, step: &str) -> Result<Projection, CoreError> {
-    Ok(Projection::Canonical(CanonicalEvent::ToolCall(
-        ToolCallProjection {
+fn tool_call(
+    ingress_id: &str,
+    id: &str,
+    name: &str,
+    step: &str,
+) -> Result<IngressEvent, CoreError> {
+    Ok(IngressEvent::new(
+        ingress_id,
+        Projection::Canonical(CanonicalEvent::ToolCall(ToolCallProjection {
             tool_call_id: id.into(),
             name: name.into(),
             operation: Some("connect".into()),
@@ -87,20 +98,22 @@ fn tool_call(id: &str, name: &str, step: &str) -> Result<Projection, CoreError> 
             summary: json!({"target": "127.0.0.1"}),
             detail_ref: None,
             step_id: Some(step.into()),
-        },
-    )))
+        })),
+    ))
 }
 
-fn step_started(id: &str) -> Result<Projection, CoreError> {
-    Ok(Projection::Canonical(CanonicalEvent::StepStarted {
-        step_id: id.into(),
-    }))
+fn step_started(ingress_id: &str, id: &str) -> Result<IngressEvent, CoreError> {
+    Ok(IngressEvent::new(
+        ingress_id,
+        Projection::Canonical(CanonicalEvent::StepStarted { step_id: id.into() }),
+    ))
 }
 
-fn step_completed(id: &str) -> Result<Projection, CoreError> {
-    Ok(Projection::Canonical(CanonicalEvent::StepCompleted {
-        step_id: id.into(),
-    }))
+fn step_completed(ingress_id: &str, id: &str) -> Result<IngressEvent, CoreError> {
+    Ok(IngressEvent::new(
+        ingress_id,
+        Projection::Canonical(CanonicalEvent::StepCompleted { step_id: id.into() }),
+    ))
 }
 
 /// Fake host whose actual execution count lives outside Core: an append-only
@@ -108,11 +121,11 @@ fn step_completed(id: &str) -> Result<Projection, CoreError> {
 struct FakeHost {
     executions: Arc<AtomicUsize>,
     journal: PathBuf,
-    script: Vec<Result<Projection, CoreError>>,
+    script: Vec<Result<IngressEvent, CoreError>>,
 }
 
 impl FakeHost {
-    fn new(dir: &Path, script: Vec<Result<Projection, CoreError>>) -> Self {
+    fn new(dir: &Path, script: Vec<Result<IngressEvent, CoreError>>) -> Self {
         Self {
             executions: Arc::new(AtomicUsize::new(0)),
             journal: dir.join("executions.log"),
@@ -139,7 +152,7 @@ impl HostAdapter for FakeHost {
             .unwrap();
         self.executions.fetch_add(1, Ordering::SeqCst);
         for event in self.script.drain(..) {
-            sink(event);
+            sink(event)?;
         }
         Ok(())
     }
@@ -147,17 +160,17 @@ impl HostAdapter for FakeHost {
 
 use std::io::Write;
 
-fn standard_script() -> Vec<Result<Projection, CoreError>> {
+fn standard_script() -> Vec<Result<IngressEvent, CoreError>> {
     vec![
-        host_only("context.injected"),
-        host_only("tools.loaded"),
-        optional_host("host.mystery-diagnostic"),
-        step_started("step-1"),
-        tool_call("call-1", "server_connect", "step-1"),
-        step_completed("step-1"),
-        step_started("step-2"),
-        output("final answer"),
-        step_completed("step-2"),
+        host_only("in-1", "context.injected"),
+        host_only("in-2", "tools.loaded"),
+        optional_host("in-3", "host.mystery-diagnostic"),
+        step_started("in-4", "step-1"),
+        tool_call("in-5", "call-1", "server_connect", "step-1"),
+        step_completed("in-6", "step-1"),
+        step_started("in-7", "step-2"),
+        output("in-8", "final answer"),
+        step_completed("in-9", "step-2"),
     ]
 }
 
@@ -194,7 +207,26 @@ impl Rig {
     fn turn(&self, session: &str, request: &str, prompt: &str) -> TurnOutcome {
         let mut host = FakeHost::new(&self.dir, standard_script());
         self.core
-            .submit_turn("alice", request, session, prompt, &mut host)
+            .submit_turn(
+                "alice",
+                request,
+                session,
+                prompt,
+                &self.authority,
+                &mut host,
+            )
+            .unwrap()
+    }
+
+    fn snapshot(&self, session: &str) -> SnapshotPage {
+        self.core
+            .get_session_snapshot("alice", session, &self.authority)
+            .unwrap()
+    }
+
+    fn batch(&self, session: &str, saved: u64) -> rovewire_core::store::EventBatch {
+        self.core
+            .events_after("alice", session, saved, 256, &self.authority)
             .unwrap()
     }
 }
@@ -209,7 +241,7 @@ fn two_serial_turns_create_two_tasks_and_two_attempts() {
     assert_eq!(second.state, AgentTaskState::Completed);
     assert_ne!(first.task_id, second.task_id);
     assert_ne!(first.attempt_id, second.attempt_id);
-    let snapshot = rig.core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot = rig.snapshot(&session);
     assert_eq!(snapshot.tasks.len(), 2);
     assert_eq!(snapshot.tasks[0].attempts.len(), 1);
     assert_eq!(snapshot.tasks[1].attempts.len(), 1);
@@ -226,7 +258,7 @@ fn one_attempt_contains_multiple_steps_and_tool_calls() {
     let rig = rig("steps");
     let session = rig.session();
     rig.turn(&session, "req-1", "work");
-    let snapshot = rig.core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot = rig.snapshot(&session);
     let steps: Vec<_> = snapshot
         .log
         .iter()
@@ -261,20 +293,23 @@ fn log_is_contiguous_and_other_requesters_are_refused() {
     let rig = rig("acl");
     let session = rig.session();
     rig.turn(&session, "req-1", "work");
-    let batch = rig.core.events_after("alice", &session, 0, 256).unwrap();
+    let batch = rig.batch(&session, 0);
     for (index, entry) in batch.entries.iter().enumerate() {
         assert_eq!(entry.session_cursor, index as u64 + 1);
     }
     assert_eq!(
-        rig.core.events_after("mallory", &session, 0, 256),
+        rig.core
+            .events_after("mallory", &session, 0, 256, &rig.authority),
         Err(CoreError::Forbidden)
     );
     assert!(matches!(
-        rig.core.get_session_snapshot("mallory", &session),
+        rig.core
+            .get_session_snapshot("mallory", &session, &rig.authority),
         Err(CoreError::Forbidden)
     ));
     assert_eq!(
-        rig.core.get_detail("mallory", &session, "d1"),
+        rig.core
+            .get_detail("mallory", &session, "d1", &rig.authority),
         Err(CoreError::Forbidden)
     );
     assert!(matches!(
@@ -283,6 +318,7 @@ fn log_is_contiguous_and_other_requesters_are_refused() {
             "req-x",
             &session,
             "x",
+            &rig.authority,
             &mut FakeHost::new(&rig.dir, vec![])
         ),
         Err(CoreError::Forbidden)
@@ -323,13 +359,19 @@ fn request_id_idempotency_and_payload_conflicts() {
     assert_eq!(FakeHost::execution_count(&rig.dir), 1);
     let mut host = FakeHost::new(&rig.dir, standard_script());
     assert_eq!(
-        rig.core
-            .submit_turn("alice", "req-1", &session, "different prompt", &mut host),
+        rig.core.submit_turn(
+            "alice",
+            "req-1",
+            &session,
+            "different prompt",
+            &rig.authority,
+            &mut host
+        ),
         Err(CoreError::Conflict)
     );
     assert_eq!(FakeHost::execution_count(&rig.dir), 1);
     // Read-only lookup recovers the same receipt after a lost reply.
-    match rig.core.lookup("alice", "req-1").unwrap() {
+    match rig.core.lookup("alice", "req-1", &rig.authority).unwrap() {
         LookupResult::Task(receipt) => {
             assert_eq!(receipt.task_id, first.task_id);
             assert_eq!(receipt.state, AgentTaskState::Completed);
@@ -338,7 +380,7 @@ fn request_id_idempotency_and_payload_conflicts() {
         other => panic!("unexpected lookup {other:?}"),
     }
     assert!(matches!(
-        rig.core.lookup("mallory", "req-1"),
+        rig.core.lookup("mallory", "req-1", &rig.authority),
         Ok(LookupResult::NotFound)
     ));
     assert_eq!(FakeHost::execution_count(&rig.dir), 1);
@@ -352,6 +394,7 @@ fn queued_task_has_no_attempt_and_no_execution() {
         core: &'a NodeCore,
         session: &'a str,
         dir: &'a Path,
+        authority: &'a Authority,
     }
     impl HostAdapter for Reentrant<'_> {
         fn run(&mut self, context: &AttemptContext, sink: EventSink<'_>) -> Result<(), CoreError> {
@@ -362,12 +405,17 @@ fn queued_task_has_no_attempt_and_no_execution() {
             .unwrap();
             // While the session is busy, a second instruction is queued.
             let mut nested = FakeHost::new(self.dir, standard_script());
-            let queued =
-                self.core
-                    .submit_turn("alice", "req-queued", self.session, "later", &mut nested)?;
+            let queued = self.core.submit_turn(
+                "alice",
+                "req-queued",
+                self.session,
+                "later",
+                self.authority,
+                &mut nested,
+            )?;
             assert_eq!(queued.state, AgentTaskState::Queued);
             assert_eq!(queued.attempt_id, None);
-            sink(output("first done"));
+            sink(output("in-queued", "first done"))?;
             Ok(())
         }
     }
@@ -375,13 +423,21 @@ fn queued_task_has_no_attempt_and_no_execution() {
         core: &rig.core,
         session: &session,
         dir: &rig.dir,
+        authority: &rig.authority,
     };
     let first = rig
         .core
-        .submit_turn("alice", "req-1", &session, "first", &mut outer)
+        .submit_turn(
+            "alice",
+            "req-1",
+            &session,
+            "first",
+            &rig.authority,
+            &mut outer,
+        )
         .unwrap();
     assert_eq!(first.state, AgentTaskState::Completed);
-    let snapshot = rig.core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot = rig.snapshot(&session);
     let queued = snapshot
         .tasks
         .iter()
@@ -396,7 +452,7 @@ fn agent_outcomes_never_use_project_test_exit_codes() {
     let rig = rig("outcomes");
     let session = rig.session();
     let turn = rig.turn(&session, "req-1", "work");
-    match rig.core.lookup("alice", "req-1").unwrap() {
+    match rig.core.lookup("alice", "req-1", &rig.authority).unwrap() {
         LookupResult::Task(receipt) => {
             let wire = serde_json::to_value(&receipt).unwrap();
             assert!(wire.get("exit_code").is_none());
@@ -435,10 +491,10 @@ fn crashed_attempt_becomes_outcome_unknown_and_never_revives_or_retries() {
         }
         let mut host = CrashHost(dir.clone());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            core.submit_turn("alice", "req-1", &session, "work", &mut host)
+            core.submit_turn("alice", "req-1", &session, "work", &authority, &mut host)
         }));
         assert!(result.is_err());
-        attempt = match core.lookup("alice", "req-1").unwrap() {
+        attempt = match core.lookup("alice", "req-1", &authority).unwrap() {
             LookupResult::Task(receipt) => {
                 assert_eq!(receipt.state, AgentTaskState::Running);
                 receipt
@@ -448,11 +504,13 @@ fn crashed_attempt_becomes_outcome_unknown_and_never_revives_or_retries() {
         assert_eq!(attempt.state, AgentTaskState::Running);
     }
     let core = NodeCore::open(db.to_str().unwrap()).unwrap();
-    match core.lookup("alice", "req-1").unwrap() {
+    match core.lookup("alice", "req-1", &authority).unwrap() {
         LookupResult::Task(receipt) => assert_eq!(receipt.state, AgentTaskState::OutcomeUnknown),
         other => panic!("unexpected {other:?}"),
     }
-    let snapshot = core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot = core
+        .get_session_snapshot("alice", &session, &authority)
+        .unwrap();
     assert_eq!(
         snapshot.tasks[0].attempts[0].outcome,
         AgentAttemptOutcome::OutcomeUnknown
@@ -465,13 +523,15 @@ fn crashed_attempt_becomes_outcome_unknown_and_never_revives_or_retries() {
     // A second restart journals nothing new.
     drop(core);
     let core = NodeCore::open(db.to_str().unwrap()).unwrap();
-    let snapshot2 = core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot2 = core
+        .get_session_snapshot("alice", &session, &authority)
+        .unwrap();
     assert_eq!(snapshot2.log.len(), snapshot.log.len());
     assert_eq!(unknown_events, 1);
     // Retrying the original request neither revives nor re-executes.
     let mut host = FakeHost::new(&dir, standard_script());
     let retry = core
-        .submit_turn("alice", "req-1", &session, "work", &mut host)
+        .submit_turn("alice", "req-1", &session, "work", &authority, &mut host)
         .unwrap();
     assert_eq!(retry.state, AgentTaskState::OutcomeUnknown);
     assert_eq!(FakeHost::execution_count(&dir), 1);
@@ -482,17 +542,14 @@ fn events_after_returns_only_the_increment() {
     let rig = rig("increment");
     let session = rig.session();
     rig.turn(&session, "req-1", "first");
-    let first = rig.core.events_after("alice", &session, 0, 256).unwrap();
+    let first = rig.batch(&session, 0);
     assert!(!first.entries.is_empty());
     assert_eq!(
         first.latest_cursor,
         first.entries.last().unwrap().session_cursor
     );
     rig.turn(&session, "req-2", "second");
-    let increment = rig
-        .core
-        .events_after("alice", &session, first.latest_cursor, 256)
-        .unwrap();
+    let increment = rig.batch(&session, first.latest_cursor);
     assert!(
         increment
             .entries
@@ -507,16 +564,16 @@ fn events_after_returns_only_the_increment() {
         increment.entries.first().unwrap().payload["text"],
         json!("second")
     );
-    let tail = rig
-        .core
-        .events_after("alice", &session, increment.latest_cursor, 256)
-        .unwrap();
+    let tail = rig.batch(&session, increment.latest_cursor);
     assert!(tail.entries.is_empty());
     // Batch bounds clamp instead of failing.
-    let capped = rig.core.events_after("alice", &session, 0, 2).unwrap();
+    let capped = rig
+        .core
+        .events_after("alice", &session, 0, 2, &rig.authority)
+        .unwrap();
     assert_eq!(capped.entries.len(), 2);
     // Duplicate delivery is recognizable by (session_id, cursor).
-    let replay = rig.core.events_after("alice", &session, 0, 256).unwrap();
+    let replay = rig.batch(&session, 0);
     assert_eq!(replay.entries.first().unwrap().session_cursor, 1);
 }
 
@@ -525,13 +582,12 @@ fn snapshot_watermark_chains_with_increments_without_gaps() {
     let rig = rig("snapshot");
     let session = rig.session();
     rig.turn(&session, "req-1", "first");
-    let snapshot = rig.core.get_session_snapshot("alice", &session).unwrap();
+    let snapshot = rig.snapshot(&session);
     validate_snapshot(&snapshot.log, snapshot.snapshot_cursor).unwrap();
+    assert!(!snapshot.has_more);
+    assert_eq!(snapshot.next_cursor, snapshot.snapshot_cursor);
     rig.turn(&session, "req-2", "second");
-    let increment = rig
-        .core
-        .events_after("alice", &session, snapshot.snapshot_cursor, 256)
-        .unwrap();
+    let increment = rig.batch(&session, snapshot.snapshot_cursor);
     let mut merged = snapshot.log.clone();
     merged.extend(increment.entries.clone());
     validate_snapshot(&merged, increment.latest_cursor).unwrap();
@@ -550,7 +606,7 @@ fn host_event_classes_project_correctly() {
     let rig = rig("projection");
     let session = rig.session();
     rig.turn(&session, "req-1", "work");
-    let batch = rig.core.events_after("alice", &session, 0, 256).unwrap();
+    let batch = rig.batch(&session, 0);
     // Host-only events consume no cursor and leave no gap.
     assert!(
         batch.entries.iter().all(
@@ -597,7 +653,7 @@ fn unknown_event_with_final_text_is_an_adaptation_gap_not_silent_success() {
     let mut host = FakeHost::new(
         &rig.dir,
         vec![
-            host_only("context.injected"),
+            host_only("in-1", "context.injected"),
             // This host version emits the final answer inside an event the
             // adapter does not understand. It must not be silently dropped.
             Err(CoreError::AdaptationGap(
@@ -605,15 +661,20 @@ fn unknown_event_with_final_text_is_an_adaptation_gap_not_silent_success() {
             )),
         ],
     );
-    let result = rig
-        .core
-        .submit_turn("alice", "req-1", &session, "work", &mut host);
+    let result = rig.core.submit_turn(
+        "alice",
+        "req-1",
+        &session,
+        "work",
+        &rig.authority,
+        &mut host,
+    );
     assert!(matches!(result, Err(CoreError::AdaptationGap(_))));
-    match rig.core.lookup("alice", "req-1").unwrap() {
+    match rig.core.lookup("alice", "req-1", &rig.authority).unwrap() {
         LookupResult::Task(receipt) => assert_eq!(receipt.state, AgentTaskState::Failed),
         other => panic!("unexpected {other:?}"),
     }
-    let batch = rig.core.events_after("alice", &session, 0, 256).unwrap();
+    let batch = rig.batch(&session, 0);
     assert!(batch.entries.iter().all(|e| e.event_kind != "agent_output"));
     assert!(
         batch
@@ -678,7 +739,14 @@ fn workspace_and_profile_escalation_fail_closed_with_zero_execution() {
     let session = rig.session();
     assert_eq!(
         rig.core
-            .submit_turn("alice", "req-t", &session, "work", &mut host)
+            .submit_turn(
+                "alice",
+                "req-t",
+                &session,
+                "work",
+                &rig.authority,
+                &mut host
+            )
             .map(|_| ()),
         Ok(())
     );
@@ -693,35 +761,48 @@ fn details_are_read_only_bounded_and_digest_verified() {
     rig.core
         .insert_detail(&session, "detail-1", "full tool output")
         .unwrap();
-    let before = rig
+    let before = rig.batch(&session, 0).latest_cursor;
+    let ack_before = rig
         .core
-        .events_after("alice", &session, 0, 256)
-        .unwrap()
-        .latest_cursor;
-    let ack_before = rig.core.last_ack("alice", &session).unwrap();
-    let content = rig.core.get_detail("alice", &session, "detail-1").unwrap();
+        .last_ack("alice", &session, &rig.authority)
+        .unwrap();
+    let content = rig
+        .core
+        .get_detail("alice", &session, "detail-1", &rig.authority)
+        .unwrap();
     assert_eq!(content, "full tool output");
     assert_eq!(
-        rig.core.get_detail("alice", &session, "missing"),
+        rig.core
+            .get_detail("alice", &session, "missing", &rig.authority),
         Err(CoreError::NotFound)
     );
-    let after = rig
-        .core
-        .events_after("alice", &session, 0, 256)
-        .unwrap()
-        .latest_cursor;
+    let after = rig.batch(&session, 0).latest_cursor;
     assert_eq!(before, after);
-    assert_eq!(rig.core.last_ack("alice", &session).unwrap(), ack_before);
+    assert_eq!(
+        rig.core
+            .last_ack("alice", &session, &rig.authority)
+            .unwrap(),
+        ack_before
+    );
     assert_eq!(FakeHost::execution_count(&rig.dir), 1);
     // ack_cursor only advances after durable replica progress.
-    rig.core.ack_cursor("alice", &session, after).unwrap();
-    assert_eq!(rig.core.last_ack("alice", &session).unwrap(), after);
+    rig.core
+        .ack_cursor("alice", &session, after, &rig.authority)
+        .unwrap();
     assert_eq!(
-        rig.core.ack_cursor("alice", &session, after + 10),
+        rig.core
+            .last_ack("alice", &session, &rig.authority)
+            .unwrap(),
+        after
+    );
+    assert_eq!(
+        rig.core
+            .ack_cursor("alice", &session, after + 10, &rig.authority),
         Err(CoreError::InvalidCursor)
     );
     assert_eq!(
-        rig.core.ack_cursor("alice", &session, after - 1),
+        rig.core
+            .ack_cursor("alice", &session, after - 1, &rig.authority),
         Err(CoreError::InvalidCursor)
     );
 }
@@ -736,10 +817,7 @@ fn replica_reads_saved_history_offline() {
     let replica = Mutex::new(Vec::new());
     for _ in 0..2 {
         let confirmed = replica.lock().unwrap().len() as u64;
-        let batch = rig
-            .core
-            .events_after("alice", &session, confirmed, 256)
-            .unwrap();
+        let batch = rig.batch(&session, confirmed);
         let mut store = replica.lock().unwrap();
         for entry in batch.entries {
             if entry.session_cursor as usize <= store.len() {
@@ -749,14 +827,7 @@ fn replica_reads_saved_history_offline() {
         }
     }
     let store = replica.lock().unwrap();
-    assert_eq!(
-        store.len(),
-        rig.core
-            .events_after("alice", &session, 0, 256)
-            .unwrap()
-            .entries
-            .len()
-    );
+    assert_eq!(store.len(), rig.batch(&session, 0).entries.len());
     // Offline rendering needs no Core calls at all.
     drop(rig);
     assert!(
