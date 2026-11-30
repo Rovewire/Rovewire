@@ -174,7 +174,7 @@ class AuthorityStore:
                        (revision, peer, grant_id))
             return True
 
-    def admit(self, peer, grant_id, capability, *, now, connected=True):
+    def admit(self, peer, grant_id, capability, *, now, connected=False):
         """Decide one dispatch and spend the grant when both deadlines hold.
 
         Precedence is fixed so a reason is reproducible: unknown member, then
@@ -189,7 +189,7 @@ class AuthorityStore:
             if member is None:
                 return Decision(False, "member_unknown")
             _, lease_expires, mode, _, member_revoked, lease_observed = member
-            if mode == ONLINE and not connected:
+            if mode == ONLINE and connected is not True:
                 return Decision(False, "authority_disconnected")
             if member_revoked:
                 return Decision(False, "member_revoked")
