@@ -65,8 +65,8 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | Rovewire concept | A2A primitive | Class | Rule |
 | --- | --- | --- | --- |
 | Request ID idempotency, scoped to the authenticated requester ([ADR 004](decisions/004-task-receipts.md)) | message correlation fields; the adapter's admission record for idempotency | constrained | A2A defines correlation, not idempotent admission. The adapter records the submission fingerprint and admits at most one execution per authenticated peer and Request ID. |
-| Lookup by Request ID after a lost reply | `GetTask` | constrained | A2A addresses tasks only. The adapter mints the A2A Task ID from the Rovewire Request ID, so lookup and cancellation work before any Rovewire Task exists. A miss returns `request_missing` and creates nothing. |
-| Task identity | `Task.id` | 1:1 | Equal to the canonical Request ID (lowercase UUID). A peer-supplied Task ID is never trusted. |
+| Lookup by Request ID after a lost reply | Proposed request lookup extension, then `GetTask` | constrained | Resolve the original Request ID within the authenticated peer's scope. Return the persisted A2A Task ID on a hit. A miss returns `request_missing` and creates nothing. |
+| Task identity | `Task.id` | constrained | The A2A server assigns the task identifier. Persist its mapping to the peer and Request ID before acknowledging acceptance or dispatching work. Enforce peer scope on later task reads and cancellation. |
 | Requester grouping | `Task.contextId` | constrained | The adapter derives the context from the authenticated peer, not from client input. Client-supplied contexts are ignored. |
 | Attempt identity ([ADR 004](decisions/004-task-receipts.md)) | `Task.metadata` field `rovewire.attemptId` | constrained | A2A has no attempt. The value is read from `Attempt.attempt_id` in the v1 record set (`x-record-version: 1`, the Task, Attempt, Receipt and Event records at `docs/schemas/task-attempt-event-v1.json`). Attempts stay read-only metadata; a client cannot select, fork or resume one. |
 | `running` — live attempt without an exit status | state `working` | 1:1 | Elapsed time is not progress. The adapter must not synthesize events to keep the task looking alive. |
@@ -76,7 +76,7 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | `dispatch_denied` — deterministic local refusal, zero starts | state `rejected` at creation | 1:1 | `rejected` is terminal at creation, which matches the refusal. The adapter must not use `auth_required`, which promises a resumable authentication path that Rovewire does not provide. |
 | `not_found` — no record for the authenticated peer | `request_missing` | constrained | [ADR 004](decisions/004-task-receipts.md) does not treat a miss as evidence that a task will never arrive. The adapter creates no state and makes no admission decision. |
 | Cursor-based event streaming | `SendStreamingMessage` and `SubscribeToTask` event streams | constrained | A2A events carry no cursor and cannot replay from an arbitrary position. The adapter attaches `rovewire.cursor` to each event and refuses a resume request whose cursor is outside the retained window instead of sending a partial history. |
-| Early cancellation before a Rovewire Task exists | `CancelTask` on the Request ID | constrained | Only addressable because the Task ID equals the Request ID. The adapter persists the cancellation record before acknowledging it, and a delayed submission then starts nothing. |
+| Early cancellation before a Rovewire Task exists | Proposed cancellation extension keyed by Request ID | constrained | Persist the authenticated requester's cancellation and its acceptance deadline before acknowledging it. A delayed matching submission starts nothing. Standard `CancelTask` applies once the client knows the server-issued Task ID. |
 | Cancellation delivered versus execution stopped | `CancelTask` returning a `Task` | constrained | Rovewire records delivery of a cancellation separately from confirmation that execution stopped. `canceled` is published only after the executor confirms the stop; until then the state stays `working` with `rovewire.cancelPending = true`. A completion that wins the race keeps the original receipt and artifacts. |
 | Acceptance deadline bound into the submission | `rovewire.acceptanceDeadline` in message metadata, checked before forwarding | constrained | A2A has no deadline. An expired submission returns `deadline_expired` and starts nothing. A resubmission cannot extend a deadline already bound to a cancellation record. |
 | Artifact manifest with length and SHA-256 | `Artifact` with URL parts and metadata `rovewire.digestSha256`, `rovewire.byteLength`, `rovewire.name` | constrained | A2A artifacts have no digest or length. The adapter publishes an artifact only after verifying both against the executor receipt and serves it from a content-addressed URL. An unverified artifact is `artifact_unverified` and absent from `Task.artifacts`. |
@@ -170,17 +170,17 @@ Each row is one automated test. Precondition and input describe the fixture; the
 
 | ID | Axis | Precondition and input | Required observation |
 | --- | --- | --- | --- |
-| A2A-01 | Admission | `SendMessage` for `project.test` with a canonical Request ID, valid grant | One Task whose ID equals the Request ID, state `submitted`, one worker start |
+| A2A-01 | Admission | `SendMessage` for `project.test` with a canonical Request ID, valid grant | One server-issued Task ID durably bound to the request, state `submitted`, one worker start |
 | A2A-02 | Replay | Repeat A2A-01 with an identical fingerprint | Same Task and receipt, start count still one |
 | A2A-03 | Conflict | Repeat with the same Request ID and a changed input digest | `request_conflict`, no new start, original record unchanged |
-| A2A-04 | Lost reply | Drop the acceptance reply, then `GetTask` by Request ID | Original Task and terminal receipt recovered, one start |
-| A2A-05 | Unknown key | `GetTask` for a Request ID never submitted | `request_missing`, Rovewire queue untouched |
+| A2A-04 | Lost reply | Drop the acceptance reply, look up the Request ID through the extension, then call `GetTask` with the returned Task ID | Original Task and terminal receipt recovered, one start |
+| A2A-05 | Unknown key | Look up an unknown Request ID or one owned only by another peer through the extension | Identical `request_missing` result, zero new starts, no disclosure of another peer's task |
 | A2A-06 | Exit zero | Fixture exits 0 | `completed`; artifacts equal the verified manifest |
 | A2A-07 | Exit nonzero | Fixture exits 17 | `failed`, `rovewire.exitCode = "17"` |
 | A2A-08 | Signal death | Fixture killed by signal 9 | `failed`, `rovewire.exitCode = "-9"` |
 | A2A-09 | Indeterminate | Worker stops after an external effect, before persisting the outcome | `failed` with `receiptState = "outcome_unknown"`, no exit code, no artifact; same-ID retry starts nothing |
 | A2A-10 | Denied | Submit without a grant, or after revocation reaches the executor | `rejected`, zero starts, no `auth_required` state emitted |
-| A2A-11 | Early cancel | `CancelTask` before the delayed submission arrives | Cancellation persisted first, later submission starts nothing, `canceled` only after executor confirmation |
+| A2A-11 | Early cancel | Send a request-scoped cancellation through the extension before the delayed submission arrives | Cancellation persisted first, later submission starts nothing, `canceled` only after executor confirmation |
 | A2A-12 | Cancel race | Cancel while the fixture is running and completion wins | `cancelPending` while running, original terminal receipt and artifacts preserved at the end |
 | A2A-13 | Deadline | Submit with an acceptance deadline already passed | `deadline_expired`, zero starts |
 | A2A-14 | Artifact damage | Deliver a report whose final byte is altered | `artifact_unverified`, artifact absent from the Task, earlier verified content still readable |
@@ -230,7 +230,7 @@ The negotiation rows extend the existing shared vectors rather than restating th
 
 ### Open
 
-4. **Task ID reuse.** Minting the A2A Task ID from the Request ID is what makes early cancellation addressable. Confirm that no A2A client assumes task IDs are server-generated and unguessable, and that the adapter's peer scoping is sufficient isolation.
+4. **Request lookup and early cancellation.** A2A 1.0 assigns new task identifiers on the server. Standard lookup and cancellation accept that task identifier. Specify the request-scoped extension URI and wire operations, then run A2A-04, A2A-05 and A2A-11 with an independent client before advertising support. [A2A 1.0 protocol definitions](https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto)
 5. **Indeterminate state in A2A.** Reporting `failed` for `outcome_unknown` terminates polling but conflates an unknown outcome with a failed one for a client that ignores metadata. Decide whether the adapter may instead hold the task non-terminal, and what that does to client timeouts.
 6. **Attempt visibility.** The v1 receipt does not carry an Attempt ID. The versioned record set at `docs/schemas/task-attempt-event-v1.json` (`x-record-version: 1`) defines `Task`, `Attempt`, `Receipt` and `Event`, and `attempt_id` appears on all four. Decide whether `rovewire.attemptId` stays absent for a peer that exchanges only v1 receipts, or whether the record set becomes the precondition for populating it.
 7. **Error binding.** The adapter codes need a numeric or status binding per transport, and the A2A `v1.0` error taxonomy differs from `v0.3`. Confirm the binding before R1 fixtures encode it.
