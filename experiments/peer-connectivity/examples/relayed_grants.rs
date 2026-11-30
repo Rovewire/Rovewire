@@ -1999,7 +1999,11 @@ async fn requester_step(url: RelayUrl, peer: EndpointId, id: &str, mode: &str, c
             let record = send_request(&conn, 10, id).await?;
             validate_task_record(&record, id, &receipt)?;
             if let Some(dir) = report_dir {
-                receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir).await?;
+                if let Err(error) = receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir).await {
+                    conn.close(1u8.into(), b"report transfer failed");
+                    endpoint.close().await;
+                    return Err(error);
+                }
             }
             println!("record={record}");
         }
