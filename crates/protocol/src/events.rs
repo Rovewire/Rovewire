@@ -82,6 +82,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn uncertain_recovery_validates_the_history_before_slicing_it() {
+        let task = "00000000-0000-0000-0000-000000000001";
+        let attempt = "00000000-0000-0000-0000-000000000002";
+        for kinds in [
+            &["accepted"][..],
+            &["accepted", "started"],
+            &["accepted", "outcome_unknown"],
+            &["accepted", "started", "outcome_unknown"],
+        ] {
+            let mut history: Vec<_> = kinds.iter().enumerate().map(|(i, kind)| {
+                json!({"kind": kind, "cursor": i + 1, "attempt": attempt})
+            }).collect();
+            for cursor in 0..=history.len() {
+                let suffix = uncertain_event_suffix(&history, cursor as i64, task, attempt).unwrap();
+                assert_eq!(suffix, &history[cursor..]);
+            }
+            let end = history.len() as i64;
+            assert!(uncertain_event_suffix(&history, end + 1, task, attempt).is_err());
+            history[0]["attempt"] = json!(task);
+            assert!(uncertain_event_suffix(&history, end, task, attempt).is_err());
+        }
+    }
+
+    #[test]
     fn validates_the_prefix_even_when_the_requested_suffix_is_empty() {
         let attempt = "00000000-0000-0000-0000-000000000002";
         let task = "00000000-0000-0000-0000-000000000001";
