@@ -26,7 +26,8 @@ if __name__ == "__main__":
     with closing(sqlite3.connect("worker.sqlite")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS attempt_stops(attempt TEXT PRIMARY KEY)")
         exit_code = 0
-        deadline = time.monotonic() + 8
+        hold_seconds = 60 if os.environ.get("ROVEWIRE_STREAM_FIXTURE") == "1" else 8
+        deadline = time.monotonic() + hold_seconds
         release = Path(f"{attempt}.release")
         while True:
             if db.execute("SELECT 1 FROM attempt_stops WHERE attempt = ?", (attempt,)).fetchone():

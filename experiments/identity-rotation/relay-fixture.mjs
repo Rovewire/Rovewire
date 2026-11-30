@@ -24,8 +24,13 @@ const configuredAuthority = operation === "init" && process.env.ROVEWIRE_FIXTURE
 const file = name => join(dir, name);
 const adapter = fileURLToPath(new URL("../authorization/relay_worker.py", import.meta.url));
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
-const worker = (action, node, ...args) => execFileSync(python,
-  ["-B", adapter, dir, action, node, ...args], { encoding: "utf8", timeout: 15000 }).trim();
+const worker = (action, node, ...args) => {
+  // Stream submissions hold the child until the observer reconnects.
+  const heldSubmission = process.env.ROVEWIRE_STREAM_FIXTURE === "1"
+    && (action === "submit" || action === "submit-leased");
+  return execFileSync(python, ["-B", adapter, dir, action, node, ...args],
+    { encoding: "utf8", timeout: heldSubmission ? 70000 : 15000 }).trim();
+};
 
 function publishRemoval(signature) {
   const destination = file("removal.sig");
