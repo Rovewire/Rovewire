@@ -24,6 +24,20 @@ test('task record exit codes match the integer token carried by the receipt', ()
   }
 })
 
+test('task records require an integer version token at the top level', () => {
+  const binding = { requestId: '12'.repeat(16), inputDigest: '34'.repeat(32) }
+  const fields = { request: binding.requestId, submission_digest: binding.inputDigest,
+    task: vectors.task, attempt: null, state: 'running' }
+  const decode = token => {
+    const record = JSON.stringify(fields).slice(0, -1) + `,"version":${token},"extension":{"version":1.5}}`
+    return decodeTaskRecordOutput(frame(`${vectors.task} running`) + 'record=' + record, requester, binding)
+  }
+  assert.equal(decode('1').version, 1)
+  for (const token of ['1.0', '1e0', '1.0000000000000001']) {
+    assert.throws(() => decode(token), /Invalid task record binding/)
+  }
+})
+
 test('partner adapter preserves all worker outcomes', () => {
   const states = {
     success: { state: 'exited', exitCode: 0 },
