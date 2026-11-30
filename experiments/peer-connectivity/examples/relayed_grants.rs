@@ -1249,7 +1249,7 @@ const FEATURE: &str = "project.test";
 async fn admit_connection(conn: &Connection) -> Result<bool> {
     use rovewire_protocol::{Decision, frame::exchange_decision};
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let offer = recv.read_to_end(16 * 1024 + 4).await?;
+    let offer = recv.read_to_end(rovewire_protocol::frame::MAX_HELLO_FRAME_BYTES).await?;
     let mut response = Vec::new();
     let decision = exchange_decision(offer.as_slice(), &mut response, &[FEATURE])?;
     send.write_all(&response).await?;
