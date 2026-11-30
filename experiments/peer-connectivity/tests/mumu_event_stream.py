@@ -119,6 +119,7 @@ def stream(probe, paths, relay_url, workspace, request, release_timeout=120):
         starts = (workspace / "starts").read_text().splitlines()
         return {
             "device_lines": lines, "device_stderr": errors.decode(errors="replace").strip(),
+            "device_exit": device.returncode, "worker_exit": worker.returncode,
             "worker_summary": summary.strip(),
             "worker_stderr": worker_errors.strip(),
             "worker_ms": worker_ms, "elapsed_ms": elapsed, "released": released,
@@ -129,6 +130,17 @@ def stream(probe, paths, relay_url, workspace, request, release_timeout=120):
         if worker.poll() is None:
             worker.kill()
             worker.wait(timeout=10)
+
+
+def matches_execution(result, request):
+    if len(result["starts"]) != 1:
+        return False
+    task, = result["starts"]
+    lines = result["device_lines"]
+    return (result["device_exit"] == result["worker_exit"] == 0
+            and result["tasks"] == [(request, task, 0)]
+            and field(lines, "receipt=") == f"{task} 0"
+            and field(lines, "attempt=") == f"{result['attempt']} task={task}")
 
 
 def run(profile, seed, probe, paths, relay_url, root, timeout):
@@ -159,7 +171,7 @@ def run(profile, seed, probe, paths, relay_url, root, timeout):
         "starts": len(result["starts"]),
         "events": [kind for _, kind in result["events"]],
         "receipt": receipt,
-        "task_matches": bool(receipt) and result["starts"] == [receipt.split()[0]],
+        "task_matches": matches_execution(result, request),
         "attempt": result["attempt"],
     }
     passed = (checks["initial_events"] == "2" and checks["initial_cursor"] == "2"
