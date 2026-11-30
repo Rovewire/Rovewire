@@ -12,6 +12,23 @@ pub fn canonical_uuid(id: &str) -> bool {
         })
 }
 
+/// Bind a live observer to the accepted and started events before saving its cursor.
+pub fn running_checkpoint(history: &[Value]) -> Result<(&str, i64), Error> {
+    let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
+    let [accepted, started] = history else {
+        return Err(invalid("expected accepted and started events"));
+    };
+    let attempt = accepted["attempt"].as_str().filter(|id| canonical_uuid(id))
+        .ok_or_else(|| invalid("invalid accepted attempt ID"))?;
+    if accepted["kind"] != "accepted" || accepted["cursor"].as_i64() != Some(1)
+        || started["kind"] != "started" || started["cursor"].as_i64() != Some(2)
+        || started["attempt"].as_str() != Some(attempt)
+    {
+        return Err(invalid("inconsistent running history"));
+    }
+    Ok((attempt, 2))
+}
+
 /// Validate the full history before returning events after the saved cursor.
 pub fn terminal_event_suffix<'a>(
     history: &'a [Value],
@@ -80,6 +97,27 @@ pub fn uncertain_event_suffix<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn running_checkpoint_requires_contiguous_events_from_one_attempt() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let history = [
+            json!({"kind": "accepted", "cursor": 1, "attempt": id}),
+            json!({"kind": "started", "cursor": 2, "attempt": id}),
+        ];
+        assert_eq!(running_checkpoint(&history).unwrap(), (id, 2));
+        assert!(running_checkpoint(&history[..1]).is_err());
+        for (index, field, value) in [
+            (0, "cursor", json!(0)), (1, "cursor", json!(3)),
+            (0, "kind", json!("started")), (1, "kind", json!("exited")),
+            (0, "attempt", Value::Null),
+            (1, "attempt", json!("00000000-0000-0000-0000-000000000002")),
+        ] {
+            let mut invalid = history.clone();
+            invalid[index][field] = value;
+            assert!(running_checkpoint(&invalid).is_err());
+        }
+    }
 
     #[test]
     fn uncertain_recovery_validates_the_history_before_slicing_it() {

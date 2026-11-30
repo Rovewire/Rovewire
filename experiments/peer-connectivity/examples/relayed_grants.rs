@@ -1,5 +1,5 @@
 use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
-use rovewire_protocol::events::{canonical_uuid, terminal_event_suffix};
+use rovewire_protocol::events::{canonical_uuid, running_checkpoint, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
@@ -1707,14 +1707,7 @@ async fn stream_client(
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     };
-    let kinds = initial.iter().map(event_kind).collect::<Result<Vec<_>>>()?;
-    ensure!(kinds == ["accepted", "started"], "unexpected initial events");
-    let attempt = initial[1]["attempt"]
-        .as_str()
-        .context("missing attempt")?
-        .to_owned();
-    let mut cursor = event_cursor(initial.last().context("empty history")?)?;
-    ensure!(cursor >= 1, "invalid event cursor");
+    let (attempt, mut cursor) = running_checkpoint(&initial)?;
     let mut received = initial.len();
     println!("initial_events={received}");
     println!("initial_cursor={cursor}");
@@ -1738,7 +1731,7 @@ async fn stream_client(
     // connection is serving, so the exit is genuinely incremental.
     let mut exited = advance_replay(
         &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
-        &attempt,
+        attempt,
         &mut cursor,
         &mut received,
     )?;
@@ -1750,7 +1743,7 @@ async fn stream_client(
         tokio::time::sleep(Duration::from_millis(50)).await;
         exited += advance_replay(
             &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
-            &attempt,
+            attempt,
             &mut cursor,
             &mut received,
         )?;
