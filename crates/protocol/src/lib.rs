@@ -69,7 +69,8 @@ mod tests {
 
     #[test]
     fn matches_shared_vectors() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!("../fixtures/vectors.json")).unwrap();
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../fixtures/vectors.json")).unwrap();
         for case in cases {
             let supported: Vec<String> = serde_json::from_value(case["supported"].clone()).unwrap();
             let supported: Vec<_> = supported.iter().map(String::as_str).collect();

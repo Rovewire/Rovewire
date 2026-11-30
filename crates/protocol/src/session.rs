@@ -40,7 +40,7 @@ pub enum AgentAttemptOutcome {
 
 /// One session-log entry. Cursors are session-scoped, start at 1 and are
 /// strictly contiguous. Host-Only internal events never appear here.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionLogEntry {
     pub schema: String,
     pub session_id: String,
@@ -57,7 +57,7 @@ pub struct SessionLogEntry {
 }
 
 /// Optional host extension envelope (payload of a host.event entry).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostEventEnvelope {
     pub host: String,
     pub event: String,
@@ -112,8 +112,14 @@ pub fn validate_increment(
 /// equal to the newest included entry (0 for an empty log).
 pub fn validate_snapshot(log: &[SessionLogEntry], snapshot_cursor: u64) -> Result<(), Error> {
     let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
-    validate_increment(log, &log.first().map(|e| e.session_id.clone()).unwrap_or_default(), 0)
-        .map_err(|_| invalid("snapshot log prefix is not contiguous"))?;
+    validate_increment(
+        log,
+        &log.first()
+            .map(|e| e.session_id.clone())
+            .unwrap_or_default(),
+        0,
+    )
+    .map_err(|_| invalid("snapshot log prefix is not contiguous"))?;
     let newest = log.last().map(|entry| entry.session_cursor).unwrap_or(0);
     if snapshot_cursor != newest {
         return Err(invalid("snapshot watermark differs from log prefix"));
@@ -156,7 +162,8 @@ mod tests {
     #[test]
     fn optional_host_events_advance_the_cursor_when_ignored() {
         let mut host = entry("s", 1, "host.event");
-        host.payload = json!({"host":"dsh","event":"context.injected","optional":true,"render_hint":"omit"});
+        host.payload =
+            json!({"host":"dsh","event":"context.injected","optional":true,"render_hint":"omit"});
         let envelope: HostEventEnvelope = serde_json::from_value(host.payload.clone()).unwrap();
         assert!(envelope.is_skippable());
         validate_increment(&[host.clone(), entry("s", 2, "agent_output")], "s", 0).unwrap();
@@ -166,15 +173,29 @@ mod tests {
 
     #[test]
     fn shared_session_fixtures_validate() {
-        let fixture: Value = serde_json::from_str(include_str!("../fixtures/agent-session-v1.json"))
-            .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/agent-session-v1.json")).unwrap();
         let log: Vec<SessionLogEntry> = serde_json::from_value(fixture["log"].clone()).unwrap();
         validate_increment(&log, fixture["session"]["session_id"].as_str().unwrap(), 0).unwrap();
         validate_snapshot(&log, fixture["snapshot_cursor"].as_u64().unwrap()).unwrap();
-        assert!(validate_snapshot(&log, fixture["invalid"]["watermarkMismatch"].as_u64().unwrap()).is_err());
-        assert!(validate_increment(&log, fixture["invalid"]["wrongSession"].as_str().unwrap(), 0).is_err());
+        assert!(
+            validate_snapshot(
+                &log,
+                fixture["invalid"]["watermarkMismatch"].as_u64().unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_increment(
+                &log,
+                fixture["invalid"]["wrongSession"].as_str().unwrap(),
+                0
+            )
+            .is_err()
+        );
         // Replayed text, order and host envelope survive serialization intact.
-        let round: Vec<SessionLogEntry> = serde_json::from_str(&serde_json::to_string(&log).unwrap()).unwrap();
+        let round: Vec<SessionLogEntry> =
+            serde_json::from_str(&serde_json::to_string(&log).unwrap()).unwrap();
         assert_eq!(round[3].payload["text"], json!("Done."));
         assert_eq!(round[2].payload["summary"]["target"], json!("127.0.0.1"));
         assert_eq!(round[1].payload["event"], json!("context.injected"));

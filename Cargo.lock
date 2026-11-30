@@ -2147,6 +2147,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rovewire-core"
+version = "0.1.0"
+dependencies = [
+ "rovewire-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "rovewire-protocol"
 version = "0.1.0"
 dependencies = [
