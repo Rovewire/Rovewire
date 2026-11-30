@@ -5,9 +5,17 @@ edition = "2024"
 publish = false
 
 [dependencies]
-rovewire-protocol = { path = "../../crates/protocol" }
+rovewire-protocol = { path = "../protocol" }
 
 [dev-dependencies]
 serde_json = "1"
 iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[[example]]
+name = "negotiation-peer"
+path = "../../experiments/protocol-negotiation/examples/negotiation-peer.rs"
+
+[[test]]
+name = "quic"
+path = "../../experiments/protocol-negotiation/tests/quic.rs"
