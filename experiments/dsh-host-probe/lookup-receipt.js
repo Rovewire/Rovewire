@@ -83,14 +83,16 @@ function isTaskIdentifier(value) {
 function decodeTaskRecord(output, binding) {
   // Compare the original token before a rounded JSON number can match a receipt.
   // Only the top-level record participates in this check; extensions have their own schema.
+  const noncanonicalVersions = new WeakSet()
   const noncanonicalExitCodes = new WeakSet()
   const record = JSON.parse(output, function (key, value, context) {
+    if (key === 'version' && value === 1 && context?.source !== '1') noncanonicalVersions.add(this)
     if (key === 'exit_code' && typeof value === 'number' && context?.source !== String(value)) {
       noncanonicalExitCodes.add(this)
     }
     return value
   })
-  if (record?.version !== 1 || record.request !== binding.requestId ||
+  if (record?.version !== 1 || noncanonicalVersions.has(record) || record.request !== binding.requestId ||
       record.submission_digest !== binding.inputDigest || !isTaskIdentifier(record.task) ||
       !(record.attempt === null || (isTaskIdentifier(record.attempt) && record.task !== record.attempt))) {
     throw new Error('Invalid task record binding')
