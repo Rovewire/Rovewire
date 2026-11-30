@@ -75,9 +75,13 @@ class TaskRecordRecoveryTest(unittest.TestCase):
             self.assertEqual(self.record("request")["state"], "running")
             worker.kill()
             worker.wait(timeout=30)
-            # Release the orphaned child so it does not outlive the test; its exit
-            # code is never seen by the worker that would have recorded it.
-            Path(self.workspace, f"{attempt}.release").touch()
+            try:
+                self.assertEqual(self.invoke("submit", "request"), f"{task} outcome_unknown")
+                self.assertEqual(self.record("request")["attempt"], attempt)
+                self.assertEqual((self.workspace / "starts").read_text().splitlines(), [task])
+            finally:
+                # Let the original child exit after the retry has been checked.
+                Path(self.workspace, f"{attempt}.release").touch()
 
         # The worker is gone, so the record and the receipt agree on the
         # indeterminate state that recovery then journals once.
