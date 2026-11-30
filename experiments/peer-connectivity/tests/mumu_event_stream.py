@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -25,7 +26,7 @@ import tempfile
 import time
 import uuid
 
-from mumu_harness import (ADB_SERIAL, FaultGateway, PrivateTlsRelay, RELAY_PORT, GATEWAY_PORT,
+from mumu_harness import (shell, FaultGateway, PrivateTlsRelay, RELAY_PORT, GATEWAY_PORT,
                           device_process, install_probe, push_bytes, remove_probe,
                           remove_reverse, reverse, require_free_port)
 from restarted_requester import endpoint_id
@@ -42,16 +43,26 @@ def field(lines, prefix):
     return None
 
 
-def wait_for_marker(paths, timeout):
+def wait_for_marker(path, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        probe = subprocess.run(
-            ["adb", "-s", ADB_SERIAL, "shell", f"test -f {paths['marker']} && echo ready"],
-            capture_output=True, text=True, timeout=30)
-        if "ready" in probe.stdout:
+        if shell(f"test -f {shlex.quote(path)}", check=False).returncode == 0:
             return True
         time.sleep(0.05)
     return False
+
+
+def reset_replay_markers(paths):
+    files = [shlex.quote(paths[name]) for name in ("marker", "gate", "go")]
+    shell("rm -f " + " ".join(files))
+
+
+def resume_stream(paths, timeout):
+    if not wait_for_marker(paths["gate"], timeout):
+        raise RuntimeError("requester never committed its cursor")
+    shell(f"touch {shlex.quote(paths['go'])}")
+    if not wait_for_marker(paths["marker"], timeout):
+        raise RuntimeError("requester never resumed from its committed cursor")
 
 
 def attempt_for(workspace, request):
@@ -77,8 +88,7 @@ def stream(probe, paths, relay_url, workspace, request, release_timeout=120):
     try:
         worker_id = endpoint_id(worker.stdout.readline())
         key = bytes.fromhex(worker.stdout.readline().strip().split("=", 1)[1])
-        subprocess.run(["adb", "-s", ADB_SERIAL, "shell", f"rm -f {paths['marker']}"],
-                       capture_output=True, timeout=30)
+        reset_replay_markers(paths)
         started = time.monotonic()
         key_file = push_bytes(paths, key, f"key-{request}")
         device = device_process(
@@ -86,8 +96,7 @@ def stream(probe, paths, relay_url, workspace, request, release_timeout=120):
             stdin_file=key_file)
         released = False
         try:
-            if not wait_for_marker(paths, release_timeout):
-                raise RuntimeError("requester never committed its cursor")
+            resume_stream(paths, release_timeout)
             attempt = attempt_for(workspace, request)
             (workspace / f"{attempt}.release").touch()
             released = True
