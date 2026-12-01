@@ -2592,6 +2592,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rovewire-host-adapter"
+version = "0.1.0"
+dependencies = [
+ "rovewire-core",
+ "rovewire-gateway",
+ "rovewire-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rovewire-protocol"
 version = "0.1.0"
 dependencies = [
