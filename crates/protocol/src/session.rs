@@ -127,6 +127,41 @@ pub fn validate_snapshot(log: &[SessionLogEntry], snapshot_cursor: u64) -> Resul
     Ok(())
 }
 
+/// Validate one page of a bounded, resumable snapshot.
+///
+/// The page log is exactly the cursors `(after_cursor, next_cursor]` and
+/// `snapshot_cursor` is the watermark observed by the same consistent read.
+/// `has_more` is true exactly when entries beyond `next_cursor` still exist,
+/// so a client resumes with `after_cursor = next_cursor` until it is false.
+/// Once the last page is applied the assembled log is the complete retained
+/// prefix and satisfies [`validate_snapshot`].
+pub fn validate_snapshot_page(
+    entries: &[SessionLogEntry],
+    session_id: &str,
+    after_cursor: u64,
+    next_cursor: u64,
+    snapshot_cursor: u64,
+    has_more: bool,
+) -> Result<(), Error> {
+    let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
+    validate_increment(entries, session_id, after_cursor)?;
+    let newest = entries
+        .last()
+        .map_or(after_cursor, |entry| entry.session_cursor);
+    if newest != next_cursor {
+        return Err(invalid("snapshot page does not end at next_cursor"));
+    }
+    if next_cursor > snapshot_cursor {
+        return Err(invalid("snapshot page exceeds its watermark"));
+    }
+    if has_more != (next_cursor < snapshot_cursor) {
+        return Err(invalid(
+            "snapshot page has_more disagrees with its watermark",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +236,28 @@ mod tests {
         assert_eq!(round[1].payload["event"], json!("context.injected"));
         // Agent receipts never carry an exit code field.
         assert!(fixture["receipt"].get("exit_code").is_none());
+    }
+
+    #[test]
+    fn snapshot_pages_resume_on_next_cursor() {
+        let log = vec![
+            entry("s", 1, "user_input"),
+            entry("s", 2, "agent_output"),
+            entry("s", 3, "agent_output"),
+        ];
+        // First page of a three-entry log: continue at cursor 2.
+        validate_snapshot_page(&log[..2], "s", 0, 2, 3, true).unwrap();
+        validate_snapshot_page(&log[2..], "s", 2, 3, 3, false).unwrap();
+        // A complete single page must carry the whole prefix and the watermark.
+        validate_snapshot_page(&log, "s", 0, 3, 3, false).unwrap();
+        // An empty tail at the watermark is a valid terminal page.
+        validate_snapshot_page(&[], "s", 3, 3, 3, false).unwrap();
+        // A page may not skip entries, overrun its watermark or lie about has_more.
+        assert!(validate_snapshot_page(&log[1..], "s", 0, 3, 3, false).is_err());
+        assert!(validate_snapshot_page(&log[..2], "s", 0, 2, 2, true).is_err());
+        assert!(validate_snapshot_page(&log[..2], "s", 0, 2, 3, false).is_err());
+        assert!(validate_snapshot_page(&log[..2], "s", 0, 3, 3, false).is_err());
+        assert!(validate_snapshot_page(&log, "s", 0, 0, 0, false).is_err());
     }
 
     #[test]
