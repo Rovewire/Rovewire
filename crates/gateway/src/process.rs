@@ -33,13 +33,20 @@ impl OwnedGatewayProcess {
             .spawn()
             .map_err(|_| GatewayError::unavailable())?;
 
-        let mut stdout = child.stdout.take().ok_or_else(GatewayError::unavailable)?;
-        let addr = deadline(STARTUP_TIMEOUT, async {
+        let readiness = deadline(STARTUP_TIMEOUT, async {
+            let mut stdout = child.stdout.take().ok_or_else(GatewayError::unavailable)?;
             let bytes = read_frame(&mut stdout, MAX_HELLO_BYTES).await?;
             decode(&bytes)
         })
-        .await?;
-        Ok(Self { child, addr })
+        .await;
+        match readiness {
+            Ok(addr) => Ok(Self { child, addr }),
+            Err(error) => {
+                drop(child.stdin.take());
+                kill_and_reap(&mut child).await?;
+                Err(error)
+            }
+        }
     }
 
     pub fn addr(&self) -> &EndpointAddr {
@@ -53,19 +60,16 @@ impl OwnedGatewayProcess {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(_) => Err(GatewayError::unavailable()),
             Err(_) => {
-                self.child
-                    .start_kill()
-                    .map_err(|_| GatewayError::unavailable())?;
-                deadline(STOP_TIMEOUT, async {
-                    self.child
-                        .wait()
-                        .await
-                        .map_err(|_| GatewayError::unavailable())?;
-                    Ok(())
-                })
-                .await?;
+                kill_and_reap(&mut self.child).await?;
                 Err(GatewayError::timeout())
             }
         }
     }
+}
+
+async fn kill_and_reap(child: &mut Child) -> Result<(), GatewayError> {
+    deadline(STOP_TIMEOUT, async {
+        child.kill().await.map_err(|_| GatewayError::unavailable())
+    })
+    .await
 }

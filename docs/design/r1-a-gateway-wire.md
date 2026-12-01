@@ -138,16 +138,13 @@ The Gateway targets the hardened Node Core API: every Session-scoped call
 passes the current `Authority` alongside the requester, so revocation and
 workspace grants are re-evaluated per call instead of once at admission.
 
-The embedded executor receives a `DeliveryIngress` only within Core's
-admitted `submit_turn` call. It projects classified events into Core's
-sink, which mints nothing on its own: the adapter attaches an `IngressEvent`
-identity (`<attempt_id>/<sequence>`) and Core de-duplicates on
-`(session_id, ingress_id)`, so a re-delivered event resolves to its original
-cursor. Projection errors - including `AdaptationGap` for an unknown host event
-that carries canonical semantics - propagate back to the executor and fail the
-Attempt. Lazy details are inserted through Core and returns the terminal result
-through the same call; Core allocates cursors, finalizes the Attempt and
-produces the lookup receipt.
+Core commits admission and hands off execution to a separate bounded runner.
+The runner sends events through an Attempt-scoped `DeliveryIngress` and Core
+assigns and commits cursors. The Adapter uses `<attempt_id>/<sequence>`, so
+replay of a committed event returns the original cursor. Read operations can
+proceed while the first submission waits for its terminal reply. Shutdown
+stops client admission and keeps ingress available while admitted work drains
+within the shutdown deadline. See [Host Adapter lifecycle](r1-a-host-adapter.md).
 
 Snapshots are paged. `get_session_snapshot` forwards
 `Core::get_snapshot_page` bounded at 256 entries per page and carries
@@ -156,14 +153,8 @@ than one page is a normal sequence of pages rather than a failure. The paging,
 watermark and resume rules are frozen in
 [the Native API freeze](r1-a-native-api-freeze.md).
 
-A separate remote executor still needs public Core APIs for admission
-independent of execution, and for idempotent, authorized delivery against an
-admitted Attempt ID; that interface is deliberately not part of this wire
-contract (see the freeze's "not included" section). The synchronous callback
-also occupies the single Core worker until the executor returns, so
-incremental read access during a long-running turn will need Core to separate
-admission, event append and finalization or otherwise expose a concurrent read
-interface.
+The independent Attempt lifecycle is internal to the executor and Core. The
+Native API keeps the existing seven client operations.
 
 Core storage is one SQLite engine compiled from the bundled amalgamation on
 every target (`rusqlite` with the `bundled` feature). No OS-provided engine,

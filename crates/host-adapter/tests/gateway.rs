@@ -414,3 +414,59 @@ async fn restarted_adapter_replays_a_lost_ack_through_gateway_ingress() {
     client.dispose().await.unwrap();
     server.dispose().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_dispose_drains_the_admitted_attempt_after_closing_client_admission() {
+    let dir = tempdir().unwrap();
+    let (started, wait) = oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let adapter = HostAdapter::open(
+        dir.path().join("outbox.db"),
+        "fixture",
+        GatedHost {
+            fake: fake(
+                &dir,
+                vec![
+                    NativeEvent::Output("committed during shutdown".into()),
+                    NativeEvent::Terminal(NativeOutcome::Completed),
+                ],
+            ),
+            started: Some(started),
+            release: gate,
+        },
+    )
+    .unwrap();
+    let (client, server, peer) = pair(&dir, Box::new(adapter)).await;
+    let (_, submit) = create_and_submit(&peer).await;
+    let pending = tokio::spawn(async move { peer.call(submit).await });
+    tokio::time::timeout(DEADLINE, wait).await.unwrap().unwrap();
+
+    let handle = server.attach();
+    let shutdown = tokio::spawn(server.dispose());
+    tokio::time::timeout(DEADLINE, async {
+        while !handle.is_closed() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    shutdown.await.unwrap().unwrap();
+    let _ = pending.await.unwrap();
+
+    let db = rusqlite::Connection::open(dir.path().join("core.db")).unwrap();
+    let (state, outcome, busy): (String, String, bool) = db
+        .query_row(
+            "SELECT tasks.state, attempts.outcome, sessions.busy FROM attempts
+         JOIN tasks USING (task_id) JOIN sessions ON sessions.session_id = tasks.session_id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (state.as_str(), outcome.as_str(), busy),
+        ("completed", "completed", false)
+    );
+    assert_eq!(fake(&dir, vec![]).start_count().unwrap(), 1);
+    client.dispose().await.unwrap();
+}

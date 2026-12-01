@@ -1,7 +1,6 @@
 #![cfg(feature = "node-core")]
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -12,12 +11,13 @@ use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
 use rovewire_core::host::{AttemptContext, CanonicalEvent, Projection};
+use rovewire_core::store::NodeCore;
 use rovewire_gateway::{
     ALPN, ApiRequest, ApiResponse, CoreConfig, DeliveryIngress, DirectMode, EndpointId, ErrorCode,
     Executor, Gateway, GatewayConfig, GatewayError, GatewayHandle, HelloOffer, Lookup,
     OwnedGatewayProcess, Peer, RelayMode, SecretKey,
 };
-use rovewire_protocol::session::{AgentTaskState, MAX_BATCH_ENTRIES};
+use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -778,33 +778,47 @@ async fn interrupted_turn(expire: bool) {
     server.dispose().await.unwrap();
 }
 
-struct ConfigFile(PathBuf);
-
-impl Drop for ConfigFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owned_process_disposes_and_attached_peer_only_detaches() {
     let key = SecretKey::generate();
-    let file = ConfigFile(
-        std::env::current_exe()
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gateway.json");
+    let database = dir.path().join("core.db");
+    let owner = key.public().to_string();
+    let session_id = {
+        let mut authority = Authority::default();
+        authority.add_member(&owner);
+        authority.add_workspace("test", dir.path().to_path_buf());
+        authority.grant_workspace(&owner, "test");
+        let core = NodeCore::open(database.to_str().unwrap()).unwrap();
+        let session_id = core
+            .create_session(&owner, "create", "test", PROFILE, &authority)
             .unwrap()
-            .with_file_name(format!("gateway-{}.json", key.public())),
-    );
+            .session_id;
+        let turn = core
+            .admit_turn(&owner, "seed", &session_id, "fixture", &authority)
+            .unwrap();
+        core.finish_attempt(
+            &owner,
+            &turn.dispatch.unwrap(),
+            AgentAttemptOutcome::Completed,
+            &authority,
+        )
+        .unwrap();
+        session_id
+    };
     std::fs::write(
-        &file.0,
+        &file,
         json!({
             "bind_addr": "127.0.0.1:0",
             "allowed_peers": [key.public()],
-            "database": ":memory:",
+            "database": database,
+            "workspaces": [{"id": "test", "root": dir.path(), "peers": [key.public()]}],
         })
         .to_string(),
     )
     .unwrap();
-    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file.0)
+    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file)
         .await
         .unwrap();
     let mut cfg = config(key, process.addr().id);
@@ -815,11 +829,29 @@ async fn owned_process_disposes_and_attached_peer_only_detaches() {
         first.call(lookup("absent")).await.unwrap(),
         ApiResponse::Lookup(Lookup::NotFound)
     );
+    let ApiResponse::EventsAfter(batch) = first.call(pull(&session_id, 0, 1)).await.unwrap() else {
+        panic!("expected the first event batch");
+    };
+    assert_eq!(batch.entries[0].session_cursor, 1);
+    assert_eq!(
+        first.call(pull(&session_id, 1, 1)).await.unwrap_err().code,
+        ErrorCode::Backpressure,
+    );
+    assert_eq!(
+        first.call(ack(&session_id, 1)).await.unwrap(),
+        ApiResponse::AckCursor
+    );
+    assert!(matches!(first.call(pull(&session_id, 1, 1)).await.unwrap(),
+        ApiResponse::EventsAfter(batch) if batch.entries[0].session_cursor == 2));
     first.detach();
     let second = node.attach().dial(process.addr().clone()).await.unwrap();
     assert_eq!(
         second.call(lookup("absent")).await.unwrap(),
         ApiResponse::Lookup(Lookup::NotFound)
+    );
+    assert!(
+        matches!(second.call(pull(&session_id, 0, 1)).await.unwrap(),
+        ApiResponse::EventsAfter(batch) if batch.entries[0].session_cursor == 1)
     );
     process.dispose().await.unwrap();
     let error: GatewayError = second.call(lookup("absent")).await.unwrap_err();
@@ -834,4 +866,60 @@ async fn owned_process_disposes_and_attached_peer_only_detaches() {
         attached.accept().await.err().unwrap().code,
         ErrorCode::GatewayUnavailable
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn owned_startup_reaps_a_child_with_truncated_or_oversized_readiness() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let command = dir.path().join("gateway-command");
+    for (frame, expected) in [
+        (r"\000\000\000\002{", ErrorCode::Disconnected),
+        (r"\000\000\100\001", ErrorCode::PayloadTooLarge),
+    ] {
+        let command_source = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$1\"\nprintf '{frame}'\nexec 1>&-\nexec sleep 30\n"
+        );
+        std::fs::write(&command, command_source).unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = OwnedGatewayProcess::spawn(&command, &pid)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, expected);
+        let pid = std::fs::read_to_string(&pid).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn owned_dispose_kills_and_reaps_a_child_that_ignores_stdin() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let command = dir.path().join("gateway-command");
+    let readiness = dir.path().join("readiness");
+    let address = rovewire_gateway::EndpointAddr::new(SecretKey::generate().public());
+    let payload = serde_json::to_vec(&address).unwrap();
+    let header = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    std::fs::write(&readiness, [header.as_slice(), payload.as_slice()].concat()).unwrap();
+    std::fs::write(
+        &command,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$1.pid\"\ncat \"$1\"\nexec sleep 30\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let child = OwnedGatewayProcess::spawn(&command, &readiness)
+        .await
+        .unwrap();
+    assert_eq!(child.addr(), &address);
+    let error = child.dispose().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Timeout);
+    let pid = std::fs::read_to_string(readiness.with_extension("pid")).unwrap();
+    assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
 }

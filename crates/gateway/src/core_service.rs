@@ -71,6 +71,7 @@ type IngressJob = Box<dyn FnOnce(&Node) + Send>;
 enum Job {
     Client(ClientJob),
     Ingress(IngressJob),
+    Stop,
 }
 
 struct ClientJob {
@@ -87,7 +88,7 @@ struct Execution {
     reply: JobReply,
 }
 
-pub(crate) struct IngressClient(mpsc::WeakSender<Job>);
+pub(crate) struct IngressClient(mpsc::Sender<Job>);
 
 impl IngressClient {
     pub(crate) fn call<T: Send + 'static>(
@@ -97,8 +98,6 @@ impl IngressClient {
         let unavailable = || CoreError::Storage("Core ingress unavailable".into());
         let (reply, response) = oneshot::channel();
         self.0
-            .upgrade()
-            .ok_or_else(unavailable)?
             .blocking_send(Job::Ingress(Box::new(move |node| {
                 let _ = reply.send(operation(&node.core, &node.authority));
             })))
@@ -170,21 +169,31 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
     let _ = reply.send(result);
 }
 
+struct Admission {
+    sender: mpsc::Sender<Job>,
+    stop_slot: mpsc::OwnedPermit<Job>,
+}
+
 pub(crate) struct CoreService {
-    sender: Mutex<Option<mpsc::Sender<Job>>>,
+    admission: Mutex<Option<Admission>>,
     finished: Mutex<Vec<oneshot::Receiver<()>>>,
 }
 
 impl CoreService {
     pub(crate) async fn start(config: CoreConfig) -> Result<Self, GatewayError> {
-        let (sender, mut receiver) = mpsc::channel::<Job>(CORE_QUEUE_DEPTH);
+        let (sender, mut receiver) = mpsc::channel::<Job>(CORE_QUEUE_DEPTH + 1);
+        // Reserve a FIFO shutdown marker even when the admission queue is full.
+        let stop_slot = sender
+            .clone()
+            .try_reserve_owned()
+            .expect("empty Core queue");
         let (ready_tx, ready_rx) = oneshot::channel();
         let (done_tx, done_rx) = oneshot::channel();
         let mut finished = vec![done_rx];
         let executor = if let Some(mut executor) = config.executor {
             let (dispatch, mut pending) = mpsc::channel(EXECUTOR_QUEUE_DEPTH);
             let (finished_tx, finished_rx) = oneshot::channel();
-            let client = IngressClient(sender.downgrade());
+            let client = IngressClient(sender.clone());
             std::thread::Builder::new()
                 .name("rovewire-executor".into())
                 .spawn(move || {
@@ -212,7 +221,7 @@ impl CoreService {
                     return;
                 }
                 let Ok(core) = core else { return };
-                let node = Node {
+                let mut node = Node {
                     core,
                     authority: config.authority,
                     executor,
@@ -221,6 +230,10 @@ impl CoreService {
                     match job {
                         Job::Client(job) => node.dispatch_job(job),
                         Job::Ingress(operation) => operation(&node),
+                        // The runner keeps ingress open until it drains admitted work.
+                        Job::Stop => {
+                            node.executor.take();
+                        }
                     }
                 }
                 drop(node);
@@ -228,11 +241,12 @@ impl CoreService {
             })
             .map_err(|_| GatewayError::unavailable())?;
 
-        ready_rx.await.map_err(|_| GatewayError::unavailable())??;
-        Ok(Self {
-            sender: Mutex::new(Some(sender)),
+        let service = Self {
+            admission: Mutex::new(Some(Admission { sender, stop_slot })),
             finished: Mutex::new(finished),
-        })
+        };
+        ready_rx.await.map_err(|_| GatewayError::unavailable())??;
+        Ok(service)
     }
 
     pub(crate) async fn call(
@@ -242,11 +256,12 @@ impl CoreService {
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
-        self.sender
+        self.admission
             .lock()
             .expect("core channel lock")
             .as_ref()
             .ok_or_else(GatewayError::unavailable)?
+            .sender
             .try_send(Job::Client(ClientJob {
                 requester,
                 request,
@@ -261,7 +276,9 @@ impl CoreService {
     }
 
     pub(crate) fn stop(&self) {
-        self.sender.lock().expect("core channel lock").take();
+        if let Some(admission) = self.admission.lock().expect("core channel lock").take() {
+            admission.stop_slot.send(Job::Stop);
+        }
     }
 
     pub(crate) async fn wait(&self) -> Result<(), GatewayError> {
@@ -270,6 +287,12 @@ impl CoreService {
             finished.await.map_err(|_| GatewayError::unavailable())?;
         }
         Ok(())
+    }
+}
+
+impl Drop for CoreService {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

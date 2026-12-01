@@ -2588,6 +2588,7 @@ dependencies = [
  "rovewire-protocol",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
