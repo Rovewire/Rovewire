@@ -67,7 +67,7 @@ impl Outbox {
                 params![context.attempt_id, context.session_id],
                 |row| {
                     Ok((
-                        row.get(0)?,
+                        row.get::<_, u64>(0)?,
                         row.get(1)?,
                         row.get(2)?,
                         row.get::<_, Option<String>>(3)?,
@@ -76,12 +76,25 @@ impl Outbox {
                 },
             )
             .map_err(storage)?;
+        let pending: Option<Pending> = decode(pending)?;
+        let terminal: Option<AgentAttemptOutcome> = decode(terminal)?;
+        if let Some(pending) = &pending
+            && (position.checked_add(1) != Some(pending.position)
+                || pending.event.ingress_id
+                    != format!("{}/{}", context.attempt_id, pending.position)
+                || terminal.is_some())
+        {
+            return Err(CoreError::Integrity);
+        }
+        if terminal == Some(AgentAttemptOutcome::Running) {
+            return Err(CoreError::Integrity);
+        }
         Ok(Checkpoint {
             position,
             gap,
             source_lost,
-            pending: decode(pending)?,
-            terminal: decode(terminal)?,
+            pending,
+            terminal,
         })
     }
 

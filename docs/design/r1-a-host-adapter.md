@@ -21,7 +21,10 @@ Node Core exposes three executor-side operations:
 - Append an event against that context under the current requester and workspace
   grant. The adapter uses a stable, positive decimal native position in
   `<attempt_id>/<sequence>`. Core verifies the binding, rechecks access before
-  de-duplication and returns the original committed cursor on replay.
+  de-duplication and returns the original committed cursor on replay. Version 3
+  Core stores record a projection fingerprint for new scoped receipts. A reused
+  identity with a different projection conflicts. Older receipts retain their
+  committed cursors.
 - Finalize with `completed`, `failed`, `cancelled` or `outcome_unknown`. A durable
   terminal delivery commits the outcome, Task state, busy flag, log entries and
   ingress acknowledgement together. Its acknowledgement is the last cursor of

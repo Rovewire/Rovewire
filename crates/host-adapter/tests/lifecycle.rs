@@ -709,3 +709,127 @@ fn reopened_core_adopts_an_orphan_once_and_never_dispatches_it_again() {
 fn path_str(path: &Path) -> &str {
     path.to_str().unwrap()
 }
+
+#[test]
+fn conflicting_ingress_replay_is_rejected_across_core_restart() {
+    let rig = Rig::new();
+    let context = rig.admit("turn").dispatch.unwrap();
+    let event = |text: &str| {
+        IngressEvent::new(
+            format!("{}/1", context.attempt_id),
+            Projection::Canonical(CanonicalEvent::Output { text: text.into() }),
+        )
+    };
+    let first_cursor = rig
+        .core
+        .append_attempt(OWNER, &context, event("first"), &rig.authority)
+        .unwrap();
+    assert_eq!(
+        rig.core
+            .append_attempt(OWNER, &context, event("changed"), &rig.authority),
+        Err(CoreError::Conflict)
+    );
+    let Rig {
+        core,
+        authority,
+        dir,
+        session,
+    } = rig;
+    drop(core);
+
+    let path = dir.path().join("core.db");
+    let core = NodeCore::open(path.to_str().unwrap()).unwrap();
+    let before = core
+        .get_session_snapshot(OWNER, &session, &authority)
+        .unwrap();
+    assert_eq!(before.tasks[0].state, AgentTaskState::OutcomeUnknown);
+    assert_eq!(
+        core.append_attempt(OWNER, &context, event("first"), &authority)
+            .unwrap(),
+        first_cursor
+    );
+    assert_eq!(
+        core.append_attempt(OWNER, &context, event("changed"), &authority),
+        Err(CoreError::Conflict)
+    );
+    assert_eq!(
+        core.get_session_snapshot(OWNER, &session, &authority)
+            .unwrap(),
+        before
+    );
+
+    // A v2 store has only the receipt cursor. Migration preserves its replay.
+    drop(core);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE ingress DROP COLUMN projection_digest; PRAGMA user_version = 2;")
+        .unwrap();
+    drop(db);
+    let core = NodeCore::open(path.to_str().unwrap()).unwrap();
+    assert!(core.adopted_legacy_store());
+    assert_eq!(
+        core.append_attempt(OWNER, &context, event("first"), &authority)
+            .unwrap(),
+        first_cursor
+    );
+    assert_eq!(
+        core.get_session_snapshot(OWNER, &session, &authority)
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn digest_valid_oversized_detail_is_withheld_without_advancing_the_log() {
+    let rig = Rig::new();
+    let before = rig.snapshot();
+    let content = "é".repeat(MAX_DETAIL_BYTES / 2 + 1);
+    let digest = sha256_hex(content.as_bytes());
+    let reference = format!("sha256/{digest}");
+    let db = rusqlite::Connection::open(rig.dir.path().join("core.db")).unwrap();
+    db.execute(
+        "INSERT INTO details VALUES (?1, ?2, ?3, ?4)",
+        [&rig.session, &reference, &digest, &content],
+    )
+    .unwrap();
+    assert_eq!(
+        rig.core
+            .get_detail(OWNER, &rig.session, &reference, &rig.authority),
+        Err(CoreError::Integrity)
+    );
+    assert_eq!(rig.snapshot(), before);
+}
+
+#[test]
+fn corrupted_pending_position_fails_before_redelivery_and_never_restarts_host() {
+    let rig = Rig::new();
+    let context = rig.admit("turn").dispatch.unwrap();
+    let mut lost = rig.delivery(&context);
+    lost.lose_position = Some(1);
+    let mut adapter = rig.adapter(vec![NativeEvent::Output("accepted".into())]);
+    assert!(matches!(
+        adapter.drive(&context, &mut lost),
+        Err(CoreError::Storage(_))
+    ));
+    drop(adapter);
+
+    let db = rusqlite::Connection::open(rig.dir.path().join("outbox.db")).unwrap();
+    let pending: String = db
+        .query_row("SELECT pending FROM adapter_attempts", [], |row| row.get(0))
+        .unwrap();
+    let mut pending: Value = serde_json::from_str(&pending).unwrap();
+    pending["position"] = json!(0);
+    db.execute(
+        "UPDATE adapter_attempts SET pending = ?1",
+        [pending.to_string()],
+    )
+    .unwrap();
+    let before = rig.snapshot();
+    let mut delivery = rig.delivery(&context);
+    assert_eq!(
+        rig.adapter(vec![]).drive(&context, &mut delivery),
+        Err(CoreError::Integrity)
+    );
+    assert!(delivery.acks.is_empty());
+    assert_eq!(rig.fixture(vec![]).start_count().unwrap(), 1);
+    assert_eq!(rig.snapshot(), before);
+}

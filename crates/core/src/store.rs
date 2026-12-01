@@ -35,8 +35,9 @@ pub const MAX_DETAIL_BYTES: usize = 1024 * 1024;
 /// Current store schema version, recorded in `PRAGMA user_version`.
 ///
 /// Version 1 is the pre-hardening store (identical tables, no
-/// `requests.scheme`, no `ingress`); it is upgraded additively in place.
-pub const STORE_SCHEMA_VERSION: u32 = 2;
+/// `requests.scheme`, no `ingress`). Version 3 adds a projection digest to
+/// the ingress table. Both upgrades are additive.
+pub const STORE_SCHEMA_VERSION: u32 = 3;
 
 /// Maximum entries returned by one snapshot page.
 pub const SNAPSHOT_PAGE_ENTRIES: usize = 256;
@@ -127,6 +128,7 @@ CREATE TABLE IF NOT EXISTS ingress(
     session_id TEXT NOT NULL,
     ingress_id TEXT NOT NULL,
     session_cursor INTEGER NOT NULL,
+    projection_digest TEXT,
     PRIMARY KEY(session_id, ingress_id)
 );
 ";
@@ -843,38 +845,54 @@ impl NodeCore {
                 return Err(CoreError::IngressRejected);
             }
             let outcome = self.attempt_outcome(context)?;
-            if let Some(cursor) = self.ingress_cursor(&context.session_id, &event.ingress_id)? {
+            let projection_digest = if scoped_id {
+                let payload =
+                    serde_json::to_value(&event.projection).map_err(|_| CoreError::Integrity)?;
+                Some(fingerprint("attempt_ingress", &payload))
+            } else {
+                None
+            };
+            if let Some(row) = self.one(
+                "SELECT session_cursor, projection_digest FROM ingress
+                 WHERE session_id = ? AND ingress_id = ?",
+                &[
+                    SqlValue::text(&context.session_id),
+                    SqlValue::text(&event.ingress_id),
+                ],
+            )? {
+                if let Some(stored_digest) = row[1].as_text()
+                    && projection_digest.as_deref() != Some(stored_digest)
+                {
+                    return Err(CoreError::Conflict);
+                }
                 if let Projection::Terminal(requested) = event.projection
                     && (requested == AgentAttemptOutcome::Running || requested != outcome)
                 {
                     return Err(CoreError::Conflict);
                 }
-                return Ok(cursor);
+                return row[0]
+                    .as_int()
+                    .and_then(|cursor| u64::try_from(cursor).ok())
+                    .ok_or(CoreError::Integrity);
             }
             if outcome != AgentAttemptOutcome::Running {
                 return Err(CoreError::IngressRejected);
             }
             let cursor = self.apply_projection(context, event.projection)?;
             self.none(
-                "INSERT INTO ingress (session_id, ingress_id, session_cursor) VALUES (?, ?, ?)",
+                "INSERT INTO ingress (session_id, ingress_id, session_cursor, projection_digest)
+                 VALUES (?, ?, ?, ?)",
                 &[
                     SqlValue::text(&context.session_id),
                     SqlValue::text(&event.ingress_id),
                     SqlValue::Int(cursor as i64),
+                    projection_digest
+                        .map(SqlValue::text)
+                        .unwrap_or(SqlValue::Null),
                 ],
             )?;
             Ok(cursor)
         })
-    }
-
-    fn ingress_cursor(&self, session_id: &str, ingress_id: &str) -> Result<Option<u64>, CoreError> {
-        Ok(self
-            .one(
-                "SELECT session_cursor FROM ingress WHERE session_id = ? AND ingress_id = ?",
-                &[SqlValue::text(session_id), SqlValue::text(ingress_id)],
-            )?
-            .and_then(|row| row[0].as_int())
-            .map(|cursor| cursor.max(0) as u64))
     }
 
     /// Apply one classified projection. Runs inside the caller's transaction;
@@ -1311,12 +1329,17 @@ impl NodeCore {
             self.authorize_read(requester, session_id, authority)?;
             let row = self
                 .one(
-                    "SELECT digest, content FROM details WHERE session_id = ? AND detail_ref = ?",
-                    &[SqlValue::text(session_id), SqlValue::text(detail_ref)],
+                    "SELECT digest, CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content END
+                     FROM details WHERE session_id = ? AND detail_ref = ?",
+                    &[
+                        SqlValue::Int(MAX_DETAIL_BYTES as i64),
+                        SqlValue::text(session_id),
+                        SqlValue::text(detail_ref),
+                    ],
                 )?
                 .ok_or(CoreError::NotFound)?;
-            let digest = row[0].as_text().unwrap_or_default();
-            let content = row[1].as_text().unwrap_or_default();
+            let digest = row[0].as_text().ok_or(CoreError::Integrity)?;
+            let content = row[1].as_text().ok_or(CoreError::Integrity)?;
             if sha256_hex(content.as_bytes()) != digest
                 || detail_ref
                     .strip_prefix("sha256/")
@@ -1351,8 +1374,7 @@ impl NodeCore {
 }
 
 /// Apply the additive schema and stamp the store version. A pre-hardening
-/// store keeps every row; only new tables and the requests.scheme marker are
-/// added. A store written by a newer version is refused instead of downgraded.
+/// store keeps every row. New tables and nullable ingress digests are additive. A store written by a newer version is refused instead of downgraded.
 fn migrate(conn: &Connection) -> Result<bool, CoreError> {
     let recorded = conn.user_version().map_err(CoreError::Storage)?;
     if recorded > STORE_SCHEMA_VERSION {
@@ -1370,22 +1392,36 @@ fn migrate(conn: &Connection) -> Result<bool, CoreError> {
         .and_then(|row| row[0].as_int())
         .unwrap_or(0);
     conn.execute_batch(SCHEMA).map_err(CoreError::Storage)?;
-    if !has_column(conn, "requests", "scheme")? {
-        // Version 1 rows were fingerprinted by string concatenation; mark them
-        // legacy so the first replay can re-stamp them canonically. A second
-        // process opening the same legacy file may win the ALTER first, which
-        // is a success for both of them.
-        let altered =
-            conn.execute_batch("ALTER TABLE requests ADD COLUMN scheme INTEGER NOT NULL DEFAULT 1");
-        if altered.is_err() && !has_column(conn, "requests", "scheme")? {
-            altered.map_err(CoreError::Storage)?;
-        }
-    }
+    // Version 1 requests keep their legacy fingerprint until first replay.
+    add_column(
+        conn,
+        "requests",
+        "scheme",
+        "ALTER TABLE requests ADD COLUMN scheme INTEGER NOT NULL DEFAULT 1",
+    )?;
+    // Version 2 ingress receipts retain their cursors and have no digest.
+    add_column(
+        conn,
+        "ingress",
+        "projection_digest",
+        "ALTER TABLE ingress ADD COLUMN projection_digest TEXT",
+    )?;
     if recorded < STORE_SCHEMA_VERSION {
         conn.set_user_version(STORE_SCHEMA_VERSION)
             .map_err(CoreError::Storage)?;
     }
     Ok(existing_tables > 0 && recorded < STORE_SCHEMA_VERSION)
+}
+
+fn add_column(conn: &Connection, table: &str, column: &str, sql: &str) -> Result<(), CoreError> {
+    if !has_column(conn, table, column)? {
+        // Another opener may add the column between the check and the ALTER.
+        let altered = conn.execute_batch(sql);
+        if altered.is_err() && !has_column(conn, table, column)? {
+            altered.map_err(CoreError::Storage)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
