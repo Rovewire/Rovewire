@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
-use rovewire_core::store::NodeCore;
-use rovewire_protocol::session::MAX_BATCH_ENTRIES;
+use rovewire_core::store::{NodeCore, SNAPSHOT_PAGE_ENTRIES};
+use rovewire_protocol::session::{MAX_BATCH_ENTRIES, validate_snapshot_page};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ingress::IngressAdapter;
@@ -194,7 +194,14 @@ impl Node {
                 };
                 ApiResponse::SubmitTurn(
                     self.core
-                        .submit_turn(requester, &request_id, &session_id, &prompt, &mut adapter)?
+                        .submit_turn(
+                            requester,
+                            &request_id,
+                            &session_id,
+                            &prompt,
+                            &self.authority,
+                            &mut adapter,
+                        )?
                         .into(),
                 )
             }
@@ -222,6 +229,7 @@ impl Node {
                     &session_id,
                     saved_cursor,
                     max_entries.clamp(1, MAX_BATCH_ENTRIES as u32) as usize,
+                    &self.authority,
                 )?;
                 if saved_cursor > batch.latest_cursor {
                     return Err(CoreError::InvalidCursor.into());
@@ -263,26 +271,57 @@ impl Node {
                     ));
                 }
                 let release = covers_batch.is_some();
-                self.core.ack_cursor(requester, &session_id, cursor)?;
+                self.core
+                    .ack_cursor(requester, &session_id, cursor, &self.authority)?;
                 if release {
                     held.remove(&session_id);
                 }
                 ApiResponse::AckCursor
             }
-            ApiRequest::GetSessionSnapshot { session_id } => ApiResponse::GetSessionSnapshot(
-                self.core
-                    .get_session_snapshot(requester, &session_id)?
-                    .into(),
-            ),
+            ApiRequest::GetSessionSnapshot {
+                session_id,
+                after_cursor,
+                max_entries,
+            } => {
+                if i64::try_from(after_cursor).is_err() {
+                    return Err(CoreError::InvalidCursor.into());
+                }
+                // Page size is bounded by the Core page limit, never by the
+                // client's request, so one reply stays bounded.
+                let page = self.core.get_snapshot_page(
+                    requester,
+                    &session_id,
+                    after_cursor,
+                    max_entries.clamp(1, SNAPSHOT_PAGE_ENTRIES as u32) as usize,
+                    &self.authority,
+                )?;
+                // Fail closed instead of emitting a page that violates the
+                // frozen paging contract.
+                validate_snapshot_page(
+                    &page.log,
+                    &session_id,
+                    after_cursor,
+                    page.next_cursor,
+                    page.snapshot_cursor,
+                    page.has_more,
+                )
+                .map_err(|_| CoreError::Integrity)?;
+                ApiResponse::GetSessionSnapshot(page.into())
+            }
             ApiRequest::GetDetail {
                 session_id,
                 detail_ref,
-            } => {
-                ApiResponse::GetDetail(self.core.get_detail(requester, &session_id, &detail_ref)?)
-            }
-            ApiRequest::Lookup { request_id } => {
-                ApiResponse::Lookup(self.core.lookup(requester, &request_id)?.into())
-            }
+            } => ApiResponse::GetDetail(self.core.get_detail(
+                requester,
+                &session_id,
+                &detail_ref,
+                &self.authority,
+            )?),
+            ApiRequest::Lookup { request_id } => ApiResponse::Lookup(
+                self.core
+                    .lookup(requester, &request_id, &self.authority)?
+                    .into(),
+            ),
         };
         encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)
     }

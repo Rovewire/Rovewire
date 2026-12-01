@@ -80,6 +80,14 @@ fn pull(session_id: &str, saved_cursor: u64, max_entries: u32) -> ApiRequest {
     }
 }
 
+fn snapshot_request(session_id: &str, after_cursor: u64, max_entries: u32) -> ApiRequest {
+    ApiRequest::GetSessionSnapshot {
+        session_id: session_id.into(),
+        after_cursor,
+        max_entries,
+    }
+}
+
 fn ack(session_id: &str, cursor: u64) -> ApiRequest {
     ApiRequest::AckCursor {
         session_id: session_id.into(),
@@ -118,7 +126,7 @@ impl Executor for FixtureExecutor {
         for _ in 0..self.events {
             delivery.event(Projection::Canonical(CanonicalEvent::Output {
                 text: "x".repeat(self.event_bytes),
-            }));
+            }))?;
         }
         Ok(())
     }
@@ -254,16 +262,14 @@ async fn native_contract(relay: Option<RelayMode>) {
         tail.entries.last().unwrap().session_cursor,
         tail.latest_cursor
     );
-    let ApiResponse::GetSessionSnapshot(snapshot) = dialer
-        .call(ApiRequest::GetSessionSnapshot {
-            session_id: id.clone(),
-        })
-        .await
-        .unwrap()
+    let ApiResponse::GetSessionSnapshot(snapshot) =
+        dialer.call(snapshot_request(&id, 0, 256)).await.unwrap()
     else {
         panic!("expected snapshot")
     };
     assert_eq!(snapshot.snapshot_cursor, tail.latest_cursor);
+    assert!(!snapshot.has_more);
+    assert_eq!(snapshot.next_cursor, tail.latest_cursor);
     assert_eq!(snapshot.log, [first.entries, tail.entries].concat());
     assert_eq!(
         snapshot.tasks[0].attempts[0].attempt_id,
@@ -575,6 +581,85 @@ async fn subscription_window_capacity_is_reusable() {
         response(raw_call(&conn, &pull(&ids[16], 0, 1)).await),
         ApiResponse::EventsAfter(_)
     ));
+
+    client.close().await;
+    server.dispose().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_pages_resume_across_the_page_limit() {
+    let fixture = FixtureExecutor {
+        invocations: Arc::default(),
+        events: 300,
+        event_bytes: 8,
+    };
+    let (server, client, conn) = raw_case(fixture).await;
+    let ApiResponse::CreateSession(record) = response(raw_call(&conn, &create("create")).await)
+    else {
+        panic!("expected Session record");
+    };
+    let id = &record.session_id;
+    assert!(matches!(
+        response(raw_call(&conn, &submit(id, "turn")).await),
+        ApiResponse::SubmitTurn(_)
+    ));
+
+    // The same retained log, assembled from the incremental pull path.
+    let mut expected = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let ApiResponse::EventsAfter(batch) =
+            response(raw_call(&conn, &pull(id, cursor, 256)).await)
+        else {
+            panic!("expected event batch");
+        };
+        let Some(last) = batch.entries.last() else {
+            break;
+        };
+        cursor = last.session_cursor;
+        expected.extend(batch.entries);
+        let watermark = batch.latest_cursor;
+        response(raw_call(&conn, &ack(id, cursor)).await);
+        if cursor == watermark {
+            break;
+        }
+    }
+    assert!(expected.len() > MAX_BATCH_ENTRIES);
+
+    let mut assembled = Vec::new();
+    let mut after_cursor = 0;
+    let mut watermark = None;
+    let mut pages = 0;
+    loop {
+        let ApiResponse::GetSessionSnapshot(page) =
+            response(raw_call(&conn, &snapshot_request(id, after_cursor, u32::MAX)).await)
+        else {
+            panic!("expected snapshot page");
+        };
+        pages += 1;
+        assert!(page.log.len() <= MAX_BATCH_ENTRIES);
+        assert_eq!(
+            page.next_cursor,
+            page.log.last().map_or(after_cursor, |e| e.session_cursor)
+        );
+        assert_eq!(page.has_more, page.next_cursor < page.snapshot_cursor);
+        assert_eq!(
+            page.snapshot_cursor,
+            *watermark.get_or_insert(page.snapshot_cursor)
+        );
+        after_cursor = page.next_cursor;
+        assembled.extend(page.log);
+        if !page.has_more {
+            break;
+        }
+    }
+    assert!(pages > 1, "expected more than one snapshot page");
+    assert_eq!(after_cursor, watermark.unwrap());
+    assert_eq!(assembled, expected);
+    assert_eq!(
+        error_code(&raw_call(&conn, &snapshot_request(id, after_cursor + 1, 256)).await),
+        "stale_cursor"
+    );
 
     client.close().await;
     server.dispose().await.unwrap();

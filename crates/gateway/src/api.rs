@@ -1,7 +1,7 @@
 #[cfg(feature = "node-core")]
 use rovewire_core::{
     CoreError,
-    store::{EventBatch, LookupResult, SessionSnapshot},
+    store::{EventBatch, LookupResult, SnapshotPage},
 };
 use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, SessionLogEntry};
 use serde::{Deserialize, Serialize};
@@ -50,8 +50,12 @@ pub enum ApiRequest {
         session_id: String,
         cursor: u64,
     },
+    /// One bounded, resumable snapshot page. Resume with
+    /// `after_cursor = next_cursor` until the reply reports `has_more = false`.
     GetSessionSnapshot {
         session_id: String,
+        after_cursor: u64,
+        max_entries: u32,
     },
     GetDetail {
         session_id: String,
@@ -108,22 +112,31 @@ impl From<EventBatch> for PullBatch {
     }
 }
 
+/// One snapshot page. `log` holds exactly the cursors
+/// `(after_cursor, next_cursor]`; `snapshot_cursor` is the watermark of the
+/// same consistent read and `has_more` is true while entries past
+/// `next_cursor` exist. The request carries the same `session`, `tasks` and
+/// watermark on every page; only `log`, `next_cursor` and `has_more` change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub session: SessionRecord,
     pub tasks: Vec<TaskView>,
     pub log: Vec<SessionLogEntry>,
+    pub next_cursor: u64,
     pub snapshot_cursor: u64,
+    pub has_more: bool,
 }
 
 #[cfg(feature = "node-core")]
-impl From<SessionSnapshot> for Snapshot {
-    fn from(snapshot: SessionSnapshot) -> Self {
+impl From<SnapshotPage> for Snapshot {
+    fn from(page: SnapshotPage) -> Self {
         Self {
-            session: snapshot.session.into(),
-            tasks: snapshot.tasks.into_iter().map(Into::into).collect(),
-            log: snapshot.log,
-            snapshot_cursor: snapshot.snapshot_cursor,
+            session: page.session.into(),
+            tasks: page.tasks.into_iter().map(Into::into).collect(),
+            log: page.log,
+            next_cursor: page.next_cursor,
+            snapshot_cursor: page.snapshot_cursor,
+            has_more: page.has_more,
         }
     }
 }
@@ -255,6 +268,8 @@ pub enum ErrorCode {
     Disconnected,
     Timeout,
     Authentication,
+    /// The requester was authenticated but its authorization was withdrawn.
+    Revoked,
     GrantDenied,
     StaleCursor,
     UnsupportedCapability,
@@ -315,6 +330,13 @@ impl From<CoreError> for GatewayError {
     fn from(error: CoreError) -> Self {
         match error {
             CoreError::MemberUnknown => Self::authentication(),
+            CoreError::Revoked => {
+                Self::new(ErrorCode::Revoked, "requester authorization was revoked")
+            }
+            CoreError::IngressRejected => Self::new(
+                ErrorCode::ExecutionFailed,
+                "ingress identity rejected by the node core",
+            ),
             CoreError::WorkspaceDenied
             | CoreError::ProfileRejected
             | CoreError::ProfileEscalated
