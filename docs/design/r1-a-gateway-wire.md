@@ -53,7 +53,7 @@ the same typed error, including when a remote frame cannot arrive.
 | `submit_turn` | `request_id`, `session_id`, `prompt` | Core turn outcome |
 | `events_after` | `session_id`, `saved_cursor`, `max_entries` | `entries`, `latest_cursor` |
 | `ack_cursor` | `session_id`, `cursor` | Acknowledgement |
-| `get_session_snapshot` | `session_id` | `session`, `tasks`, `log`, `snapshot_cursor` |
+| `get_session_snapshot` | `session_id`, `after_cursor`, `max_entries` | `session`, `tasks`, `log`, `next_cursor`, `snapshot_cursor`, `has_more` |
 | `get_detail` | `session_id`, `detail_ref` | Core-verified content string |
 | `lookup` | `request_id` | `kind` of `session_created`, `task` or `not_found`, with `record` when present |
 
@@ -90,10 +90,17 @@ the same typed error, including when a remote frame cannot arrive.
   exceed the frame cap return `payload_too_large`. For a multi-entry pull,
   retry with a smaller `max_entries`.
 - Typical errors are `disconnected`, `timeout`, `authentication`,
-  `grant_denied`, `stale_cursor`, `unsupported_capability`,
+  `revoked`, `grant_denied`, `stale_cursor`, `unsupported_capability`,
   `gateway_unavailable` and `backpressure`. Invalid messages, missing
   records, idempotency conflicts, execution failures and sized-out payloads
-  have their own codes.
+  have their own codes. The normative code list and the Core-to-wire mapping
+  live in [the Native API freeze](r1-a-native-api-freeze.md).
+- A snapshot reply is one bounded page: the server clamps `max_entries` to
+  1-256, returns exactly the cursors `(after_cursor, next_cursor]`, and sets
+  `has_more` only while entries past `next_cursor` exist. Clients resume with
+  `after_cursor = next_cursor` until `has_more` is false. The Gateway
+  re-validates the page against the shared contract and refuses to emit an
+  inconsistent one.
 
 ## Execution and shutdown
 
@@ -125,24 +132,41 @@ while a deadline expires with `timeout`. If a call fails after admission,
 Core retains ownership of the attempt. Reconnect and use the original
 request ID with `lookup` to recover its state.
 
-## Baseline Core integration
+## Core integration
 
-On the `cb03de1` API, the embedded executor receives a `DeliveryIngress`
-only within Core's admitted `submit_turn` call. It forwards classified
-events into Core's event sink, inserts lazy details through Core, and
-returns the terminal result through the same call. Core allocates cursors,
-finalizes the attempt and produces the lookup receipt.
+The Gateway targets the hardened Node Core API: every Session-scoped call
+passes the current `Authority` alongside the requester, so revocation and
+workspace grants are re-evaluated per call instead of once at admission.
 
-A separate remote executor needs public Core APIs for admission independent
-of execution, and for idempotent, authorized delivery against an admitted
-Attempt ID. The synchronous callback also occupies the single Core worker
-until the executor returns. Incremental read access during a long-running
-turn will need Core to separate admission, event append and finalization or
-otherwise expose a concurrent read interface. A Core snapshot currently
-fails when the retained log exceeds 256 entries. The Gateway forwards Core's
-snapshot and watermark and needs a paginated or bounded consistent snapshot
-API for larger histories.
+The embedded executor receives a `DeliveryIngress` only within Core's
+admitted `submit_turn` call. It projects classified events into Core's
+sink, which mints nothing on its own: the adapter attaches an `IngressEvent`
+identity (`<attempt_id>/<sequence>`) and Core de-duplicates on
+`(session_id, ingress_id)`, so a re-delivered event resolves to its original
+cursor. Projection errors - including `AdaptationGap` for an unknown host event
+that carries canonical semantics - propagate back to the executor and fail the
+Attempt. Lazy details are inserted through Core and returns the terminal result
+through the same call; Core allocates cursors, finalizes the Attempt and
+produces the lookup receipt.
 
-The baseline Core SQLite loader links `kernel32` and loads
-`winsqlite3.dll`. Core-backed native Linux builds require a portable
-SQLite loader in Core. The Gateway-only build does not link that loader.
+Snapshots are paged. `get_session_snapshot` forwards
+`Core::get_snapshot_page` bounded at 256 entries per page and carries
+`next_cursor`, `snapshot_cursor` and `has_more` on the wire, so a log larger
+than one page is a normal sequence of pages rather than a failure. The paging,
+watermark and resume rules are frozen in
+[the Native API freeze](r1-a-native-api-freeze.md).
+
+A separate remote executor still needs public Core APIs for admission
+independent of execution, and for idempotent, authorized delivery against an
+admitted Attempt ID; that interface is deliberately not part of this wire
+contract (see the freeze's "not included" section). The synchronous callback
+also occupies the single Core worker until the executor returns, so
+incremental read access during a long-running turn will need Core to separate
+admission, event append and finalization or otherwise expose a concurrent read
+interface.
+
+Core storage is one SQLite engine compiled from the bundled amalgamation on
+every target (`rusqlite` with the `bundled` feature). No OS-provided engine,
+`winsqlite3.dll` loader, FFI shim or per-OS compatibility layer is linked, so a
+Core-backed build behaves the same on Linux and Windows. The Gateway-only build
+simply omits the `node-core` feature.
