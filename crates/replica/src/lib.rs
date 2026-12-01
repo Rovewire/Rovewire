@@ -9,12 +9,17 @@ pub use bindings::{BindingKey, BindingState, RecoveryBinding};
 pub use detail::{DetailPayload, DetailRef, DetailView, MAX_DETAIL_BYTES, ToolCall};
 pub use sync::{PullReport, SourceError, SyncSource};
 
-use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, SessionLogEntry};
+use rovewire_protocol::session::{
+    AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES, SessionLogEntry,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path, sync::Mutex};
 
 pub const CONTRACT_VERSION: u32 = 1;
+/// Entries requested per snapshot page. Mirrors the node core page bound so
+/// one page always fits one gateway reply.
+pub const SNAPSHOT_PAGE_ENTRIES: usize = MAX_BATCH_ENTRIES;
 pub const MAX_IN_FLIGHT_SESSIONS: usize = 8;
 pub const SESSION_SCHEMA: &str = "roverire.session.v1";
 
@@ -78,14 +83,21 @@ pub struct EventBatch {
     pub latest_cursor: u64,
 }
 
-/// Transitional full-prefix snapshot from the cb03de1 baseline.
+/// One bounded, resumable snapshot page served by a [`SyncSource`].
+///
+/// `log` holds exactly the cursors `(after_cursor, next_cursor]` and
+/// `snapshot_cursor` is the watermark observed by the same consistent read.
+/// Resume with `after_cursor = next_cursor` while `has_more` is true; the
+/// assembled pages must end at a contiguous retained prefix whose newest entry
+/// equals the watermark. Task/Attempt history is repeated on every page.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct FullSnapshot {
-    pub schema: String,
+pub struct SnapshotPage {
     pub session: SessionMetadata,
     pub tasks: Vec<TaskView>,
     pub log: Vec<SessionLogEntry>,
+    pub next_cursor: u64,
     pub snapshot_cursor: u64,
+    pub has_more: bool,
 }
 
 /// Share one handle for all operations on a requester/executor replica file.

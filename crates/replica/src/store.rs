@@ -118,9 +118,21 @@ pub(super) fn progress(conn: &Connection, session_id: &str) -> Result<(u64, bool
 }
 
 pub(super) fn update_progress(conn: &Connection, session_id: &str, cursor: u64) -> Result<()> {
+    stage_progress(conn, session_id, cursor, cursor != 0)
+}
+
+/// Advance the confirmed cursor with an explicit acknowledgement state. A
+/// multi-page snapshot install keeps `ack_pending` clear until its last page
+/// so an intermediate prefix is never acknowledged as a complete replica.
+pub(super) fn stage_progress(
+    conn: &Connection,
+    session_id: &str,
+    cursor: u64,
+    ack_pending: bool,
+) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET cursor = ?, ack_pending = ? WHERE session_id = ?",
-        params![sqlite_cursor(cursor)?, cursor != 0, session_id],
+        params![sqlite_cursor(cursor)?, ack_pending, session_id],
     )?;
     Ok(())
 }
@@ -327,29 +339,46 @@ pub(super) fn project(conn: &Connection, entry: &SessionLogEntry) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn install_views(conn: &Connection, snapshot: &FullSnapshot) -> Result<()> {
-    let metadata = &snapshot.session;
-    let session_id = metadata.session_id.as_str();
+/// Install the first page of a snapshot page sequence. It replaces whatever
+/// prefix the replica already held for this Session; later pages only append.
+pub(super) fn install_snapshot_head(conn: &Connection, page: &SnapshotPage) -> Result<()> {
+    let session_id = page.session.session_id.as_str();
     ensure_session(conn, session_id)?;
     conn.execute("DELETE FROM log_entries WHERE session_id = ?", [session_id])?;
     conn.execute("DELETE FROM tasks WHERE session_id = ?", [session_id])?;
     conn.execute(
-        "UPDATE sessions SET metadata = ?, busy = ? WHERE session_id = ?",
-        params![encode(metadata)?, metadata.busy, session_id],
+        "UPDATE sessions SET metadata = ? WHERE session_id = ?",
+        params![encode(&page.session)?, session_id],
     )?;
-    for task in &snapshot.tasks {
-        conn.execute(
-            "INSERT INTO tasks VALUES (?, ?, ?)",
-            params![session_id, task.task_id, encode(&task.state)?],
-        )?;
+    write_page(conn, page)
+}
+
+/// Install one continuation page. Task/Attempt history is repeated on every
+/// page, so the upserts converge instead of duplicating rows.
+pub(super) fn install_snapshot_tail(conn: &Connection, page: &SnapshotPage) -> Result<()> {
+    write_page(conn, page)
+}
+
+fn write_page(conn: &Connection, page: &SnapshotPage) -> Result<()> {
+    let session_id = page.session.session_id.as_str();
+    for task in &page.tasks {
+        write_task(conn, session_id, &task.task_id, task.state, true)?;
         for attempt in &task.attempts {
             write_attempt(conn, session_id, &task.task_id, attempt)?;
         }
     }
-    for entry in &snapshot.log {
+    for entry in &page.log {
         insert_entry(conn, entry)?;
     }
-    update_progress(conn, session_id, snapshot.snapshot_cursor)?;
+    // Busy is derived from the projected attempts, exactly as on the
+    // incremental path, so a page and a batch never disagree.
+    refresh_busy(conn, session_id)?;
+    stage_progress(
+        conn,
+        session_id,
+        page.next_cursor,
+        !page.has_more && page.next_cursor != 0,
+    )?;
     Ok(())
 }
 

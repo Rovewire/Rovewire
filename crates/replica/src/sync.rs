@@ -1,10 +1,10 @@
 use super::*;
 use crate::store::{
-    ensure_session, insert_entry, install_views, limit, matches_entry, progress, project,
-    refresh_busy, sqlite_cursor, update_progress, validate_metadata, validate_payload,
-    validate_session_id,
+    ensure_session, insert_entry, install_snapshot_head, install_snapshot_tail, limit,
+    matches_entry, progress, project, refresh_busy, sqlite_cursor, update_progress,
+    validate_metadata, validate_payload, validate_session_id,
 };
-use rovewire_protocol::session::{MAX_BATCH_ENTRIES, SESSION_SNAPSHOT_SCHEMA, validate_increment};
+use rovewire_protocol::session::{validate_increment, validate_snapshot_page};
 use rusqlite::{TransactionBehavior, params};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -29,10 +29,14 @@ pub trait SyncSource {
     fn ack_cursor(&mut self, session_id: &str, cursor: u64)
     -> std::result::Result<(), SourceError>;
 
-    fn get_full_snapshot(
+    /// One bounded, resumable snapshot page. Resume with
+    /// `after_cursor = snapshot_page.next_cursor` while `has_more` is true.
+    fn snapshot_page(
         &mut self,
         session_id: &str,
-    ) -> std::result::Result<FullSnapshot, SourceError>;
+        after_cursor: u64,
+        max: usize,
+    ) -> std::result::Result<SnapshotPage, SourceError>;
 
     fn get_detail(
         &mut self,
@@ -93,7 +97,8 @@ impl Replica {
         self.pull_in_flight(source, session_id, limit(max))
     }
 
-    /// Explicit repair/bootstrap. Once the prefix is installed, pull the first suffix.
+    /// Explicit repair/bootstrap. The retained prefix is installed page by page
+    /// and the first suffix is pulled once the watermark is reached.
     pub fn recover_snapshot(
         &self,
         source: &mut dyn SyncSource,
@@ -101,21 +106,54 @@ impl Replica {
         max: usize,
     ) -> Result<PullReport> {
         let _flight = self.start_flight(session_id)?;
-        let snapshot = source.get_full_snapshot(session_id)?;
-        validate_full_snapshot(session_id, &snapshot)?;
-        {
-            let mut conn = self.db()?;
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (confirmed, _) = progress(&tx, session_id)?;
-            if snapshot.snapshot_cursor < confirmed {
-                return Err(ReplicaError::Invalid(
-                    "snapshot would regress the confirmed cursor",
-                ));
-            }
-            install_views(&tx, &snapshot)?;
-            tx.commit()?;
-        }
+        self.bootstrap(source, session_id)?;
         self.pull_in_flight(source, session_id, limit(max))
+    }
+
+    /// Install every snapshot page in order. Each page is validated before it
+    /// reaches the store and each install is one serialized transaction, so an
+    /// interrupted bootstrap leaves a contiguous prefix whose cursor is the
+    /// last installed entry — never a hole and never a partial page.
+    fn bootstrap(&self, source: &mut dyn SyncSource, session_id: &str) -> Result<()> {
+        let confirmed = self.confirmed_cursor(session_id)?;
+        let mut after_cursor = 0;
+        let mut watermark: Option<u64> = None;
+        let mut tasks: Option<Vec<TaskView>> = None;
+        loop {
+            let page = source.snapshot_page(session_id, after_cursor, SNAPSHOT_PAGE_ENTRIES)?;
+            validate_page(session_id, &page, after_cursor, tasks.as_deref())?;
+            match watermark {
+                None => {
+                    if page.snapshot_cursor < confirmed {
+                        return Err(ReplicaError::Invalid(
+                            "snapshot would regress the confirmed cursor",
+                        ));
+                    }
+                }
+                Some(previous) if page.snapshot_cursor < previous => {
+                    return Err(ReplicaError::Invalid(
+                        "snapshot watermark regressed between pages",
+                    ));
+                }
+                Some(_) => {}
+            }
+            watermark = Some(page.snapshot_cursor);
+            tasks.get_or_insert_with(|| page.tasks.clone());
+            {
+                let mut conn = self.db()?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if after_cursor == 0 {
+                    install_snapshot_head(&tx, &page)?;
+                } else {
+                    install_snapshot_tail(&tx, &page)?;
+                }
+                tx.commit()?;
+            }
+            after_cursor = page.next_cursor;
+            if !page.has_more {
+                return Ok(());
+            }
+        }
     }
 
     fn pull_in_flight(
@@ -237,27 +275,39 @@ fn validate_batch(session_id: &str, saved: u64, max: usize, batch: &EventBatch) 
     Ok(())
 }
 
-fn validate_full_snapshot(session_id: &str, snapshot: &FullSnapshot) -> Result<()> {
-    validate_metadata(session_id, &snapshot.session)?;
-    if snapshot.schema != SESSION_SNAPSHOT_SCHEMA || snapshot.log.len() > MAX_BATCH_ENTRIES {
+/// Validate one snapshot page against the frozen paging contract before it is
+/// installed: cursors `(after_cursor, next_cursor]`, the watermark they came
+/// from, the page bound and the repeated Task/Attempt history.
+fn validate_page(
+    session_id: &str,
+    page: &SnapshotPage,
+    after_cursor: u64,
+    previous: Option<&[TaskView]>,
+) -> Result<()> {
+    validate_metadata(session_id, &page.session)?;
+    validate_snapshot_page(
+        &page.log,
+        session_id,
+        after_cursor,
+        page.next_cursor,
+        page.snapshot_cursor,
+        page.has_more,
+    )
+    .map_err(|_| {
+        ReplicaError::Invalid("invalid snapshot page ordering, watermark or continuation")
+    })?;
+    if page.log.len() > SNAPSHOT_PAGE_ENTRIES {
         return Err(ReplicaError::Invalid(
-            "unsupported or oversized full snapshot",
+            "snapshot page exceeds the requested limit",
         ));
     }
-    validate_entries(session_id, 0, &snapshot.log)?;
-    if snapshot.snapshot_cursor != snapshot.log.last().map_or(0, |entry| entry.session_cursor) {
-        return Err(ReplicaError::Invalid(
-            "snapshot watermark does not match its prefix",
-        ));
+    if page.has_more && page.next_cursor == after_cursor {
+        return Err(ReplicaError::Invalid("snapshot page made no progress"));
     }
-    if snapshot.tasks.len() > MAX_BATCH_ENTRIES {
-        return Err(ReplicaError::Invalid(
-            "full snapshot exceeds the task limit",
-        ));
-    }
+    validate_entries(session_id, after_cursor, &page.log)?;
     let mut tasks = HashSet::new();
     let mut attempts = HashSet::new();
-    for task in &snapshot.tasks {
+    for task in &page.tasks {
         if task.task_id.is_empty() || !tasks.insert(&task.task_id) {
             return Err(ReplicaError::Invalid(
                 "invalid or duplicate snapshot task ID",
@@ -269,12 +319,14 @@ fn validate_full_snapshot(session_id: &str, snapshot: &FullSnapshot) -> Result<(
                     "invalid or duplicate snapshot attempt ID",
                 ));
             }
-            if attempts.len() > MAX_BATCH_ENTRIES {
-                return Err(ReplicaError::Invalid(
-                    "full snapshot exceeds the attempt limit",
-                ));
-            }
         }
+    }
+    // Task/Attempt history is repeated on every page: it must not change
+    // while the retained prefix is being assembled.
+    if previous.is_some_and(|previous| previous != page.tasks.as_slice()) {
+        return Err(ReplicaError::Invalid(
+            "snapshot task history changed between pages",
+        ));
     }
     Ok(())
 }

@@ -92,7 +92,12 @@ fn crash_before_commit() {
         fn ack_cursor(&mut self, _: &str, _: u64) -> std::result::Result<(), SourceError> {
             panic!("pre-commit crash must leave no pending ack");
         }
-        fn get_full_snapshot(&mut self, _: &str) -> std::result::Result<FullSnapshot, SourceError> {
+        fn snapshot_page(
+            &mut self,
+            _: &str,
+            _: u64,
+            _: usize,
+        ) -> std::result::Result<SnapshotPage, SourceError> {
             unreachable!()
         }
         fn get_detail(

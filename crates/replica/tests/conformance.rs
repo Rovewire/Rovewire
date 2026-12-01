@@ -1,8 +1,8 @@
 use rovewire_protocol::session::{MAX_BATCH_ENTRIES, SessionLogEntry};
 use rovewire_replica::{
-    CONTRACT_VERSION, DetailPayload, DetailRef, DetailView, EventBatch, FullSnapshot,
-    RecoveryBinding, Replica, ReplicaError, SessionMetadata, SourceError, SyncSource, TaskView,
-    ToolCall,
+    CONTRACT_VERSION, DetailPayload, DetailRef, DetailView, EventBatch, RecoveryBinding, Replica,
+    ReplicaError, SNAPSHOT_PAGE_ENTRIES, SessionMetadata, SnapshotPage, SourceError, SyncSource,
+    TaskView, ToolCall,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use std::{collections::VecDeque, path::PathBuf};
 
 struct Fixture {
     json: Value,
-    snapshot: FullSnapshot,
+    snapshot: SnapshotPage,
     metadata: SessionMetadata,
     log: Vec<SessionLogEntry>,
 }
@@ -24,7 +24,7 @@ impl Fixture {
         let json: Value =
             serde_json::from_str(include_str!("../fixtures/replica-sync-v1.json")).unwrap();
         assert_eq!(json["contract_version"], CONTRACT_VERSION);
-        let snapshot: FullSnapshot = read(&json["snapshot"]);
+        let snapshot: SnapshotPage = read(&json["snapshot"]);
         let mut log = snapshot.log.clone();
         log.extend(read::<Vec<SessionLogEntry>>(&json["suffix"]));
         Self {
@@ -53,7 +53,7 @@ impl Fixture {
 #[derive(Default)]
 struct Source {
     batches: VecDeque<EventBatch>,
-    snapshot: Option<FullSnapshot>,
+    snapshot_pages: VecDeque<SnapshotPage>,
     detail: Option<DetailPayload>,
     trace: Vec<String>,
     observer_path: Option<PathBuf>,
@@ -96,9 +96,16 @@ impl SyncSource for Source {
         Ok(())
     }
 
-    fn get_full_snapshot(&mut self, _: &str) -> Result<FullSnapshot, SourceError> {
-        self.trace.push("snapshot".into());
-        self.snapshot.take().ok_or(SourceError::SnapshotRequired)
+    fn snapshot_page(
+        &mut self,
+        _: &str,
+        after_cursor: u64,
+        max: usize,
+    ) -> Result<SnapshotPage, SourceError> {
+        self.trace.push(format!("snapshot:{after_cursor}:{max}"));
+        self.snapshot_pages
+            .pop_front()
+            .ok_or(SourceError::SnapshotRequired)
     }
 
     fn get_detail(&mut self, _: &str, reference: &str) -> Result<DetailPayload, SourceError> {
@@ -190,7 +197,7 @@ fn snapshot_installs_one_complete_prefix_then_requests_its_suffix() {
     let path = dir.path().join("replica.sqlite");
     let replica = Replica::open(&path).unwrap();
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         observer_path: Some(path.clone()),
         batches: [fixture.batch(&vector["delivered"], 9)].into(),
         ..Source::default()
@@ -210,7 +217,7 @@ fn snapshot_installs_one_complete_prefix_then_requests_its_suffix() {
     assert!(!view.metadata.unwrap().busy);
 
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         ..Source::default()
     };
     assert!(matches!(
@@ -218,7 +225,73 @@ fn snapshot_installs_one_complete_prefix_then_requests_its_suffix() {
         Err(ReplicaError::Invalid(_))
     ));
     assert_eq!(replica.confirmed_cursor(id).unwrap(), 6);
-    assert_eq!(source.trace, ["snapshot"]);
+    assert_eq!(source.trace, ["snapshot:0:256"]);
+}
+
+#[test]
+fn multi_page_snapshot_bootstraps_a_prefix_larger_than_one_page() {
+    let fixture = Fixture::load();
+    let id = fixture.session_id();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica.sqlite");
+    let replica = Replica::open(&path).unwrap();
+    let mut first = fixture.snapshot.clone();
+    first.log.truncate(2);
+    first.next_cursor = 2;
+    first.has_more = true;
+    let mut second = fixture.snapshot.clone();
+    second.log = fixture.snapshot.log[2..].to_vec();
+    second.next_cursor = fixture.snapshot.snapshot_cursor;
+    let mut source = Source {
+        snapshot_pages: [first, second].into(),
+        batches: [fixture.batch(&serde_json::json!([5, 6]), 9)].into(),
+        ..Source::default()
+    };
+    let report = replica.recover_snapshot(&mut source, id, 2).unwrap();
+    assert_eq!(
+        source.trace,
+        [
+            "snapshot:0:256",
+            "snapshot:2:256",
+            "ack:4",
+            "events:4:2",
+            "ack:6"
+        ]
+    );
+    assert_eq!(report.confirmed_cursor, 6);
+    assert_eq!(replica.log_after(id, 0, 256).unwrap(), fixture.log[..6]);
+    assert_eq!(replica.session(id).unwrap().unwrap().tasks.len(), 1);
+    assert_eq!(
+        SNAPSHOT_PAGE_ENTRIES, MAX_BATCH_ENTRIES,
+        "one page must fit one bounded pull"
+    );
+}
+
+#[test]
+fn multi_page_snapshot_rejects_a_page_that_does_not_resume() {
+    let fixture = Fixture::load();
+    let id = fixture.session_id();
+    let replica = Replica::open(":memory:").unwrap();
+    let mut first = fixture.snapshot.clone();
+    first.log.truncate(2);
+    first.next_cursor = 2;
+    first.has_more = true;
+    // The continuation restarts at cursor 1 instead of resuming at 2.
+    let mut source = Source {
+        snapshot_pages: [first, fixture.snapshot.clone()].into(),
+        ..Source::default()
+    };
+    assert!(matches!(
+        replica.recover_snapshot(&mut source, id, 2),
+        Err(ReplicaError::Invalid(_))
+    ));
+    assert_eq!(source.trace, ["snapshot:0:256", "snapshot:2:256"]);
+    // The installed prefix stays contiguous and resumable.
+    assert_eq!(replica.confirmed_cursor(id).unwrap(), 2);
+    assert_eq!(
+        replica.log_after(id, 0, 256).unwrap(),
+        fixture.snapshot.log[..2]
+    );
 }
 
 #[test]
@@ -227,7 +300,7 @@ fn malformed_batches_fail_without_progress_or_ack() {
     let id = fixture.session_id();
     let replica = Replica::open(":memory:").unwrap();
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         batches: [EventBatch {
             entries: vec![],
             latest_cursor: 4,
@@ -275,7 +348,7 @@ fn projection_failure_rolls_back_the_whole_batch() {
     let id = fixture.session_id();
     let replica = Replica::open(":memory:").unwrap();
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         batches: [EventBatch {
             entries: vec![],
             latest_cursor: 4,
@@ -325,13 +398,16 @@ fn same_watermark_snapshot_repairs_history_and_skips_a_repeated_boundary() {
             .unwrap();
     }
     source.trace.clear();
-    source.snapshot = Some(fixture.snapshot.clone());
+    source.snapshot_pages = [fixture.snapshot.clone()].into();
     source.batches.push_back(EventBatch {
         entries: fixture.log[3..5].to_vec(),
         latest_cursor: 9,
     });
     let report = replica.recover_snapshot(&mut source, id, 2).unwrap();
-    assert_eq!(source.trace, ["snapshot", "ack:4", "events:4:2", "ack:5"]);
+    assert_eq!(
+        source.trace,
+        ["snapshot:0:256", "ack:4", "events:4:2", "ack:5"]
+    );
     assert_eq!(report.duplicates, 1);
     assert_eq!(report.confirmed_cursor, 5);
     assert_eq!(replica.log_after(id, 0, 256).unwrap(), fixture.log[..5]);
@@ -343,7 +419,7 @@ fn rejects_invalid_snapshot_without_replacing_existing_history() {
     let id = fixture.session_id();
     let replica = Replica::open(":memory:").unwrap();
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         batches: [EventBatch {
             entries: vec![],
             latest_cursor: 4,
@@ -366,12 +442,12 @@ fn rejects_invalid_snapshot_without_replacing_existing_history() {
     task.attempts.push(task.attempts[0].clone());
     for bad in [snapshot, foreign, oversized, duplicate_attempt] {
         source.trace.clear();
-        source.snapshot = Some(bad);
+        source.snapshot_pages = [bad].into();
         assert!(matches!(
             replica.recover_snapshot(&mut source, id, 2),
             Err(ReplicaError::Invalid(_))
         ));
-        assert_eq!(source.trace, ["snapshot"]);
+        assert_eq!(source.trace, ["snapshot:0:256"]);
         assert_eq!(replica.confirmed_cursor(id).unwrap(), 4);
         assert_eq!(replica.log_after(id, 0, 256).unwrap(), fixture.snapshot.log);
     }
@@ -419,7 +495,7 @@ fn tool_summary_and_lazy_detail_are_plain_text_and_digest_verified() {
     let path = dir.path().join("replica.sqlite");
     let replica = Replica::open(&path).unwrap();
     let mut source = Source {
-        snapshot: Some(fixture.snapshot.clone()),
+        snapshot_pages: [fixture.snapshot.clone()].into(),
         batches: [EventBatch {
             entries: vec![],
             latest_cursor: 4,
