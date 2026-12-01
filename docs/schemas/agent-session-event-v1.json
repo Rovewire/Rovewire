@@ -1,0 +1,417 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://roverire.dev/schemas/agent-session-event-v1.json",
+  "title": "Rovewire agent session, session log and outcome records (v1)",
+  "description": "Versioned extension for Agent Sessions (ADR 004 compatible, separate from task-attempt-event-v1.json). Covers Session metadata, the session-cursor Session Log, snapshots, generic Tool Call projections, optional host event envelopes and Agent Task/Attempt outcomes. Agent outcomes never reuse the project.test exit-code receipt vocabulary.",
+  "x-record-version": 1,
+  "x-required-feature": "agent.session",
+  "x-batch-cap": 256,
+  "x-inline-summary-max-bytes": 1024,
+  "type": "object",
+  "$defs": {
+    "SessionId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "TaskId": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "AttemptId": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "StepId": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "RequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "NodeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "Fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "EpochSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 253402300799
+    },
+    "SessionCursor": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Session-scoped log position, starting at 1, strictly contiguous. saved_cursor = 0 means no entries received yet."
+    },
+    "AgentTaskState": {
+      "enum": [
+        "accepted",
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "outcome_unknown"
+      ]
+    },
+    "AgentAttemptOutcome": {
+      "enum": [
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "outcome_unknown"
+      ],
+      "description": "Future versions may add steered with a resumes_attempt_id continuation; v1 never emits it."
+    },
+    "ToolCallStatus": {
+      "enum": [
+        "started",
+        "completed",
+        "failed"
+      ]
+    },
+    "AgentProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "software",
+        "permissions"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.agent-profile.v1"
+        },
+        "software": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "workspace_write",
+            "network",
+            "approval_policy"
+          ],
+          "properties": {
+            "workspace_write": {
+              "type": "boolean"
+            },
+            "network": {
+              "type": "boolean"
+            },
+            "approval_policy": {
+              "enum": [
+                "never",
+                "on_request"
+              ]
+            }
+          }
+        },
+        "extensions": {
+          "type": "object",
+          "description": "Optional fields only; unknown required semantics are rejected before dispatch."
+        }
+      }
+    },
+    "Session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "session_id",
+        "owner",
+        "workspace_id",
+        "profile_digest",
+        "created_at",
+        "busy"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.session.v1"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "owner": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceId"
+        },
+        "profile_digest": {
+          "$ref": "#/$defs/Fingerprint"
+        },
+        "created_at": {
+          "$ref": "#/$defs/EpochSeconds"
+        },
+        "busy": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ToolCallProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_call_id",
+        "name",
+        "status",
+        "summary"
+      ],
+      "properties": {
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "operation": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "$ref": "#/$defs/ToolCallStatus"
+        },
+        "summary": {
+          "type": "object",
+          "description": "Adapter-generated safe, size-bounded plain-text-renderable summary; never raw full arguments."
+        },
+        "detail_ref": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "step_id": {
+          "$ref": "#/$defs/StepId"
+        }
+      }
+    },
+    "SessionLogEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "session_id",
+        "session_cursor",
+        "event_kind",
+        "occurred_at",
+        "payload"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.session-event.v1"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "session_cursor": {
+          "$ref": "#/$defs/SessionCursor"
+        },
+        "event_kind": {
+          "enum": [
+            "user_input",
+            "reasoning_text",
+            "agent_output",
+            "task_state",
+            "attempt_state",
+            "step_state",
+            "tool_call",
+            "artifact_ref",
+            "host.event"
+          ]
+        },
+        "occurred_at": {
+          "$ref": "#/$defs/EpochSeconds"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "step_id": {
+          "$ref": "#/$defs/StepId"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "description": "Canonical Session Events and Optional Host Extension Events (event_kind = host.event) share one contiguous cursor. Host-Only Internal Events are omitted before cursor assignment and never appear here."
+    },
+    "HostEventEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "event",
+        "optional"
+      ],
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "object"
+        },
+        "detail_ref": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "optional": {
+          "const": true
+        },
+        "render_hint": {
+          "enum": [
+            "notice",
+            "omit"
+          ]
+        }
+      }
+    },
+    "SessionSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "session",
+        "tasks",
+        "log",
+        "snapshot_cursor"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.session-snapshot.v1"
+        },
+        "session": {
+          "$ref": "#/$defs/Session"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentTaskView"
+          }
+        },
+        "log": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionLogEntry"
+          }
+        },
+        "snapshot_cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Watermark of the same consistent read: the cursor of the newest log entry included in this snapshot; 0 when the log is empty. The replica resumes with events_after(session_id, snapshot_cursor)."
+        }
+      }
+    },
+    "AgentAttemptView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt_id",
+        "outcome",
+        "resumes_attempt_id"
+      ],
+      "properties": {
+        "attempt_id": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AgentAttemptOutcome"
+        },
+        "resumes_attempt_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "AgentTaskView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "state",
+        "attempts"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "state": {
+          "$ref": "#/$defs/AgentTaskState"
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAttemptView"
+          }
+        }
+      }
+    },
+    "AgentTaskReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "task_id",
+        "session_id",
+        "request_id",
+        "state"
+      ],
+      "properties": {
+        "schema": {
+          "const": "roverire.agent-receipt.v1"
+        },
+        "task_id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "state": {
+          "$ref": "#/$defs/AgentTaskState"
+        }
+      },
+      "description": "Agent Task Receipt: how the instruction was ultimately handled. Distinct from the Attempt outcome and never expressed as a project.test exit code."
+    }
+  }
+}
