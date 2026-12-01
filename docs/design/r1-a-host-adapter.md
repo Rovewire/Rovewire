@@ -9,7 +9,8 @@ gets a queued Task without an Attempt. An identical submission returns the
 current receipt and never dispatches again.
 
 The Gateway reserves capacity on a separate, bounded executor thread before
-admitting a turn. The initial Native API call can await the terminal receipt
+admitting a new idle turn. A full executor mailbox returns `backpressure`
+before writing that Task. Replays and busy admissions need no runner slot. The initial Native API call can await the terminal receipt
 while Core serves other calls. Losing the client reply does not cancel the
 Attempt. Replays return the current stored state, including while the initial
 call is pending. The seven Native API request and response shapes stay fixed.
@@ -26,9 +27,12 @@ Node Core exposes three executor-side operations:
   ingress acknowledgement together. Its acknowledgement is the last cursor of
   that transaction. A late new event cannot reopen an Attempt.
 
-An executor error with an uncertain outcome leaves the Attempt
-`outcome_unknown`. Opening a Core store also adopts orphaned running Attempts
-into that state exactly once. Neither case triggers execution again.
+The runner checks authorization before starting the host. Ingress checks it
+again before every append or detail registration. Core can settle a lost
+runner even after revocation. An executor error with an uncertain
+outcome leaves the Attempt `outcome_unknown`. Opening a Core store adopts
+orphaned running Attempts into that state exactly once. In both cases the
+original Attempt remains closed.
 
 ## Projection and recovery
 
@@ -39,7 +43,9 @@ event consumes a native position and no Session cursor. Optional extensions
 occupy a cursor as `host.event` using a versioned event name and
 `optional: true`. The canonical projection uses existing event kinds.
 
-Unknown events that carry required content produce an explicit AdaptationGap.
+Unknown events that carry required content produce an explicit `AdaptationGap`.
+A native source marks host-specific required content when it constructs an
+unknown event. The adapter also checks known top-level semantic keys.
 The marker is stored in an existing `host.event` envelope with a versioned
 Rovewire namespace so existing replicas can consume its cursor. The adapter
 continues reading the host, then records `outcome_unknown` and reports the gap
@@ -51,8 +57,10 @@ status. Full arguments and results use a SHA-256 content address and the
 authorized lazy detail path, capped at 1 MiB. A payload above that cap produces
 an AdaptationGap. Detail reads leave the Session Log and execution history alone.
 
-Adapter-only restart can resume against the active Core Attempt and its durable
-native source. A Core restart closes the orphaned Attempt as
-`outcome_unknown`. A non-replayable host cannot recover a missing event through
+An adapter-only restart can resume against the active Core Attempt and its
+durable native source. The owner reopens the same outbox after the old driver
+stops. The outbox persists start intent before the host call so recovery can
+handle a crash in that interval without a second start. A Core restart closes an
+orphaned Attempt as `outcome_unknown`. A non-replayable host cannot recover a missing event through
 this interface. The Fake Host keeps an independent start ledger and a durable
 native fixture log so recovery can be tested without executing the host twice.

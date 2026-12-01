@@ -19,7 +19,8 @@
 //! entry.
 
 use crate::CoreError;
-use rovewire_protocol::session::HostEventEnvelope;
+use rovewire_protocol::session::{AgentAttemptOutcome, HostEventEnvelope};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Upper bound on the byte length of one ingress identity.
@@ -31,7 +32,7 @@ pub struct RawHostEvent {
     pub payload: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallProjection {
     pub tool_call_id: String,
     pub name: String,
@@ -42,7 +43,7 @@ pub struct ToolCallProjection {
     pub step_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CanonicalEvent {
     Reasoning { text: String },
     Output { text: String },
@@ -52,15 +53,16 @@ pub enum CanonicalEvent {
     ArtifactRef { name: String, detail_ref: String },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Projection {
     Canonical(CanonicalEvent),
     OptionalHost(HostEventEnvelope),
     HostOnly,
+    Terminal(AgentAttemptOutcome),
 }
 
 /// One classified host event with its durable ingress identity.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IngressEvent {
     /// Stable identity minted by the adapter for this logical event. It must be
     /// unique within a Session and survive adapter restarts.
@@ -76,6 +78,19 @@ impl IngressEvent {
         }
     }
 
+    pub fn belongs_to(&self, attempt_id: &str) -> bool {
+        Self::is_valid_id(&self.ingress_id)
+            && self
+                .ingress_id
+                .split_once('/')
+                .is_some_and(|(prefix, sequence)| {
+                    prefix == attempt_id
+                        && !sequence.starts_with('0')
+                        && !sequence.starts_with('+')
+                        && sequence.parse::<u64>().is_ok()
+                })
+    }
+
     pub fn is_valid_id(ingress_id: &str) -> bool {
         !ingress_id.is_empty()
             && ingress_id.len() <= INGRESS_ID_MAX_BYTES
@@ -83,6 +98,7 @@ impl IngressEvent {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct AttemptContext {
     pub session_id: String,
     pub task_id: String,

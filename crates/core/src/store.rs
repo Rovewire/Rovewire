@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
-const MAX_DETAIL_BYTES: usize = 1024 * 1024;
+pub const MAX_DETAIL_BYTES: usize = 1024 * 1024;
 
 /// Current store schema version, recorded in `PRAGMA user_version`.
 ///
@@ -147,6 +147,12 @@ pub struct TurnOutcome {
     pub task_id: String,
     pub attempt_id: Option<String>,
     pub state: AgentTaskState,
+}
+
+/// A receipt and the one-shot dispatch context, if this call admitted an Attempt.
+pub struct TurnAdmission {
+    pub outcome: TurnOutcome,
+    pub dispatch: Option<AttemptContext>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,17 +413,15 @@ impl NodeCore {
         let value = serde_json::from_str(row[1].as_text().unwrap_or_default())
             .map_err(|_| CoreError::Storage("stored response is invalid".into()))?;
         if scheme != CANONICAL_FINGERPRINT_SCHEME {
-            self.write(|| -> Result<(), CoreError> {
-                self.none(
-                    "UPDATE requests SET fingerprint = ?, scheme = ? WHERE peer = ? AND request_id = ?",
-                    &[
-                        SqlValue::text(canonical),
-                        SqlValue::Int(CANONICAL_FINGERPRINT_SCHEME),
-                        SqlValue::text(requester),
-                        SqlValue::text(request_id),
-                    ],
-                )
-            })?;
+            self.none(
+                "UPDATE requests SET fingerprint = ?, scheme = ? WHERE peer = ? AND request_id = ?",
+                &[
+                    SqlValue::text(canonical),
+                    SqlValue::Int(CANONICAL_FINGERPRINT_SCHEME),
+                    SqlValue::text(requester),
+                    SqlValue::text(request_id),
+                ],
+            )?;
         }
         Ok(Some(value))
     }
@@ -508,40 +512,52 @@ impl NodeCore {
         Ok(record)
     }
 
-    /// Submit one instruction. Idle admission creates exactly one Task and one
-    /// Attempt; a busy Session records a queued Task with no Attempt and no
-    /// execution (steer/queue scheduling is out of R1-A scope).
-    pub fn submit_turn(
+    /// Persist admission without executing the host. Only a fresh idle
+    /// submission returns a dispatch context.
+    pub fn admit_turn(
         &self,
         requester: &str,
         request_id: &str,
         session_id: &str,
         prompt: &str,
         authority: &Authority,
-        host: &mut dyn HostAdapter,
-    ) -> Result<TurnOutcome, CoreError> {
-        // Authorization on the current call also covers an idempotent replay of
-        // an earlier submission: a revoked requester never receives a stored
-        // outcome.
-        self.authorize_read(requester, session_id, authority)?;
+    ) -> Result<TurnAdmission, CoreError> {
+        self.admit_turn_with_capacity(requester, request_id, session_id, prompt, authority, true)?
+            .ok_or(CoreError::Integrity)
+    }
+
+    /// Refuse a fresh idle submission when no runner slot is available.
+    /// Replays and busy Sessions need no slot and can still be served.
+    pub fn admit_turn_with_capacity(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
         let fingerprint = fingerprint(
             "submit_turn",
             &json!({"session_id": session_id, "prompt": prompt}),
         );
         let legacy = legacy_fingerprint("submit_turn", &[session_id, prompt]);
-        if let Some(outcome) =
-            self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint, &legacy)?
-        {
-            let state = self.task_state(&outcome.task_id)?;
-            return Ok(TurnOutcome { state, ..outcome });
-        }
-        let task_id = new_uuid();
-        // Admission and acceptance are one serialized write: the busy flag is
-        // read inside the transaction, so two concurrent submissions on an
-        // idle Session yield exactly one Attempt and one queued Task.
-        let outcome = self.write(|| -> Result<TurnOutcome, CoreError> {
+        self.write(|| {
             let session = self.authorize_read(requester, session_id, authority)?;
+            if let Some(outcome) =
+                self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint, &legacy)?
+            {
+                let state = self.task_state(&outcome.task_id)?;
+                return Ok(Some(TurnAdmission {
+                    outcome: TurnOutcome { state, ..outcome },
+                    dispatch: None,
+                }));
+            }
             let queued = session.busy;
+            if !queued && !dispatch_available {
+                return Ok(None);
+            }
+            let task_id = new_uuid();
             let attempt_id = if queued { None } else { Some(new_uuid()) };
             let state = if queued {
                 AgentTaskState::Queued
@@ -608,16 +624,30 @@ impl NodeCore {
                 )?;
             }
             self.record_request(requester, request_id, &fingerprint, "task", &outcome)?;
-            Ok(outcome)
-        })?;
-        let Some(attempt) = outcome.attempt_id.clone() else {
+            let dispatch = attempt_id.map(|attempt_id| AttemptContext {
+                session_id: session_id.into(),
+                task_id,
+                attempt_id,
+                prompt: prompt.into(),
+            });
+            Ok(Some(TurnAdmission { outcome, dispatch }))
+        })
+    }
+
+    /// Synchronous convenience for local hosts using the original event sink.
+    pub fn submit_turn(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        authority: &Authority,
+        host: &mut dyn HostAdapter,
+    ) -> Result<TurnOutcome, CoreError> {
+        let TurnAdmission { outcome, dispatch } =
+            self.admit_turn(requester, request_id, session_id, prompt, authority)?;
+        let Some(context) = dispatch else {
             return Ok(outcome);
-        };
-        let context = AttemptContext {
-            session_id: session_id.into(),
-            task_id: task_id.clone(),
-            attempt_id: attempt.clone(),
-            prompt: prompt.into(),
         };
         let projection_error: RefCell<Option<CoreError>> = RefCell::new(None);
         let run_result = {
@@ -628,7 +658,9 @@ impl NodeCore {
                 if projection_error.borrow().is_some() {
                     return Err(CoreError::HostFailed("ingress already rejected".into()));
                 }
-                let result = projected.and_then(|event| self.apply_ingress(&context, event));
+                let result = projected.and_then(|event| {
+                    self.ingest_attempt(requester, &context, event, authority, false)
+                });
                 match result {
                     Ok(cursor) => Ok(cursor),
                     Err(error) => {
@@ -643,18 +675,22 @@ impl NodeCore {
             host.run(&context, &mut sink)
         };
         let failure = projection_error.into_inner().or(run_result.err());
+        let state = if self.attempt_outcome(&context)? == AgentAttemptOutcome::Running {
+            let terminal = if failure.is_some() {
+                AgentAttemptOutcome::Failed
+            } else {
+                AgentAttemptOutcome::Completed
+            };
+            self.finish_attempt(requester, &context, terminal, authority)?
+        } else {
+            self.task_state(&context.task_id)?
+        };
         match failure {
-            None => {
-                self.finalize(&task_id, &attempt, AgentAttemptOutcome::Completed)?;
-                Ok(TurnOutcome {
-                    state: AgentTaskState::Completed,
-                    ..outcome
-                })
+            Some(error) => Err(error),
+            None if state == AgentTaskState::Failed => {
+                Err(CoreError::HostFailed("host reported failure".into()))
             }
-            Some(error) => {
-                self.finalize(&task_id, &attempt, AgentAttemptOutcome::Failed)?;
-                Err(error)
-            }
+            None => Ok(TurnOutcome { state, ..outcome }),
         }
     }
 
@@ -668,12 +704,69 @@ impl NodeCore {
         .ok_or(CoreError::NotFound)
     }
 
+    fn attempt_outcome(&self, context: &AttemptContext) -> Result<AgentAttemptOutcome, CoreError> {
+        let row = self.one(
+            "SELECT outcome FROM attempts WHERE session_id = ? AND attempt_id = ? AND task_id = ?",
+            &[
+                SqlValue::text(&context.session_id),
+                SqlValue::text(&context.attempt_id),
+                SqlValue::text(&context.task_id),
+            ],
+        )?.ok_or(CoreError::NotFound)?;
+        parse_outcome(row[0].as_text().ok_or(CoreError::Integrity)?)
+    }
+
+    /// Confirm dispatch is still authorized immediately before calling the host.
+    pub fn check_attempt(
+        &self,
+        requester: &str,
+        context: &AttemptContext,
+        authority: &Authority,
+    ) -> Result<(), CoreError> {
+        self.authorize_read(requester, &context.session_id, authority)?;
+        if self.attempt_outcome(context)? != AgentAttemptOutcome::Running {
+            return Err(CoreError::IngressRejected);
+        }
+        Ok(())
+    }
+
+    /// Settle an Attempt without a native position, for executors that return
+    /// their terminal state directly and for runner failure recovery.
+    pub fn finish_attempt(
+        &self,
+        requester: &str,
+        context: &AttemptContext,
+        outcome: AgentAttemptOutcome,
+        authority: &Authority,
+    ) -> Result<AgentTaskState, CoreError> {
+        self.write(|| {
+            self.authorize_read(requester, &context.session_id, authority)?;
+            let previous = self.attempt_outcome(context)?;
+            if previous == AgentAttemptOutcome::Running {
+                self.finalize(context, outcome)?;
+            } else if previous != outcome {
+                return Err(CoreError::Conflict);
+            }
+            self.task_state(&context.task_id)
+        })
+    }
+
+    /// Close a dispatch whose runner can no longer report a trustworthy outcome.
+    /// The node owns this transition even if the requester has been revoked.
+    pub fn abandon_attempt(&self, context: &AttemptContext) -> Result<AgentTaskState, CoreError> {
+        self.write(|| {
+            if self.attempt_outcome(context)? == AgentAttemptOutcome::Running {
+                self.finalize(context, AgentAttemptOutcome::OutcomeUnknown)?;
+            }
+            self.task_state(&context.task_id)
+        })
+    }
+
     fn finalize(
         &self,
-        task_id: &str,
-        attempt_id: &str,
+        context: &AttemptContext,
         outcome: AgentAttemptOutcome,
-    ) -> Result<(), CoreError> {
+    ) -> Result<u64, CoreError> {
         let (outcome_name, state) = match outcome {
             AgentAttemptOutcome::Completed => ("completed", AgentTaskState::Completed),
             AgentAttemptOutcome::Failed => ("failed", AgentTaskState::Failed),
@@ -682,76 +775,91 @@ impl NodeCore {
                 ("outcome_unknown", AgentTaskState::OutcomeUnknown)
             }
             AgentAttemptOutcome::Running => {
-                return Err(CoreError::Storage("cannot finalize as running".into()));
+                return Err(CoreError::IngressRejected);
             }
         };
-        let session_id = self
-            .one(
-                "SELECT session_id FROM attempts WHERE attempt_id = ?",
-                &[SqlValue::text(attempt_id)],
-            )?
-            .and_then(|row| row[0].as_text().map(str::to_string))
-            .ok_or(CoreError::NotFound)?;
-        self.write(|| -> Result<(), CoreError> {
-            self.none(
-                "UPDATE attempts SET outcome = ?, ended_at = ? WHERE attempt_id = ?",
-                &[
-                    SqlValue::text(outcome_name),
-                    SqlValue::Int(now_seconds() as i64),
-                    SqlValue::text(attempt_id),
-                ],
-            )?;
-            self.none(
-                "UPDATE tasks SET state = ? WHERE task_id = ?",
-                &[SqlValue::text(state_name(state)), SqlValue::text(task_id)],
-            )?;
-            self.none(
-                "UPDATE sessions SET busy = 0 WHERE session_id = ?",
-                &[SqlValue::text(&session_id)],
-            )?;
-            self.append_log(
-                &session_id,
-                "attempt_state",
-                Some(task_id),
-                Some(attempt_id),
-                None,
-                json!({"outcome": outcome_name}),
-            )?;
-            self.append_log(
-                &session_id,
-                "task_state",
-                Some(task_id),
-                Some(attempt_id),
-                None,
-                json!({"state": state_name(state)}),
-            )?;
-            Ok(())
-        })
+        self.none(
+            "UPDATE attempts SET outcome = ?, ended_at = ? WHERE attempt_id = ?",
+            &[
+                SqlValue::text(outcome_name),
+                SqlValue::Int(now_seconds() as i64),
+                SqlValue::text(&context.attempt_id),
+            ],
+        )?;
+        self.none(
+            "UPDATE tasks SET state = ? WHERE task_id = ?",
+            &[
+                SqlValue::text(state_name(state)),
+                SqlValue::text(&context.task_id),
+            ],
+        )?;
+        self.none(
+            "UPDATE sessions SET busy = 0 WHERE session_id = ?",
+            &[SqlValue::text(&context.session_id)],
+        )?;
+        self.append_log(
+            &context.session_id,
+            "attempt_state",
+            Some(&context.task_id),
+            Some(&context.attempt_id),
+            None,
+            json!({"outcome": outcome_name}),
+        )?;
+        self.append_log(
+            &context.session_id,
+            "task_state",
+            Some(&context.task_id),
+            Some(&context.attempt_id),
+            None,
+            json!({"state": state_name(state)}),
+        )
     }
 
-    /// Apply one ingress event exactly once. The de-duplication record, the
-    /// state change and the log append share one transaction, so a lost ack
-    /// followed by a re-delivery returns the original cursor and appends
-    /// nothing.
-    fn apply_ingress(
+    /// Authorize and append one event. The cursor acknowledges a committed
+    /// transaction, including the original transaction on authorized replay.
+    pub fn append_attempt(
         &self,
+        requester: &str,
         context: &AttemptContext,
         event: IngressEvent,
+        authority: &Authority,
     ) -> Result<u64, CoreError> {
-        let ingress_id = event.ingress_id.clone();
-        if !IngressEvent::is_valid_id(&ingress_id) {
-            return Err(CoreError::IngressRejected);
-        }
-        self.write(|| -> Result<u64, CoreError> {
-            if let Some(cursor) = self.ingress_cursor(&context.session_id, &ingress_id)? {
+        self.ingest_attempt(requester, context, event, authority, true)
+    }
+
+    fn ingest_attempt(
+        &self,
+        requester: &str,
+        context: &AttemptContext,
+        event: IngressEvent,
+        authority: &Authority,
+        scoped_id: bool,
+    ) -> Result<u64, CoreError> {
+        self.write(|| {
+            self.authorize_read(requester, &context.session_id, authority)?;
+            if !IngressEvent::is_valid_id(&event.ingress_id)
+                || (scoped_id && !event.belongs_to(&context.attempt_id))
+            {
+                return Err(CoreError::IngressRejected);
+            }
+            let outcome = self.attempt_outcome(context)?;
+            if let Some(cursor) = self.ingress_cursor(&context.session_id, &event.ingress_id)? {
+                if let Projection::Terminal(requested) = event.projection
+                    && (requested == AgentAttemptOutcome::Running || requested != outcome)
+                {
+                    return Err(CoreError::Conflict);
+                }
                 return Ok(cursor);
+            }
+            if outcome != AgentAttemptOutcome::Running {
+                return Err(CoreError::IngressRejected);
             }
             let cursor = self.apply_projection(context, event.projection)?;
             self.none(
                 "INSERT INTO ingress (session_id, ingress_id, session_cursor) VALUES (?, ?, ?)",
                 &[
                     SqlValue::text(&context.session_id),
-                    SqlValue::text(&ingress_id),
+                    SqlValue::text(&event.ingress_id),
                     SqlValue::Int(cursor as i64),
                 ],
             )?;
@@ -780,6 +888,10 @@ impl NodeCore {
         let attempt = Some(context.attempt_id.as_str());
         match projection {
             Projection::HostOnly => Ok(0),
+            Projection::Terminal(outcome) => self.finalize(context, outcome),
+            Projection::OptionalHost(ref envelope) if !envelope.optional => {
+                Err(CoreError::IngressRejected)
+            }
             Projection::OptionalHost(envelope) => self.append_log(
                 &context.session_id,
                 "host.event",
@@ -1129,9 +1241,36 @@ impl NodeCore {
         })
     }
 
-    /// Register a lazy detail payload (executor side). Digest is computed at
-    /// registration and re-verified on every read.
+    /// Register a detail against a currently authorized, active Attempt.
+    /// Identical content can be replayed. A stable address cannot be retargeted.
+    pub fn insert_attempt_detail(
+        &self,
+        requester: &str,
+        context: &AttemptContext,
+        detail_ref: &str,
+        content: &str,
+        authority: &Authority,
+    ) -> Result<(), CoreError> {
+        self.write(|| {
+            self.authorize_read(requester, &context.session_id, authority)?;
+            if self.attempt_outcome(context)? != AgentAttemptOutcome::Running {
+                return Err(CoreError::IngressRejected);
+            }
+            self.store_detail(&context.session_id, detail_ref, content)
+        })
+    }
+
+    /// Register a lazy detail for a local host.
     pub fn insert_detail(
+        &self,
+        session_id: &str,
+        detail_ref: &str,
+        content: &str,
+    ) -> Result<(), CoreError> {
+        self.write(|| self.store_detail(session_id, detail_ref, content))
+    }
+
+    fn store_detail(
         &self,
         session_id: &str,
         detail_ref: &str,
@@ -1140,17 +1279,23 @@ impl NodeCore {
         if content.len() > MAX_DETAIL_BYTES {
             return Err(CoreError::ProfileRejected);
         }
-        self.write(|| -> Result<(), CoreError> {
-            self.none(
-                "INSERT OR REPLACE INTO details VALUES (?, ?, ?, ?)",
-                &[
-                    SqlValue::text(session_id),
-                    SqlValue::text(detail_ref),
-                    SqlValue::text(sha256_hex(content.as_bytes())),
-                    SqlValue::text(content),
-                ],
-            )
-        })
+        let digest = sha256_hex(content.as_bytes());
+        if let Some(expected) = detail_ref.strip_prefix("sha256/")
+            && expected != digest
+        {
+            return Err(CoreError::Integrity);
+        }
+        self.none(
+            "INSERT INTO details VALUES (?, ?, ?, ?)
+             ON CONFLICT(session_id, detail_ref) DO UPDATE
+             SET digest = excluded.digest, content = excluded.content",
+            &[
+                SqlValue::text(session_id),
+                SqlValue::text(detail_ref),
+                SqlValue::text(digest),
+                SqlValue::text(content),
+            ],
+        )
     }
 
     /// Read-only detail fetch: no Task/Attempt/Step, no cursor movement, no
@@ -1172,7 +1317,11 @@ impl NodeCore {
                 .ok_or(CoreError::NotFound)?;
             let digest = row[0].as_text().unwrap_or_default();
             let content = row[1].as_text().unwrap_or_default();
-            if sha256_hex(content.as_bytes()) != digest {
+            if sha256_hex(content.as_bytes()) != digest
+                || detail_ref
+                    .strip_prefix("sha256/")
+                    .is_some_and(|expected| expected != digest)
+            {
                 return Err(CoreError::Integrity);
             }
             Ok(content.to_string())
@@ -1180,8 +1329,7 @@ impl NodeCore {
     }
 
     /// Adopt every Attempt left running by a superseded worker epoch into
-    /// outcome_unknown exactly once. The conditional update makes a second
-    /// worker observe zero changed rows and journal nothing.
+    /// outcome_unknown exactly once. State is rechecked in the write transaction.
     fn recover_orphans(&self) -> Result<(), CoreError> {
         let rows = self
             .conn
@@ -1191,43 +1339,11 @@ impl NodeCore {
             )
             .map_err(CoreError::Storage)?;
         for row in rows {
-            let attempt_id = row[0].as_text().unwrap_or_default().to_string();
-            let task_id = row[1].as_text().unwrap_or_default().to_string();
-            let session_id = row[2].as_text().unwrap_or_default().to_string();
-            self.write(|| -> Result<(), CoreError> {
-                self.none(
-                    "UPDATE attempts SET outcome = 'outcome_unknown', ended_at = ? WHERE attempt_id = ? AND outcome = 'running'",
-                    &[SqlValue::Int(now_seconds() as i64), SqlValue::text(&attempt_id)],
-                )?;
-                if self.conn.changes() == 0 {
-                    // Another worker adopted this Attempt first.
-                    return Ok(());
-                }
-                self.none(
-                    "UPDATE tasks SET state = 'outcome_unknown' WHERE task_id = ?",
-                    &[SqlValue::text(&task_id)],
-                )?;
-                self.none(
-                    "UPDATE sessions SET busy = 0 WHERE session_id = ?",
-                    &[SqlValue::text(&session_id)],
-                )?;
-                self.append_log(
-                    &session_id,
-                    "attempt_state",
-                    Some(&task_id),
-                    Some(&attempt_id),
-                    None,
-                    json!({"outcome": "outcome_unknown"}),
-                )?;
-                self.append_log(
-                    &session_id,
-                    "task_state",
-                    Some(&task_id),
-                    Some(&attempt_id),
-                    None,
-                    json!({"state": "outcome_unknown"}),
-                )?;
-                Ok(())
+            self.abandon_attempt(&AttemptContext {
+                attempt_id: row[0].as_text().ok_or(CoreError::Integrity)?.into(),
+                task_id: row[1].as_text().ok_or(CoreError::Integrity)?.into(),
+                session_id: row[2].as_text().ok_or(CoreError::Integrity)?.into(),
+                prompt: String::new(),
             })?;
         }
         Ok(())

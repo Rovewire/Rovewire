@@ -1,17 +1,22 @@
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
-use rovewire_core::store::{NodeCore, SNAPSHOT_PAGE_ENTRIES};
-use rovewire_protocol::session::{MAX_BATCH_ENTRIES, validate_snapshot_page};
+use rovewire_core::host::AttemptContext;
+use rovewire_core::store::{NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome};
+use rovewire_protocol::session::{
+    AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES, validate_snapshot_page,
+};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::ingress::IngressAdapter;
+use crate::ingress::DeliveryIngress;
 use crate::wire::{EncodedReply, MAX_RESPONSE_BYTES, Reply, encode};
 use crate::{ApiRequest, ApiResponse, Executor, GatewayError};
 
 const CORE_QUEUE_DEPTH: usize = 8;
+const EXECUTOR_QUEUE_DEPTH: usize = 8;
 pub(crate) const MAX_UNACKNOWLEDGED_SESSIONS: usize = 16;
 
 #[derive(Default)]
@@ -60,16 +65,114 @@ pub struct CoreConfig {
     pub executor: Option<Box<dyn Executor>>,
 }
 
-struct Job {
+type JobReply = oneshot::Sender<Result<EncodedReply, GatewayError>>;
+type IngressJob = Box<dyn FnOnce(&Node) + Send>;
+
+enum Job {
+    Client(ClientJob),
+    Ingress(IngressJob),
+}
+
+struct ClientJob {
     requester: String,
     request: ApiRequest,
     windows: Arc<Windows>,
-    reply: oneshot::Sender<Result<EncodedReply, GatewayError>>,
+    reply: JobReply,
+}
+
+struct Execution {
+    requester: String,
+    context: AttemptContext,
+    outcome: TurnOutcome,
+    reply: JobReply,
+}
+
+pub(crate) struct IngressClient(mpsc::WeakSender<Job>);
+
+impl IngressClient {
+    pub(crate) fn call<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&NodeCore, &Authority) -> Result<T, CoreError> + Send + 'static,
+    ) -> Result<T, CoreError> {
+        let unavailable = || CoreError::Storage("Core ingress unavailable".into());
+        let (reply, response) = oneshot::channel();
+        self.0
+            .upgrade()
+            .ok_or_else(unavailable)?
+            .blocking_send(Job::Ingress(Box::new(move |node| {
+                let _ = reply.send(operation(&node.core, &node.authority));
+            })))
+            .map_err(|_| unavailable())?;
+        response.blocking_recv().map_err(|_| unavailable())?
+    }
+}
+
+fn submit_reply(outcome: TurnOutcome) -> Result<EncodedReply, GatewayError> {
+    let response = Reply::Ok(ApiResponse::SubmitTurn(outcome.into()));
+    encode(&response, MAX_RESPONSE_BYTES).map(EncodedReply::plain)
+}
+
+fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, execution: Execution) {
+    let Execution {
+        requester,
+        context,
+        mut outcome,
+        reply,
+    } = execution;
+    let execution_context = context.clone();
+    let result = (|| {
+        let ctx = context.clone();
+        let owner = requester.clone();
+        client.call(move |core, authority| core.check_attempt(&owner, &ctx, authority))?;
+
+        let mut delivery = DeliveryIngress::new(&requester, &context, client);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            executor.execute(&context, &mut delivery)
+        }))
+        .unwrap_or_else(|_| Err(CoreError::Storage("executor stopped unexpectedly".into())));
+        if let Some(terminal) = delivery.terminal {
+            outcome.state = match terminal {
+                AgentAttemptOutcome::Completed => AgentTaskState::Completed,
+                AgentAttemptOutcome::Failed => AgentTaskState::Failed,
+                AgentAttemptOutcome::Cancelled => AgentTaskState::Cancelled,
+                AgentAttemptOutcome::OutcomeUnknown => AgentTaskState::OutcomeUnknown,
+                AgentAttemptOutcome::Running => return Err(CoreError::Integrity.into()),
+            };
+            result?;
+            if terminal == AgentAttemptOutcome::Failed {
+                return Err(CoreError::HostFailed("executor reported failure".into()).into());
+            }
+        } else {
+            let terminal = match &result {
+                Ok(()) => AgentAttemptOutcome::Completed,
+                Err(
+                    CoreError::HostFailed(_)
+                    | CoreError::AdaptationGap(_)
+                    | CoreError::IngressRejected,
+                ) => AgentAttemptOutcome::Failed,
+                Err(_) => AgentAttemptOutcome::OutcomeUnknown,
+            };
+            if terminal == AgentAttemptOutcome::OutcomeUnknown {
+                outcome.state = client.call(move |core, _| core.abandon_attempt(&context))?;
+            } else {
+                outcome.state = client.call(move |core, authority| {
+                    core.finish_attempt(&requester, &context, terminal, authority)
+                })?;
+            }
+            result?;
+        }
+        submit_reply(outcome)
+    })();
+    if result.is_err() {
+        // If finalization already committed, abandonment keeps that outcome.
+        let _ = client.call(move |core, _| core.abandon_attempt(&execution_context));
+    }
+    let _ = reply.send(result);
 }
 
 pub(crate) struct CoreService {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
-    finished: Mutex<Option<oneshot::Receiver<()>>>,
+    finished: Mutex<Vec<oneshot::Receiver<()>>>,
 }
 
 impl CoreService {
@@ -77,6 +180,25 @@ impl CoreService {
         let (sender, mut receiver) = mpsc::channel::<Job>(CORE_QUEUE_DEPTH);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (done_tx, done_rx) = oneshot::channel();
+        let mut finished = vec![done_rx];
+        let executor = if let Some(mut executor) = config.executor {
+            let (dispatch, mut pending) = mpsc::channel(EXECUTOR_QUEUE_DEPTH);
+            let (finished_tx, finished_rx) = oneshot::channel();
+            let client = IngressClient(sender.downgrade());
+            std::thread::Builder::new()
+                .name("rovewire-executor".into())
+                .spawn(move || {
+                    while let Some(execution) = pending.blocking_recv() {
+                        execute_attempt(executor.as_mut(), &client, execution);
+                    }
+                    let _ = finished_tx.send(());
+                })
+                .map_err(|_| GatewayError::unavailable())?;
+            finished.push(finished_rx);
+            Some(dispatch)
+        } else {
+            None
+        };
 
         std::thread::Builder::new()
             .name("rovewire-core".into())
@@ -90,14 +212,16 @@ impl CoreService {
                     return;
                 }
                 let Ok(core) = core else { return };
-                let mut node = Node {
+                let node = Node {
                     core,
                     authority: config.authority,
-                    executor: config.executor,
+                    executor,
                 };
                 while let Some(job) = receiver.blocking_recv() {
-                    let reply = node.dispatch(&job.requester, job.request, job.windows);
-                    let _ = job.reply.send(reply);
+                    match job {
+                        Job::Client(job) => node.dispatch_job(job),
+                        Job::Ingress(operation) => operation(&node),
+                    }
                 }
                 drop(node);
                 let _ = done_tx.send(());
@@ -107,7 +231,7 @@ impl CoreService {
         ready_rx.await.map_err(|_| GatewayError::unavailable())??;
         Ok(Self {
             sender: Mutex::new(Some(sender)),
-            finished: Mutex::new(Some(done_rx)),
+            finished: Mutex::new(finished),
         })
     }
 
@@ -123,12 +247,12 @@ impl CoreService {
             .expect("core channel lock")
             .as_ref()
             .ok_or_else(GatewayError::unavailable)?
-            .try_send(Job {
+            .try_send(Job::Client(ClientJob {
                 requester,
                 request,
                 windows,
                 reply,
-            })
+            }))
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => GatewayError::overloaded("core queue full"),
                 mpsc::error::TrySendError::Closed(_) => GatewayError::unavailable(),
@@ -141,8 +265,8 @@ impl CoreService {
     }
 
     pub(crate) async fn wait(&self) -> Result<(), GatewayError> {
-        let finished = self.finished.lock().expect("core worker lock").take();
-        if let Some(finished) = finished {
+        let finished = std::mem::take(&mut *self.finished.lock().expect("core worker lock"));
+        for finished in finished {
             finished.await.map_err(|_| GatewayError::unavailable())?;
         }
         Ok(())
@@ -152,12 +276,86 @@ impl CoreService {
 struct Node {
     core: NodeCore,
     authority: Authority,
-    executor: Option<Box<dyn Executor>>,
+    executor: Option<mpsc::Sender<Execution>>,
 }
 
 impl Node {
+    fn dispatch_job(&self, job: ClientJob) {
+        let ClientJob {
+            requester,
+            request,
+            windows,
+            reply,
+        } = job;
+        match request {
+            ApiRequest::SubmitTurn {
+                request_id,
+                session_id,
+                prompt,
+            } => {
+                self.submit(requester, &request_id, &session_id, &prompt, reply);
+            }
+            request => {
+                let _ = reply.send(self.dispatch(&requester, request, windows));
+            }
+        }
+    }
+
+    fn submit(
+        &self,
+        requester: String,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        reply: JobReply,
+    ) {
+        let admission = (|| {
+            self.authority.check_member(&requester)?;
+            let executor = self
+                .executor
+                .as_ref()
+                .ok_or_else(GatewayError::unavailable)?;
+            let permit = match executor.try_reserve() {
+                Ok(permit) => Some(permit),
+                Err(mpsc::error::TrySendError::Full(_)) => None,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(GatewayError::unavailable());
+                }
+            };
+            let admission = self
+                .core
+                .admit_turn_with_capacity(
+                    &requester,
+                    request_id,
+                    session_id,
+                    prompt,
+                    &self.authority,
+                    permit.is_some(),
+                )?
+                .ok_or_else(|| GatewayError::overloaded("executor queue full"))?;
+            Ok((admission, permit))
+        })();
+        match admission {
+            Ok((admission, permit)) => {
+                if let Some(context) = admission.dispatch {
+                    permit.expect("dispatch capacity reserved").send(Execution {
+                        requester,
+                        context,
+                        outcome: admission.outcome,
+                        reply,
+                    });
+                } else {
+                    let _ = reply.send(submit_reply(admission.outcome));
+                }
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
     fn dispatch(
-        &mut self,
+        &self,
         requester: &str,
         request: ApiRequest,
         windows: Arc<Windows>,
@@ -179,32 +377,7 @@ impl Node {
                     )?
                     .into(),
             ),
-            ApiRequest::SubmitTurn {
-                request_id,
-                session_id,
-                prompt,
-            } => {
-                let executor = self
-                    .executor
-                    .as_deref_mut()
-                    .ok_or_else(GatewayError::unavailable)?;
-                let mut adapter = IngressAdapter {
-                    core: &self.core,
-                    executor,
-                };
-                ApiResponse::SubmitTurn(
-                    self.core
-                        .submit_turn(
-                            requester,
-                            &request_id,
-                            &session_id,
-                            &prompt,
-                            &self.authority,
-                            &mut adapter,
-                        )?
-                        .into(),
-                )
-            }
+            ApiRequest::SubmitTurn { .. } => unreachable!("submission is dispatched separately"),
             ApiRequest::EventsAfter {
                 session_id,
                 saved_cursor,

@@ -1,9 +1,11 @@
 use rovewire_core::CoreError;
-use rovewire_core::host::{AttemptContext, EventSink, HostAdapter, IngressEvent, Projection};
-use rovewire_core::store::NodeCore;
+use rovewire_core::host::{AttemptContext, IngressEvent, Projection};
+use rovewire_protocol::session::AgentAttemptOutcome;
 
-/// Runs inside the attempt admitted by Core. Returning success or failure is
-/// the executor's terminal delivery. Core assigns cursors and finalizes it.
+use crate::core_service::IngressClient;
+
+/// Executes an admitted Attempt off the Core worker. Implementations with a
+/// durable native log use append with their own stable ingress identities.
 pub trait Executor: Send {
     fn execute(
         &mut self,
@@ -12,51 +14,66 @@ pub trait Executor: Send {
     ) -> Result<(), CoreError>;
 }
 
-/// Ingress scoped to an admitted attempt and its synchronous Core event sink.
-pub struct DeliveryIngress<'scope, 'sink> {
-    core: &'scope NodeCore,
-    session_id: &'scope str,
-    /// Stable prefix of the adapter-minted ingress identities. One admitted
-    /// Attempt executes once, so `attempt_id/counter` is reproducible across
-    /// transport retries and adapter restarts.
-    ingress_prefix: String,
+/// Executor-side ingress scoped to one committed admission.
+pub struct DeliveryIngress<'scope, 'client> {
+    requester: &'scope str,
+    context: &'scope AttemptContext,
+    client: &'client IngressClient,
     sequence: u64,
-    sink: &'scope mut EventSink<'sink>,
+    pub(crate) terminal: Option<AgentAttemptOutcome>,
 }
 
-impl DeliveryIngress<'_, '_> {
-    /// Project one event into the admitted attempt. The adapter mints the
-    /// ingress identity before the event reaches Core, so a re-delivery of the
-    /// same logical event resolves to the cursor already assigned to the
-    /// original delivery instead of appending a second entry.
+impl<'scope, 'client> DeliveryIngress<'scope, 'client> {
+    pub(crate) fn new(
+        requester: &'scope str,
+        context: &'scope AttemptContext,
+        client: &'client IngressClient,
+    ) -> Self {
+        Self {
+            requester,
+            context,
+            client,
+            sequence: 0,
+            terminal: None,
+        }
+    }
+
+    /// Convenience for non-recoverable local executors. Durable adapters call
+    /// append instead so the identity survives a runner restart.
     pub fn event(&mut self, event: Projection) -> Result<(), CoreError> {
-        self.sequence += 1;
-        let ingress_id = format!("{}/{}", self.ingress_prefix, self.sequence);
-        (self.sink)(Ok(IngressEvent::new(ingress_id, event))).map(|_| ())
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(CoreError::IngressRejected)?;
+        let ingress_id = format!("{}/{}", self.context.attempt_id, self.sequence);
+        self.append(IngressEvent::new(ingress_id, event))
+            .map(|_| ())
+    }
+
+    /// Return the cursor only once Core commits this delivery.
+    pub fn append(&mut self, event: IngressEvent) -> Result<u64, CoreError> {
+        let terminal = match &event.projection {
+            Projection::Terminal(outcome) => Some(*outcome),
+            _ => None,
+        };
+        let requester = self.requester.to_owned();
+        let context = self.context.clone();
+        let cursor = self.client.call(move |core, authority| {
+            core.append_attempt(&requester, &context, event, authority)
+        })?;
+        if terminal.is_some() {
+            self.terminal = terminal;
+        }
+        Ok(cursor)
     }
 
     pub fn detail(&self, detail_ref: &str, content: &str) -> Result<(), CoreError> {
-        self.core
-            .insert_detail(self.session_id, detail_ref, content)
-    }
-}
-
-pub(crate) struct IngressAdapter<'a> {
-    pub(crate) core: &'a NodeCore,
-    pub(crate) executor: &'a mut dyn Executor,
-}
-
-impl HostAdapter for IngressAdapter<'_> {
-    fn run(&mut self, context: &AttemptContext, mut sink: EventSink<'_>) -> Result<(), CoreError> {
-        self.executor.execute(
-            context,
-            &mut DeliveryIngress {
-                core: self.core,
-                session_id: &context.session_id,
-                ingress_prefix: context.attempt_id.clone(),
-                sequence: 0,
-                sink: &mut sink,
-            },
-        )
+        let requester = self.requester.to_owned();
+        let context = self.context.clone();
+        let detail_ref = detail_ref.to_owned();
+        let content = content.to_owned();
+        self.client.call(move |core, authority| {
+            core.insert_attempt_detail(&requester, &context, &detail_ref, &content, authority)
+        })
     }
 }

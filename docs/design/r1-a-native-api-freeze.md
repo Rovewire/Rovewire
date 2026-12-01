@@ -25,7 +25,7 @@ Frozen surface:
 | Shared wire helpers and validators | `crates/protocol` | schemas, batched-increment and snapshot-page validators |
 
 Explicitly **not** in this freeze (see [section 9](#9-not-included)): an
-independent Attempt admission interface, steer/queue scheduling, attaching to an
+independent Attempt wire operation, steer/queue scheduling, attaching to an
 existing Session, the `dsh2pi` bridge, MCP/A2A, and any UI.
 
 ## 2. Transport and framing
@@ -162,10 +162,11 @@ Creates a logical Session only: no Task, no Attempt, no Agent execution.
 Submits one instruction to an owned Session.
 
 - Admission and acceptance are one serialized write. An idle Session gets
-  exactly one Task and exactly one Attempt, and that Attempt executes inline on
-  Core's single worker. A busy Session records one Task in state `queued` with
-  no Attempt and **no execution**; queue draining is out of R1-A scope, so a
-  queued Task is reported and then left alone.
+  exactly one Task and exactly one Attempt. Core hands the committed Attempt to
+  a bounded executor runner and can serve other operations while the first
+  submission waits for its terminal reply. A busy Session records one Task in
+  state `queued` with no Attempt and **no execution**. R1-A leaves queued Tasks
+  pending.
 - Task acceptance is durable before any Agent side effect. The Session Log
   therefore always contains the `user_input` entry before host events.
 - The idempotency key is `(requester, request_id)` with a fingerprint over
@@ -175,13 +176,12 @@ Submits one instruction to an owned Session.
   different Session or prompt is `conflict`.
 - Authorization is re-checked on a replay: a revoked requester receives
   `revoked` instead of a stored outcome.
-- Executor output reaches the log only through Core's blocked ingress sink: no
-  cursor is invented by the adapter, and Host-Only events are omitted before any
-  cursor exists.
+- Executor output reaches the log through authorized executor-side ingress.
+  Core assigns and commits each cursor. Host-Only events consume no cursor.
 - A failed Attempt is finalized as `failed` and the call returns the typed
-  failure instead of a success record. After a lost reply the client recovers
-  with `lookup` using the same `request_id`; it must not resubmit with a new
-  one.
+  failure instead of a success record. An adaptation gap can also return a typed
+  failure while the stored outcome is `outcome_unknown`. After a lost reply the
+  client recovers with `lookup` using the same `request_id`.
 - No exit code, exit status or process terminal suffix appears anywhere in this
   operation. Session Log semantics are not `project.test` per-attempt
   terminal-event semantics and never reuse them.
@@ -373,9 +373,9 @@ Notes:
   to distinguish "never allowed" from "withdrawn after the fact". Data already
   delivered to a Persistent Replica is out of Core's reach; Core makes no
   remote-erasure claim.
-- `IngressRejected` means the adapter attached a missing or unusable ingress
-  identity. It is an adapter defect surfaced as an execution failure, and the
-  Attempt is finalized as `failed`.
+- `IngressRejected` means the adapter used an unusable ingress identity or
+  attempted to append to a closed Attempt. A rejected active execution can
+  finalize as `failed`. Rejected late delivery leaves the stored outcome intact.
 - `Forbidden` deliberately collapses into `grant_denied` so a stranger cannot
   probe for the existence of another requester's Session.
 
@@ -384,13 +384,11 @@ Notes:
 The following are intentionally absent from this freeze. P2D/P2F/P2G must not
 assume them by inventing local variants:
 
-1. **Independent Attempt admission.** There is no wire operation that admits an
-   Attempt separately from execution, and none that appends events to an already
-   admitted Attempt. `submit_turn` admits and executes in one call on Core's
-   single worker, so a remote executor cannot yet drive an Attempt. Its interface
-   (authorized, idempotent delivery against an admitted `attempt_id`, plus
-   separated admission/append/finalization) is P2D work. Until then a long turn
-   blocks the Core worker, and a Gateway-only node cannot execute.
+1. **Independent Attempt wire operations.** Admission, append and finalization
+   are executor-side operations. P2D implements them through
+   [the Host Adapter lifecycle](r1-a-host-adapter.md) and keeps all seven Native
+   API operations and their wire fields unchanged. A Gateway with no local
+   executor still returns `gateway_unavailable` for `submit_turn`.
 2. **steer/queue.** `submit_turn` on a busy Session records a `queued` Task
    and stops. No draining, preemption, steering, cancellation or reordering is
    defined here.
@@ -413,6 +411,7 @@ check it updates.
 | Increment and page validators | `crates/protocol/src/session.rs` unit tests, `crates/protocol/fixtures/agent-session-v1.json` |
 | Core admission, idempotency, revocation, ingress de-duplication, paged snapshot | `crates/core/tests/session.rs`, `crates/core/tests/hardening.rs` |
 | Wire contract, capability refusal, backpressure, paging, shutdown | `crates/gateway/tests/contract.rs`, `crates/gateway/tests/gateway_only.rs` |
+| Executor admission while running, terminal recovery and projection gaps | `crates/host-adapter/tests/gateway.rs`, `crates/host-adapter/tests/lifecycle.rs` |
 | Replica duplicate handling, bootstrap, ack discipline | `crates/replica/tests/conformance.rs`, `crates/replica/fixtures/replica-sync-v1.json` |
 
 ## Change control
