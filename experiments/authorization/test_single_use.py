@@ -359,7 +359,8 @@ class SingleUseGrantTest(unittest.TestCase):
                 return spawn([sys.executable, "-c", "raise SystemExit(1)"], **kwargs)
 
             with patch.dict(os.environ, {"ROVEWIRE_PID_NAMESPACE": "1"}), patch.object(
-                    subprocess, "Popen", side_effect=exit_before_workload):
+                    subprocess, "Popen", side_effect=exit_before_workload), patch.object(
+                    shutil, "which", return_value="unshare"):
                 task, outcome = submit(workspace, "paired-peer", "job", payload)
             self.assertEqual(outcome, "outcome_unknown")
             self.assertEqual(submit(workspace, "paired-peer", "job", payload), (task, outcome))
