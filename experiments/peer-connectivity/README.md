@@ -25,6 +25,26 @@ The byte counts include protocol traffic. Repeating these runs requires the
 same receipt and start-count checks. Cellular interface changes and event
 replay across independent processes require separate runs.
 
+## Resume terminal events after disconnect
+
+Run the paired probes in separate terminals against the same private relay.
+Start the worker with an empty directory, then start the requester.
+
+```sh
+relayed_grants serve-replay RELAY_URL EMPTY_DIRECTORY
+relayed_grants resume-events RELAY_URL
+```
+
+Each process prints an endpoint ID. Paste the other endpoint's ID (the value
+after `id=`) into each terminal. After recovering the receipt, the requester
+disconnects at cursor 2 and opens a new connection to read the remaining exit
+event. Check for `replayed_events=1` on the requester and
+`receipt_matched=true starts=1` on the worker.
+
+The `serve-events` fixture handles the initial event lookup and finishes when
+that connection closes. Use `serve-replay` when the requester reconnects for
+the suffix.
+
 ## Connect two processes
 
 1. Start `peer-connectivity listen` on a host reachable over IPv4. Note the printed endpoint ID and UDP port.
