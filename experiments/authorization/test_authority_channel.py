@@ -107,6 +107,16 @@ class AuthorityChannelTest(unittest.TestCase):
         self.assertEqual(decision["reason"], "member_revoked")
         self.assertEqual(self.invoke("state", {"peer": PEER})["admissions"], 0)
 
+    def test_invalid_grant_rolls_back_the_entire_reconnect_snapshot(self):
+        before = self.store.state(PEER)
+        member = self.member_snapshot()
+        grants = [{"grant_id": grant_id, "revision": 2, "capability": CAPABILITY,
+                   "issued": 100, "expires": expiry}
+                  for grant_id, expiry in [("one-task", 500), ("invalid", 100)]]
+        with self.assertRaises(ValueError):
+            self.store.reconcile(grants=grants, **member)
+        self.assertEqual(self.invoke("state", {"peer": PEER}), before)
+
     def test_stale_reconcile_cannot_resurrect_an_expired_lease(self):
         self.reset(mode=OFFLINE, lease=(100, 150))
         self.assertEqual(self.admit(200, connected=False).reason, "lease_expired")

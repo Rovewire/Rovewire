@@ -115,25 +115,29 @@ class AuthorityStore:
         revision are refused so that a reordered older update cannot restore
         membership.
         """
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._apply_member(db, peer, revision=revision, lease_issued=lease_issued, lease_expires=lease_expires,
+                                      mode=mode, revoked=revoked)
+
+    def _apply_member(self, db, peer, *, revision, lease_issued, lease_expires, mode=ONLINE, revoked=False):
         if mode not in (ONLINE, OFFLINE):
             raise ValueError("unsupported membership mode")
         if lease_expires <= lease_issued:
             raise ValueError("lease must expire after it was issued")
-        with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT revision FROM members WHERE peer = ?", (peer,)).fetchone()
-            if current is not None and revision <= current[0]:
-                return False
-            db.execute(
-                """INSERT INTO members(peer, lease_issued, lease_expires, mode, revision, revoked,
-                                       expired_observed)
-                   VALUES (?, ?, ?, ?, ?, ?, 0)
-                   ON CONFLICT(peer) DO UPDATE SET lease_issued = excluded.lease_issued,
-                       lease_expires = excluded.lease_expires, mode = excluded.mode,
-                       revision = excluded.revision, revoked = excluded.revoked,
-                       expired_observed = 0""",
-                (peer, lease_issued, lease_expires, mode, revision, int(revoked)))
-            return True
+        current = db.execute("SELECT revision FROM members WHERE peer = ?", (peer,)).fetchone()
+        if current is not None and revision <= current[0]:
+            return False
+        db.execute(
+            """INSERT INTO members(peer, lease_issued, lease_expires, mode, revision, revoked,
+                                   expired_observed)
+               VALUES (?, ?, ?, ?, ?, ?, 0)
+               ON CONFLICT(peer) DO UPDATE SET lease_issued = excluded.lease_issued,
+                   lease_expires = excluded.lease_expires, mode = excluded.mode,
+                   revision = excluded.revision, revoked = excluded.revoked,
+                   expired_observed = 0""",
+            (peer, lease_issued, lease_expires, mode, revision, int(revoked)))
+        return True
 
     def apply_grant(self, peer, grant_id, *, revision, capability, issued, expires, revoked=False):
         """Install a task grant, ignoring a stale revision.
@@ -143,23 +147,27 @@ class AuthorityStore:
         strictly newer revision, which is how an authority deliberately re-issues
         the same identifier with a later window.
         """
-        if expires <= issued:
-            raise ValueError("grant must expire after it was issued")
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            current = self._grant(db, peer, grant_id)
-            if current is not None and revision <= current[4]:
-                return False
-            db.execute(
-                """INSERT INTO grants(peer, id, capability, issued, expires, revision, consumed,
-                                      revoked, expired_observed)
-                   VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0)
-                   ON CONFLICT(peer, id) DO UPDATE SET capability = excluded.capability,
-                       issued = excluded.issued, expires = excluded.expires,
-                       revision = excluded.revision, revoked = excluded.revoked,
-                       expired_observed = 0""",
-                (peer, grant_id, capability, issued, expires, revision, int(revoked)))
-            return True
+            return self._apply_grant(db, peer, grant_id, revision=revision, capability=capability, issued=issued,
+                                     expires=expires, revoked=revoked)
+
+    def _apply_grant(self, db, peer, grant_id, *, revision, capability, issued, expires, revoked=False):
+        if expires <= issued:
+            raise ValueError("grant must expire after it was issued")
+        current = self._grant(db, peer, grant_id)
+        if current is not None and revision <= current[4]:
+            return False
+        db.execute(
+            """INSERT INTO grants(peer, id, capability, issued, expires, revision, consumed,
+                                  revoked, expired_observed)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0)
+               ON CONFLICT(peer, id) DO UPDATE SET capability = excluded.capability,
+                   issued = excluded.issued, expires = excluded.expires,
+                   revision = excluded.revision, revoked = excluded.revoked,
+                   expired_observed = 0""",
+            (peer, grant_id, capability, issued, expires, revision, int(revoked)))
+        return True
 
     def revoke_grant(self, peer, grant_id, *, revision):
         """Record a revocation at a newer revision without renewing the window."""
@@ -220,10 +228,11 @@ class AuthorityStore:
 
     def reconcile(self, peer, *, grants=(), **member):
         """Apply a reconnect snapshot in revision order and report what changed."""
-        applied = {"member": self.apply_member(peer, **member), "grants": []}
-        for grant in grants:
-            applied["grants"].append(self.apply_grant(peer, **grant))
-        return applied
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            member_changed = self._apply_member(db, peer, **member)
+            grant_changes = [self._apply_grant(db, peer, **grant) for grant in grants]
+            return {"member": member_changed, "grants": grant_changes}
 
     def state(self, peer, grant_id=None):
         """Read back the durable record for assertions in another process."""
