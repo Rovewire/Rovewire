@@ -1,3 +1,6 @@
+#[path = "rotation/mod.rs"]
+mod rotation;
+
 use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
 use rovewire_protocol::events::{canonical_uuid, running_checkpoint, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
@@ -2346,6 +2349,15 @@ async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, address, directory] if mode == "rotation-worker" => {
+            return tokio::time::timeout(Duration::from_secs(90),
+                rotation::serve(address.parse()?, Path::new(directory))).await?;
+        }
+        [mode, address, peer, id] if mode == "rotation-requester" => {
+            ensure!(valid_request_id(id), "expected a 128-bit hexadecimal request ID");
+            return tokio::time::timeout(Duration::from_secs(90),
+                rotation::verify(address.parse()?, peer.parse()?, id)).await?;
+        }
         [mode, route, rest @ ..] if mode == "benchmark-tasks" => {
             let directory = match rest {
                 [] => None,

@@ -393,3 +393,16 @@ Report the first sample separately from the ten subsequent samples. Elapsed
 time includes authority retries, whose count appears on each sample. Three
 unsuccessful retries leave the request pending and end the run without a
 successful timing sample. These measurements include worker execution time.
+
+### Rotate a requester key over direct UDP
+
+Start `relayed_grants rotation-worker BIND_IP:PORT EMPTY_WORKSPACE` and supply
+its printed worker ID to `relayed_grants rotation-requester PUBLIC_IP:PORT WORKER_ID REQUEST_ID`
+on the other host. Use a fresh 32-character lowercase hexadecimal request ID.
+Copy the two public IDs after `peers=` into the worker's standard input over
+the trusted provisioning channel. The fixture provisions one project-test grant.
+
+In a two-host run with relay transport disabled, the original requester read its
+task record before rotation. Its existing connection then received a denial for
+the same record. The replacement authenticated on a new connection and read the
+original receipt and task record. The worker recorded one workload start.
