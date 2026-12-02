@@ -1,6 +1,6 @@
 # 002. Node identity across transport key rotation
 
-Status — proposed. Transport key rotation and receiver snapshot recovery have executable evidence. Recovery after loss of the owner signing key remains open.
+Status — proposed. Transport key rotation and receiver snapshot recovery have executable evidence. Loss or suspected compromise of the owner signing key requires fresh pairing and grants.
 
 ## Identity and authority
 
@@ -47,11 +47,11 @@ The [storage tests](../../experiments/identity-rotation/storage.test.mjs) cover 
 
 ## Pair a replacement owner
 
-After a replacement owner has been authorized, confirm its fingerprint independently
+After owner-key loss or suspected compromise, the receiving operator retires the old pairing locally. Create a new identity, confirm its fingerprint independently
 and pair it with a fresh receiver database. Enroll each intended node under the new
 owner before switching that receiver. Receivers still using the original database
 continue to apply its memberships. Preserve that store for auditing. Execution
-grants require separate authorization.
+grants require fresh authorization for each scope. Preserve original identities on historical receipts. The [authority tests](../../experiments/authorization/test_authority_channel.py) check grant isolation across receiver restarts for distinct peer identities.
 
 The [replacement pairing test](../../experiments/identity-rotation/re-pair.test.mjs)
 exercises both stores with the same node and transport key. It verifies rejection
@@ -60,4 +60,4 @@ after enrollment under the replacement owner.
 
 ## Remaining decisions
 
-Exercise enrollment on a second physical device and define who may authorize replacement after loss or compromise of the owner key. Verify membership expiry independently of task-grant expiry while disconnected. Measure when a remote worker learns of removal and what it permits before reconciliation. The current fixture applies administrative changes locally and assumes trusted out-of-band distribution of the owner public key.
+Exercise enrollment on a second physical device and qualify the complete replacement workflow with independently operated peers. Verify membership expiry independently of task-grant expiry while disconnected. Measure when a remote worker learns of removal and what it permits before reconciliation. The current fixture applies administrative changes locally and assumes trusted out-of-band distribution of the owner public key.
