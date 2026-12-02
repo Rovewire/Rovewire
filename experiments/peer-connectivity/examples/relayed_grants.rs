@@ -1823,6 +1823,32 @@ async fn recover_receipt(
 
 // Submit one request, race a duplicate submission on a second connection, then
 // look the receipt up. Only the worker store decides whether a task starts.
+async fn race_revocation(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
+    use std::io::Read;
+    let mut input = std::io::stdin().lock();
+    let mut key = [0; 32];
+    input.read_exact(&mut key)?;
+    let mut envelope = String::new();
+    input.take(1025).read_to_string(&mut envelope)?;
+    ensure!(!envelope.is_empty() && envelope.len() <= 1024, "invalid signed decision length");
+
+    let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), PAIRED_ALPN).await?;
+    wait_online(&endpoint).await;
+    let destination = EndpointAddr::new(peer).with_relay_url(url);
+    let (control, work) = tokio::try_join!(
+        admit_stream(&endpoint, destination.clone()),
+        admit_stream(&endpoint, destination),
+    )?;
+    let (ack, receipt) = tokio::try_join!(
+        send_request(&control, 8, &envelope),
+        request(&work, id),
+    )?;
+    ensure!(ack == "applied", "signed decision was not acknowledged");
+    println!("submit_receipt={receipt}");
+    endpoint.close().await;
+    Ok(())
+}
+
 async fn submit_retry(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
@@ -2416,6 +2442,14 @@ async fn main() -> Result<()> {
             return tokio::time::timeout(
                 Duration::from_secs(180),
                 concurrent_service(url.parse()?, Path::new(dir), count.parse()?),
+            )
+            .await?;
+        }
+        [mode, url, peer, id] if mode == "race-revocation" => {
+            ensure!(valid_request_id(id), "invalid request ID");
+            return tokio::time::timeout(
+                Duration::from_secs(120),
+                race_revocation(url.parse()?, peer.parse()?, id),
             )
             .await?;
         }
