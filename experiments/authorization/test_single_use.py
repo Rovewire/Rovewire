@@ -96,11 +96,16 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
         deadline_ns = sampled_ns + int((expiry - wall_time) * 1_000_000_000)
         if trace_launch:
             authorized_ns = time.monotonic_ns()
-        child = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
-             task, attempt, str(deadline_ns)],
-            cwd=workspace,
-        )
+        command = [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
+                   task, attempt, str(deadline_ns)]
+        if os.environ.get("ROVEWIRE_PID_NAMESPACE") == "1":
+            command = ["unshare", "--user", "--pid", "--fork", "--kill-child", *command]
+        try:
+            child = subprocess.Popen(command, cwd=workspace)
+        except OSError:
+            # exec failed before the workload could start.
+            db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
+            return None
         if trace_launch:
             returned_ns = time.monotonic_ns()
     if trace_launch:
@@ -276,6 +281,11 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             if db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'dispatch_denied'",
                           (attempt,)).fetchone():
                 return task, "dispatch_denied"
+            if not db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'started'",
+                              (attempt,)).fetchone():
+                # A launcher exit code cannot identify a workload outcome.
+                db.execute("INSERT INTO events VALUES (?, 2, 'outcome_unknown')", (attempt,))
+                return task, "outcome_unknown"
             if child.returncode in (0, 17):
                 checksum = hashlib.sha256()
                 size = 0
@@ -320,6 +330,35 @@ def crash_after_child_exit(workspace, payload, expected_exit):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_unavailable_launcher_preserves_dispatch_denial_on_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            with patch.object(subprocess, "Popen", side_effect=FileNotFoundError):
+                task, state = submit(workspace, "paired-peer", "job", payload)
+            self.assertEqual(state, "dispatch_denied")
+            self.assertEqual(submit(workspace, "paired-peer", "job", payload), (task, state))
+            self.assertFalse((workspace / "starts").exists())
+
+    def test_launcher_exit_without_a_start_has_no_numeric_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            spawn = subprocess.Popen
+
+            def exit_before_workload(command, **kwargs):
+                self.assertEqual(command[:5], ["unshare", "--user", "--pid", "--fork", "--kill-child"])
+                return spawn([sys.executable, "-c", "raise SystemExit(1)"], **kwargs)
+
+            with patch.dict(os.environ, {"ROVEWIRE_PID_NAMESPACE": "1"}), patch.object(
+                    subprocess, "Popen", side_effect=exit_before_workload):
+                task, outcome = submit(workspace, "paired-peer", "job", payload)
+            self.assertEqual(outcome, "outcome_unknown")
+            self.assertEqual(submit(workspace, "paired-peer", "job", payload), (task, outcome))
+            self.assertFalse((workspace / "starts").exists())
+
     def test_unwritable_timing_samples_preserve_receipt_and_single_start(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
