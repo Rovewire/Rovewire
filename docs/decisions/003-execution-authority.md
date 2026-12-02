@@ -66,6 +66,20 @@ Clock rollback cannot reopen that grant window. Explicit revocations remain in a
 separate table. Legacy revocation entries retain their original denial behavior
 because their provenance cannot be recovered.
 
+## Linux attempt lifetime
+
+Set `ROVEWIRE_PID_NAMESPACE=1` on a Linux fixture worker with util-linux
+`unshare` and unprivileged user and PID namespaces available. Each
+`project.test` workload becomes the initial process of its own PID namespace.
+When it exits, the kernel terminates the remaining processes in that namespace,
+including descendants that created a new session. The launcher waits for the
+initial process before the worker records its numeric exit status.
+
+A missing launcher records dispatch denial. A launcher exit without a workload
+start event leaves the outcome unknown. Both receipts survive request replay.
+This mode controls process lifetime. Filesystem access and resource limits
+require separate policies.
+
 ## Remaining gaps
 
 - Member and grant revisions are independent counters. Ordering between a membership revocation and a grant revocation is undefined, and nothing in the fixture relates them.
