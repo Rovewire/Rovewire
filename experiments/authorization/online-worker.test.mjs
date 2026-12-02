@@ -18,12 +18,17 @@ for (const outcome of ["current", "revoked"]) {
     const peer = randomBytes(32).toString("hex");
     const requestId = randomBytes(16).toString("hex");
     let available = false;
+    let disconnect = false;
     let holdResponse = false;
     let signatureSuffix = "";
     const challenges = [];
     const server = createServer(async (req, res) => {
       let body = "";
       for await (const part of req) body += part;
+      if (disconnect) {
+        req.socket.destroy();
+        return;
+      }
       if (!available) {
         res.writeHead(503).end();
         return;
@@ -59,6 +64,11 @@ for (const outcome of ["current", "revoked"]) {
     assert.equal(await invoke("submit", [requestId]), "awaiting_authority");
     assert.equal(await invoke("lookup", [requestId]), "not_found");
     assert.equal(existsSync(join(dir, "starts")), false);
+    disconnect = true;
+    assert.equal(await invoke("submit", [requestId]), "awaiting_authority");
+    assert.equal(await invoke("lookup", [requestId]), "not_found");
+    assert.equal(existsSync(join(dir, "starts")), false);
+    disconnect = false;
     available = true;
     holdResponse = true;
     assert.equal(await invoke("submit", [requestId]), "awaiting_authority");

@@ -148,7 +148,7 @@ async function dispatchPeer() {
         outcome = await confirmPendingRequest(binding,
           createPublicKey(readFileSync(file("grant-issuer.pub"))), exchange, 5000);
       } catch (error) {
-        if (error instanceof AuthorityUnavailable || error.cause?.code === "ECONNREFUSED" ||
+        if (error instanceof AuthorityUnavailable || ["ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"].includes(error.cause?.code) ||
             error.name === "TimeoutError") return "awaiting_authority";
         throw error;
       }
