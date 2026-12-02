@@ -4,6 +4,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -98,9 +99,13 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
             authorized_ns = time.monotonic_ns()
         command = [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
                    task, attempt, str(deadline_ns)]
-        if os.environ.get("ROVEWIRE_PID_NAMESPACE") == "1":
-            command = ["unshare", "--user", "--pid", "--fork", "--kill-child", *command]
         try:
+            if os.environ.get("ROVEWIRE_PID_NAMESPACE") == "1":
+                unshare = shutil.which("unshare")
+                if unshare is None:
+                    raise FileNotFoundError("unshare")
+                launcher = Path(__file__).with_name("isolated_attempt.py").resolve()
+                command = [sys.executable, str(launcher), str(os.getpid()), unshare, *command[1:]]
             child = subprocess.Popen(command, cwd=workspace)
         except OSError:
             # exec failed before the workload could start.
@@ -349,7 +354,8 @@ class SingleUseGrantTest(unittest.TestCase):
             spawn = subprocess.Popen
 
             def exit_before_workload(command, **kwargs):
-                self.assertEqual(command[:5], ["unshare", "--user", "--pid", "--fork", "--kill-child"])
+                self.assertEqual(Path(command[1]).name, "isolated_attempt.py")
+                self.assertEqual(command[2], str(os.getpid()))
                 return spawn([sys.executable, "-c", "raise SystemExit(1)"], **kwargs)
 
             with patch.dict(os.environ, {"ROVEWIRE_PID_NAMESPACE": "1"}), patch.object(
