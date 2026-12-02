@@ -1332,6 +1332,7 @@ enum Followup {
 }
 
 enum PairedRole<'a> {
+    RecoverRecord { directory: &'a Path },
     Worker { directory: &'a Path, followup: Followup },
     Requester { request_id: &'a str, replay: bool },
 }
@@ -1381,8 +1382,8 @@ impl RecoveryRoute {
     }
 }
 
-async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<()> {
-    let ep = route.endpoint(SecretKey::generate(), PAIRED_ALPN, matches!(role, PairedRole::Worker { .. })).await?;
+async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: SecretKey) -> Result<()> {
+    let ep = route.endpoint(key, PAIRED_ALPN, !matches!(role, PairedRole::Requester { .. })).await?;
     println!("id={}", ep.id());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -1391,6 +1392,17 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<(
         ep.online().await;
     }
     match role {
+        PairedRole::RecoverRecord { directory } => {
+            ensure!(directory.join("worker.sqlite").is_file(), "missing worker store");
+            let connection = admit_next(&ep, &[peer]).await?;
+            for expected in [1, 10] {
+                let (frame, send) = read_frame(&connection).await?;
+                ensure!(frame.tag == expected, "expected a receipt and task record lookup");
+                let reply = dispatch_frame(directory, frame, connection.remote_id()).await?;
+                deliver(&connection, send, &reply, ReplyDelivery::Send).await?;
+            }
+            connection.closed().await;
+        }
         PairedRole::Worker { directory: dir, followup } => {
             ensure!(
                 fs::read_dir(dir)?.next().is_none(),
@@ -2431,7 +2443,7 @@ async fn main() -> Result<()> {
             };
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(url.parse()?, PairedRole::Requester { request_id, replay: mode == "resume-events" }),
+                paired_exchange(url.parse()?, PairedRole::Requester { request_id, replay: mode == "resume-events" }, SecretKey::generate()),
             )
             .await?;
         }
@@ -2453,6 +2465,19 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        [mode, url, dir] if matches!(mode.as_str(), "serve-keyed-record" | "recover-keyed-record") => {
+            use std::io::Read;
+            let mut key = [0; 32];
+            std::io::stdin().read_exact(&mut key)?;
+            let directory = Path::new(dir);
+            let role = if mode == "recover-keyed-record" {
+                PairedRole::RecoverRecord { directory }
+            } else {
+                PairedRole::Worker { directory, followup: Followup::Query }
+            };
+            return tokio::time::timeout(Duration::from_secs(60),
+                paired_exchange(url.parse()?, role, SecretKey::from_bytes(&key))).await?;
+        }
         [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report") => {
             let followup = match mode.as_str() {
                 "serve-peer" => Followup::None,
@@ -2463,7 +2488,7 @@ async fn main() -> Result<()> {
             };
             return tokio::time::timeout(
                 Duration::from_secs(if mode == "serve-report" { 300 } else { 60 }),
-                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup }),
+                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup }, SecretKey::generate()),
             )
             .await?;
         }
