@@ -623,17 +623,8 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
     let observe = async {
         loop {
             let events = live_events(&observer, &observation, dir, 0).await?;
-            if let [accepted, started] = events.as_slice() {
-                ensure!(
-                    accepted["kind"] == "accepted" && started["kind"] == "started",
-                    "unexpected live history"
-                );
-                let attempt = started["attempt"].as_str().context("missing attempt")?;
-                ensure!(
-                    attempt.len() == 36
-                        && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
-                    "invalid attempt"
-                );
+            if events.len() >= 2 {
+                let (attempt, cursor) = running_checkpoint(&events)?;
                 let (receipt, ()) = tokio::try_join!(
                     send_request(&observer, 1, "live"), dispatch(&observation, dir)
                 )?;
@@ -652,13 +643,12 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
                 if !stop {
                     fs::write(dir.join(format!("{attempt}.release")), [])?;
                 }
-                return Ok::<_, anyhow::Error>(started.clone());
+                return Ok::<_, anyhow::Error>((attempt.to_owned(), cursor));
             }
-            ensure!(events.len() <= 1, "missed running attempt");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     };
-    let (receipt, (), started) = tokio::try_join!(
+    let (receipt, (), (attempt, cursor)) = tokio::try_join!(
         request(&submission, "live"),
         dispatch(&execution, dir),
         observe
@@ -672,13 +662,13 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
             ),
         "receipt mismatch"
     );
-    let cursor = started["cursor"].as_i64().context("missing cursor")?;
     let (resumed, serving) = connect(&client, &server).await?;
     let replay = live_events(&resumed, &serving, dir, cursor).await?;
     ensure!(
         replay.len() == 1
             && replay[0]["kind"] == "exited"
-            && replay[0]["attempt"] == started["attempt"],
+            && replay[0]["attempt"] == attempt
+            && replay[0]["cursor"].as_i64() == Some(cursor + 1),
         "exit replay mismatch"
     );
     if stop {
