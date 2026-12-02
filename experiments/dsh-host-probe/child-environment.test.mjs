@@ -52,6 +52,7 @@ test('only disposal of the activating fiber interrupts its peer process', {
   const pidFile = join(bin, 'pid')
   await writeFile(join(bin, 'peer-connectivity'), [
     '#!/bin/sh',
+    "trap '' TERM",
     'printf "%s\\n" "$$" > "${0%/*}/pid.tmp"',
     'mv "${0%/*}/pid.tmp" "${0%/*}/pid"',
     'exec sleep 10',
