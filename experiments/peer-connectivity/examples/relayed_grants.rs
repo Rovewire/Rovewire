@@ -1839,11 +1839,14 @@ async fn race_revocation(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()
         admit_stream(&endpoint, destination.clone()),
         admit_stream(&endpoint, destination),
     )?;
-    let (ack, receipt) = tokio::try_join!(
-        send_request(&control, 8, &envelope),
-        request(&work, id),
-    )?;
-    ensure!(ack == "applied", "signed decision was not acknowledged");
+    let revoke = async {
+        let sent = Instant::now();
+        let ack = send_request(&control, 8, &envelope).await?;
+        ensure!(ack == "applied", "signed decision was not acknowledged");
+        Ok::<_, anyhow::Error>(sent.elapsed())
+    };
+    let (ack_round_trip, receipt) = tokio::try_join!(revoke, request(&work, id))?;
+    println!("revocation_ack_us={}", ack_round_trip.as_micros());
     println!("submit_receipt={receipt}");
     endpoint.close().await;
     Ok(())
