@@ -37,6 +37,9 @@ pub fn terminal_event_suffix<'a>(
     exit_code: i32,
 ) -> Result<&'a [Value], Error> {
     let invalid = |reason| Error::new(ErrorKind::InvalidData, reason);
+    if !canonical_uuid(task) {
+        return Err(invalid("invalid task ID"));
+    }
     let kinds = ["accepted", "started", "exited"];
     if history.len() != kinds.len() {
         return Err(invalid("incomplete terminal history"));
@@ -157,6 +160,7 @@ mod tests {
             assert!(terminal_event_suffix(&history, cursor, task, 0).is_err());
         }
         assert!(terminal_event_suffix(&history[..2], 2, task, 0).is_err());
+        assert!(terminal_event_suffix(&history, 3, "invalid-task", 0).is_err());
         for (field, value) in [("cursor", json!(1)), ("cursor", Value::Null),
                                ("attempt", json!(task)), ("kind", json!("exited"))] {
             let mut broken = history.clone();
