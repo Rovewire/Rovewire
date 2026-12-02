@@ -61,8 +61,12 @@ The [authority fixture](../../experiments/authorization/authority_store.py) adds
 - Offline cached lease: work is admitted until the cached deadline and refused at it, even though the authority remains unreachable. A reconnect reconciles the authoritative record before further work; a revoked member outranks a locally expired lease.
 - Revocation ordering: a revocation at a newer revision stays in force when an older grant update arrives late, including after the worker restarts. A newer grant update likewise stays in force when an older revocation arrives late. Only a strictly newer revision changes the decision, so a re-issued lease or grant is a deliberate authority action rather than an artifact of delivery order.
 
+The relayed worker records observed expiry against the peer, grant ID and deadline.
+Clock rollback cannot reopen that grant window. Explicit revocations remain in a
+separate table. Legacy revocation entries retain their original denial behavior
+because their provenance cannot be recovered.
+
 ## Remaining gaps
 
-- Natural expiry and operator revocation are rendered in the same record by the earlier worker fixture, which stores an expired grant in its revoked set. A consumer cannot then tell a revocation from an expiry, and the grant identifier is effectively blacklisted. The authority fixture keeps the two facts apart; the older fixture should follow.
 - Member and grant revisions are independent counters. Ordering between a membership revocation and a grant revocation is undefined, and nothing in the fixture relates them.
 - The [relayed worker fixture](../../experiments/peer-connectivity/examples/relayed_grants.rs) polls the executor after requesting a stop. The targeted attempt exits with code 125 while a second attempt continues. This covers the fixture process. Process-tree termination for general workloads still needs qualification.

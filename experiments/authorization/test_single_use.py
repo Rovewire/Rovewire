@@ -203,6 +203,9 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             db.execute("""CREATE TABLE IF NOT EXISTS workers(
                 epoch TEXT PRIMARY KEY, pid INTEGER NOT NULL, booted_at INTEGER NOT NULL)""")
             ensure_cancellation_deadline_column(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS observed_grant_expiries(
+                peer TEXT NOT NULL, id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                PRIMARY KEY(peer, id, expires_at))""")
             ensure_attempt_epoch_column(db)
             if membership_deadline is not None and int(time.time()) >= membership_deadline:
                 raise PermissionError(request_id)
@@ -232,6 +235,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
                    WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND ? >= issued_at AND expires_at > ?
+                     AND NOT EXISTS (SELECT 1 FROM observed_grant_expiries AS e
+                                     WHERE e.peer = grants.peer AND e.id = grants.id AND e.expires_at = grants.expires_at)
                      AND NOT EXISTS (SELECT 1 FROM revoked_grants AS r
                                      WHERE r.peer = grants.peer AND r.id = grants.id)""",
                 (payload["grant"], authenticated_peer, payload["capability"], now, now),
@@ -247,8 +252,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                            (authenticated_peer, request_id, digest, task))
             else:
-                db.execute("""INSERT OR IGNORE INTO revoked_grants(peer, id)
-                              SELECT peer, id FROM grants
+                db.execute("""INSERT OR IGNORE INTO observed_grant_expiries(peer, id, expires_at)
+                              SELECT peer, id, expires_at FROM grants
                               WHERE peer = ? AND id = ? AND expires_at <= ?""",
                            (authenticated_peer, payload["grant"], now))
 
@@ -650,6 +655,11 @@ class SingleUseGrantTest(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         submit(workspace, "paired-peer", "queued", payload)
             self.assertFalse((workspace / "starts").exists())
+
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT peer, id FROM revoked_grants").fetchall(), [])
+                self.assertEqual(db.execute("SELECT peer, id, expires_at FROM observed_grant_expiries").fetchall(),
+                                 [("paired-peer", "one-test", 100)])
 
     def test_redelivery_cannot_rearm_consumed_grant(self):
         from relay_worker import main as deliver
