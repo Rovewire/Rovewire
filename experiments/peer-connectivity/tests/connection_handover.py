@@ -9,6 +9,7 @@ import subprocess
 import sys
 from time import monotonic_ns
 import tempfile
+from threading import Timer
 
 from restarted_requester import endpoint_id
 from split_network_relay import configure_peer, run
@@ -28,6 +29,23 @@ def configure_handover_network():
     run("ip", "-n", "client", "addr", "add", "10.77.3.2/30", "dev", "peer1")
     run("ip", "-n", "client", "link", "set", "peer1", "up")
     run("ip", "-n", "client", "route", "add", "10.77.1.1/32", "via", "10.77.2.1")
+
+
+def collect_samples(client, switch_started, timeout=35):
+    # A stalled peer can hold stdout open even after its first verified reply.
+    deadline = Timer(timeout, client.kill)
+    deadline.start()
+    try:
+        first_reply = client.stdout.readline().rstrip("\n")
+        switch_to_reply_us = (monotonic_ns() - switch_started) // 1000
+        samples = [first_reply, *client.stdout.read().splitlines()]
+        client.wait()
+        if client.returncode:
+            raise RuntimeError(f"handover client exited with status {client.returncode}")
+        return samples, switch_to_reply_us
+    finally:
+        deadline.cancel()
+        deadline.join()
 
 
 def measure(relay, probe, direct):
@@ -73,11 +91,7 @@ def measure(relay, probe, direct):
         assert "dev peer1 src 10.77.3.2" in route
         client.stdin.write("route-replaced\n")
         client.stdin.flush()
-        # The peer bounds the entire exchange, including the first reply.
-        first_reply = client.stdout.readline().rstrip("\n")
-        switch_to_reply_us = (monotonic_ns() - switch_started) // 1000
-        samples = [first_reply, *client.stdout.read().splitlines()]
-        client.wait(timeout=35)
+        samples, switch_to_reply_us = collect_samples(client, switch_started)
         worker.communicate(timeout=35)
         if client.returncode or worker.returncode or len(samples) != 20:
             raise RuntimeError(f"post-handover samples={len(samples)} client={client.returncode} worker={worker.returncode}")
