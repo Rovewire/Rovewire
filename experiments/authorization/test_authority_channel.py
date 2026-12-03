@@ -60,6 +60,33 @@ class AuthorityChannelTest(unittest.TestCase):
         snapshot.update(overrides)
         return snapshot
 
+    def test_replacement_identity_needs_fresh_grants_for_each_capability(self):
+        replacement = "newly-paired-peer"
+        inspect = "project.inspect"
+        self.assertTrue(self.store.apply_grant(
+            PEER, "inspect", revision=1, capability=inspect, issued=100, expires=400))
+        self.assertTrue(self.store.apply_member(
+            PEER, revision=2, lease_issued=100, lease_expires=400, revoked=True))
+        self.assertTrue(self.store.apply_member(
+            replacement, revision=1, lease_issued=100, lease_expires=400))
+
+        def admitted(peer, grant_id, capability):
+            decision = self.invoke("admit", {"peer": peer, "grant_id": grant_id,
+                                             "capability": capability, "now": 150,
+                                             "connected": True})
+            return decision["allowed"]
+
+        for peer in (PEER, replacement):
+            self.assertFalse(admitted(peer, "one-task", CAPABILITY))
+            self.assertFalse(admitted(peer, "inspect", inspect))
+        self.assertTrue(self.store.apply_grant(
+            replacement, "one-task", revision=1, capability=CAPABILITY, issued=100, expires=400))
+        self.assertFalse(admitted(replacement, "one-task", inspect))
+        self.assertTrue(admitted(replacement, "one-task", CAPABILITY))
+        self.assertFalse(admitted(replacement, "inspect", inspect))
+        self.assertFalse(admitted(PEER, "one-task", CAPABILITY))
+        self.assertEqual(self.store.state(replacement)["admissions"], 1)
+
     def test_online_admission_requires_explicit_connectivity(self):
         request = {"peer": PEER, "grant_id": "one-task", "capability": CAPABILITY, "now": 150}
         for field in ({}, {"connected": None}, {"connected": "false"}, {"connected": 1}):
@@ -106,6 +133,16 @@ class AuthorityChannelTest(unittest.TestCase):
         self.assertFalse(decision["allowed"])
         self.assertEqual(decision["reason"], "member_revoked")
         self.assertEqual(self.invoke("state", {"peer": PEER})["admissions"], 0)
+
+    def test_invalid_grant_rolls_back_the_entire_reconnect_snapshot(self):
+        before = self.store.state(PEER)
+        member = self.member_snapshot()
+        grants = [{"grant_id": grant_id, "revision": 2, "capability": CAPABILITY,
+                   "issued": 100, "expires": expiry}
+                  for grant_id, expiry in [("one-task", 500), ("invalid", 100)]]
+        with self.assertRaises(ValueError):
+            self.store.reconcile(grants=grants, **member)
+        self.assertEqual(self.invoke("state", {"peer": PEER}), before)
 
     def test_stale_reconcile_cannot_resurrect_an_expired_lease(self):
         self.reset(mode=OFFLINE, lease=(100, 150))

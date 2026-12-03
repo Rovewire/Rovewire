@@ -4,6 +4,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -96,11 +97,20 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
         deadline_ns = sampled_ns + int((expiry - wall_time) * 1_000_000_000)
         if trace_launch:
             authorized_ns = time.monotonic_ns()
-        child = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
-             task, attempt, str(deadline_ns)],
-            cwd=workspace,
-        )
+        command = [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
+                   task, attempt, str(deadline_ns)]
+        try:
+            if os.environ.get("ROVEWIRE_PID_NAMESPACE") == "1":
+                unshare = shutil.which("unshare")
+                if unshare is None:
+                    raise FileNotFoundError("unshare")
+                launcher = Path(__file__).with_name("isolated_attempt.py").resolve()
+                command = [sys.executable, str(launcher), str(os.getpid()), unshare, *command[1:]]
+            child = subprocess.Popen(command, cwd=workspace)
+        except OSError:
+            # exec failed before the workload could start.
+            db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
+            return None
         if trace_launch:
             returned_ns = time.monotonic_ns()
     if trace_launch:
@@ -203,6 +213,9 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             db.execute("""CREATE TABLE IF NOT EXISTS workers(
                 epoch TEXT PRIMARY KEY, pid INTEGER NOT NULL, booted_at INTEGER NOT NULL)""")
             ensure_cancellation_deadline_column(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS observed_grant_expiries(
+                peer TEXT NOT NULL, id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                PRIMARY KEY(peer, id, expires_at))""")
             ensure_attempt_epoch_column(db)
             if membership_deadline is not None and int(time.time()) >= membership_deadline:
                 raise PermissionError(request_id)
@@ -232,6 +245,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
                    WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND ? >= issued_at AND expires_at > ?
+                     AND NOT EXISTS (SELECT 1 FROM observed_grant_expiries AS e
+                                     WHERE e.peer = grants.peer AND e.id = grants.id AND e.expires_at = grants.expires_at)
                      AND NOT EXISTS (SELECT 1 FROM revoked_grants AS r
                                      WHERE r.peer = grants.peer AND r.id = grants.id)""",
                 (payload["grant"], authenticated_peer, payload["capability"], now, now),
@@ -247,8 +262,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                            (authenticated_peer, request_id, digest, task))
             else:
-                db.execute("""INSERT OR IGNORE INTO revoked_grants(peer, id)
-                              SELECT peer, id FROM grants
+                db.execute("""INSERT OR IGNORE INTO observed_grant_expiries(peer, id, expires_at)
+                              SELECT peer, id, expires_at FROM grants
                               WHERE peer = ? AND id = ? AND expires_at <= ?""",
                            (authenticated_peer, payload["grant"], now))
 
@@ -271,6 +286,11 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
             if db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'dispatch_denied'",
                           (attempt,)).fetchone():
                 return task, "dispatch_denied"
+            if not db.execute("SELECT 1 FROM events WHERE attempt = ? AND kind = 'started'",
+                              (attempt,)).fetchone():
+                # A launcher exit code cannot identify a workload outcome.
+                db.execute("INSERT INTO events VALUES (?, 2, 'outcome_unknown')", (attempt,))
+                return task, "outcome_unknown"
             if child.returncode in (0, 17):
                 checksum = hashlib.sha256()
                 size = 0
@@ -315,6 +335,37 @@ def crash_after_child_exit(workspace, payload, expected_exit):
 
 
 class SingleUseGrantTest(unittest.TestCase):
+    def test_unavailable_launcher_preserves_dispatch_denial_on_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            with patch.object(subprocess, "Popen", side_effect=FileNotFoundError):
+                task, state = submit(workspace, "paired-peer", "job", payload)
+            self.assertEqual(state, "dispatch_denied")
+            self.assertEqual(submit(workspace, "paired-peer", "job", payload), (task, state))
+            self.assertFalse((workspace / "starts").exists())
+
+    def test_launcher_exit_without_a_start_has_no_numeric_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initialize(workspace)
+            payload = {"grant": "one-test", "capability": "project.test"}
+            spawn = subprocess.Popen
+
+            def exit_before_workload(command, **kwargs):
+                self.assertEqual(Path(command[1]).name, "isolated_attempt.py")
+                self.assertEqual(command[2], str(os.getpid()))
+                return spawn([sys.executable, "-c", "raise SystemExit(1)"], **kwargs)
+
+            with patch.dict(os.environ, {"ROVEWIRE_PID_NAMESPACE": "1"}), patch.object(
+                    subprocess, "Popen", side_effect=exit_before_workload), patch.object(
+                    shutil, "which", return_value="unshare"):
+                task, outcome = submit(workspace, "paired-peer", "job", payload)
+            self.assertEqual(outcome, "outcome_unknown")
+            self.assertEqual(submit(workspace, "paired-peer", "job", payload), (task, outcome))
+            self.assertFalse((workspace / "starts").exists())
+
     def test_unwritable_timing_samples_preserve_receipt_and_single_start(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -650,6 +701,11 @@ class SingleUseGrantTest(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         submit(workspace, "paired-peer", "queued", payload)
             self.assertFalse((workspace / "starts").exists())
+
+            with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT peer, id FROM revoked_grants").fetchall(), [])
+                self.assertEqual(db.execute("SELECT peer, id, expires_at FROM observed_grant_expiries").fetchall(),
+                                 [("paired-peer", "one-test", 100)])
 
     def test_redelivery_cannot_rearm_consumed_grant(self):
         from relay_worker import main as deliver

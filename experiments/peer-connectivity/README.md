@@ -25,6 +25,26 @@ The byte counts include protocol traffic. Repeating these runs requires the
 same receipt and start-count checks. Cellular interface changes and event
 replay across independent processes require separate runs.
 
+## Resume terminal events after disconnect
+
+Run the paired probes in separate terminals against the same private relay.
+Start the worker with an empty directory, then start the requester.
+
+```sh
+relayed_grants serve-replay RELAY_URL EMPTY_DIRECTORY
+relayed_grants resume-events RELAY_URL
+```
+
+Each process prints an endpoint ID. Paste the other endpoint's ID (the value
+after `id=`) into each terminal. After recovering the receipt, the requester
+disconnects at cursor 2 and opens a new connection to read the remaining exit
+event. Check for `replayed_events=1` on the requester and
+`receipt_matched=true starts=1` on the worker.
+
+The `serve-events` fixture handles the initial event lookup and finishes when
+that connection closes. Use `serve-replay` when the requester reconnects for
+the suffix.
+
 ## Connect two processes
 
 1. Start `peer-connectivity listen` on a host reachable over IPv4. Note the printed endpoint ID and UDP port.
@@ -393,3 +413,16 @@ Report the first sample separately from the ten subsequent samples. Elapsed
 time includes authority retries, whose count appears on each sample. Three
 unsuccessful retries leave the request pending and end the run without a
 successful timing sample. These measurements include worker execution time.
+
+### Rotate a requester key over direct UDP
+
+Start `relayed_grants rotation-worker BIND_IP:PORT EMPTY_WORKSPACE` and supply
+its printed worker ID to `relayed_grants rotation-requester PUBLIC_IP:PORT WORKER_ID REQUEST_ID`
+on the other host. Use a fresh 32-character lowercase hexadecimal request ID.
+Copy the two public IDs after `peers=` into the worker's standard input over
+the trusted provisioning channel. The fixture provisions one project-test grant.
+
+In a two-host run with relay transport disabled, the original requester read its
+task record before rotation. Its existing connection then received a denial for
+the same record. The replacement authenticated on a new connection and read the
+original receipt and task record. The worker recorded one workload start.

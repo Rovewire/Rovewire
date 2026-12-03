@@ -1,10 +1,13 @@
+#[path = "rotation/mod.rs"]
+mod rotation;
+
+use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
+use rovewire_protocol::events::{canonical_uuid, running_checkpoint, terminal_event_suffix};
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
     endpoint::{Connection, SendStream, presets},
 };
-use rovewire_protocol::events::{canonical_uuid, running_checkpoint, terminal_event_suffix};
-use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -17,9 +20,7 @@ const ALPN: &[u8] = b"rovewire/experiments/project-test/2";
 fn worker(dir: &Path, op: &str, peer: EndpointId, args: &[String]) -> Result<String> {
     let script = env::var_os("ROVEWIRE_WORKER_ADAPTER")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs")
-        });
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../identity-rotation/relay-fixture.mjs"));
     let result = Command::new("node")
         .arg(script)
         .arg(dir)
@@ -100,9 +101,7 @@ struct RequestFrame {
 async fn read_frame(conn: &Connection) -> Result<(RequestFrame, SendStream)> {
     let (send, mut recv) = conn.accept_bi().await?;
     let mut tag = [0u8];
-    recv.read_exact(&mut tag)
-        .await
-        .context("missing operation")?;
+    recv.read_exact(&mut tag).await.context("missing operation")?;
     let tag = tag[0];
     operation_name(tag)?;
     let body = recv.read_to_end(if tag == 8 { 1024 } else { 192 }).await?;
@@ -241,11 +240,7 @@ async fn serve_request(
     }
 }
 
-async fn compete_for_grant(
-    client: &Connection,
-    server: &Connection,
-    dir: &Path,
-) -> Result<(&'static str, String)> {
+async fn compete_for_grant(client: &Connection, server: &Connection, dir: &Path) -> Result<(&'static str, String)> {
     let (one, two, (), ()) = tokio::try_join!(
         request(client, "a"),
         request(client, "b"),
@@ -296,34 +291,19 @@ async fn connect(a: &Endpoint, b: &Endpoint) -> Result<(Connection, Connection)>
 const MAX_FIXTURE_REPORT_BYTES: u64 = 4 * 1024 * 1024;
 
 fn report_size(size: u64) -> Result<u64> {
-    ensure!(
-        (1..=MAX_FIXTURE_REPORT_BYTES).contains(&size),
-        "invalid report size"
-    );
+    ensure!((1..=MAX_FIXTURE_REPORT_BYTES).contains(&size), "invalid report size");
     Ok(size)
 }
 
 fn report_attempt<'a>(task: &str, attempt: &'a str, expected_task: &str) -> Result<&'a str> {
-    ensure!(
-        canonical_uuid(task) && task == expected_task,
-        "unexpected report task"
-    );
-    ensure!(
-        canonical_uuid(attempt) && attempt != task,
-        "invalid report attempt"
-    );
+    ensure!(canonical_uuid(task) && task == expected_task, "unexpected report task");
+    ensure!(canonical_uuid(attempt) && attempt != task, "invalid report attempt");
     Ok(attempt)
 }
 
-fn verify_resumed_manifest(
-    original: &rovewire_protocol::report::ReportManifest,
-    wire: &str,
-) -> Result<()> {
+fn verify_resumed_manifest(original: &rovewire_protocol::report::ReportManifest, wire: &str) -> Result<()> {
     let current = rovewire_protocol::report::ReportManifest::decode(wire)?;
-    ensure!(
-        current == *original,
-        "terminal report manifest changed on reconnect"
-    );
+    ensure!(current == *original, "terminal report manifest changed on reconnect");
     Ok(())
 }
 
@@ -340,19 +320,12 @@ fn lock_report_receiver(directory: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
-fn publish_report(
-    partial: &Path,
-    directory: &Path,
-    artifact: &rovewire_protocol::report::ReportArtifact,
-) -> Result<()> {
+fn publish_report(partial: &Path, directory: &Path, artifact: &rovewire_protocol::report::ReportArtifact) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut checksum = Sha256::new();
     let mut input = fs::File::open(partial)?;
-    ensure!(
-        input.metadata()?.len() == artifact.size,
-        "unexpected report length"
-    );
+    ensure!(input.metadata()?.len() == artifact.size, "unexpected report length");
     let mut block = [0u8; 65536];
     loop {
         let n = input.read(&mut block)?;
@@ -372,9 +345,7 @@ fn publish_report(
     let parent = fs::File::open(directory)?;
     fs::rename(partial, directory.join(digest))?;
     #[cfg(unix)]
-    parent
-        .sync_all()
-        .context("report renamed but directory sync failed")?;
+    parent.sync_all().context("report renamed but directory sync failed")?;
     Ok(())
 }
 
@@ -387,19 +358,13 @@ async fn append_until(
     end: u64,
 ) -> Result<()> {
     append_ranges(partial, request_id, end, async |range: String| {
-        let (reply, ()) =
-            tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
+        let (reply, ()) = tokio::try_join!(send_request(client, 3, &range), dispatch(server, workspace))?;
         Ok(reply)
-    })
-    .await
+    }).await
 }
 
-async fn append_ranges(
-    partial: &Path,
-    request_id: &str,
-    end: u64,
-    fetch: impl AsyncFn(String) -> Result<String>,
-) -> Result<()> {
+async fn append_ranges(partial: &Path, request_id: &str, end: u64,
+                       fetch: impl AsyncFn(String) -> Result<String>) -> Result<()> {
     use std::io::Write;
     let mut output = fs::OpenOptions::new().append(true).open(partial)?;
     let mut position = output.metadata()?.len();
@@ -420,15 +385,11 @@ async fn append_ranges(
 /// Simulate an authenticated worker returning a valid-length but incorrect range.
 async fn send_corrupt_range(conn: &Connection, workspace: &Path) -> Result<()> {
     let (frame, mut send) = read_frame(conn).await?;
-    ensure!(
-        operation_name(frame.tag)? == "range",
-        "expected range request"
-    );
+    ensure!(operation_name(frame.tag)? == "range", "expected range request");
     let reply = dispatch_frame(workspace, frame, conn.remote_id()).await?;
     let mut bytes = data_encoding::HEXLOWER.decode(reply.as_bytes())?;
     *bytes.last_mut().context("empty range reply")? ^= 1;
-    send.write_all(data_encoding::HEXLOWER.encode(&bytes).as_bytes())
-        .await?;
+    send.write_all(data_encoding::HEXLOWER.encode(&bytes).as_bytes()).await?;
     send.finish()?;
     Ok(())
 }
@@ -453,7 +414,7 @@ async fn relay_endpoint(url: &RelayUrl, key: SecretKey, alpn: &[u8]) -> Result<E
             ensure!(url.scheme() == "https", "private CA requires HTTPS");
             let certificate = fs::read(path)?;
             builder.ca_tls_config(iroh_relay::tls::CaTlsConfig::custom_roots([
-                certificate.into()
+                certificate.into(),
             ]))
         }
         None => builder,
@@ -466,13 +427,7 @@ async fn relay_endpoint(url: &RelayUrl, key: SecretKey, alpn: &[u8]) -> Result<E
         .await?)
 }
 
-async fn exchange(
-    client: &Connection,
-    server: &Connection,
-    dir: &Path,
-    tag: u8,
-    frame: &str,
-) -> Result<String> {
+async fn exchange(client: &Connection, server: &Connection, dir: &Path, tag: u8, frame: &str) -> Result<String> {
     let (reply, ()) = tokio::try_join!(send_request(client, tag, frame), dispatch(server, dir))?;
     Ok(reply)
 }
@@ -481,22 +436,16 @@ const BULK_BLOCKS: usize = 512;
 const BULK_BLOCK_SIZE: usize = 65536;
 
 async fn transfer_background_report(
-    server: &Connection,
-    client: &Connection,
-    received: &std::cell::Cell<usize>,
+    server: &Connection, client: &Connection, received: &std::cell::Cell<usize>,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     let send = async {
         let mut stream = server.open_uni().await?;
-        stream
-            .write_all(&((BULK_BLOCKS * BULK_BLOCK_SIZE) as u64).to_be_bytes())
-            .await?;
+        stream.write_all(&((BULK_BLOCKS * BULK_BLOCK_SIZE) as u64).to_be_bytes()).await?;
         // Pace the fixture payload so local control exchanges see sustained traffic.
         for index in 0..BULK_BLOCKS {
             tokio::time::sleep(Duration::from_millis(8)).await;
-            stream
-                .write_all(&vec![index as u8; BULK_BLOCK_SIZE])
-                .await?;
+            stream.write_all(&vec![index as u8; BULK_BLOCK_SIZE]).await?;
         }
         stream.finish()?;
         Ok::<_, anyhow::Error>(())
@@ -515,14 +464,8 @@ async fn transfer_background_report(
         }
         ensure!(stream.read_to_end(0).await?.is_empty());
         let digest = data_encoding::HEXLOWER.encode(&checksum.finalize());
-        ensure!(
-            digest == "23e725cac5fd7866ef5fdc8c3cfa150bd9e9d43ae9f5b460799af0f3c517c0a3",
-            "background artifact digest mismatch"
-        );
-        println!(
-            "background_verified_bytes={} sha256={digest}",
-            received.get()
-        );
+        ensure!(digest == "23e725cac5fd7866ef5fdc8c3cfa150bd9e9d43ae9f5b460799af0f3c517c0a3", "background artifact digest mismatch");
+        println!("background_verified_bytes={} sha256={digest}", received.get());
         Ok(())
     };
     tokio::try_join!(send, receive)?;
@@ -530,9 +473,7 @@ async fn transfer_background_report(
 }
 
 async fn approval_round_trip(
-    server: &Connection,
-    client: &Connection,
-    received: &std::cell::Cell<usize>,
+    server: &Connection, client: &Connection, received: &std::cell::Cell<usize>,
 ) -> Result<()> {
     let request = async {
         let before = received.get();
@@ -541,12 +482,8 @@ async fn approval_round_trip(
         tx.write_all(b"1 fixture.report sample-a").await?;
         tx.finish()?;
         ensure!(rx.read_to_end(64).await? == b"1 approved");
-        println!(
-            "approval_ack_us={} approval_bytes_before={} approval_bytes_after={}",
-            start.elapsed().as_micros(),
-            before,
-            received.get()
-        );
+        println!("approval_ack_us={} approval_bytes_before={} approval_bytes_after={}",
+            start.elapsed().as_micros(), before, received.get());
         Ok::<_, anyhow::Error>(())
     };
     let policy = async {
@@ -560,12 +497,7 @@ async fn approval_round_trip(
     Ok(())
 }
 
-async fn multiplex_stop(
-    client: &Connection,
-    server: &Connection,
-    dir: &Path,
-    loaded: bool,
-) -> Result<()> {
+async fn multiplex_stop(client: &Connection, server: &Connection, dir: &Path, loaded: bool) -> Result<()> {
     use sha2::{Digest, Sha256};
 
     async fn wait_for_start(dir: &Path) -> Result<String> {
@@ -599,17 +531,8 @@ async fn multiplex_stop(
             let frame = serde_json::to_string(&(id, 0))?;
             let reply = exchange(client, server, workspace, 4, &frame).await?;
             let events: Vec<serde_json::Value> = serde_json::from_str(&reply)?;
-            ensure!(
-                events.len() == 2
-                    && events[0]["kind"] == "accepted"
-                    && events[1]["kind"] == "started"
-            );
-            attempts.push(
-                events[1]["attempt"]
-                    .as_str()
-                    .context("missing attempt")?
-                    .to_owned(),
-            );
+            ensure!(events.len() == 2 && events[0]["kind"] == "accepted" && events[1]["kind"] == "started");
+            attempts.push(events[1]["attempt"].as_str().context("missing attempt")?.to_owned());
         }
         ensure!(attempts[0] != attempts[1] && attempts.iter().all(|id| canonical_uuid(id)));
         let target = serde_json::to_string(&("stopped", &attempts[0]))?;
@@ -622,46 +545,28 @@ async fn multiplex_stop(
             ensure!(exchange(client, server, dir, 9, &target).await? == "stop_requested");
             Ok::<_, anyhow::Error>(start.elapsed())
         };
-        let (delivered, ()) =
-            tokio::try_join!(stop, approval_round_trip(server, client, &received))?;
+        let (delivered, ()) = tokio::try_join!(stop, approval_round_trip(server, client, &received))?;
         let stopped_task = wait_for_start(dir).await?;
         loop {
             let receipt = exchange(client, server, dir, 1, "stopped").await?;
-            if receipt == format!("{stopped_task} 125") {
-                break;
-            }
+            if receipt == format!("{stopped_task} 125") { break; }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let confirmed = start.elapsed();
         let after = received.get();
-        ensure!(
-            !loaded || (before < after && after < BULK_BLOCKS * BULK_BLOCK_SIZE),
-            "background transfer did not overlap cancellation"
-        );
+        ensure!(!loaded || (before < after && after < BULK_BLOCKS * BULK_BLOCK_SIZE), "background transfer did not overlap cancellation");
         println!("bulk_bytes_before={before} bulk_bytes_after={after}");
-        ensure!(
-            exchange(client, server, &survivor, 1, "survivor").await?
-                == format!("{survivor_task} running")
-        );
+        ensure!(exchange(client, server, &survivor, 1, "survivor").await? == format!("{survivor_task} running"));
         fs::write(survivor.join(format!("{}.release", attempts[1])), [])?;
-        println!(
-            "stop_delivery_us={} exit_confirmation_us={}",
-            delivered.as_micros(),
-            confirmed.as_micros()
-        );
+        println!("stop_delivery_us={} exit_confirmation_us={}", delivered.as_micros(), confirmed.as_micros());
         Ok::<_, anyhow::Error>((stopped_task, survivor_task, attempts))
     };
     let background = async {
-        if loaded {
-            transfer_background_report(server, client, &received).await?;
-        }
+        if loaded { transfer_background_report(server, client, &received).await?; }
         Ok::<_, anyhow::Error>(())
     };
     let (stopped, completed, (stopped_task, survivor_task, attempts), ()) = tokio::try_join!(
-        exchange(client, server, dir, 0, "stopped"),
-        second,
-        control,
-        background
+        exchange(client, server, dir, 0, "stopped"), second, control, background
     )?;
     ensure!(stopped == format!("{stopped_task} 125") && completed == format!("{survivor_task} 0"));
     ensure!(exchange(client, server, dir, 2, "stopped").await? == "not_found");
@@ -672,22 +577,11 @@ async fn multiplex_stop(
     let range = serde_json::to_string(&("survivor", 0, report.artifact.size))?;
     let hex = exchange(client, server, &survivor, 3, &range).await?;
     let bytes = data_encoding::HEXLOWER.decode(hex.as_bytes())?;
-    ensure!(
-        bytes.len() as u64 == report.artifact.size
-            && data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes)) == report.artifact.sha256
-    );
+    ensure!(bytes.len() as u64 == report.artifact.size && data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes)) == report.artifact.sha256);
     for (workspace, task) in [(dir, stopped_task), (survivor.as_path(), survivor_task)] {
-        ensure!(
-            fs::read_to_string(workspace.join("starts"))?
-                .lines()
-                .eq([task.as_str()])
-        );
+        ensure!(fs::read_to_string(workspace.join("starts"))?.lines().eq([task.as_str()]));
     }
-    println!(
-        "tasks=2 starts=2 stopped_exit=125 survivor_exit=0 verified_bytes={} sha256={}",
-        bytes.len(),
-        report.artifact.sha256
-    );
+    println!("tasks=2 starts=2 stopped_exit=125 survivor_exit=0 verified_bytes={} sha256={}", bytes.len(), report.artifact.sha256);
     Ok(())
 }
 
@@ -713,8 +607,7 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
     if stop {
         let expires_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs()
-            + 60;
+            .as_secs() + 60;
         worker(dir, "init", client.id(), &[expires_at.to_string()])?;
     } else {
         worker(dir, "init", client.id(), &[])?;
@@ -730,26 +623,13 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
     let observe = async {
         loop {
             let events = live_events(&observer, &observation, dir, 0).await?;
-            if let [accepted, started] = events.as_slice() {
-                ensure!(
-                    accepted["kind"] == "accepted" && started["kind"] == "started",
-                    "unexpected live history"
-                );
-                let attempt = started["attempt"].as_str().context("missing attempt")?;
-                ensure!(
-                    attempt.len() == 36
-                        && attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'),
-                    "invalid attempt"
-                );
+            if events.len() >= 2 {
+                let (attempt, cursor) = running_checkpoint(&events)?;
                 let (receipt, ()) = tokio::try_join!(
-                    send_request(&observer, 1, "live"),
-                    dispatch(&observation, dir)
+                    send_request(&observer, 1, "live"), dispatch(&observation, dir)
                 )?;
                 let task = fs::read_to_string(dir.join("starts"))?;
-                ensure!(
-                    receipt == format!("{} running", task.trim()),
-                    "live receipt mismatch"
-                );
+                ensure!(receipt == format!("{} running", task.trim()), "live receipt mismatch");
                 if stop {
                     let target = serde_json::to_string(&("live", attempt))?;
                     let (reply, ()) = tokio::try_join!(
@@ -763,13 +643,12 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
                 if !stop {
                     fs::write(dir.join(format!("{attempt}.release")), [])?;
                 }
-                return Ok::<_, anyhow::Error>(started.clone());
+                return Ok::<_, anyhow::Error>((attempt.to_owned(), cursor));
             }
-            ensure!(events.len() <= 1, "missed running attempt");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     };
-    let (receipt, (), started) = tokio::try_join!(
+    let (receipt, (), (attempt, cursor)) = tokio::try_join!(
         request(&submission, "live"),
         dispatch(&execution, dir),
         observe
@@ -783,20 +662,17 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
             ),
         "receipt mismatch"
     );
-    let cursor = started["cursor"].as_i64().context("missing cursor")?;
     let (resumed, serving) = connect(&client, &server).await?;
     let replay = live_events(&resumed, &serving, dir, cursor).await?;
     ensure!(
         replay.len() == 1
             && replay[0]["kind"] == "exited"
-            && replay[0]["attempt"] == started["attempt"],
+            && replay[0]["attempt"] == attempt
+            && replay[0]["cursor"].as_i64() == Some(cursor + 1),
         "exit replay mismatch"
     );
     if stop {
-        ensure!(
-            replay[0]["reason"] == "cooperative_stop",
-            "missing child stop observation"
-        );
+        ensure!(replay[0]["reason"] == "cooperative_stop", "missing child stop observation");
         println!("stop_requested=true exit={expected_exit}");
     }
     println!("live_events=accepted,started replay=exited starts=1 live_receipt=running");
@@ -805,10 +681,7 @@ async fn live_observation(url: RelayUrl, dir: &Path, mode: &str) -> Result<()> {
 }
 
 async fn verify_failed_report(url: RelayUrl, directory: &Path) -> Result<()> {
-    ensure!(
-        fs::read_dir(directory)?.next().is_none(),
-        "workspace must be empty"
-    );
+    ensure!(fs::read_dir(directory)?.next().is_none(), "workspace must be empty");
     let a = relay_endpoint(&url, SecretKey::generate(), ALPN).await?;
     let b = relay_endpoint(&url, SecretKey::generate(), ALPN).await?;
     tokio::join!(a.online(), b.online());
@@ -819,57 +692,29 @@ async fn verify_failed_report(url: RelayUrl, directory: &Path) -> Result<()> {
     let id = "failed-report";
     let (client, server) = connect(&a, &b).await?;
     let (lost, persisted) = tokio::join!(
-        request(&client, id),
-        handle(&server, &workspace, ReplyDelivery::Disconnect)
+        request(&client, id), handle(&server, &workspace, ReplyDelivery::Disconnect)
     );
     ensure!(lost.is_err(), "unexpected submission reply");
     let original = persisted?;
     let (client, server) = connect(&a, &b).await?;
-    let (receipt, ()) =
-        tokio::try_join!(send_request(&client, 1, id), dispatch(&server, &workspace))?;
+    let (receipt, ()) = tokio::try_join!(send_request(&client, 1, id), dispatch(&server, &workspace))?;
     let (task, code) = parse_exit_receipt(&receipt)?;
-    ensure!(
-        receipt == original && code == 17,
-        "expected the failed fixture receipt"
-    );
-    let (record, ()) =
-        tokio::try_join!(send_request(&client, 10, id), dispatch(&server, &workspace))?;
-    let (manifest, ()) =
-        tokio::try_join!(send_request(&client, 2, id), dispatch(&server, &workspace))?;
+    ensure!(receipt == original && code == 17, "expected the failed fixture receipt");
+    let (record, ()) = tokio::try_join!(send_request(&client, 10, id), dispatch(&server, &workspace))?;
+    let (manifest, ()) = tokio::try_join!(send_request(&client, 2, id), dispatch(&server, &workspace))?;
     let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
     report_size(report.artifact.size)?;
     verify_report_binding(&report, &record, id, &receipt)?;
     let _lock = lock_report_receiver(directory)?;
     let partial = directory.join("received-report.partial");
     fs::File::create_new(&partial)?;
-    append_until(
-        &client,
-        &server,
-        &workspace,
-        &partial,
-        id,
-        report.artifact.size,
-    )
-    .await?;
+    append_until(&client, &server, &workspace, &partial, id, report.artifact.size).await?;
     publish_report(&partial, directory, &report.artifact)?;
-    let body: serde_json::Value =
-        serde_json::from_slice(&fs::read(directory.join(&report.artifact.sha256))?)?;
+    let body: serde_json::Value = serde_json::from_slice(&fs::read(directory.join(&report.artifact.sha256))?)?;
     ensure!(body["task"] == task && body["attempt"] == report.attempt && body["exit_code"] == code);
-    ensure!(
-        fs::read_to_string(workspace.join("starts"))?
-            .lines()
-            .eq([task])
-    );
-    ensure!(
-        client
-            .paths()
-            .iter()
-            .any(|path| path.is_selected() && path.is_relay())
-    );
-    println!(
-        "route=relay exit_code={code} starts=1 verified_report_bytes={}",
-        report.artifact.size
-    );
+    ensure!(fs::read_to_string(workspace.join("starts"))?.lines().eq([task]));
+    ensure!(client.paths().iter().any(|path| path.is_selected() && path.is_relay()));
+    println!("route=relay exit_code={code} starts=1 verified_report_bytes={}", report.artifact.size);
     a.close().await;
     b.close().await;
     Ok(())
@@ -895,24 +740,20 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     let control_dir = dir.join("single-request-control");
     fs::create_dir(&control_dir)?;
     worker(&control_dir, "init", a.id(), &[])?;
-    let (before_grant, ()) =
-        tokio::try_join!(request(&client, "control"), dispatch(&server, &control_dir))?;
+    let (before_grant, ()) = tokio::try_join!(
+        request(&client, "control"), dispatch(&server, &control_dir)
+    )?;
     ensure!(before_grant == "denied" && !control_dir.join("starts").exists());
     let control_grant = worker(&control_dir, "sign-grant", a.id(), &[])?;
     let (ack, ()) = tokio::try_join!(
-        send_request(&client, 8, &control_grant),
-        dispatch(&server, &control_dir)
+        send_request(&client, 8, &control_grant), dispatch(&server, &control_dir)
     )?;
     ensure!(ack == "applied");
-    let (after_grant, ()) =
-        tokio::try_join!(request(&client, "control"), dispatch(&server, &control_dir))?;
+    let (after_grant, ()) = tokio::try_join!(
+        request(&client, "control"), dispatch(&server, &control_dir)
+    )?;
     let (control_task, code) = parse_exit_receipt(&after_grant)?;
-    ensure!(
-        code == 0
-            && fs::read_to_string(control_dir.join("starts"))?
-                .lines()
-                .eq([control_task])
-    );
+    ensure!(code == 0 && fs::read_to_string(control_dir.join("starts"))?.lines().eq([control_task]));
     println!("single_request_control=denied_then_exited starts_before=0 starts_after=1");
     let revoked_dir = dir.join("revoked-before-delivery");
     fs::create_dir(&revoked_dir)?;
@@ -926,30 +767,24 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
             dispatch(&server, &revoked_dir)
         )?;
         ensure!(ack == "applied", "signed decision delivery failed");
-        println!(
-            "decision={decision} acknowledged_us={}",
-            sent.elapsed().as_micros()
-        );
+        println!("decision={decision} acknowledged_us={}", sent.elapsed().as_micros());
     }
     let submitted = std::time::Instant::now();
-    let (after_replay, ()) =
-        tokio::try_join!(request(&client, "queued"), dispatch(&server, &revoked_dir))?;
+    let (after_replay, ()) = tokio::try_join!(
+        request(&client, "queued"),
+        dispatch(&server, &revoked_dir)
+    )?;
     let denial_latency = submitted.elapsed();
-    ensure!(
-        after_replay == "denied" && !revoked_dir.join("starts").exists(),
-        "delayed grant restored dispatch authority"
-    );
+    ensure!(after_replay == "denied" && !revoked_dir.join("starts").exists(),
+        "delayed grant restored dispatch authority");
     println!("route=relay signed_revocation_before_grant=denied starts=0");
-    println!(
-        "revoked_submission_denied_us={}",
-        denial_latency.as_micros()
-    );
+    println!("revoked_submission_denied_us={}", denial_latency.as_micros());
     let grant = worker(&dir, "sign-grant", a.id(), &[])?;
-    let (ack, ()) = tokio::try_join!(send_request(&client, 8, &grant), dispatch(&server, &dir))?;
-    ensure!(
-        ack == "applied",
-        "worker did not acknowledge the signed grant"
-    );
+    let (ack, ()) = tokio::try_join!(
+        send_request(&client, 8, &grant),
+        dispatch(&server, &dir)
+    )?;
+    ensure!(ack == "applied", "worker did not acknowledge the signed grant");
     let (missing, ()) = tokio::try_join!(
         send_request(&client, 1, "unsubmitted"),
         dispatch(&server, &dir)
@@ -1057,10 +892,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
     other_client.close(0u8.into(), b"verified");
     other.close().await;
 
-    ensure!(
-        parse_exit_receipt(&receipt)?.1 == 0,
-        "expected successful task"
-    );
+    ensure!(parse_exit_receipt(&receipt)?.1 == 0, "expected successful task");
     ensure!(
         bounded_request(6, "bounded-test", now + 121).await? == "conflict",
         "changed deadline accepted"
@@ -1117,9 +949,7 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         report.exit_code == parse_exit_receipt(&recovered)?.1
             && report.artifact.name == "report.json"
             && report.artifact.sha256.len() == 64
-            && data_encoding::HEXLOWER
-                .decode(report.artifact.sha256.as_bytes())
-                .is_ok(),
+            && data_encoding::HEXLOWER.decode(report.artifact.sha256.as_bytes()).is_ok(),
         "invalid terminal report manifest"
     );
     let attempt = report_attempt(&report.task, &report.attempt, starts.trim())?;
@@ -1177,42 +1007,20 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         ensure!(frame.tag == 2, "expected a manifest request");
         let wire = dispatch_frame(&recovery_dir, frame, serving.remote_id()).await?;
         let mut changed: serde_json::Value = serde_json::from_str(&wire)?;
-        let mut digest = changed["artifact"]["sha256"]
-            .as_str()
-            .context("missing report digest")?
-            .to_owned();
-        ensure!(
-            digest.len() == 64 && digest.is_ascii(),
-            "invalid source digest"
-        );
+        let mut digest = changed["artifact"]["sha256"].as_str().context("missing report digest")?.to_owned();
+        ensure!(digest.len() == 64 && digest.is_ascii(), "invalid source digest");
         let replacement = if digest.starts_with('0') { "1" } else { "0" };
         digest.replace_range(..1, replacement);
         changed["artifact"]["sha256"] = digest.into();
-        deliver(
-            &serving,
-            send,
-            &serde_json::to_string(&changed)?,
-            ReplyDelivery::Send,
-        )
-        .await
+        deliver(&serving, send, &serde_json::to_string(&changed)?, ReplyDelivery::Send).await
     };
     let (conflict, ()) = tokio::try_join!(
-        send_request(&reconnected, 2, request_id),
-        conflicting_manifest
+        send_request(&reconnected, 2, request_id), conflicting_manifest
     )?;
     rovewire_protocol::report::ReportManifest::decode(&conflict)?;
-    ensure!(
-        verify_resumed_manifest(&report, &conflict).is_err(),
-        "changed manifest accepted"
-    );
-    ensure!(
-        fs::read(&partial)? == saved_prefix,
-        "saved report prefix changed"
-    );
-    println!(
-        "conflicting_manifest_rejected=true preserved_prefix_bytes={}",
-        saved_prefix.len()
-    );
+    ensure!(verify_resumed_manifest(&report, &conflict).is_err(), "changed manifest accepted");
+    ensure!(fs::read(&partial)? == saved_prefix, "saved report prefix changed");
+    println!("conflicting_manifest_rejected=true preserved_prefix_bytes={}", saved_prefix.len());
     let (resumed_manifest, ()) = tokio::try_join!(
         send_request(&reconnected, 2, request_id),
         dispatch(&serving, &recovery_dir)
@@ -1250,12 +1058,8 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         staged.sync_data()?;
     }
     let rejected = publish_report(&partial, &dir, &report.artifact)
-        .err()
-        .context("corrupt report was published")?;
-    ensure!(
-        rejected.to_string() == "report integrity mismatch",
-        "unexpected rejection: {rejected}"
-    );
+        .err().context("corrupt report was published")?;
+    ensure!(rejected.to_string() == "report integrity mismatch", "unexpected rejection: {rejected}");
     ensure!(!partial.exists(), "corrupt staged report survived");
     use sha2::{Digest, Sha256};
     let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(fs::read(published)?));
@@ -1291,17 +1095,13 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         send_request(&reconnected, 10, request_id),
         dispatch(&serving, &recovery_dir)
     )?;
-    ensure!(
-        retired_record == "denied",
-        "retired key retained task record access"
-    );
+    ensure!(retired_record == "denied", "retired key retained task record access");
     let (successor_record, ()) = tokio::try_join!(
         send_request(&new_client, 10, request_id),
         dispatch(&new_server, &recovery_dir)
     )?;
     ensure!(
-        serde_json::from_str::<serde_json::Value>(&successor_record)?
-            == serde_json::from_str::<serde_json::Value>(&record)?,
+        serde_json::from_str::<serde_json::Value>(&successor_record)? == serde_json::from_str::<serde_json::Value>(&record)?,
         "task record changed after transport key rotation"
     );
     let (retired_manifest, ()) = tokio::try_join!(
@@ -1375,26 +1175,17 @@ async fn run(url: RelayUrl, dir: PathBuf) -> Result<()> {
         send_request(&new_client, 1, request_id),
         dispatch(&new_server, &recovery_dir)
     )?;
-    ensure!(
-        before == original,
-        "membership changed before valid delivery"
-    );
+    ensure!(before == original, "membership changed before valid delivery");
     let (lost, applied) = tokio::join!(
         send_request(&courier, 5, &signed),
         handle(&receiver, &recovery_dir, ReplyDelivery::Disconnect)
     );
-    ensure!(
-        applied? == "applied" && lost.is_err(),
-        "expected a lost acknowledgment"
-    );
+    ensure!(applied? == "applied" && lost.is_err(), "expected a lost acknowledgment");
     let (after, ()) = tokio::try_join!(
         send_request(&new_client, 1, request_id),
         dispatch(&new_server, &recovery_dir)
     )?;
-    ensure!(
-        after == "denied",
-        "lost acknowledgment reversed the removal"
-    );
+    ensure!(after == "denied", "lost acknowledgment reversed the removal");
     let reloaded = worker(&recovery_dir, "reload-removal", replacement.id(), &[])?;
     ensure!(reloaded == signed, "persisted removal changed");
     let (control_client, control_server) = connect(&control, &b).await?;
@@ -1451,9 +1242,7 @@ const FEATURE: &str = "project.test";
 async fn admit_connection(conn: &Connection) -> Result<bool> {
     use rovewire_protocol::{Decision, frame::exchange_decision};
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let offer = recv
-        .read_to_end(rovewire_protocol::frame::MAX_HELLO_FRAME_BYTES)
-        .await?;
+    let offer = recv.read_to_end(rovewire_protocol::frame::MAX_HELLO_FRAME_BYTES).await?;
     let mut response = Vec::new();
     let decision = exchange_decision(offer.as_slice(), &mut response, &[FEATURE])?;
     send.write_all(&response).await?;
@@ -1482,17 +1271,12 @@ async fn offer_feature(conn: &Connection, feature: &str) -> Result<serde_json::V
 }
 
 fn parse_exit_receipt(receipt: &str) -> Result<(&str, i32)> {
-    LookupReceipt::decode(receipt)?
-        .exit()
-        .context("expected an exit receipt")
+    LookupReceipt::decode(receipt)?.exit().context("expected an exit receipt")
 }
 
 fn validate_lookup_receipt(receipt: &str, checkpoint: Option<i64>) -> Result<()> {
     let outcome = LookupReceipt::decode(receipt)?;
-    ensure!(
-        outcome != LookupReceipt::NotFound || checkpoint.is_none(),
-        "checkpoint request not found"
-    );
+    ensure!(outcome != LookupReceipt::NotFound || checkpoint.is_none(), "checkpoint request not found");
     Ok(())
 }
 
@@ -1513,10 +1297,8 @@ fn verify_report_binding(
     let record = serde_json::from_str(record)?;
     validate_bound_record(&record, request, receipt)?;
     ensure!(
-        record["state"] == "exited"
-            && record["task"] == report.task
-            && record["attempt"] == report.attempt
-            && record["exit_code"] == report.exit_code,
+        record["state"] == "exited" && record["task"] == report.task
+            && record["attempt"] == report.attempt && record["exit_code"] == report.exit_code,
         "task record differs from recovered receipt and manifest"
     );
     Ok(())
@@ -1528,10 +1310,7 @@ fn validate_bound_record(value: &serde_json::Value, request: &str, receipt: &str
     let submission = br#"{"capability":"project.test","grant":"one-test"}"#;
     let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(submission));
     rovewire_protocol::task_record::validate_binding(
-        value,
-        request,
-        &digest,
-        LookupReceipt::decode(receipt)?,
+        value, request, &digest, LookupReceipt::decode(receipt)?,
     )?;
     Ok(())
 }
@@ -1546,14 +1325,9 @@ enum Followup {
 }
 
 enum PairedRole<'a> {
-    Worker {
-        directory: &'a Path,
-        followup: Followup,
-    },
-    Requester {
-        request_id: &'a str,
-        replay: bool,
-    },
+    RecoverRecord { directory: &'a Path },
+    Worker { directory: &'a Path, followup: Followup },
+    Requester { request_id: &'a str, replay: bool },
 }
 
 fn valid_request_id(id: &str) -> bool {
@@ -1601,14 +1375,8 @@ impl RecoveryRoute {
     }
 }
 
-async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<()> {
-    let ep = route
-        .endpoint(
-            SecretKey::generate(),
-            PAIRED_ALPN,
-            matches!(role, PairedRole::Worker { .. }),
-        )
-        .await?;
+async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: SecretKey) -> Result<()> {
+    let ep = route.endpoint(key, PAIRED_ALPN, !matches!(role, PairedRole::Requester { .. })).await?;
     println!("id={}", ep.id());
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -1617,10 +1385,18 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<(
         ep.online().await;
     }
     match role {
-        PairedRole::Worker {
-            directory: dir,
-            followup,
-        } => {
+        PairedRole::RecoverRecord { directory } => {
+            ensure!(directory.join("worker.sqlite").is_file(), "missing worker store");
+            let connection = admit_next(&ep, &[peer]).await?;
+            for expected in [1, 10] {
+                let (frame, send) = read_frame(&connection).await?;
+                ensure!(frame.tag == expected, "expected a receipt and task record lookup");
+                let reply = dispatch_frame(directory, frame, connection.remote_id()).await?;
+                deliver(&connection, send, &reply, ReplyDelivery::Send).await?;
+            }
+            connection.closed().await;
+        }
+        PairedRole::Worker { directory: dir, followup } => {
             ensure!(
                 fs::read_dir(dir)?.next().is_none(),
                 "workspace must be empty"
@@ -1655,39 +1431,29 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<(
                 }
             }
             let outcome = LookupReceipt::decode(&recovered)?;
-            if followup == Followup::Events
-                && matches!(
-                    outcome,
-                    LookupReceipt::Task {
-                        outcome: TaskOutcome::OutcomeUnknown,
-                        ..
-                    }
-                )
-            {
+            if followup == Followup::Events && matches!(outcome, LookupReceipt::Task {
+                outcome: TaskOutcome::OutcomeUnknown, ..
+            }) {
                 // Plain event lookups close here. Attempt-bound lookups also fetch the task record.
                 tokio::select! {
                     biased;
                     _ = next.closed() => {}
                     result = dispatch(&next, dir) => {
-                        if let Err(error) = result
-                            && next.close_reason().is_none()
-                        {
-                            return Err(error);
+                        if let Err(error) = result {
+                            if next.close_reason().is_none() {
+                                return Err(error);
+                            }
                         }
                     }
                 }
             }
             next.closed().await;
             if followup == Followup::Replay {
-                let (_, resumed) =
-                    serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
+                let (_, resumed) = serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
                 resumed.closed().await;
             }
             let recovered_task = match outcome {
-                LookupReceipt::Task {
-                    id,
-                    outcome: TaskOutcome::OutcomeUnknown,
-                } if followup == Followup::Events => id,
+                LookupReceipt::Task { id, outcome: TaskOutcome::OutcomeUnknown } if followup == Followup::Events => id,
                 _ => parse_exit_receipt(&recovered)?.0,
             };
             let starts = fs::read_to_string(dir.join("starts"))?;
@@ -1726,10 +1492,7 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<(
                 "lookup negotiation failed"
             );
             let receipt = send_request(&next, 1, request_id).await?;
-            ensure!(
-                parse_exit_receipt(&receipt)?.1 == 0,
-                "missing successful receipt"
-            );
+            ensure!(parse_exit_receipt(&receipt)?.1 == 0, "missing successful receipt");
             println!("lookup_exit=0");
             if replay {
                 let history = event_request(&next, request_id, 0).await?;
@@ -1739,17 +1502,10 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>) -> Result<(
                 next.close(0u8.into(), b"resume from checkpoint");
                 let start = Instant::now();
                 let resumed = ep.connect(address, PAIRED_ALPN).await?;
-                ensure!(
-                    offer_feature(&resumed, FEATURE).await? == accepted,
-                    "replay negotiation failed"
-                );
+                ensure!(offer_feature(&resumed, FEATURE).await? == accepted, "replay negotiation failed");
                 let suffix = event_request(&resumed, request_id, cursor).await?;
                 ensure!(suffix == expected, "reconnected event suffix mismatch");
-                println!(
-                    "replayed_events={} reconnect_to_exit_us={}",
-                    suffix.len(),
-                    start.elapsed().as_micros()
-                );
+                println!("replayed_events={} reconnect_to_exit_us={}", suffix.len(), start.elapsed().as_micros());
                 resumed.close(0u8.into(), b"replay verified");
             } else {
                 next.close(0u8.into(), b"receipt received");
@@ -1773,7 +1529,7 @@ fn event_cursor(value: &serde_json::Value) -> Result<i64> {
     value["cursor"].as_i64().context("missing event cursor")
 }
 
-fn event_kind(value: &serde_json::Value) -> Result<&str> {
+fn event_kind<'a>(value: &'a serde_json::Value) -> Result<&'a str> {
     value["kind"].as_str().context("missing event kind")
 }
 
@@ -1790,15 +1546,9 @@ fn advance_replay(
         [event] => event,
         _ => anyhow::bail!("expected at most one terminal event"),
     };
-    ensure!(
-        event["attempt"] == attempt,
-        "event from a different attempt"
-    );
+    ensure!(event["attempt"] == attempt, "event from a different attempt");
     let next = cursor.checked_add(1).context("event cursor exhausted")?;
-    ensure!(
-        event_cursor(event)? == next,
-        "event cursor gap or duplicate"
-    );
+    ensure!(event_cursor(event)? == next, "event cursor gap or duplicate");
     ensure!(event_kind(event)? == "exited", "unexpected replay kind");
     *cursor = next;
     *received += 1;
@@ -1812,10 +1562,12 @@ async fn admit_stream(endpoint: &Endpoint, destination: EndpointAddr) -> Result<
     let mut attempt = 0;
     loop {
         let step = async {
-            let conn =
-                tokio::time::timeout(DIAL_BUDGET, endpoint.connect(destination.clone(), ALPN))
-                    .await
-                    .context("peer dial timed out")??;
+            let conn = tokio::time::timeout(
+                DIAL_BUDGET,
+                endpoint.connect(destination.clone(), ALPN),
+            )
+            .await
+            .context("peer dial timed out")??;
             ensure!(
                 offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]),
                 "stream negotiation failed"
@@ -1852,10 +1604,7 @@ async fn serve_requests(conn: &Connection, dir: &Path) -> Result<u32> {
 }
 
 async fn stream_service(route: RecoveryRoute, dir: &Path) -> Result<()> {
-    ensure!(
-        fs::read_dir(dir)?.next().is_none(),
-        "workspace must be empty"
-    );
+    ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
     ensure!(
         env::var("ROVEWIRE_WAIT_FOR_RELEASE").as_deref() == Ok("1"),
         "stream fixture requires a held worker"
@@ -1915,9 +1664,7 @@ async fn stream_client(
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = route
-        .endpoint(SecretKey::from_bytes(&key), ALPN, false)
-        .await?;
+    let endpoint = route.endpoint(SecretKey::from_bytes(&key), ALPN, false).await?;
     println!("id={}", endpoint.id());
     std::io::Write::flush(&mut std::io::stdout())?;
     if matches!(route, RecoveryRoute::Relay(_)) {
@@ -1986,14 +1733,7 @@ async fn stream_client(
     // Release the held child only after the cursor is committed and the new
     // connection is serving, so the exit is genuinely incremental.
     let mut exited = advance_replay(
-        &events_from(
-            &endpoint,
-            destination.clone(),
-            &mut replay,
-            request_id,
-            cursor,
-        )
-        .await?,
+        &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
         attempt,
         &mut cursor,
         &mut received,
@@ -2005,14 +1745,7 @@ async fn stream_client(
         ensure!(Instant::now() < deadline, "exit replay timed out");
         tokio::time::sleep(Duration::from_millis(50)).await;
         exited += advance_replay(
-            &events_from(
-                &endpoint,
-                destination.clone(),
-                &mut replay,
-                request_id,
-                cursor,
-            )
-            .await?,
+            &events_from(&endpoint, destination.clone(), &mut replay, request_id, cursor).await?,
             attempt,
             &mut cursor,
             &mut received,
@@ -2090,6 +1823,35 @@ async fn recover_receipt(
 
 // Submit one request, race a duplicate submission on a second connection, then
 // look the receipt up. Only the worker store decides whether a task starts.
+async fn race_revocation(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
+    use std::io::Read;
+    let mut input = std::io::stdin().lock();
+    let mut key = [0; 32];
+    input.read_exact(&mut key)?;
+    let mut envelope = String::new();
+    input.take(1025).read_to_string(&mut envelope)?;
+    ensure!(!envelope.is_empty() && envelope.len() <= 1024, "invalid signed decision length");
+
+    let endpoint = relay_endpoint(&url, SecretKey::from_bytes(&key), PAIRED_ALPN).await?;
+    wait_online(&endpoint).await;
+    let destination = EndpointAddr::new(peer).with_relay_url(url);
+    let (control, work) = tokio::try_join!(
+        admit_stream(&endpoint, destination.clone()),
+        admit_stream(&endpoint, destination),
+    )?;
+    let revoke = async {
+        let sent = Instant::now();
+        let ack = send_request(&control, 8, &envelope).await?;
+        ensure!(ack == "applied", "signed decision was not acknowledged");
+        Ok::<_, anyhow::Error>(sent.elapsed())
+    };
+    let (ack_round_trip, receipt) = tokio::try_join!(revoke, request(&work, id))?;
+    println!("revocation_ack_us={}", ack_round_trip.as_micros());
+    println!("submit_receipt={receipt}");
+    endpoint.close().await;
+    Ok(())
+}
+
 async fn submit_retry(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
@@ -2150,25 +1912,17 @@ async fn submit_retry(url: RelayUrl, peer: EndpointId, id: &str) -> Result<()> {
 async fn concurrent_service(url: RelayUrl, dir: &Path, count: usize) -> Result<()> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
-    ensure!(
-        fs::read_dir(dir)?.next().is_none(),
-        "workspace must be empty"
-    );
+    ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
     ensure!(count > 0, "expected at least one requester");
     let worker_key = SecretKey::generate();
-    let requester_keys = (0..count)
-        .map(|_| SecretKey::generate())
-        .collect::<Vec<_>>();
+    let requester_keys = (0..count).map(|_| SecretKey::generate()).collect::<Vec<_>>();
     for key in &requester_keys {
         println!(
             "requester_key={}",
             data_encoding::HEXLOWER.encode(&key.to_bytes())
         );
     }
-    let peers = requester_keys
-        .iter()
-        .map(|key| key.public())
-        .collect::<Vec<_>>();
+    let peers = requester_keys.iter().map(|key| key.public()).collect::<Vec<_>>();
     // The fixture store binds one member at init; further members are enrolled.
     worker(dir, "init", peers[0], &[])?;
     worker(dir, "grant", peers[0], &[])?;
@@ -2235,10 +1989,7 @@ impl ReportStagingFile {
                 Err(error) => return Err(error),
             }
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "no available report staging name",
-        ))
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no available report staging name"))
     }
 }
 
@@ -2249,13 +2000,8 @@ impl Drop for ReportStagingFile {
 }
 
 async fn receive_peer_report(
-    endpoint: &Endpoint,
-    destination: EndpointAddr,
-    conn: &Connection,
-    id: &str,
-    receipt: &str,
-    record: &str,
-    directory: &Path,
+    endpoint: &Endpoint, destination: EndpointAddr, conn: &Connection,
+    id: &str, receipt: &str, record: &str, directory: &Path,
 ) -> Result<()> {
     let manifest = send_request(conn, 2, id).await?;
     let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
@@ -2265,38 +2011,16 @@ async fn receive_peer_report(
     let staging = ReportStagingFile::create(directory)?;
     let partial = staging.0.as_path();
     let prefix = size.min(REPORT_CHECKPOINT);
-    append_ranges(partial, id, prefix, async |range: String| {
-        send_request(conn, 3, &range).await
-    })
-    .await?;
-    ensure!(
-        conn.paths()
-            .iter()
-            .any(|path| path.is_selected() && path.is_relay()),
-        "expected relay path"
-    );
+    append_ranges(partial, id, prefix, async |range: String| send_request(conn, 3, &range).await).await?;
+    ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected relay path");
     if prefix < size {
         conn.close(0u8.into(), b"resume from checkpoint");
         let resumed = endpoint.connect(destination, PAIRED_ALPN).await?;
-        ensure!(
-            offer_feature(&resumed, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]])
-        );
+        ensure!(offer_feature(&resumed, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
         verify_resumed_manifest(&report, &send_request(&resumed, 2, id).await?)?;
-        ensure!(
-            fs::metadata(partial)?.len() == prefix,
-            "unexpected checkpoint length"
-        );
-        append_ranges(partial, id, size, async |range: String| {
-            send_request(&resumed, 3, &range).await
-        })
-        .await?;
-        ensure!(
-            resumed
-                .paths()
-                .iter()
-                .any(|path| path.is_selected() && path.is_relay()),
-            "expected resumed relay path"
-        );
+        ensure!(fs::metadata(partial)?.len() == prefix, "unexpected checkpoint length");
+        append_ranges(partial, id, size, async |range: String| send_request(&resumed, 3, &range).await).await?;
+        ensure!(resumed.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected resumed relay path");
         resumed.close(0u8.into(), b"report received");
         println!("resumed_offset={prefix} resumed_bytes={}", size - prefix);
     }
@@ -2306,20 +2030,11 @@ async fn receive_peer_report(
 }
 
 // The fixture controller supplies the same ephemeral 32-byte key to each process.
-async fn requester_step(
-    route: RecoveryRoute,
-    peer: EndpointId,
-    id: &str,
-    mode: &str,
-    checkpoint: Option<i64>,
-    report_dir: Option<&Path>,
-) -> Result<()> {
+async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: &str, checkpoint: Option<i64>, report_dir: Option<&Path>) -> Result<()> {
     use std::io::Read;
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let endpoint = route
-        .endpoint(SecretKey::from_bytes(&key), PAIRED_ALPN, false)
-        .await?;
+    let endpoint = route.endpoint(SecretKey::from_bytes(&key), PAIRED_ALPN, false).await?;
     println!("id={}", endpoint.id());
     if matches!(route, RecoveryRoute::Relay(_)) {
         wait_online(&endpoint).await;
@@ -2341,15 +2056,14 @@ async fn requester_step(
                     println!("lookup_connected");
                 }
                 let response = offer_feature(&conn, FEATURE).await;
-                if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) =
-                    conn.close_reason()
-                    && close.error_code == 1u8.into()
-                    && close.reason.as_ref() == b"peer not paired"
-                {
-                    return Ok(None);
+                if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = conn.close_reason() {
+                    if close.error_code == 1u8.into() && close.reason.as_ref() == b"peer not paired" {
+                        return Ok(None);
+                    }
                 }
                 ensure!(
-                    response? == serde_json::json!(["accepted", [FEATURE]]),
+                    response?
+                        == serde_json::json!(["accepted", [FEATURE]]),
                     "request negotiation failed"
                 );
                 Ok::<_, anyhow::Error>(Some(conn))
@@ -2381,40 +2095,28 @@ async fn requester_step(
         if mode == "lookup-task-record" || report_dir.is_some() {
             let record = send_request(&conn, 10, id).await?;
             validate_task_record(&record, id, &receipt)?;
-            if let Some(dir) = report_dir
-                && let Err(error) =
-                    receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir)
-                        .await
-            {
-                conn.close(1u8.into(), b"report transfer failed");
-                endpoint.close().await;
-                return Err(error);
+            if let Some(dir) = report_dir {
+                if let Err(error) = receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir).await {
+                    conn.close(1u8.into(), b"report transfer failed");
+                    endpoint.close().await;
+                    return Err(error);
+                }
             }
             println!("record={record}");
         }
         if let Some(cursor) = checkpoint {
             let terminal = parse_exit_receipt(&receipt).ok();
-            let uncertain = matches!(
-                LookupReceipt::decode(&receipt)?,
-                LookupReceipt::Task {
-                    outcome: TaskOutcome::OutcomeUnknown,
-                    ..
-                }
-            ) && mode == "lookup-attempt-events";
-            let from = if terminal.is_some() || uncertain {
-                0
-            } else {
-                cursor
-            };
+            let uncertain = matches!(LookupReceipt::decode(&receipt)?, LookupReceipt::Task {
+                outcome: TaskOutcome::OutcomeUnknown, ..
+            }) && mode == "lookup-attempt-events";
+            let from = if terminal.is_some() || uncertain { 0 } else { cursor };
             let query = serde_json::to_string(&(id, from))?;
             let events = send_request(&conn, 4, &query).await?;
             if let Some((task, code)) = terminal {
                 let history: Vec<serde_json::Value> = serde_json::from_str(&events)?;
                 let suffix = terminal_event_suffix(&history, cursor, task, code)?;
                 if mode == "lookup-attempt-events" {
-                    let attempt = history[0]["attempt"]
-                        .as_str()
-                        .context("missing attempt identity")?;
+                    let attempt = history[0]["attempt"].as_str().context("missing attempt identity")?;
                     println!("attempt={attempt}");
                 }
                 println!("events={}", serde_json::to_string(suffix)?);
@@ -2423,20 +2125,13 @@ async fn requester_step(
                 let record: serde_json::Value = serde_json::from_str(&record)?;
                 validate_bound_record(&record, id, &receipt)?;
                 let task = record["task"].as_str().context("missing task identity")?;
-                let attempt = record["attempt"]
-                    .as_str()
-                    .context("missing attempt identity")?;
+                let attempt = record["attempt"].as_str().context("missing attempt identity")?;
                 let history: Vec<serde_json::Value> = serde_json::from_str(&events)?;
-                let suffix = rovewire_protocol::events::uncertain_event_suffix(
-                    &history, cursor, task, attempt,
-                )?;
+                let suffix = rovewire_protocol::events::uncertain_event_suffix(&history, cursor, task, attempt)?;
                 println!("attempt={attempt}");
                 println!("events={}", serde_json::to_string(suffix)?);
             } else {
-                ensure!(
-                    mode != "lookup-attempt-events",
-                    "attempt lookup requires a terminal receipt"
-                );
+                ensure!(mode != "lookup-attempt-events", "attempt lookup requires a terminal receipt");
                 println!("events={events}");
             }
         }
@@ -2497,10 +2192,7 @@ async fn restarted_cancellation(
 }
 
 // The public listener submits work to its authenticated dialer.
-async fn direct_contention(
-    address: std::net::SocketAddrV4,
-    workspace: Option<&Path>,
-) -> Result<()> {
+async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&Path>) -> Result<()> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .alpns(vec![PAIRED_ALPN.to_vec()]);
@@ -2513,45 +2205,29 @@ async fn direct_contention(
     std::io::stdin().read_line(&mut line)?;
     let peer: EndpointId = line.trim().parse()?;
     if let Some(dir) = workspace {
-        ensure!(
-            fs::read_dir(dir)?.next().is_none(),
-            "workspace must be empty"
-        );
+        ensure!(fs::read_dir(dir)?.next().is_none(), "workspace must be empty");
         worker(dir, "init", peer, &[])?;
         worker(dir, "grant", peer, &[])?;
         let destination = EndpointAddr::new(peer).with_ip_addr(address.into());
         let conn = endpoint.connect(destination.clone(), PAIRED_ALPN).await?;
-        ensure!(
-            admit_connection(&conn).await?,
-            "expected feature negotiation"
-        );
+        ensure!(admit_connection(&conn).await?, "expected feature negotiation");
         tokio::try_join!(dispatch(&conn, dir), dispatch(&conn, dir))?;
         let retry = handle(&conn, dir, ReplyDelivery::Send).await?;
         conn.closed().await;
         let resumed = endpoint.connect(destination, PAIRED_ALPN).await?;
-        ensure!(
-            admit_connection(&resumed).await?,
-            "expected recovery negotiation"
-        );
+        ensure!(admit_connection(&resumed).await?, "expected recovery negotiation");
         let lookup = handle(&resumed, dir, ReplyDelivery::Send).await?;
-        ensure!(
-            lookup == retry,
-            "read-only lookup returned a different receipt"
-        );
+        ensure!(lookup == retry, "read-only lookup returned a different receipt");
         let starts = fs::read_to_string(dir.join("starts"))?;
-        ensure!(
-            starts.lines().count() == 1 && retry == format!("{} 0", starts.trim()),
-            "retry did not match the sole recorded start"
-        );
+        ensure!(starts.lines().count() == 1 && retry == format!("{} 0", starts.trim()),
+            "retry did not match the sole recorded start");
         resumed.closed().await;
         println!("starts=1 exit=0");
     } else {
         let accept_worker = || async {
             let conn = endpoint.accept().await.context("endpoint closed")?.await?;
             ensure!(conn.remote_id() == peer, "unexpected worker");
-            ensure!(
-                offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]])
-            );
+            ensure!(offer_feature(&conn, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
             Ok::<_, anyhow::Error>(conn)
         };
         let conn = accept_worker().await?;
@@ -2563,25 +2239,12 @@ async fn direct_contention(
             (receipt, "denied") => (first_id, receipt),
             _ => anyhow::bail!("expected one denied request"),
         };
-        ensure!(
-            parse_exit_receipt(receipt)?.1 == 0,
-            "expected a successful task"
-        );
-        ensure!(
-            request(&conn, winner).await? == receipt,
-            "winner receipt changed"
-        );
-        ensure!(
-            conn.paths()
-                .iter()
-                .any(|path| path.is_selected() && !path.is_relay())
-        );
+        ensure!(parse_exit_receipt(receipt)?.1 == 0, "expected a successful task");
+        ensure!(request(&conn, winner).await? == receipt, "winner receipt changed");
+        ensure!(conn.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
         conn.close(0u8.into(), b"reopen for lookup");
         let resumed = accept_worker().await?;
-        ensure!(
-            send_request(&resumed, 1, winner).await? == receipt,
-            "lookup receipt changed"
-        );
+        ensure!(send_request(&resumed, 1, winner).await? == receipt, "lookup receipt changed");
         println!("route=direct denied=1 receipt_matched=true lookup_matched=true reconnected=true");
         resumed.close(0u8.into(), b"verified");
     }
@@ -2651,17 +2314,11 @@ async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
                 if receipt != "awaiting_authority" {
                     break;
                 }
-                ensure!(
-                    !path.join("starts").exists(),
-                    "pending authorization started a child"
-                );
+                ensure!(!path.join("starts").exists(), "pending authorization started a child");
                 receipt = handle(&conn, &path, ReplyDelivery::Send).await?;
             }
             if receipt == "awaiting_authority" {
-                ensure!(
-                    !path.join("starts").exists(),
-                    "pending authorization started a child"
-                );
+                ensure!(!path.join("starts").exists(), "pending authorization started a child");
                 conn.closed().await;
                 anyhow::bail!("benchmark incomplete: request still awaiting authority");
             }
@@ -2691,10 +2348,7 @@ async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
                 endpoint.close().await;
                 anyhow::bail!("benchmark incomplete: authority retry limit reached");
             }
-            ensure!(
-                parse_exit_receipt(&receipt)?.1 == 0,
-                "expected a successful task"
-            );
+            ensure!(parse_exit_receipt(&receipt)?.1 == 0, "expected a successful task");
             ensure!(seen.insert(receipt), "duplicate task receipt");
             ensure!(
                 conn.paths()
@@ -2702,10 +2356,7 @@ async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
                     .any(|p| p.is_selected() && p.is_relay() == address.is_none()),
                 "unexpected route"
             );
-            println!(
-                "sample={index} elapsed_us={} authority_retries={retries}",
-                elapsed.as_micros()
-            );
+            println!("sample={index} elapsed_us={} authority_retries={retries}", elapsed.as_micros());
         }
         conn.close(0u8.into(), b"verified");
     }
@@ -2717,25 +2368,27 @@ async fn benchmark_tasks(route: &str, directory: Option<&Path>) -> Result<()> {
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [mode, address, directory] if mode == "rotation-worker" => {
+            return tokio::time::timeout(Duration::from_secs(90),
+                rotation::serve(address.parse()?, Path::new(directory))).await?;
+        }
+        [mode, address, peer, id] if mode == "rotation-requester" => {
+            ensure!(valid_request_id(id), "expected a 128-bit hexadecimal request ID");
+            return tokio::time::timeout(Duration::from_secs(90),
+                rotation::verify(address.parse()?, peer.parse()?, id)).await?;
+        }
         [mode, route, rest @ ..] if mode == "benchmark-tasks" => {
             let directory = match rest {
                 [] => None,
                 [dir] => Some(Path::new(dir)),
                 _ => anyhow::bail!("usage: benchmark-tasks ROUTE [EMPTY_WORKER_DIRECTORY]"),
             };
-            return tokio::time::timeout(
-                Duration::from_secs(90),
-                benchmark_tasks(route, directory),
-            )
-            .await?;
+            return tokio::time::timeout(Duration::from_secs(90), benchmark_tasks(route, directory)).await?;
         }
 
         [mode, url, dir] if mode == "verify-failed-report" => {
-            return tokio::time::timeout(
-                Duration::from_secs(60),
-                verify_failed_report(url.parse()?, Path::new(dir)),
-            )
-            .await?;
+            return tokio::time::timeout(Duration::from_secs(60),
+                verify_failed_report(url.parse()?, Path::new(dir))).await?;
         }
         [mode, address, rest @ ..] if mode == "direct-contention" => {
             let workspace = match rest {
@@ -2743,11 +2396,7 @@ async fn main() -> Result<()> {
                 [dir] => Some(Path::new(dir)),
                 _ => anyhow::bail!("usage: direct-contention IPv4:PORT [EMPTY_WORKER_DIRECTORY]"),
             };
-            return tokio::time::timeout(
-                Duration::from_secs(60),
-                direct_contention(address.parse()?, workspace),
-            )
-            .await?;
+            return tokio::time::timeout(Duration::from_secs(60), direct_contention(address.parse()?, workspace)).await?;
         }
 
         [mode, url, dir, deadline]
@@ -2769,29 +2418,10 @@ async fn main() -> Result<()> {
         }
         [mode, url, peer, id, dir] if mode == "fetch-report" => {
             ensure!(valid_request_id(id), "invalid request ID");
-            return tokio::time::timeout(
-                Duration::from_secs(300),
-                requester_step(
-                    url.parse()?,
-                    peer.parse()?,
-                    id,
-                    mode,
-                    None,
-                    Some(Path::new(dir)),
-                ),
-            )
-            .await?;
+            return tokio::time::timeout(Duration::from_secs(300),
+                requester_step(url.parse()?, peer.parse()?, id, mode, None, Some(Path::new(dir)))).await?;
         }
-        [mode, url, peer, id, tail @ ..]
-            if matches!(
-                mode.as_str(),
-                "submit-peer"
-                    | "lookup-peer"
-                    | "lookup-task-record"
-                    | "lookup-events"
-                    | "lookup-attempt-events"
-            ) =>
-        {
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events" | "lookup-attempt-events", [value]) => {
                     let cursor: i64 = value.parse()?;
@@ -2818,6 +2448,14 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        [mode, url, peer, id] if mode == "race-revocation" => {
+            ensure!(valid_request_id(id), "invalid request ID");
+            return tokio::time::timeout(
+                Duration::from_secs(120),
+                race_revocation(url.parse()?, peer.parse()?, id),
+            )
+            .await?;
+        }
         [mode, url, peer, id] if mode == "submit-retry" => {
             ensure!(
                 valid_request_id(id),
@@ -2829,12 +2467,7 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir]
-            if matches!(
-                mode.as_str(),
-                "observe-live" | "stop-live" | "stop-multiplexed" | "stop-under-load"
-            ) =>
-        {
+        [mode, url, dir] if matches!(mode.as_str(), "observe-live" | "stop-live" | "stop-multiplexed" | "stop-under-load") => {
             return tokio::time::timeout(
                 Duration::from_secs(60),
                 live_observation(url.parse()?, Path::new(dir), mode),
@@ -2849,13 +2482,7 @@ async fn main() -> Result<()> {
             };
             return tokio::time::timeout(
                 Duration::from_secs(60),
-                paired_exchange(
-                    url.parse()?,
-                    PairedRole::Requester {
-                        request_id,
-                        replay: mode == "resume-events",
-                    },
-                ),
+                paired_exchange(url.parse()?, PairedRole::Requester { request_id, replay: mode == "resume-events" }, SecretKey::generate()),
             )
             .await?;
         }
@@ -2877,12 +2504,20 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, dir]
-            if matches!(
-                mode.as_str(),
-                "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report"
-            ) =>
-        {
+        [mode, url, dir] if matches!(mode.as_str(), "serve-keyed-record" | "recover-keyed-record") => {
+            use std::io::Read;
+            let mut key = [0; 32];
+            std::io::stdin().read_exact(&mut key)?;
+            let directory = Path::new(dir);
+            let role = if mode == "recover-keyed-record" {
+                PairedRole::RecoverRecord { directory }
+            } else {
+                PairedRole::Worker { directory, followup: Followup::Query }
+            };
+            return tokio::time::timeout(Duration::from_secs(60),
+                paired_exchange(url.parse()?, role, SecretKey::from_bytes(&key))).await?;
+        }
+        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report") => {
             let followup = match mode.as_str() {
                 "serve-peer" => Followup::None,
                 "serve-events" => Followup::Events,
@@ -2892,13 +2527,7 @@ async fn main() -> Result<()> {
             };
             return tokio::time::timeout(
                 Duration::from_secs(if mode == "serve-report" { 300 } else { 60 }),
-                paired_exchange(
-                    url.parse()?,
-                    PairedRole::Worker {
-                        directory: Path::new(dir),
-                        followup,
-                    },
-                ),
+                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup }, SecretKey::generate()),
             )
             .await?;
         }
@@ -2920,21 +2549,12 @@ async fn main() -> Result<()> {
 mod tests {
     #[test]
     fn python_receiver_observes_rust_transfer_lock() -> anyhow::Result<()> {
-        let directory = std::env::temp_dir().join(format!(
-            "rove-lock-{}",
-            iroh::SecretKey::generate().public()
-        ));
+        let directory = std::env::temp_dir().join(format!("rove-lock-{}", iroh::SecretKey::generate().public()));
         std::fs::create_dir(&directory)?;
         let probe = |expected: &str| -> anyhow::Result<()> {
-            let output =
-                std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-                    .current_dir(
-                        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../artifacts"),
-                    )
-                    .args([
-                        "-B",
-                        "-c",
-                        r#"
+            let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+                .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../artifacts"))
+                .args(["-B", "-c", r#"
 import sys
 from pathlib import Path
 from test_resume import Manifest, Receiver
@@ -2946,16 +2566,11 @@ try:
 except BlockingIOError:
     outcome = "busy"
 assert outcome == sys.argv[2], outcome
-"#,
-                    ])
-                    .arg(&directory)
-                    .arg(expected)
-                    .output()?;
-            anyhow::ensure!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+"#])
+                .arg(&directory)
+                .arg(expected)
+                .output()?;
+            anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             Ok(())
         };
         let owner = super::lock_report_receiver(&directory)?;
@@ -2968,10 +2583,7 @@ assert outcome == sys.argv[2], outcome
 
     #[test]
     fn retry_preserves_preexisting_partials() -> anyhow::Result<()> {
-        let directory = std::env::temp_dir().join(format!(
-            "rove-retry-{}",
-            iroh::SecretKey::generate().public()
-        ));
+        let directory = std::env::temp_dir().join(format!("rove-retry-{}", iroh::SecretKey::generate().public()));
         std::fs::create_dir(&directory)?;
         let legacy = directory.join("received-report.partial");
         let abandoned = directory.join("received-report-0.partial");
@@ -2998,10 +2610,7 @@ assert outcome == sys.argv[2], outcome
         use sha2::{Digest, Sha256};
         use std::fs;
 
-        let directory = std::env::temp_dir().join(format!(
-            "rove-report-{}",
-            iroh::SecretKey::generate().public()
-        ));
+        let directory = std::env::temp_dir().join(format!("rove-report-{}", iroh::SecretKey::generate().public()));
         fs::create_dir(&directory)?;
         let partial = directory.join("download.partial");
         let original = b"verified";
@@ -3024,43 +2633,31 @@ assert outcome == sys.argv[2], outcome
     #[tokio::test]
     async fn direct_grant_competition_starts_one_child() -> anyhow::Result<()> {
         use super::*;
-        let directory =
-            env::temp_dir().join(format!("rove-grant-{}", SecretKey::generate().public()));
+        let directory = env::temp_dir().join(format!("rove-grant-{}", SecretKey::generate().public()));
         fs::create_dir(&directory)?;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
-            let endpoint = || {
-                Endpoint::builder(presets::Minimal)
-                    .relay_mode(RelayMode::Disabled)
-                    .alpns(vec![ALPN.to_vec()])
-                    .bind()
-            };
+            let endpoint = || Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()])
+                .bind();
             let (a, b) = tokio::try_join!(endpoint(), endpoint())?;
             worker(&directory, "init", a.id(), &[])?;
             worker(&directory, "grant", a.id(), &[])?;
             let (client, server) = connect(&a, &b).await?;
             let (winner, receipt) = compete_for_grant(&client, &server, &directory).await?;
-            let (retry, ()) =
-                tokio::try_join!(request(&client, winner), dispatch(&server, &directory))?;
-            ensure!(
-                parse_exit_receipt(&retry)?.1 == 0,
-                "winner did not exit successfully"
-            );
+            let (retry, ()) = tokio::try_join!(request(&client, winner), dispatch(&server, &directory))?;
+            ensure!(parse_exit_receipt(&retry)?.1 == 0, "winner did not exit successfully");
             ensure!(retry == receipt);
             let starts = fs::read_to_string(directory.join("starts"))?;
             ensure!(starts.lines().count() == 1 && receipt == format!("{} 0", starts.trim()));
-            ensure!(
-                client
-                    .paths()
-                    .iter()
-                    .any(|path| path.is_selected() && !path.is_relay())
-            );
+            ensure!(client.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
             tokio::join!(a.close(), b.close());
             Ok::<_, anyhow::Error>(())
-        })
-        .await;
+        }).await;
         fs::remove_dir_all(directory)?;
         result?
     }
+
 
     use super::{advance_replay, event_query_args, operation_name};
 
@@ -3076,12 +2673,9 @@ assert outcome == sys.argv[2], outcome
         let decoded = rovewire_protocol::report::ReportManifest::decode(&wire)?;
         super::verify_resumed_manifest(&decoded, &wire)?;
         for (pointer, value) in [
-            ("/task", json!("task-b")),
-            ("/attempt", json!("attempt-b")),
-            ("/exit_code", json!(17)),
-            ("/artifact/name", json!("other.json")),
-            ("/artifact/size", json!(129)),
-            ("/artifact/sha256", json!("cd".repeat(32))),
+            ("/task", json!("task-b")), ("/attempt", json!("attempt-b")),
+            ("/exit_code", json!(17)), ("/artifact/name", json!("other.json")),
+            ("/artifact/size", json!(129)), ("/artifact/sha256", json!("cd".repeat(32))),
         ] {
             let mut changed = original.clone();
             *changed.pointer_mut(pointer).unwrap() = value;
@@ -3105,7 +2699,7 @@ assert outcome == sys.argv[2], outcome
 
     #[test]
     fn report_size_rejects_invalid_lengths_before_receiving_ranges() {
-        use super::{MAX_FIXTURE_REPORT_BYTES, report_size};
+        use super::{report_size, MAX_FIXTURE_REPORT_BYTES};
 
         for size in [1, MAX_FIXTURE_REPORT_BYTES] {
             assert_eq!(report_size(size).unwrap(), size);
@@ -3132,8 +2726,7 @@ assert outcome == sys.argv[2], outcome
     fn task_record_matches_shared_vectors() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../crates/protocol/fixtures/task-records-v1.json"
-        ))
-        .unwrap();
+        )).unwrap();
         let request = vectors["binding"]["requestId"].as_str().unwrap();
         for case in vectors["cases"].as_array().unwrap() {
             let record = &case["record"];
@@ -3151,22 +2744,15 @@ assert outcome == sys.argv[2], outcome
     fn terminal_replay_contract_matches_shared_vectors() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../crates/protocol/fixtures/terminal-replay-v1.json"
-        ))
-        .unwrap();
+        )).unwrap();
         assert_eq!(vectors["version"], 1);
         for case in vectors["cases"].as_array().unwrap() {
-            let (task, code) =
-                super::parse_exit_receipt(case["receipt"].as_str().unwrap()).unwrap();
+            let (task, code) = super::parse_exit_receipt(case["receipt"].as_str().unwrap()).unwrap();
             assert_eq!(task, vectors["task"].as_str().unwrap());
             let events = case["events"].as_array().unwrap();
             assert_eq!(events[0]["attempt"], vectors["attempt"]);
             let result = super::terminal_event_suffix(events, 0, task, code);
-            assert_eq!(
-                result.is_ok(),
-                case["valid"].as_bool().unwrap(),
-                "{}",
-                case["name"]
-            );
+            assert_eq!(result.is_ok(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
         }
     }
 
@@ -3174,15 +2760,10 @@ assert outcome == sys.argv[2], outcome
     fn terminal_checkpoint_requires_a_distinct_consistent_attempt() {
         let task = "00000000-0000-0000-0000-000000000001";
         let attempt = "00000000-0000-0000-0000-000000000002";
-        let mut history: Vec<_> = ["accepted", "started", "exited"]
-            .iter()
-            .enumerate()
+        let mut history: Vec<_> = ["accepted", "started", "exited"].iter().enumerate()
             .map(|(i, kind)| serde_json::json!({"cursor": i + 1, "attempt": attempt, "kind": kind}))
             .collect();
-        assert_eq!(
-            super::terminal_event_suffix(&history, 2, task, 0).unwrap(),
-            &history[2..]
-        );
+        assert_eq!(super::terminal_event_suffix(&history, 2, task, 0).unwrap(), &history[2..]);
         assert!(super::terminal_event_suffix(&history, 3, attempt, 0).is_err());
         history[1]["attempt"] = serde_json::json!(task);
         assert!(super::terminal_event_suffix(&history, 3, task, 0).is_err());
@@ -3205,10 +2786,8 @@ assert outcome == sys.argv[2], outcome
         let mut missing = valid.clone();
         missing.as_object_mut().unwrap().remove("submission_digest");
         assert!(check(&missing).is_err());
-        for (key, value) in [
-            ("submission_digest", "ff".repeat(32)),
-            ("attempt", "00000000-0000-0000-0000-000000000003".to_owned()),
-        ] {
+        for (key, value) in [("submission_digest", "ff".repeat(32)),
+                             ("attempt", "00000000-0000-0000-0000-000000000003".to_owned())] {
             let mut changed = valid.clone();
             changed[key] = value.into();
             assert!(check(&changed).is_err());
@@ -3222,10 +2801,8 @@ assert outcome == sys.argv[2], outcome
         let mut record = serde_json::json!({"version":1, "request":"r", "task":task,
             "attempt":"2f70c384-0805-4435-b610-d157159f77bb", "state":"outcome_unknown",
             "submission_digest":"6b4cd6c66f11841bb9cda412c1f7ac62d695bf910f7bad78338cd078caacd4f6"});
-        let accepts = |record: &serde_json::Value, outcome: &str| {
-            super::validate_task_record(&record.to_string(), "r", &format!("{task} {outcome}"))
-                .is_ok()
-        };
+        let accepts = |record: &serde_json::Value, outcome: &str|
+            super::validate_task_record(&record.to_string(), "r", &format!("{task} {outcome}")).is_ok();
         assert!(accepts(&record, "outcome_unknown"));
         let mut different_submission = record.clone();
         different_submission["submission_digest"] = "00".repeat(32).into();
@@ -3266,10 +2843,7 @@ assert outcome == sys.argv[2], outcome
     #[test]
     fn successful_receipts_require_a_canonical_task_id() {
         let task = "f7d1fac3-7e81-41fd-afeb-b47daf02639e";
-        assert_eq!(
-            super::parse_exit_receipt(&format!("{task} 0")).unwrap(),
-            (task, 0)
-        );
+        assert_eq!(super::parse_exit_receipt(&format!("{task} 0")).unwrap(), (task, 0));
         for malformed in [
             " 0".to_owned(),
             "not_found 0".to_owned(),
@@ -3278,10 +2852,7 @@ assert outcome == sys.argv[2], outcome
             format!("{} 0", task.replace('-', "")),
             format!("{} 0", task.to_uppercase()),
         ] {
-            assert!(
-                super::parse_exit_receipt(&malformed).is_err(),
-                "{malformed:?}"
-            );
+            assert!(super::parse_exit_receipt(&malformed).is_err(), "{malformed:?}");
         }
     }
 
@@ -3289,13 +2860,10 @@ assert outcome == sys.argv[2], outcome
     fn rejects_extra_terminal_events_without_advancing_the_checkpoint() {
         let first = serde_json::json!({"attempt": "a", "kind": "exited", "cursor": 3});
         for second_cursor in [3, 4] {
-            let second =
-                serde_json::json!({"attempt": "a", "kind": "exited", "cursor": second_cursor});
+            let second = serde_json::json!({"attempt": "a", "kind": "exited", "cursor": second_cursor});
             let mut cursor = 2;
             let mut received = 2;
-            assert!(
-                advance_replay(&[first.clone(), second], "a", &mut cursor, &mut received).is_err()
-            );
+            assert!(advance_replay(&[first.clone(), second], "a", &mut cursor, &mut received).is_err());
             assert_eq!((cursor, received), (2, 2));
         }
     }
@@ -3305,14 +2873,8 @@ assert outcome == sys.argv[2], outcome
         let events = [serde_json::json!({"attempt": "a", "kind": "exited", "cursor": i64::MAX})];
         let mut cursor = i64::MAX - 1;
         let mut received = 0;
-        assert_eq!(
-            advance_replay(&events, "a", &mut cursor, &mut received).unwrap(),
-            1
-        );
-        assert_eq!(
-            advance_replay(&[], "a", &mut cursor, &mut received).unwrap(),
-            0
-        );
+        assert_eq!(advance_replay(&events, "a", &mut cursor, &mut received).unwrap(), 1);
+        assert_eq!(advance_replay(&[], "a", &mut cursor, &mut received).unwrap(), 0);
         assert!(advance_replay(&events, "a", &mut cursor, &mut received).is_err());
         assert_eq!((cursor, received), (i64::MAX, 1));
     }
