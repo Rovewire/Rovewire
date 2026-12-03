@@ -1682,10 +1682,8 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                     biased;
                     _ = next.closed() => {}
                     result = dispatch(&next, dir) => {
-                        if let Err(error) = result {
-                            if next.close_reason().is_none() {
-                                return Err(error);
-                            }
+                        if let Err(error) = result && next.close_reason().is_none() {
+                            return Err(error);
                         }
                     }
                 }
@@ -1786,7 +1784,7 @@ fn event_cursor(value: &serde_json::Value) -> Result<i64> {
     value["cursor"].as_i64().context("missing event cursor")
 }
 
-fn event_kind<'a>(value: &'a serde_json::Value) -> Result<&'a str> {
+fn event_kind(value: &serde_json::Value) -> Result<&str> {
     value["kind"].as_str().context("missing event kind")
 }
 
@@ -2388,11 +2386,10 @@ async fn requester_step(
                 let response = offer_feature(&conn, FEATURE).await;
                 if let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) =
                     conn.close_reason()
+                    && close.error_code == 1u8.into()
+                    && close.reason.as_ref() == b"peer not paired"
                 {
-                    if close.error_code == 1u8.into() && close.reason.as_ref() == b"peer not paired"
-                    {
-                        return Ok(None);
-                    }
+                    return Ok(None);
                 }
                 ensure!(
                     response? == serde_json::json!(["accepted", [FEATURE]]),
@@ -2427,15 +2424,14 @@ async fn requester_step(
         if mode == "lookup-task-record" || report_dir.is_some() {
             let record = send_request(&conn, 10, id).await?;
             validate_task_record(&record, id, &receipt)?;
-            if let Some(dir) = report_dir {
-                if let Err(error) =
+            if let Some(dir) = report_dir
+                && let Err(error) =
                     receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir)
                         .await
-                {
-                    conn.close(1u8.into(), b"report transfer failed");
-                    endpoint.close().await;
-                    return Err(error);
-                }
+            {
+                conn.close(1u8.into(), b"report transfer failed");
+                endpoint.close().await;
+                return Err(error);
             }
             println!("record={record}");
         }
