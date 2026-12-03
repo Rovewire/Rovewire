@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "session": {
+    "schema": "roverire.session.v1",
+    "session_id": "00000000-0000-0000-0000-000000000010",
+    "owner": "node-requester",
+    "workspace_id": "ws.demo",
+    "profile_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "created_at": 1700000000,
+    "busy": false
+  },
+  "log": [
+    {
+      "schema": "roverire.session-event.v1",
+      "session_id": "00000000-0000-0000-0000-000000000010",
+      "session_cursor": 1,
+      "event_kind": "user_input",
+      "occurred_at": 1700000001,
+      "task_id": "00000000-0000-0000-0000-000000000011",
+      "attempt_id": "00000000-0000-0000-0000-000000000012",
+      "payload": {
+        "text": "summarize the workspace"
+      }
+    },
+    {
+      "schema": "roverire.session-event.v1",
+      "session_id": "00000000-0000-0000-0000-000000000010",
+      "session_cursor": 2,
+      "event_kind": "host.event",
+      "occurred_at": 1700000002,
+      "payload": {
+        "host": "dsh",
+        "event": "context.injected",
+        "optional": true,
+        "render_hint": "omit",
+        "summary": {
+          "kind": "runtime-context"
+        }
+      }
+    },
+    {
+      "schema": "roverire.session-event.v1",
+      "session_id": "00000000-0000-0000-0000-000000000010",
+      "session_cursor": 3,
+      "event_kind": "tool_call",
+      "occurred_at": 1700000003,
+      "task_id": "00000000-0000-0000-0000-000000000011",
+      "attempt_id": "00000000-0000-0000-0000-000000000012",
+      "step_id": "00000000-0000-0000-0000-000000000013",
+      "payload": {
+        "tool_call_id": "call-1",
+        "name": "server_connect",
+        "operation": "connect",
+        "status": "completed",
+        "summary": {
+          "target": "127.0.0.1"
+        }
+      }
+    },
+    {
+      "schema": "roverire.session-event.v1",
+      "session_id": "00000000-0000-0000-0000-000000000010",
+      "session_cursor": 4,
+      "event_kind": "agent_output",
+      "occurred_at": 1700000004,
+      "task_id": "00000000-0000-0000-0000-000000000011",
+      "attempt_id": "00000000-0000-0000-0000-000000000012",
+      "payload": {
+        "text": "Done."
+      }
+    },
+    {
+      "schema": "roverire.session-event.v1",
+      "session_id": "00000000-0000-0000-0000-000000000010",
+      "session_cursor": 5,
+      "event_kind": "attempt_state",
+      "occurred_at": 1700000005,
+      "task_id": "00000000-0000-0000-0000-000000000011",
+      "attempt_id": "00000000-0000-0000-0000-000000000012",
+      "payload": {
+        "outcome": "completed"
+      }
+    }
+  ],
+  "snapshot_cursor": 5,
+  "receipt": {
+    "schema": "roverire.agent-receipt.v1",
+    "task_id": "00000000-0000-0000-0000-000000000011",
+    "session_id": "00000000-0000-0000-0000-000000000010",
+    "request_id": "req-1",
+    "state": "completed"
+  },
+  "invalid": {
+    "gap": [
+      1,
+      3
+    ],
+    "wrongSession": "00000000-0000-0000-0000-000000000099",
+    "watermarkMismatch": 4
+  }
+}

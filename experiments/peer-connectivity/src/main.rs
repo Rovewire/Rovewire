@@ -122,9 +122,13 @@ async fn measure_benchmark(
         tokio::task::spawn_blocking(|| -> Result<()> {
             let mut signal = String::new();
             io::stdin().read_line(&mut signal)?;
-            ensure!(signal.trim_end() == "route-replaced", "missing handover acknowledgement");
+            ensure!(
+                signal.trim_end() == "route-replaced",
+                "missing handover acknowledgement"
+            );
             Ok(())
-        }).await??;
+        })
+        .await??;
     }
     for id in 1..=10 {
         let elapsed = query(&conn, id, b"fixture.report").await?;
@@ -168,13 +172,13 @@ async fn run() -> Result<()> {
             .await
             .context("benchmark timed out")?;
     }
-    if let [mode, url] = args {
-        if mode == "relay" {
-            let relay = url.parse()?;
-            return tokio::time::timeout(Duration::from_secs(30), local_exchange(Some(&relay)))
-                .await
-                .context("relay exchange timed out")?;
-        }
+    if let [mode, url] = args
+        && mode == "relay"
+    {
+        let relay = url.parse()?;
+        return tokio::time::timeout(Duration::from_secs(30), local_exchange(Some(&relay)))
+            .await
+            .context("relay exchange timed out")?;
     }
     if args.is_empty() {
         return tokio::time::timeout(Duration::from_secs(30), local_exchange(None))
