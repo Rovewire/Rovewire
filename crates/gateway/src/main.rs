@@ -123,8 +123,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tokio::signal::ctrl_c().await?;
     }
-    gateway.dispose().await?;
+    // Stop accepting before Iroh closes its listener and drains connections.
     listeners.shutdown().await;
+    gateway.dispose().await?;
     Ok(())
 }
 

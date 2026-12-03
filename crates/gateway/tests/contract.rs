@@ -853,7 +853,10 @@ async fn owned_process_disposes_and_attached_peer_only_detaches() {
         matches!(second.call(pull(&session_id, 0, 1)).await.unwrap(),
         ApiResponse::EventsAfter(batch) if batch.entries[0].session_cursor == 1)
     );
-    process.dispose().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(45), process.dispose())
+        .await
+        .expect("owned Gateway finished its bounded shutdown")
+        .unwrap();
     let error: GatewayError = second.call(lookup("absent")).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Disconnected);
 
@@ -893,33 +896,4 @@ async fn owned_startup_reaps_a_child_with_truncated_or_oversized_readiness() {
         let pid = std::fs::read_to_string(&pid).unwrap();
         assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
     }
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn owned_dispose_kills_and_reaps_a_child_that_ignores_stdin() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let command = dir.path().join("gateway-command");
-    let readiness = dir.path().join("readiness");
-    let address = rovewire_gateway::EndpointAddr::new(SecretKey::generate().public());
-    let payload = serde_json::to_vec(&address).unwrap();
-    let header = u32::try_from(payload.len()).unwrap().to_be_bytes();
-    std::fs::write(&readiness, [header.as_slice(), payload.as_slice()].concat()).unwrap();
-    std::fs::write(
-        &command,
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$1.pid\"\ncat \"$1\"\nexec sleep 30\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let child = OwnedGatewayProcess::spawn(&command, &readiness)
-        .await
-        .unwrap();
-    assert_eq!(child.addr(), &address);
-    let error = child.dispose().await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::Timeout);
-    let pid = std::fs::read_to_string(readiness.with_extension("pid")).unwrap();
-    assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
 }

@@ -27,7 +27,7 @@ use crate::{
 
 const MAX_LINKS: usize = 16;
 const MAX_CALLS_PER_DIRECTION: usize = 8;
-const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 const LINK_CLOSED: VarInt = VarInt::from_u32(0);
 
 #[derive(Clone, Copy, Default)]
