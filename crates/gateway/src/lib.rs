@@ -3,6 +3,7 @@
 mod api;
 #[cfg(feature = "node-core")]
 mod core_service;
+mod dsh;
 #[cfg(feature = "node-core")]
 mod ingress;
 mod process;
@@ -15,6 +16,7 @@ pub use api::{
 };
 #[cfg(feature = "node-core")]
 pub use core_service::CoreConfig;
+pub use dsh::{DSH_SESSION_V1, DshHost, DshSessionRequest};
 #[cfg(feature = "node-core")]
 pub use ingress::{DeliveryIngress, Executor};
 pub use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey};

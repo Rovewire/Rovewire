@@ -21,8 +21,8 @@ use crate::wire::{
     encode, read_message, write_frame,
 };
 use crate::{
-    ApiRequest, ApiResponse, EndpointAddr, EndpointId, ErrorCode, GatewayError, HelloOffer,
-    RelayMode, SecretKey,
+    ApiRequest, ApiResponse, DSH_SESSION_V1, DshHost, EndpointAddr, EndpointId, ErrorCode,
+    GatewayError, HelloOffer, RelayMode, SecretKey,
 };
 
 const MAX_LINKS: usize = 16;
@@ -64,6 +64,7 @@ struct State {
     allowed_peers: HashSet<EndpointId>,
     deadline: Duration,
     links: Arc<Semaphore>,
+    dsh: Option<DshHost>,
     #[cfg(feature = "node-core")]
     core: Option<CoreService>,
 }
@@ -115,6 +116,7 @@ impl Gateway {
             allowed_peers: config.allowed_peers,
             deadline: config.deadline,
             links: Arc::new(Semaphore::new(MAX_LINKS)),
+            dsh: None,
             #[cfg(feature = "node-core")]
             core: None,
         }));
@@ -138,6 +140,13 @@ impl Gateway {
 
     pub fn attach(&self) -> GatewayHandle {
         self.handle.clone()
+    }
+
+    /// Install the DSH bridge before sharing the Gateway's first attachment.
+    pub fn with_dsh_host(mut self, host: DshHost) -> Result<Self, GatewayError> {
+        let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
+        state.dsh = Some(host);
+        Ok(self)
     }
 
     pub async fn dispose(self) -> Result<(), GatewayError> {
@@ -259,7 +268,7 @@ impl GatewayHandle {
         deadline(self.0.deadline, async {
             let conn = incoming.await.map_err(|_| GatewayError::disconnected())?;
             let authenticated = self.0.allowed_peers.contains(&conn.remote_id());
-            match accept_negotiate(&conn, authenticated).await {
+            match accept_negotiate(&conn, authenticated, self.0.dsh.is_some()).await {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
                     close(&conn);
@@ -364,6 +373,7 @@ async fn dial_negotiate(
 async fn accept_negotiate(
     conn: &Connection,
     authenticated: bool,
+    dsh_available: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
         .accept_bi()
@@ -371,7 +381,11 @@ async fn accept_negotiate(
         .map_err(|_| GatewayError::disconnected())?;
     let hello = read_message::<Hello>(&mut receive, MAX_HELLO_BYTES).await;
     let result = if authenticated {
-        hello.and_then(|hello| select(hello, SUPPORTED))
+        let mut supported = SUPPORTED.to_vec();
+        if dsh_available {
+            supported.push(DSH_SESSION_V1);
+        }
+        hello.and_then(|hello| select(hello, &supported))
     } else {
         Err(GatewayError::authentication())
     };
@@ -451,6 +465,19 @@ async fn dispatch(
     request: ApiRequest,
 ) -> Result<EncodedReply, GatewayError> {
     request.check_capabilities(&link.selected)?;
+    if let ApiRequest::DshSession { request } = request {
+        let peer = link.conn.remote_id();
+        if !state.allowed_peers.contains(&peer) {
+            return Err(GatewayError::authentication());
+        }
+        let host = state.dsh.as_ref().ok_or_else(GatewayError::unavailable)?;
+        let body = host.request(peer, request).await?;
+        return encode(
+            &Reply::Ok(ApiResponse::DshSession(body)),
+            MAX_RESPONSE_BYTES,
+        )
+        .map(EncodedReply::plain);
+    }
     #[cfg(feature = "node-core")]
     if let Some(core) = &state.core {
         return core
