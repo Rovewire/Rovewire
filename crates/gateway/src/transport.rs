@@ -140,6 +140,15 @@ impl Gateway {
         self.handle.clone()
     }
 
+    /// Revoke a member in the running Node Core and return the Authority revision.
+    /// The owner must retain this decision when provisioning a replacement Core.
+    #[cfg(feature = "node-core")]
+    pub async fn revoke_member(&self, requester: EndpointId) -> Result<u64, GatewayError> {
+        let state = &self.handle.0;
+        let core = state.core.as_ref().ok_or_else(GatewayError::unavailable)?;
+        deadline(state.deadline, core.revoke_member(requester.to_string())).await
+    }
+
     pub async fn dispose(self) -> Result<(), GatewayError> {
         let state = &self.handle.0;
         state.stop_admission();
