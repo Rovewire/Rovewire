@@ -27,3 +27,11 @@ token and the authenticated peer identity in a bounded length-prefixed frame.
 The adapter uses the peer identity to scope caller request IDs before sending
 them to DSH. On a changed device allowlist, restart the P2 CLI so existing
 connections close and new negotiations reflect that allowlist.
+
+The direct-LAN `dsh_stdio_peer` example supplies the owned stdio process for
+the DSH requester. Build it with `cargo build -p rovewire-gateway
+--no-default-features --example dsh_stdio_peer`. For Android, also set the
+NDK linker and the `x86_64-linux-android` target. Generate the device key on the
+device using `keygen` and pair its public identity at the Gateway. Configure
+the requester to launch `connect` with its key file, the PC Gateway's public
+identity, and its reachable IPv4 UDP address.
