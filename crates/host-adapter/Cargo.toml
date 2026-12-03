@@ -13,5 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+iroh-relay = { version = "=1.5.0", default-features = false, features = ["server", "tls-ring"] }
+rovewire-replica = { path = "../replica" }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
