@@ -422,7 +422,13 @@ async fn relay_endpoint(url: &RelayUrl, key: SecretKey, alpn: &[u8]) -> Result<E
     Ok(builder
         .clear_ip_transports()
         .relay_mode(RelayMode::Custom(url.clone().into()))
-        .alpns(vec![alpn.to_vec()])
+        // A restarted worker serves both the paired negotiation protocol and the
+        // stream protocol used by the retry probes against the same task store.
+        .alpns(if alpn == PAIRED_ALPN {
+            vec![alpn.to_vec(), ALPN.to_vec()]
+        } else {
+            vec![alpn.to_vec()]
+        })
         .bind()
         .await?)
 }
@@ -1327,6 +1333,7 @@ enum Followup {
 enum PairedRole<'a> {
     RecoverRecord { directory: &'a Path },
     Worker { directory: &'a Path, followup: Followup },
+    RestartWorker { directory: &'a Path },
     Requester { request_id: &'a str, replay: bool },
 }
 
@@ -1395,6 +1402,23 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                 deliver(&connection, send, &reply, ReplyDelivery::Send).await?;
             }
             connection.closed().await;
+        }
+        PairedRole::RestartWorker { directory: dir } => {
+            // A restarted worker reopens the persisted store; the controller
+            // stops it with a file once its recovery checks are complete.
+            ensure!(dir.join("worker.sqlite").is_file(), "restart requires a persisted worker");
+            let stop = dir.join("stop");
+            let mut served = 0u32;
+            while !stop.exists() {
+                // No polling timeout here: cancelling an in-flight admission
+                // would drop a live recovery connection. The controller writes
+                // the stop file and issues one final lookup to release the loop.
+                let (_, conn) =
+                    serve_request(&ep, &[peer], dir, ReplyDelivery::Send, None).await?;
+                served += serve_requests(&conn, dir).await?;
+            }
+            let starts = fs::read_to_string(dir.join("starts"))?.lines().count();
+            println!("restart_served={served} starts={starts}");
         }
         PairedRole::Worker { directory: dir, followup } => {
             ensure!(
@@ -2136,6 +2160,15 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
             }
         }
         conn.close(0u8.into(), b"receipt received");
+    } else if mode == "submit-conflict" {
+        // A deadline changes the submission fingerprint, so the recorded acceptance
+        // must answer with a conflict instead of starting a second attempt.
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64 + 120;
+        let frame = serde_json::to_string(&(id, deadline))?;
+        let reply = send_request(&conn, 6, &frame).await?;
+        println!("submission_reply={reply}");
+        ensure!(reply == "conflict", "conflicting retry was not refused");
     } else {
         let started = Instant::now();
         ensure!(request(&conn, id).await.is_err(), "expected lost reply");
@@ -2219,10 +2252,11 @@ async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&P
         let lookup = handle(&resumed, dir, ReplyDelivery::Send).await?;
         ensure!(lookup == retry, "read-only lookup returned a different receipt");
         let starts = fs::read_to_string(dir.join("starts"))?;
-        ensure!(starts.lines().count() == 1 && retry == format!("{} 0", starts.trim()),
+        let expected = std::env::var("ROVEWIRE_EXPECT_EXIT").ok().map(|v| v.parse::<i32>()).transpose()?.unwrap_or(0);
+        ensure!(starts.lines().count() == 1 && retry == format!("{} {expected}", starts.trim()),
             "retry did not match the sole recorded start");
         resumed.closed().await;
-        println!("starts=1 exit=0");
+        println!("starts=1 exit={expected}");
     } else {
         let accept_worker = || async {
             let conn = endpoint.accept().await.context("endpoint closed")?.await?;
@@ -2239,7 +2273,8 @@ async fn direct_contention(address: std::net::SocketAddrV4, workspace: Option<&P
             (receipt, "denied") => (first_id, receipt),
             _ => anyhow::bail!("expected one denied request"),
         };
-        ensure!(parse_exit_receipt(receipt)?.1 == 0, "expected a successful task");
+        let expected = std::env::var("ROVEWIRE_EXPECT_EXIT").ok().map(|v| v.parse::<i32>()).transpose()?.unwrap_or(0);
+        ensure!(parse_exit_receipt(receipt)?.1 == expected, "unexpected fixture exit code");
         ensure!(request(&conn, winner).await? == receipt, "winner receipt changed");
         ensure!(conn.paths().iter().any(|path| path.is_selected() && !path.is_relay()));
         conn.close(0u8.into(), b"reopen for lookup");
@@ -2421,14 +2456,14 @@ async fn main() -> Result<()> {
             return tokio::time::timeout(Duration::from_secs(300),
                 requester_step(url.parse()?, peer.parse()?, id, mode, None, Some(Path::new(dir)))).await?;
         }
-        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "submit-conflict" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events" | "lookup-attempt-events", [value]) => {
                     let cursor: i64 = value.parse()?;
                     ensure!(cursor >= 0, "negative event cursor");
                     Some(cursor)
                 }
-                ("submit-peer" | "lookup-peer" | "lookup-task-record", []) => None,
+                ("submit-peer" | "submit-conflict" | "lookup-peer" | "lookup-task-record", []) => None,
                 _ => anyhow::bail!("unexpected lookup arguments"),
             };
             ensure!(
@@ -2517,7 +2552,7 @@ async fn main() -> Result<()> {
             return tokio::time::timeout(Duration::from_secs(60),
                 paired_exchange(url.parse()?, role, SecretKey::from_bytes(&key))).await?;
         }
-        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report") => {
+        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report" | "serve-restart") => {
             let followup = match mode.as_str() {
                 "serve-peer" => Followup::None,
                 "serve-events" => Followup::Events,
@@ -2526,8 +2561,20 @@ async fn main() -> Result<()> {
                 _ => Followup::Query,
             };
             return tokio::time::timeout(
-                Duration::from_secs(if mode == "serve-report" { 300 } else { 60 }),
-                paired_exchange(url.parse()?, PairedRole::Worker { directory: Path::new(dir), followup }, SecretKey::generate()),
+                Duration::from_secs(if matches!(mode.as_str(), "serve-report" | "serve-restart") {
+                    300
+                } else {
+                    60
+                }),
+                paired_exchange(
+                    url.parse()?,
+                    if mode == "serve-restart" {
+                        PairedRole::RestartWorker { directory: Path::new(dir) }
+                    } else {
+                        PairedRole::Worker { directory: Path::new(dir), followup }
+                    },
+                    SecretKey::generate(),
+                ),
             )
             .await?;
         }

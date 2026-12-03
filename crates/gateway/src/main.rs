@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use rovewire_core::authority::Authority;
 #[cfg(feature = "node-core")]
 use rovewire_gateway::CoreConfig;
-use rovewire_gateway::{DirectMode, EndpointId, Gateway, GatewayConfig, RelayMode, SecretKey};
+use rovewire_gateway::{
+    DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, RelayMode, SecretKey,
+};
 use serde::Deserialize;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -21,11 +23,20 @@ struct Configuration {
     bind_addr: Option<SocketAddr>,
     #[serde(default)]
     relay: bool,
+    dsh_host: Option<DshConfiguration>,
     #[cfg(feature = "node-core")]
     database: Option<String>,
     #[cfg(feature = "node-core")]
     #[serde(default)]
     workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DshConfiguration {
+    address: SocketAddr,
+    token_file: std::path::PathBuf,
+    creation_grants: std::collections::HashMap<String, Vec<EndpointId>>,
 }
 
 #[cfg(feature = "node-core")]
@@ -89,6 +100,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
+    let gateway = if let Some(dsh) = configuration.dsh_host {
+        let token = std::fs::read_to_string(dsh.token_file)?;
+        gateway.with_dsh_host(DshHost::new(
+            dsh.address,
+            token.trim().to_owned(),
+            dsh.creation_grants,
+        )?)?
+    } else {
+        gateway
+    };
+
     let handle = gateway.attach();
     if configuration.relay {
         handle.online().await?;
@@ -123,8 +145,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tokio::signal::ctrl_c().await?;
     }
-    gateway.dispose().await?;
+    // Iroh stops accepting before it reports the endpoint closed. Stop the
+    // accept loops first so they cannot starve the transport during shutdown.
     listeners.shutdown().await;
+    gateway.dispose().await?;
     Ok(())
 }
 
