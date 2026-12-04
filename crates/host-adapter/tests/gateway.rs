@@ -1,16 +1,19 @@
+#[path = "support/restarting.rs"]
+mod restarting;
+use restarting::RestartingExecutor;
+
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
-use rovewire_core::host::{AttemptContext, IngressEvent};
+use rovewire_core::host::AttemptContext;
 use rovewire_gateway::{
-    ApiRequest, ApiResponse, CoreConfig, DeliveryIngress, DirectMode, ErrorCode, Executor, Gateway,
-    GatewayConfig, Lookup, Peer, RelayMode, SecretKey,
+    ApiRequest, ApiResponse, CoreConfig, DirectMode, ErrorCode, Executor, Gateway, GatewayConfig,
+    Lookup, Peer, RelayMode, SecretKey,
 };
 use rovewire_host_adapter::{
-    Delivery, FakeHost, HostAdapter, NativeEntry, NativeEvent, NativeHost, NativeOutcome,
+    FakeHost, HostAdapter, NativeEntry, NativeEvent, NativeHost, NativeOutcome,
 };
 use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState};
 use serde_json::json;
@@ -304,75 +307,6 @@ async fn required_host_gap_is_reported_via_gateway_and_remains_in_the_log() {
     assert_eq!(fake(&dir, vec![]).start_count().unwrap(), 1);
     client.dispose().await.unwrap();
     server.dispose().await.unwrap();
-}
-
-struct LostAck<'a, 'scope, 'client> {
-    inner: &'a mut DeliveryIngress<'scope, 'client>,
-    committed: Option<u64>,
-}
-
-impl Delivery for LostAck<'_, '_, '_> {
-    fn detail(&mut self, reference: &str, content: &str) -> Result<(), CoreError> {
-        self.inner.detail(reference, content)
-    }
-
-    fn append(&mut self, event: IngressEvent) -> Result<u64, CoreError> {
-        self.committed = Some(self.inner.append(event)?);
-        Err(CoreError::Storage(
-            "fixture dropped a committed cursor response".into(),
-        ))
-    }
-}
-
-struct RestartingExecutor {
-    outbox: PathBuf,
-    host: PathBuf,
-}
-
-impl Executor for RestartingExecutor {
-    fn execute(
-        &mut self,
-        context: &AttemptContext,
-        delivery: &mut DeliveryIngress<'_, '_>,
-    ) -> Result<(), CoreError> {
-        let committed = {
-            let host = FakeHost::open(
-                &self.host,
-                vec![
-                    NativeEvent::Output("replay me".into()),
-                    NativeEvent::Output("next position".into()),
-                    NativeEvent::Terminal(NativeOutcome::Completed),
-                ],
-            )?;
-            let mut adapter = HostAdapter::open(&self.outbox, "fixture", host)?;
-            let mut lossy = LostAck {
-                inner: delivery,
-                committed: None,
-            };
-            assert!(matches!(
-                adapter.drive(context, &mut lossy),
-                Err(CoreError::Storage(_))
-            ));
-            lossy.committed.unwrap()
-        };
-
-        let host = FakeHost::open(&self.host, vec![])?;
-        let mut adapter = HostAdapter::open(&self.outbox, "fixture", host)?;
-        let mut replay = LostAck {
-            inner: delivery,
-            committed: None,
-        };
-        assert!(matches!(
-            adapter.drive(context, &mut replay),
-            Err(CoreError::Storage(_))
-        ));
-        assert_eq!(replay.committed, Some(committed));
-        assert_eq!(
-            adapter.drive(context, delivery)?.outcome,
-            AgentAttemptOutcome::Completed
-        );
-        Ok(())
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

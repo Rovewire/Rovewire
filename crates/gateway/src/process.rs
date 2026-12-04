@@ -5,12 +5,15 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use crate::transport::deadline;
+use crate::transport::{DEFAULT_DEADLINE, deadline};
 use crate::wire::{MAX_HELLO_BYTES, decode, read_frame};
 use crate::{EndpointAddr, GatewayError};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+// The child can spend its full Gateway deadline draining before it exits.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = DEFAULT_DEADLINE.saturating_add(EXIT_GRACE);
+const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Owns a child created from the rovewire-gateway binary. An attached client
 /// uses its own Peer and never receives this process handle.
@@ -54,9 +57,13 @@ impl OwnedGatewayProcess {
     }
 
     /// Requests graceful shutdown by closing stdin and reaps the child.
-    pub async fn dispose(mut self) -> Result<(), GatewayError> {
+    pub async fn dispose(self) -> Result<(), GatewayError> {
+        self.dispose_within(STOP_TIMEOUT).await
+    }
+
+    async fn dispose_within(mut self, grace: Duration) -> Result<(), GatewayError> {
         drop(self.child.stdin.take());
-        match timeout(STOP_TIMEOUT, self.child.wait()).await {
+        match timeout(grace, self.child.wait()).await {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(_) => Err(GatewayError::unavailable()),
             Err(_) => {
@@ -68,8 +75,35 @@ impl OwnedGatewayProcess {
 }
 
 async fn kill_and_reap(child: &mut Child) -> Result<(), GatewayError> {
-    deadline(STOP_TIMEOUT, async {
+    deadline(REAP_TIMEOUT, async {
         child.kill().await.map_err(|_| GatewayError::unavailable())
     })
     .await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{ErrorCode, SecretKey};
+
+    #[tokio::test]
+    async fn owned_dispose_kills_and_reaps_a_child_that_ignores_stdin() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let process = OwnedGatewayProcess {
+            child,
+            addr: EndpointAddr::new(SecretKey::generate().public()),
+        };
+        let error = process
+            .dispose_within(Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Timeout);
+        assert!(!Path::new("/proc").join(pid.to_string()).exists());
+    }
 }

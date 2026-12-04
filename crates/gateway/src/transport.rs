@@ -27,7 +27,7 @@ use crate::{
 
 const MAX_LINKS: usize = 16;
 const MAX_CALLS_PER_DIRECTION: usize = 8;
-const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 const LINK_CLOSED: VarInt = VarInt::from_u32(0);
 
 #[derive(Clone, Copy, Default)]
@@ -140,6 +140,15 @@ impl Gateway {
 
     pub fn attach(&self) -> GatewayHandle {
         self.handle.clone()
+    }
+
+    /// Revoke a member in the running Node Core and return the Authority revision.
+    /// The owner must retain this decision when provisioning a replacement Core.
+    #[cfg(feature = "node-core")]
+    pub async fn revoke_member(&self, requester: EndpointId) -> Result<u64, GatewayError> {
+        let state = &self.handle.0;
+        let core = state.core.as_ref().ok_or_else(GatewayError::unavailable)?;
+        deadline(state.deadline, core.revoke_member(requester.to_string())).await
     }
 
     /// Install the DSH bridge before sharing the Gateway's first attachment.

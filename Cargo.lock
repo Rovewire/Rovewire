@@ -2596,9 +2596,11 @@ dependencies = [
 name = "rovewire-host-adapter"
 version = "0.1.0"
 dependencies = [
+ "iroh-relay",
  "rovewire-core",
  "rovewire-gateway",
  "rovewire-protocol",
+ "rovewire-replica",
  "rusqlite",
  "serde",
  "serde_json",

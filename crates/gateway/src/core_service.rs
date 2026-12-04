@@ -71,6 +71,7 @@ type IngressJob = Box<dyn FnOnce(&Node) + Send>;
 enum Job {
     Client(ClientJob),
     Ingress(IngressJob),
+    RevokeMember(String, oneshot::Sender<u64>),
     Stop,
 }
 
@@ -230,6 +231,9 @@ impl CoreService {
                     match job {
                         Job::Client(job) => node.dispatch_job(job),
                         Job::Ingress(operation) => operation(&node),
+                        Job::RevokeMember(requester, reply) => {
+                            let _ = reply.send(node.authority.revoke_member(&requester));
+                        }
                         // The runner keeps ingress open until it drains admitted work.
                         Job::Stop => {
                             node.executor.take();
@@ -256,23 +260,33 @@ impl CoreService {
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
+        self.enqueue(Job::Client(ClientJob {
+            requester,
+            request,
+            windows,
+            reply,
+        }))?;
+        response.await.map_err(|_| GatewayError::unavailable())?
+    }
+
+    pub(crate) async fn revoke_member(&self, requester: String) -> Result<u64, GatewayError> {
+        let (reply, response) = oneshot::channel();
+        self.enqueue(Job::RevokeMember(requester, reply))?;
+        response.await.map_err(|_| GatewayError::unavailable())
+    }
+
+    fn enqueue(&self, job: Job) -> Result<(), GatewayError> {
         self.admission
             .lock()
             .expect("core channel lock")
             .as_ref()
             .ok_or_else(GatewayError::unavailable)?
             .sender
-            .try_send(Job::Client(ClientJob {
-                requester,
-                request,
-                windows,
-                reply,
-            }))
+            .try_send(job)
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => GatewayError::overloaded("core queue full"),
                 mpsc::error::TrySendError::Closed(_) => GatewayError::unavailable(),
-            })?;
-        response.await.map_err(|_| GatewayError::unavailable())?
+            })
     }
 
     pub(crate) fn stop(&self) {
