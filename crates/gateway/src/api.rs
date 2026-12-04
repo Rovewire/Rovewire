@@ -31,6 +31,9 @@ impl Default for HelloOffer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApiRequest {
+    DshSession {
+        request: crate::DshSessionRequest,
+    },
     CreateSession {
         request_id: String,
         workspace_id: String,
@@ -69,6 +72,9 @@ pub enum ApiRequest {
 impl ApiRequest {
     pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
         require(selected, NATIVE_API)?;
+        if matches!(self, Self::DshSession { .. }) {
+            require(selected, crate::DSH_SESSION_V1)?;
+        }
         if matches!(self, Self::EventsAfter { .. } | Self::AckCursor { .. }) {
             require(selected, SESSION_PULL)?;
         }
@@ -87,6 +93,7 @@ fn require(selected: &[String], name: &str) -> Result<(), GatewayError> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "data", rename_all = "snake_case")]
 pub enum ApiResponse {
+    DshSession(serde_json::Value),
     CreateSession(SessionRecord),
     SubmitTurn(TurnOutcome),
     EventsAfter(PullBatch),

@@ -399,6 +399,9 @@ impl Node {
     ) -> Result<EncodedReply, GatewayError> {
         self.authority.check_member(requester)?;
         let response = match request {
+            ApiRequest::DshSession { .. } => {
+                unreachable!("DSH requests are dispatched by the Gateway")
+            }
             ApiRequest::CreateSession {
                 request_id,
                 workspace_id,
