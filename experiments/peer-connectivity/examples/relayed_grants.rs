@@ -382,6 +382,28 @@ async fn append_ranges(partial: &Path, request_id: &str, end: u64,
     Ok(())
 }
 
+/// Verify contiguous ranges on the resumed connection before reporting observed bytes.
+async fn serve_resumed_ranges(conn: &Connection, dir: &Path, prefix: u64, size: u64) -> Result<()> {
+    let mut cursor = prefix;
+    let mut first_offset = None;
+    while cursor < size {
+        let (frame, send) = read_frame(conn).await?;
+        ensure!(operation_name(frame.tag)? == "range", "expected resumed range");
+        let offset: u64 = frame.args[1].parse()?;
+        let length: u64 = frame.args[2].parse()?;
+        ensure!(offset == cursor && length > 0 && length <= size - cursor,
+                "noncontiguous or invalid resumed range");
+        let reply = dispatch_frame(dir, frame, conn.remote_id()).await?;
+        ensure!(reply.len() as u64 == length * 2, "incomplete encoded range");
+        deliver(conn, send, &reply, ReplyDelivery::Send).await?;
+        first_offset.get_or_insert(offset);
+        cursor += length;
+    }
+    let first = first_offset.context("no resumed ranges")?;
+    println!("resumed_offset={first} resumed_bytes={}", cursor - first);
+    Ok(())
+}
+
 /// Simulate an authenticated worker returning a valid-length but incorrect range.
 async fn send_corrupt_range(conn: &Connection, workspace: &Path) -> Result<()> {
     let (frame, mut send) = read_frame(conn).await?;
@@ -1448,9 +1470,7 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                     next.closed().await;
                     let resumed = admit_next(&ep, &[peer]).await?;
                     dispatch(&resumed, dir).await?;
-                    for _ in 0..(size - prefix).div_ceil(65536) {
-                        dispatch(&resumed, dir).await?;
-                    }
+                    serve_resumed_ranges(&resumed, dir, prefix, size).await?;
                     next = resumed;
                 }
             }
