@@ -528,6 +528,13 @@ def stream_events(binary, paths, relay_url, directory, root, timeout=120):
         stop_process(worker)
 
 
+def checkpoint_resume(lines):
+    """Require exactly one range summary for the 4 MiB reconnect fixture."""
+    expected = "resumed_offset=70001 resumed_bytes=4124303"
+    summaries = [line for line in lines if line.startswith("resumed_offset=")]
+    return summaries == [expected]
+
+
 def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plain=False,
                     worker_route=None):
     """4 MiB report: interrupt at the checkpoint, resume, verify and publish."""
@@ -568,7 +575,7 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
                   "resumed_bytes": None, "verified_line": verified_line,
                   "published_files": published}
         resume_line = next((line for line in lines if line.startswith("resumed_offset=")), None)
-        if resume_line:
+        if resume_line and " resumed_bytes=" in resume_line:
             result["resumed_bytes"] = resume_line.split("resumed_bytes=")[1]
             result["resumed_offset"] = resume_line.split()[0].split("=")[1]
         if plain:
@@ -578,7 +585,7 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
             return result, None
         summary, worker_errors = worker.communicate(timeout=timeout)
         db = read_db(directory)
-        passed = (fetch.returncode == 0 and digest and published == [digest]
+        passed = (fetch.returncode == 0 and checkpoint_resume(lines) and digest and published == [digest]
                   and len(db["starts"]) == 1 and summary.strip() == "receipt_matched=true starts=1")
         # Independent digest comparison against the worker's original report.
         worker_report = next(directory.glob("*.json"), None)
