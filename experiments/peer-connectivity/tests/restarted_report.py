@@ -1,9 +1,11 @@
 """Exercise report checkpoint recovery with distinct requester processes on a private relay."""
 
+from concurrent.futures import ThreadPoolExecutor
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import uuid
@@ -11,7 +13,26 @@ import uuid
 from restarted_requester import read_identity
 
 
-def verify(probe, relay):
+def kill_after_checkpoint(command, key):
+    with subprocess.Popen(command, env={**os.environ, "ROVEWIRE_HOLD_REPORT_CHECKPOINT": "1"},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        process.stdin.write(key)
+        process.stdin.close()
+        def checkpoint_ready():
+            return any(line.rstrip() == b"checkpoint_bytes=70001" for line in process.stdout)
+
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            try:
+                if not reader.submit(checkpoint_ready).result(timeout=120):
+                    raise RuntimeError("requester exited before checkpoint")
+            finally:
+                process.kill()
+                process.wait(timeout=10)
+        if process.returncode != -signal.SIGKILL:
+            raise RuntimeError("requester did not terminate by SIGKILL")
+
+
+def verify(probe, relay, *, kill_requester=False):
     key = os.urandom(32)
     with tempfile.TemporaryDirectory() as root:
         workspace, output = (Path(root) / name for name in ("worker", "reports"))
@@ -39,7 +60,9 @@ def verify(probe, relay):
             def run(mode):
                 return subprocess.check_output([probe, mode, *args, output], input=key, timeout=180).splitlines()
 
-            if b"checkpoint_bytes=70001" not in run("checkpoint-report"):
+            if kill_requester:
+                kill_after_checkpoint([probe, "checkpoint-report", *args, output], key)
+            elif b"checkpoint_bytes=70001" not in run("checkpoint-report"):
                 raise RuntimeError("first process did not confirm its checkpoint")
             if any(path.name[0] != "." for path in output.iterdir()):
                 raise RuntimeError("partial report published before restart")
@@ -64,5 +87,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("probe")
     parser.add_argument("relay")
+    parser.add_argument("--kill-requester", action="store_true")
     arguments = parser.parse_args()
-    verify(arguments.probe, arguments.relay)
+    verify(arguments.probe, arguments.relay, kill_requester=arguments.kill_requester)

@@ -1467,7 +1467,7 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                     dispatch(&next, dir).await?;
                 }
                 if prefix < size {
-                    next.closed().await;
+                    // A killed requester cannot send a close frame. Admit its replacement immediately.
                     let resumed = admit_next(&ep, &[peer]).await?;
                     // A replacement requester revalidates the receipt, task and manifest.
                     for _ in 0..3 {
@@ -2077,9 +2077,14 @@ async fn receive_peer_report(
     if mode == "checkpoint-report" {
         ensure!(prefix < size, "report does not require a checkpoint");
         fs::hard_link(partial, checkpoint)?;
+        drop(staging);
         #[cfg(unix)]
         fs::File::open(directory)?.sync_all()?;
         println!("checkpoint_bytes={prefix}");
+        if env::var_os("ROVEWIRE_HOLD_REPORT_CHECKPOINT").is_some() {
+            // Keep the connection and receiver lock live for the process-loss fixture.
+            std::future::pending::<()>().await;
+        }
         return Ok(());
     }
     if prefix < size {
