@@ -20,11 +20,14 @@ class CheckpointResumeTest(unittest.TestCase):
 
 
 class IntegrityRejectionTest(unittest.TestCase):
-    def test_requires_verifier_failure_after_resume_and_empty_destination(self):
+    def test_requires_verifier_failure_after_resume_with_only_receiver_lock(self):
         checkpoint = ["resumed_offset=70001 resumed_bytes=4124303"]
         mismatch = "Error: report integrity mismatch"
-        self.assertTrue(integrity_rejection(1, mismatch, checkpoint, []))
-        for args in ((0, mismatch, checkpoint, []), (1, "connection lost", checkpoint, []),
-                     (1, mismatch, [], []), (1, mismatch, checkpoint, [".partial"])):
+        lock = [".report-receiver.lock"]
+        self.assertTrue(integrity_rejection(1, mismatch, checkpoint, lock))
+        for args in ((0, mismatch, checkpoint, lock), (1, "connection lost", checkpoint, lock),
+                     (1, mismatch, [], lock), (1, mismatch, checkpoint, []),
+                     (1, mismatch, checkpoint, lock + [".partial"]),
+                     (1, mismatch, checkpoint, lock + ["ab" * 32])):
             with self.subTest(args=args):
                 self.assertFalse(integrity_rejection(*args))

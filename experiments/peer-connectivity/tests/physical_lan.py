@@ -539,7 +539,7 @@ def integrity_rejection(exit_code, errors, lines, entries):
     """Accept only a completed transfer rejected by the artifact verifier."""
     return (exit_code != 0 and checkpoint_resume(lines)
             and "Error: report integrity mismatch" in errors.splitlines()
-            and not entries)
+            and entries == [".report-receiver.lock"])
 
 
 def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plain=False,
