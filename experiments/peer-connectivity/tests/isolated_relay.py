@@ -90,6 +90,12 @@ def run(relay, probe, receipt_probe=None):
                         recovered.append({"exit_code": 17 if fail_task else 0,
                                           "starts": 1, "relay_bytes": traffic})
                         after = current
+
+                    from restarted_report import verify as verify_report_restart
+                    verify_report_restart(receipt_probe, url)
+                    current = counters()
+                    if any(current[key] <= after[key] for key in after):
+                        raise RuntimeError("no bidirectional relay traffic during report restart")
             finally:
                 server.terminate()
                 server.wait(timeout=10)
