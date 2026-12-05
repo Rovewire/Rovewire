@@ -607,7 +607,8 @@ def main():
     parser.add_argument("--relay-wsl", required=True, help="WSL path of iroh-relay")
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument("--timeout", type=float, default=180)
-    parser.add_argument("--scenarios", nargs="+", default=["direct", "relay", "stream", "report", "corrupt"])
+    scenarios = ("direct", "relay", "stream", "report", "corrupt")
+    parser.add_argument("--scenarios", nargs="+", choices=scenarios, default=scenarios)
     arguments = parser.parse_args()
     if not SERIAL or not PHONE_IP:
         raise SystemExit("set ROVEWIRE_ADB_SERIAL and ROVEWIRE_PHONE_LAN_IP")
