@@ -2,7 +2,7 @@
 
 import unittest
 
-from physical_lan import checkpoint_resume
+from physical_lan import checkpoint_resume, integrity_rejection
 
 
 class CheckpointResumeTest(unittest.TestCase):
@@ -17,3 +17,14 @@ class CheckpointResumeTest(unittest.TestCase):
                       ["resumed_offset=70001"], ["resumed_offset=70001 resumed_bytes=4194304"]):
             with self.subTest(lines=lines):
                 self.assertFalse(checkpoint_resume(lines))
+
+
+class IntegrityRejectionTest(unittest.TestCase):
+    def test_requires_verifier_failure_after_resume_and_empty_destination(self):
+        checkpoint = ["resumed_offset=70001 resumed_bytes=4124303"]
+        mismatch = "Error: report integrity mismatch"
+        self.assertTrue(integrity_rejection(1, mismatch, checkpoint, []))
+        for args in ((0, mismatch, checkpoint, []), (1, "connection lost", checkpoint, []),
+                     (1, mismatch, [], []), (1, mismatch, checkpoint, [".partial"])):
+            with self.subTest(args=args):
+                self.assertFalse(integrity_rejection(*args))

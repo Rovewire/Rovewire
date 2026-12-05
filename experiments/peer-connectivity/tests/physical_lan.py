@@ -535,6 +535,13 @@ def checkpoint_resume(lines):
     return summaries == [expected]
 
 
+def integrity_rejection(exit_code, errors, lines, entries):
+    """Accept only a completed transfer rejected by the artifact verifier."""
+    return (exit_code != 0 and checkpoint_resume(lines)
+            and "Error: report integrity mismatch" in errors.splitlines()
+            and not entries)
+
+
 def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plain=False,
                     worker_route=None):
     """4 MiB report: interrupt at the checkpoint, resume, verify and publish."""
@@ -566,7 +573,7 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
         errors = fetch.stderr.decode(errors="replace")
         verified_line = next((line for line in lines if line.startswith("verified_bytes=")), None)
         digest = verified_line.split("sha256=")[1] if verified_line and "sha256=" in verified_line else None
-        listing = shell(f"ls {report_dir}", check=False).stdout.decode().split()
+        listing = shell(f"ls -A {report_dir}").stdout.decode().split()
         published = [name for name in listing if len(name) == 64]
         result = {"scenario": "relay-report-resume" if not plain else "relay-report-corrupt",
                   "request_id": request, "device_lines": lines,
@@ -580,7 +587,7 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
             result["resumed_offset"] = resume_line.split()[0].split("=")[1]
         if plain:
             # Corrupted payload: the requester must fail verification and publish nothing.
-            result["passed"] = fetch.returncode != 0 and not published
+            result["passed"] = integrity_rejection(fetch.returncode, errors, lines, listing)
             stop_process(worker)
             return result, None
         summary, worker_errors = worker.communicate(timeout=timeout)
