@@ -42,16 +42,12 @@ from mumu_receipt_ladder import lines_of, field
 
 WSL = ["wsl", "-d", "Ubuntu", "--", "bash", "-c"]
 RELAY_PORT = 19101
-GATEWAY_PORT = 19102
 METRICS_PORT = 19103
 PLAIN_PORT = 19104
 DIRECT_PORT = 19110
 PROBE = "relayed_grants"
 SERIAL = os.environ.get("ROVEWIRE_ADB_SERIAL", "")
 PHONE_IP = os.environ.get("ROVEWIRE_PHONE_LAN_IP", "")
-FAULT_GATEWAY = os.environ.get(
-    "ROVEWIRE_FAULT_GATEWAY",
-    str(Path(__file__).resolve().parents[2] / "fault-gateway" / "fault_gateway.py"))
 
 
 def wsl(command, timeout=120):
@@ -73,10 +69,7 @@ def wsl_popen(command):
 def wsl_worker(binary, directory, mode, route, root, extra_env=""):
     """Start one worker process in WSL; the workspace itself is a DrvFS directory."""
     workspace = wsl_path(directory)
-    env = ""
-    if not extra_env.startswith("PLAIN_RELAY "):
-        env = f"ROVEWIRE_RELAY_CA_DER={shlex.quote(wsl_path(root / 'root.der'))} "
-    extra_env = extra_env.removeprefix("PLAIN_RELAY ")
+    env = f"ROVEWIRE_RELAY_CA_DER={shlex.quote(wsl_path(root / 'root.der'))} "
     command = (f"cd {shlex.quote(workspace)} && {env}{extra_env}"
                f"exec {shlex.quote(binary)} {mode} {shlex.quote(route)} {shlex.quote(workspace)}")
     return wsl_popen(command)
@@ -178,9 +171,6 @@ class WslRelay:
     def url(self, port=None):
         return f"https://127.0.0.1:{port or self.port}"
 
-    def plain_url(self):
-        return f"http://127.0.0.1:{PLAIN_PORT}"
-
     def counters(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://{self.wsl_address}:{METRICS_PORT}/metrics", timeout=3) as response:
@@ -209,7 +199,7 @@ class WslRelay:
         if result.returncode:
             raise RuntimeError(f"certificate generation failed: {result.stderr.decode()}")
         (self.directory / "relay.toml").write_text(
-            f'http_bind_addr="0.0.0.0:{PLAIN_PORT}"\n'
+            f'http_bind_addr="127.0.0.1:{PLAIN_PORT}"\n'
             "enable_quic_addr_discovery=false\n"
             f'enable_metrics=true\nmetrics_bind_addr="0.0.0.0:{METRICS_PORT}"\n'
             '[tls]\ncert_mode="Manual"\n'
@@ -542,12 +532,11 @@ def integrity_rejection(exit_code, errors, lines, entries):
             and entries == [".report-receiver.lock"])
 
 
-def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plain=False,
-                    worker_route=None):
+def report_transfer(binary, paths, relay_url, directory, root, timeout=300, corrupt=False):
     """4 MiB report: interrupt at the checkpoint, resume, verify and publish."""
     directory.mkdir(parents=True)
-    extra = ("PLAIN_RELAY " if plain else "") + "ROVEWIRE_LARGE_REPORT=1 "
-    worker = wsl_worker(binary, directory, "serve-report", worker_route or relay_url, root, extra)
+    mode = "serve-corrupt-report" if corrupt else "serve-report"
+    worker = wsl_worker(binary, directory, mode, relay_url, root, "ROVEWIRE_LARGE_REPORT=1 ")
     request = uuid.uuid4().hex
     key = os.urandom(32)
     report_dir = f"{paths['dir']}/report-{request}"
@@ -557,7 +546,7 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
         shell(f"mkdir -p {report_dir}")
         # serve-report expects the submission whose acceptance reply is lost first.
         submit = device_popen(paths, ["submit-peer", relay_url, worker_id, request],
-                              key_file, ca=not plain)
+                              key_file, ca=True)
         try:
             identity_line = submit.stdout.readline().decode(errors="replace").strip()
             worker.stdin.write(endpoint_id(identity_line) + "\n")
@@ -567,21 +556,21 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
             stop_process(submit)
         if field(lines_of(submit_output), "submission_reply_lost=") != "true":
             raise RuntimeError(f"report submission failed: {submit_output!r} {submit_errors!r}")
-        if not plain:
+        if not corrupt:
             staged = device_run(paths, ["checkpoint-report", relay_url, worker_id, request, report_dir],
                                 key_file, ca=True, timeout=timeout)
             if staged.returncode or lines_of(staged.stdout).count("checkpoint_bytes=70001") != 1:
                 raise RuntimeError("first requester did not commit the report checkpoint")
-        mode = "fetch-report" if plain else "resume-report"
+        mode = "fetch-report" if corrupt else "resume-report"
         fetch = device_run(paths, [mode, relay_url, worker_id, request, report_dir],
-                           key_file, ca=not plain, timeout=timeout)
+                           key_file, ca=True, timeout=timeout)
         lines = lines_of(fetch.stdout)
         errors = fetch.stderr.decode(errors="replace")
         verified_line = next((line for line in lines if line.startswith("verified_bytes=")), None)
         digest = verified_line.split("sha256=")[1] if verified_line and "sha256=" in verified_line else None
         listing = shell(f"ls -A {report_dir}").stdout.decode().split()
         published = [name for name in listing if len(name) == 64]
-        result = {"scenario": "relay-report-resume" if not plain else "relay-report-corrupt",
+        result = {"scenario": "relay-report-resume" if not corrupt else "relay-report-corrupt",
                   "request_id": request, "device_lines": lines,
                   "device_stderr": errors.strip(), "device_exit": fetch.returncode,
                   "resumed_offset": field(lines, "resumed_offset="),
@@ -591,12 +580,13 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
         if resume_line and " resumed_bytes=" in resume_line:
             result["resumed_bytes"] = resume_line.split("resumed_bytes=")[1]
             result["resumed_offset"] = resume_line.split()[0].split("=")[1]
-        if plain:
-            # Corrupted payload: the requester must fail verification and publish nothing.
-            result["passed"] = integrity_rejection(fetch.returncode, errors, lines, listing)
-            stop_process(worker)
-            return result, None
         summary, worker_errors = worker.communicate(timeout=timeout)
+        if corrupt:
+            result.update(worker_summary=summary.strip(), worker_stderr=worker_errors.strip())
+            result["passed"] = (integrity_rejection(fetch.returncode, errors, lines, listing)
+                                and worker.returncode == 0 and checkpoint_resume(summary.splitlines())
+                                and summary.splitlines().count("receipt_matched=true starts=1") == 1)
+            return result, None
         db = read_db(directory)
         passed = (fetch.returncode == 0 and checkpoint_resume(lines) and digest and published == [digest]
                   and worker.returncode == 0 and checkpoint_resume(summary.splitlines())
@@ -685,39 +675,10 @@ def main():
             records.append(record)
             print(json.dumps({"scenario": record["scenario"], "passed": record["passed"]}), flush=True)
         if "corrupt" in arguments.scenarios:
-            remove_reverse(RELAY_PORT)
-            if forwarder:
-                forwarder.stop()
-            gateway_dir = root / "gateway"
-            gateway_dir.mkdir()
-            telemetry = gateway_dir / "telemetry.json"
-            gateway = subprocess.Popen(
-                [sys.executable, "-B", FAULT_GATEWAY,
-                 "--listen", f"0.0.0.0:{GATEWAY_PORT}",
-                 "--upstream", f"{relay.wsl_address}:{PLAIN_PORT}",
-                 "--profile", "L0-Baseline", "--seed", "20251130",
-                 "--corrupt-mode", "flip", "--corrupt-prob", "0.0005",
-                 "--corrupt-direction", "down",
-                 "--telemetry-file", str(telemetry), "--log-level", "warning"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(1.0)
-            reverse(RELAY_PORT, GATEWAY_PORT)
-            try:
-                record, _ = report_transfer(arguments.worker_wsl, paths,
-                                            f"http://127.0.0.1:{RELAY_PORT}",
-                                            root / "corrupt", root, arguments.timeout, plain=True,
-                                            worker_route=relay.plain_url())
-                record["gateway_telemetry"] = (json.loads(telemetry.read_text())
-                                               if telemetry.is_file() else None)
-                records.append(record)
-                print(json.dumps({"scenario": record["scenario"], "passed": record["passed"]}), flush=True)
-            finally:
-                remove_reverse(RELAY_PORT)
-                gateway.terminate()
-                try:
-                    gateway.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    gateway.kill()
+            record, _ = report_transfer(arguments.worker_wsl, paths, relay.url(),
+                                        root / "corrupt", root, arguments.timeout, corrupt=True)
+            records.append(record)
+            print(json.dumps({"scenario": record["scenario"], "passed": record["passed"]}), flush=True)
     finally:
         remove_reverse(RELAY_PORT)
         if forwarder:

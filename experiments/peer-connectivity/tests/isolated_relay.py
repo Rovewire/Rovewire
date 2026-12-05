@@ -94,6 +94,7 @@ def run(relay, probe, receipt_probe=None):
                     from restarted_report import verify as verify_report_restart
                     verify_report_restart(receipt_probe, url)
                     verify_report_restart(receipt_probe, url, kill_requester=True)
+                    verify_report_restart(receipt_probe, url, corrupt=True)
                     current = counters()
                     if any(current[key] <= after[key] for key in after):
                         raise RuntimeError("no bidirectional relay traffic during report restart")
