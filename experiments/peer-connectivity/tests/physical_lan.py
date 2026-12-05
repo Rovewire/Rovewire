@@ -593,7 +593,8 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
         summary, worker_errors = worker.communicate(timeout=timeout)
         db = read_db(directory)
         passed = (fetch.returncode == 0 and checkpoint_resume(lines) and digest and published == [digest]
-                  and len(db["starts"]) == 1 and summary.strip() == "receipt_matched=true starts=1")
+                  and worker.returncode == 0 and checkpoint_resume(summary.splitlines())
+                  and len(db["starts"]) == 1 and summary.splitlines().count("receipt_matched=true starts=1") == 1)
         # Independent digest comparison against the worker's original report.
         worker_report = next(directory.glob("*.json"), None)
         local = directory / "published.json"
