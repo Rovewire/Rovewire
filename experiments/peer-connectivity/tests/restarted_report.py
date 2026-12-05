@@ -32,14 +32,15 @@ def kill_after_checkpoint(command, key):
             raise RuntimeError("requester did not terminate by SIGKILL")
 
 
-def verify(probe, relay, *, kill_requester=False):
+def verify(probe, relay, *, kill_requester=False, corrupt=False):
     key = os.urandom(32)
     with tempfile.TemporaryDirectory() as root:
         workspace, output = (Path(root) / name for name in ("worker", "reports"))
         workspace.mkdir()
         output.mkdir()
+        worker_mode = "serve-corrupt-report" if corrupt else "serve-report"
         worker = subprocess.Popen(
-            [probe, "serve-report", relay, workspace], env={**os.environ, "ROVEWIRE_LARGE_REPORT": "1"},
+            [probe, worker_mode, relay, workspace], env={**os.environ, "ROVEWIRE_LARGE_REPORT": "1"},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         try:
@@ -60,6 +61,19 @@ def verify(probe, relay, *, kill_requester=False):
             def run(mode):
                 return subprocess.check_output([probe, mode, *args, output], input=key, timeout=180).splitlines()
 
+            if corrupt:
+                rejected = subprocess.run([probe, "fetch-report", *args, output], input=key,
+                                          capture_output=True, timeout=180)
+                summary, _ = worker.communicate(timeout=65)
+                checkpoint = "resumed_offset=70001 resumed_bytes=4124303"
+                if (not rejected.returncode or worker.returncode
+                        or rejected.stdout.splitlines().count(checkpoint.encode()) != 1
+                        or b"Error: report integrity mismatch" not in rejected.stderr.splitlines()
+                        or summary.splitlines() != [checkpoint, "receipt_matched=true starts=1"]
+                        or [p.name for p in output.iterdir()] != [".report-receiver.lock"]):
+                    raise RuntimeError("corrupted report did not reach the expected verifier rejection")
+                print(checkpoint, "integrity_mismatch=true published=false starts=1")
+                return
             if kill_requester:
                 kill_after_checkpoint([probe, "checkpoint-report", *args, output], key)
             elif b"checkpoint_bytes=70001" not in run("checkpoint-report"):
@@ -88,5 +102,6 @@ if __name__ == "__main__":
     parser.add_argument("probe")
     parser.add_argument("relay")
     parser.add_argument("--kill-requester", action="store_true")
+    parser.add_argument("--corrupt", action="store_true")
     arguments = parser.parse_args()
-    verify(arguments.probe, arguments.relay, kill_requester=arguments.kill_requester)
+    verify(arguments.probe, arguments.relay, kill_requester=arguments.kill_requester, corrupt=arguments.corrupt)

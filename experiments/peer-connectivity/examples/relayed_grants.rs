@@ -1350,6 +1350,7 @@ enum Followup {
     Events,
     Replay,
     Report,
+    CorruptReport,
 }
 
 enum PairedRole<'a> {
@@ -1458,13 +1459,17 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                     serve_request(&ep, &[peer], dir, ReplyDelivery::Send, Some(next)).await?;
                 next = followup;
             }
-            if followup == Followup::Report {
+            if matches!(followup, Followup::Report | Followup::CorruptReport) {
                 let manifest = handle(&next, dir, ReplyDelivery::Send).await?;
                 let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
                 let size = report_size(report.artifact.size)?;
                 let prefix = size.min(REPORT_CHECKPOINT);
-                for _ in 0..prefix.div_ceil(65536) {
-                    dispatch(&next, dir).await?;
+                for index in 0..prefix.div_ceil(65536) {
+                    if index == 0 && followup == Followup::CorruptReport {
+                        send_corrupt_range(&next, dir).await?;
+                    } else {
+                        dispatch(&next, dir).await?;
+                    }
                 }
                 if prefix < size {
                     // A killed requester cannot send a close frame. Admit its replacement immediately.
@@ -2610,16 +2615,17 @@ async fn main() -> Result<()> {
             return tokio::time::timeout(Duration::from_secs(60),
                 paired_exchange(url.parse()?, role, SecretKey::from_bytes(&key))).await?;
         }
-        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report" | "serve-restart") => {
+        [mode, url, dir] if matches!(mode.as_str(), "serve-peer" | "serve-events" | "serve-record" | "serve-replay" | "serve-report" | "serve-corrupt-report" | "serve-restart") => {
             let followup = match mode.as_str() {
                 "serve-peer" => Followup::None,
                 "serve-events" => Followup::Events,
                 "serve-replay" => Followup::Replay,
                 "serve-report" => Followup::Report,
+                "serve-corrupt-report" => Followup::CorruptReport,
                 _ => Followup::Query,
             };
             return tokio::time::timeout(
-                Duration::from_secs(if matches!(mode.as_str(), "serve-report" | "serve-restart") {
+                Duration::from_secs(if matches!(mode.as_str(), "serve-report" | "serve-corrupt-report" | "serve-restart") {
                     300
                 } else {
                     60
