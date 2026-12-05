@@ -2081,7 +2081,20 @@ async fn receive_peer_report(
     ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected relay path");
     if mode == "checkpoint-report" {
         ensure!(prefix < size, "report does not require a checkpoint");
-        fs::hard_link(partial, checkpoint)?;
+        // Android shell storage can deny hard links. Reserve the checkpoint name
+        // exclusively and acknowledge it only after the complete prefix is synced.
+        let mut saved = fs::File::create_new(&checkpoint)?;
+        let persisted = (|| -> Result<()> {
+            let copied = std::io::copy(&mut fs::File::open(partial)?, &mut saved)?;
+            ensure!(copied == prefix, "incomplete report checkpoint");
+            saved.sync_all()?;
+            Ok(())
+        })();
+        drop(saved);
+        if let Err(error) = persisted {
+            fs::remove_file(&checkpoint)?;
+            return Err(error);
+        }
         drop(staging);
         #[cfg(unix)]
         fs::File::open(directory)?.sync_all()?;
