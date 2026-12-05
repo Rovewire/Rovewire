@@ -1469,7 +1469,10 @@ async fn paired_exchange(route: RecoveryRoute, role: PairedRole<'_>, key: Secret
                 if prefix < size {
                     next.closed().await;
                     let resumed = admit_next(&ep, &[peer]).await?;
-                    dispatch(&resumed, dir).await?;
+                    // A replacement requester revalidates the receipt, task and manifest.
+                    for _ in 0..3 {
+                        dispatch(&resumed, dir).await?;
+                    }
                     serve_resumed_ranges(&resumed, dir, prefix, size).await?;
                     next = resumed;
                 }
@@ -2043,7 +2046,7 @@ impl Drop for ReportStagingFile {
 
 async fn receive_peer_report(
     endpoint: &Endpoint, destination: EndpointAddr, conn: &Connection,
-    id: &str, receipt: &str, record: &str, directory: &Path,
+    id: &str, receipt: &str, record: &str, directory: &Path, mode: &str,
 ) -> Result<()> {
     let manifest = send_request(conn, 2, id).await?;
     let report = rovewire_protocol::report::ReportManifest::decode(&manifest)?;
@@ -2053,12 +2056,40 @@ async fn receive_peer_report(
     let staging = ReportStagingFile::create(directory)?;
     let partial = staging.0.as_path();
     let prefix = size.min(REPORT_CHECKPOINT);
+    use sha2::{Digest, Sha256};
+    let binding = serde_json::to_vec(&(endpoint.id().to_string(), conn.remote_id().to_string(), id, &manifest))?;
+    let token = data_encoding::HEXLOWER.encode(&Sha256::digest(binding));
+    let checkpoint = directory.join(format!(".report-{token}.checkpoint"));
+    if mode == "resume-report" {
+        let metadata = fs::symlink_metadata(&checkpoint).context("missing bound report checkpoint")?;
+        ensure!(metadata.is_file() && metadata.len() == prefix && prefix < size, "invalid report checkpoint");
+        fs::copy(&checkpoint, partial)?;
+        append_ranges(partial, id, size, async |range: String| send_request(conn, 3, &range).await).await?;
+        ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected resumed relay path");
+        publish_report(partial, directory, &report.artifact)?;
+        fs::remove_file(checkpoint)?;
+        println!("resumed_offset={prefix} resumed_bytes={}", size - prefix);
+        println!("verified_bytes={size} sha256={}", report.artifact.sha256);
+        return Ok(());
+    }
     append_ranges(partial, id, prefix, async |range: String| send_request(conn, 3, &range).await).await?;
     ensure!(conn.paths().iter().any(|path| path.is_selected() && path.is_relay()), "expected relay path");
+    if mode == "checkpoint-report" {
+        ensure!(prefix < size, "report does not require a checkpoint");
+        fs::hard_link(partial, checkpoint)?;
+        #[cfg(unix)]
+        fs::File::open(directory)?.sync_all()?;
+        println!("checkpoint_bytes={prefix}");
+        return Ok(());
+    }
     if prefix < size {
         conn.close(0u8.into(), b"resume from checkpoint");
         let resumed = endpoint.connect(destination, PAIRED_ALPN).await?;
         ensure!(offer_feature(&resumed, FEATURE).await? == serde_json::json!(["accepted", [FEATURE]]));
+        let current_receipt = send_request(&resumed, 1, id).await?;
+        let current_record = send_request(&resumed, 10, id).await?;
+        validate_task_record(&current_record, id, &current_receipt)?;
+        verify_report_binding(&report, &current_record, id, &current_receipt)?;
         verify_resumed_manifest(&report, &send_request(&resumed, 2, id).await?)?;
         ensure!(fs::metadata(partial)?.len() == prefix, "unexpected checkpoint length");
         append_ranges(partial, id, size, async |range: String| send_request(&resumed, 3, &range).await).await?;
@@ -2141,7 +2172,7 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
             validate_task_record(&record, id, &receipt)?;
             if let Some(dir) = report_dir
                 && let Err(error) =
-                    receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir)
+                    receive_peer_report(&endpoint, destination, &conn, id, &receipt, &record, dir, mode)
                         .await
             {
                 conn.close(1u8.into(), b"report transfer failed");
@@ -2473,7 +2504,7 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        [mode, url, peer, id, dir] if mode == "fetch-report" => {
+        [mode, url, peer, id, dir] if matches!(mode.as_str(), "fetch-report" | "checkpoint-report" | "resume-report") => {
             ensure!(valid_request_id(id), "invalid request ID");
             return tokio::time::timeout(Duration::from_secs(300),
                 requester_step(url.parse()?, peer.parse()?, id, mode, None, Some(Path::new(dir)))).await?;

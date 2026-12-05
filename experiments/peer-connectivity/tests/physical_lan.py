@@ -567,7 +567,13 @@ def report_transfer(binary, paths, relay_url, directory, root, timeout=300, plai
             stop_process(submit)
         if field(lines_of(submit_output), "submission_reply_lost=") != "true":
             raise RuntimeError(f"report submission failed: {submit_output!r} {submit_errors!r}")
-        fetch = device_run(paths, ["fetch-report", relay_url, worker_id, request, report_dir],
+        if not plain:
+            staged = device_run(paths, ["checkpoint-report", relay_url, worker_id, request, report_dir],
+                                key_file, ca=True, timeout=timeout)
+            if staged.returncode or lines_of(staged.stdout).count("checkpoint_bytes=70001") != 1:
+                raise RuntimeError("first requester did not commit the report checkpoint")
+        mode = "fetch-report" if plain else "resume-report"
+        fetch = device_run(paths, [mode, relay_url, worker_id, request, report_dir],
                            key_file, ca=not plain, timeout=timeout)
         lines = lines_of(fetch.stdout)
         errors = fetch.stderr.decode(errors="replace")
