@@ -64,7 +64,7 @@ async fn private_relay_runs_two_serial_turns_and_replica_verifies_detail() {
         assert_eq!(task.attempts[0].outcome, AgentAttemptOutcome::Completed);
     }
 
-    let acks: (String, u64) = lab
+    let acks: (String, i64) = lab
         .core_db()
         .query_row(
             "SELECT peer, cursor FROM acks WHERE session_id = ?1",
@@ -74,7 +74,10 @@ async fn private_relay_runs_two_serial_turns_and_replica_verifies_detail() {
         .unwrap();
     assert_eq!(
         acks,
-        (lab.owner.public().to_string(), second_sync.confirmed_cursor)
+        (
+            lab.owner.public().to_string(),
+            i64::try_from(second_sync.confirmed_cursor).unwrap()
+        )
     );
     let reference = tool_detail(&entries);
     let mut source = WireSource::new(&peer);
@@ -250,7 +253,7 @@ async fn requester_crash_before_cursor_commit_reconnects_without_duplicates() {
     let replica = Replica::open(&path).unwrap();
     assert_eq!(replica.confirmed_cursor(&id).unwrap(), 0);
     assert!(log(&replica, &id).is_empty());
-    let ack_count: usize = lab
+    let ack_count: i64 = lab
         .core_db()
         .query_row(
             "SELECT count(*) FROM acks WHERE session_id = ?1",

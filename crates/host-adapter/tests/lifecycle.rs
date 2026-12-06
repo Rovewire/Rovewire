@@ -108,11 +108,12 @@ impl Delivery for LocalDelivery<'_> {
     fn append(&mut self, event: IngressEvent) -> Result<u64, CoreError> {
         let id = event.ingress_id.clone();
         let db = rusqlite::Connection::open(self.rig.dir.path().join("outbox.db")).unwrap();
-        let (checkpoint, pending): (u64, String) = db.query_row(
+        let (checkpoint, pending): (i64, String) = db.query_row(
             "SELECT position, pending FROM adapter_attempts WHERE attempt_id = ?1 AND session_id = ?2",
             [&self.context.attempt_id, &self.context.session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
+        let checkpoint = u64::try_from(checkpoint).unwrap();
         let expected: Value = serde_json::from_str(&pending).unwrap();
         assert_eq!(expected["event"]["ingress_id"], id);
         assert_eq!(expected["position"], checkpoint + 1);

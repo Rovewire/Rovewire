@@ -83,6 +83,10 @@ pub(super) fn sqlite_cursor(cursor: u64) -> Result<i64> {
     i64::try_from(cursor).map_err(|_| ReplicaError::Invalid("cursor exceeds SQLite range"))
 }
 
+pub(super) fn sqlite_cursor_value(cursor: i64) -> Result<u64> {
+    u64::try_from(cursor).map_err(|_| ReplicaError::Invalid("negative cursor in replica database"))
+}
+
 pub(super) fn validate_session_id(session_id: &str) -> Result<()> {
     if session_id.is_empty() {
         return Err(ReplicaError::Invalid("empty session ID"));
@@ -107,14 +111,15 @@ pub(super) fn ensure_session(conn: &Connection, session_id: &str) -> Result<()> 
 }
 
 pub(super) fn progress(conn: &Connection, session_id: &str) -> Result<(u64, bool)> {
-    Ok(conn
+    let row: Option<(i64, bool)> = conn
         .query_row(
             "SELECT cursor, ack_pending FROM sessions WHERE session_id = ?",
             [session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .unwrap_or_default())
+        .optional()?;
+    let (cursor, ack_pending) = row.unwrap_or_default();
+    Ok((sqlite_cursor_value(cursor)?, ack_pending))
 }
 
 pub(super) fn update_progress(conn: &Connection, session_id: &str, cursor: u64) -> Result<()> {
@@ -448,7 +453,7 @@ impl Replica {
     pub fn session(&self, session_id: &str) -> Result<Option<SessionView>> {
         let mut conn = self.db()?;
         let tx = conn.transaction()?;
-        let row: Option<(Option<String>, bool, u64)> = tx
+        let row: Option<(Option<String>, bool, i64)> = tx
             .query_row(
                 "SELECT metadata, busy, cursor FROM sessions WHERE session_id = ?",
                 [session_id],
@@ -458,6 +463,7 @@ impl Replica {
         let Some((metadata, busy, confirmed_cursor)) = row else {
             return Ok(None);
         };
+        let confirmed_cursor = sqlite_cursor_value(confirmed_cursor)?;
         let mut metadata: Option<SessionMetadata> = metadata.map(decode).transpose()?;
         if let Some(metadata) = &mut metadata {
             metadata.busy = busy;
@@ -491,7 +497,8 @@ impl Replica {
             "SELECT entry FROM log_entries WHERE session_id = ? AND cursor > ?
              ORDER BY cursor LIMIT ?",
         )?;
-        let mut rows = query.query(params![session_id, sqlite_cursor(after)?, limit(max)])?;
+        let mut rows =
+            query.query(params![session_id, sqlite_cursor(after)?, limit(max) as i64])?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
             entries.push(decode(row.get(0)?)?);
