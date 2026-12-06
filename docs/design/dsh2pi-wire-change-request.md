@@ -110,7 +110,9 @@ DSH-only. Existing cursors, receipts, and snapshots are untouched.
 - If the adapter cannot prove whether the host received the prompt, the attempt
   becomes `outcome_unknown` and is not automatically submitted again.
 - Restart replays unacknowledged outbox events only; replay is not a prompt
-  re-run.
+  re-run. This is a wire-implementation rule; the local `pi-Rovewire` adapter
+  stages and acknowledges outbox entries but its `recover()` restart driver is
+  still a stub.
 - Cancellation is reported only with host evidence that the matching run
   aborted. Missing evidence is `outcome_unknown`; an unsupported host returns
   `unsupported`.
@@ -125,9 +127,10 @@ DSH-only. Existing cursors, receipts, and snapshots are untouched.
   session listing, reopen by native ID, two serial turns persisted in one JSONL,
   a real `bash` tool call paired by `toolCallId`, busy rejection, abort with
   `agent_settled.aborted`, and stable session ID across restart.
-- The portable adapter in `pi-Rovewire` implements projection, durable outbox,
-  request journal, lease, cancellation evidence, history/read/submit and local
-  contract tests against the proposed shapes.
+- The portable adapter in `pi-Rovewire` implements projection, outbox
+  staging/acknowledgement, request journal, lease, cancellation evidence,
+  history/read/submit and local contract tests against the proposed shapes. It
+  does not yet implement the restart replay driver.
 - The adapter does **not** implement this wire capability and must not be
   described as Gateway/DSH-integrated before review.
 
