@@ -69,6 +69,8 @@ Pi has no session-file lock. A second Pi process can open the same file. The ada
 
 If an adapter lease is held by another live adapter process, submit/open-for-write is rejected as busy. If a session was never leased but is discovered, submit is rejected until the operator explicitly adopts it as closed. This fails closed because external Pi occupancy cannot be reliably observed with documented APIs.
 
+Read authorization and execution authorization are separate: a read grant may discover, open read-only, page history, and fetch details; `open(write)` and `submit` additionally require the workspace create/execution grant and a write open by the same peer. A binding records that peer, so another read-grant peer cannot submit merely because the adapter process holds the lease.
+
 ## 4. Existing Native API fit
 
 | Need | Existing surface | Verdict |
@@ -198,7 +200,7 @@ The adapter will not disable Pi approvals or widen defaults to make a test pass.
   - reopen the same native session and look for a persisted user entry matching the request intent;
   - if found, treat the prompt as received and reconcile from the native log;
   - if not provably received, mark `outcome_unknown`; do not resubmit automatically.
-- Adapter restart replays unacknowledged outbox entries first, then resumes from the last acknowledged native position. Replay is not a prompt re-run.
+- Adapter restart replays unacknowledged outbox entries first, then resumes from the last acknowledged native position. Replay is not a prompt re-run. The local adapter stages and acknowledges outbox entries but leaves this restart driver to the wire implementation; its `recover()` is a stub.
 - A Core restart closes an orphaned running Attempt as `outcome_unknown` exactly once.
 
 ### 7.6 Cancellation
@@ -221,9 +223,10 @@ Projection happens in two layers:
 | `message` role `user` | `user_input` | text only; no system/context injection |
 | `message` role `assistant` text | `agent_output` | final text only; deltas are live-only |
 | assistant thinking | `reasoning_text` | only if thinking publication is allowed; otherwise host-only |
-| assistant `toolCall` | `tool_call` running/completed | pair with `toolResult` by `toolCallId`; one durable call event per ID |
+| assistant `toolCall` | `tool_call` running/completed | pair with `toolResult` by `toolCallId`; start is a live hint, the single durable call event is positioned at the result |
 | `message` role `toolResult` | `tool_call` completed/failed | same ID; summary bounded; raw content only behind detail |
-| `turn_start` / `turn_end` | `step_state` started/completed | stable step ID from the user entry/turn index |
+| `turn_start` / `turn_end` | `step_state` started/completed | stable step ID from the user entry/turn index; completion follows all sub-events of the step |
+| `context_edit` | `host.event pi.context_edit.v1` | optional; never rewrites a published entry |
 | `agent_start` / `agent_end` | attempt lifecycle | terminal comes from `agent_settled` + final entry |
 | `agent_settled` | terminal outcome | completed / failed / cancelled / outcome_unknown |
 | `compaction_start` / `compaction_end` | `host.event pi.compaction.v1` | optional; summary only |
@@ -301,31 +304,46 @@ contract tests for the items above. The following behaviours are enforced there
 and are what the wire review should preserve:
 
 - discovered-session writes require an explicit `operator_closed` attestation;
-  `adapter_created` is never accepted from the wire;
+  `adapter_created` is never accepted from the wire. A read grant alone cannot
+  write or submit: `submit` requires the workspace create/execution grant and a
+  prior write open by the same peer; the binding records that peer;
 - unknown required native entries stop projection, emit one durable
-  `adaptation_gap`, and force `outcome_unknown`;
-- `context_edit` omission/replacement and `bashExecution` entries are handled as
-  Pi 1.8.0 shapes, not as unknown host data;
+  `adaptation_gap`, and make `read` report `adaptation_complete: false` instead
+  of presenting the durable prefix as continuous history;
+- `context_edit` is published as a `pi.context_edit.v1` host event and never
+  rewrites an already-published entry; `bashExecution` is skipped as a Pi 1.8.0
+  host-only shape;
 - positions come from the full native entry index, so branch switches and later
-  metadata do not move an existing event;
+  metadata do not move an existing event. A tool call enters durable history at
+  its result entry, so a reader whose cursor passed the call still receives the
+  terminal status; Step completion is placed after the last sub-event;
 - request IDs are deduplicated before lease/runtime work, and journal terminal
-  states are sticky;
-- runtime creation is single-flighted per session, and `create` is single-flighted
+  states are sticky; a concurrent create with a different fingerprint is
+  rejected even while the first create is still running;
+- runtime creation is single-flighted per session, a Pi child exit drops the
+  cached runtime so the next submit respawns it, and `create` is single-flighted
   per deterministic session ID;
 - read/submit return `detail_ref` only; raw tool data is fetched through the
   authorized, digest-verified `detail` operation;
-- the adapter token is stripped from the Pi child environment, and a missing
-  tool policy becomes `--no-tools`.
+- the adapter token is stripped from the Pi child environment (inherited and
+  caller-supplied), and a missing tool policy becomes `--no-tools`.
 
 The local create path still cannot resolve a create whose receipt was lost
 between Pi creating the session and the adapter persisting its binding. That
 window is documented and belongs to the Core-side idempotent create operation,
 not to the local adapter.
 
+`PiHostService.recover()` is a deliberate stub in the local adapter: no journal
+scan, no outbox replay driver, and no startup reconciliation. It fails closed by
+leaving a request that cannot be proven complete as stored `outcome_unknown` or
+`running`; the Gateway/Core driver must not resubmit it. Restart replay remains
+part of the wire implementation, not of this portable adapter.
+
 ### Not covered
 
 - real DSH UI E2E until the host-session capability is reviewed and implemented;
-- Linux/macOS runtime; only type/compile checks where available;
+- Linux and macOS runtime acceptance; Linux was exercised under WSL2 with the
+  non-Pi suites only, and macOS has not been built or run;
 - attachment to a live external Pi process;
 - token-level durable streaming over the Gateway.
 
