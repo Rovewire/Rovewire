@@ -39,7 +39,7 @@ jobs:
           git rev-parse HEAD > revision.txt
           sha256sum relayed_grants > SHA256SUMS
           tar -czf ../android-arm64-requester.tar.gz relayed_grants SHA256SUMS revision.txt elf.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-arm64-requester
           path: android-arm64-requester.tar.gz
