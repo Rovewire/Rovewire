@@ -34,7 +34,7 @@ jobs:
         os:
           - ubuntu-24.04
           - windows-2022
-          - macos-14
+          - macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
