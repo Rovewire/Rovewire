@@ -28,4 +28,11 @@ cargo test --locked --workspace --all-targets
 
 These checks do not replace real-host or cross-device qualification.
 
+## Dependency policy
+
+`cargo deny check` enforces the license allowlist, advisory database, and source
+policy in `deny.toml`. The [dependency policy workflow](.github/workflows/dependency-policy.yml)
+also checks Core, Gateway, Replica, and Host Adapter on Linux, Windows, and
+macOS. Dependabot proposes Cargo and GitHub Actions updates weekly.
+
 The monochrome symbol, wordmarks and icons are available in the [brand assets](assets/brand). Licensing is defined [by component](LICENSE.md).

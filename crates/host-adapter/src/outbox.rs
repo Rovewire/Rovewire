@@ -28,6 +28,14 @@ pub(crate) struct Pending {
     pub(crate) source_lost: bool,
 }
 
+pub(crate) fn sqlite_position(position: u64) -> Result<i64, CoreError> {
+    i64::try_from(position).map_err(|_| CoreError::Integrity)
+}
+
+pub(crate) fn position_from_sql(position: i64) -> Result<u64, CoreError> {
+    u64::try_from(position).map_err(|_| CoreError::Integrity)
+}
+
 impl Outbox {
     pub(crate) fn open(path: &Path) -> Result<Self, CoreError> {
         let db = open_database(path)?;
@@ -67,7 +75,7 @@ impl Outbox {
                 params![context.attempt_id, context.session_id],
                 |row| {
                     Ok((
-                        row.get::<_, u64>(0)?,
+                        row.get::<_, i64>(0)?,
                         row.get(1)?,
                         row.get(2)?,
                         row.get::<_, Option<String>>(3)?,
@@ -76,6 +84,7 @@ impl Outbox {
                 },
             )
             .map_err(storage)?;
+        let position = position_from_sql(position)?;
         let pending: Option<Pending> = decode(pending)?;
         let terminal: Option<AgentAttemptOutcome> = decode(terminal)?;
         if let Some(pending) = &pending
@@ -113,7 +122,7 @@ impl Outbox {
                     serde_json::to_string(pending).map_err(storage)?,
                     context.attempt_id,
                     context.session_id,
-                    pending.position - 1
+                    sqlite_position(pending.position - 1)?
                 ],
             )
             .map_err(storage)?;
@@ -138,13 +147,13 @@ impl Outbox {
              WHERE attempt_id = ?5 AND session_id = ?6 AND position = ?7
              AND pending IS NOT NULL",
                 params![
-                    pending.position,
+                    sqlite_position(pending.position)?,
                     pending.gap,
                     pending.source_lost,
                     terminal,
                     context.attempt_id,
                     context.session_id,
-                    pending.position - 1
+                    sqlite_position(pending.position - 1)?
                 ],
             )
             .map_err(storage)?;

@@ -4,7 +4,7 @@ use rovewire_core::CoreError;
 use rovewire_core::host::AttemptContext;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::outbox::{open_database, storage};
+use crate::outbox::{open_database, position_from_sql, sqlite_position, storage};
 use crate::{NativeEntry, NativeEvent, NativeHost};
 
 /// A deterministic fixture. Its database is host-owned and separate from both
@@ -31,9 +31,11 @@ impl FakeHost {
     }
 
     pub fn start_count(&self) -> Result<usize, CoreError> {
-        self.db
+        let count: i64 = self
+            .db
             .query_row("SELECT count(*) FROM host_starts", [], |row| row.get(0))
-            .map_err(storage)
+            .map_err(storage)?;
+        usize::try_from(count).map_err(|_| CoreError::Integrity)
     }
 }
 
@@ -43,7 +45,7 @@ impl NativeHost for FakeHost {
         starts
             .execute("INSERT INTO host_starts VALUES (?1)", [&context.attempt_id])
             .map_err(storage)?;
-        let calls: usize = starts
+        let calls: i64 = starts
             .query_row(
                 "SELECT count(*) FROM host_starts WHERE attempt_id = ?1",
                 [&context.attempt_id],
@@ -64,7 +66,7 @@ impl NativeHost for FakeHost {
                     "INSERT INTO native_entries VALUES (?1, ?2, ?3)",
                     params![
                         context.attempt_id,
-                        index + 1,
+                        i64::try_from(index + 1).map_err(|_| CoreError::Integrity)?,
                         serde_json::to_string(event).map_err(storage)?
                     ],
                 )
@@ -79,14 +81,14 @@ impl NativeHost for FakeHost {
             .query_row(
                 "SELECT position, event FROM native_entries WHERE attempt_id = ?1 AND position > ?2
              ORDER BY position LIMIT 1",
-                params![attempt_id, position],
-                |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
+                params![attempt_id, sqlite_position(position)?],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()
             .map_err(storage)?;
         next.map(|(position, event)| {
             Ok(NativeEntry {
-                position,
+                position: position_from_sql(position)?,
                 event: serde_json::from_str(&event).map_err(storage)?,
             })
         })
