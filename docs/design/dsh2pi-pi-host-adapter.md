@@ -316,17 +316,25 @@ and are what the wire review should preserve:
 - positions come from the full native entry index, so branch switches and later
   metadata do not move an existing event. A tool call enters durable history at
   its result entry, so a reader whose cursor passed the call still receives the
-  terminal status; Step completion is placed after the last sub-event;
+  terminal status; an aborted/errored call without a result is published at the
+  call position. Step completion is placed after the last published event of
+  the step, including compaction/context-edit host events;
 - request IDs are deduplicated before lease/runtime work, and journal terminal
   states are sticky; a concurrent create with a different fingerprint is
-  rejected even while the first create is still running;
+  rejected even while the first create is still running. `create` takes the
+  session lease before spawning Pi, so a second adapter on the same state
+  directory fails busy without a second child or an overwritten binding;
 - runtime creation is single-flighted per session, a Pi child exit drops the
   cached runtime so the next submit respawns it, and `create` is single-flighted
   per deterministic session ID;
+- cancellation records the settlement counter before the prompt and waits from
+  that baseline, so a run that settles just before `abort` is reported from the
+  observed record instead of timing out;
 - read/submit return `detail_ref` only; raw tool data is fetched through the
   authorized, digest-verified `detail` operation;
 - the adapter token is stripped from the Pi child environment (inherited and
-  caller-supplied), and a missing tool policy becomes `--no-tools`.
+  caller-supplied, case-insensitively on Windows), and a missing tool policy
+  becomes `--no-tools`.
 
 The local create path still cannot resolve a create whose receipt was lost
 between Pi creating the session and the adapter persisting its binding. That
