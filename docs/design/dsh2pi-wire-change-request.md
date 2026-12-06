@@ -129,8 +129,10 @@ DSH-only. Existing cursors, receipts, and snapshots are untouched.
   `agent_settled.aborted`, and stable session ID across restart.
 - The portable adapter in `pi-Rovewire` implements projection, outbox
   staging/acknowledgement, request journal, lease, cancellation evidence,
-  history/read/submit and local contract tests against the proposed shapes. It
-  does not yet implement the restart replay driver.
+  history/read/submit and local contract tests. The local frame shapes are
+  adapter-specific and differ from this proposal as listed in the adapter's
+  `docs/implementation.md`; they are not a conformance suite for the wire
+  capability. It does not yet implement the restart replay driver.
 - The adapter does **not** implement this wire capability and must not be
   described as Gateway/DSH-integrated before review.
 
