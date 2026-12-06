@@ -18,7 +18,7 @@ jobs:
       TARGET: aarch64-linux-android
       NDK_VERSION: 27.2.12479018
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the Android target and NDK
         run: |
           rustup target add "$TARGET"
