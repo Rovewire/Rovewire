@@ -219,7 +219,7 @@ The Pi profile is an instance of `rovewire.agent-profile.v1`. Unknown required f
 | --- | --- | --- | --- |
 | `workspace_id` | session `cwd` | executable | adapter maps registered ID to canonical path; no remote registration |
 | `model.provider` / `model.id` | `--provider` / `--model`, `set_model` | executable | validate against installed model catalog; unsupported model rejected |
-| `thinking` | `--thinking`, `set_thinking_level` | executable | allowed levels `off|minimal|low|medium|high|xhigh|max`; unknown rejected |
+| `thinking` | `--thinking`, `set_thinking_level` | executable | allowed levels `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; unknown rejected |
 | `tools` | `--tools`, `--exclude-tools` | executable | allowlist; MCP tools only if explicitly enabled |
 | `mcp` | `--no-mcp` or configured servers | **unsupported by default** | required MCP -> reject; no silent enable |
 | `approval_policy` | none per turn; Pi runs tools without interactive approval | **read-only/never** | only `never` accepted; interactive approval is unsupported |
