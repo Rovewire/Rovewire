@@ -31,7 +31,7 @@ No wire or Core contract change is implemented before that review. The **seven N
 | Preserve explicit denies and host approvals; do not widen defaults | Explicit deny wins over any default or negotiated capability. Host adoption/approval is checked before every continuation; capability negotiation never bypasses it. | Any default trust/grant change needs a separate proposal; this note makes none. |
 | Draw the line between a user Turn/Attempt, an observable model/tool round, and one ToolCall | Section 7.3 defines the four layers. Tool start/result correlate by the same stable `toolCallId`; a round is durable only when the host exposes a durable boundary. | Whether to expose an Attempt-scoped `step_id` label when Pi does not persist round boundaries. |
 | Do not infer internal reasoning or round boundaries the host does not expose | Pi 1.8.0 `turn_start`/`turn_end` are live-only; durable history does not fabricate per-round `step_state`. Reasoning is never inferred from hidden content. | Publication default for reasoning text. |
-| Pi `handled`, `queued`, and `started` dispositions are not interchangeable | Section 7.5 maps each disposition separately. `handled` means the prompt was consumed without a model run; it creates no Attempt/Step and no output. `queued` has no Attempt yet. `started` begins an Attempt. | Typed command semantics, if `handled` is to carry a command result, are follow-up design. |
+| Pi `handled`, `queued`, and `started` dispositions are not interchangeable | Section 7.5 maps each disposition separately. `handled` means the prompt was consumed without a model run; it creates no model-run Attempt/Step and no output. If the disposition is learned after an Attempt was provisionally allocated, that Attempt is closed unproven rather than completed. `queued` has no Attempt yet. `started` begins an Attempt. | Typed command semantics, if `handled` is to carry a command result, are follow-up design. |
 | An extension command consumed without a model run must not fabricate one | `handled` is recorded as host-handled with no model round. Without a typed interaction contract it is reported as an unproven host-handled outcome (`unsupported`), not as a completed turn; it is never converted into a synthetic assistant message. | Separate optional interaction capability for slash actions/references/attachments. |
 | Slow fixture: text and tool start visible before settle; reconnect shows one final message and one tool result | Section 10.3 defines the slow fixture acceptance matrix. Durable finals are separate from transient updates; reconnect pulls only the durable suffix. | Fixture implementation and DSH/Gateway execution. |
 | Keep durable finals separate from transient updates | Durable entries own cursor/replay; transient text/tool hints have no cursor, no acknowledgement, and no replay. Live hints are reconciled by stable correlation keys and replaced by the durable final. | Whether the optional ephemeral `host_live` channel ships in v1 or final-only display is acceptable. |
@@ -270,7 +270,7 @@ Rules:
 | --- | --- | --- |
 | `started` | a model run began | create/keep the Attempt, wait for settlement, project output/tools |
 | `queued` | the prompt was accepted for later execution | record a queued Task with no Attempt until the run actually starts; do not project model output yet |
-| `handled` | consumed without starting a model run (for example an extension/slash command) | no Attempt, no Step, no fabricated model round; without a typed command contract report `unsupported` and do not treat it as a normal turn result |
+| `handled` | consumed without starting a model run (for example an extension/slash command) | no model-run Step or output; if the disposition is known before Attempt allocation, no Attempt; if learned after dispatch, close the allocated Attempt as unproven (`outcome_unknown`/unsupported), never `completed` |
 
 - `handled`, `queued`, and `started` are not interchangeable. A `handled` prompt must never be described as "started" or "queued", and must never synthesize an assistant message.
 - Two submissions with the same text but different request IDs are two independent tasks.
@@ -291,7 +291,7 @@ Rules:
 | host accepted | `prompt` response `success:true` with a disposition; the disposition selects the row below |
 | `started` | execution began; `agent_start` / `turn_start` / `message_start`, or a persisted user entry |
 | `queued` | accepted for later; no Attempt and no model evidence yet |
-| `handled` | consumed with no model run; no Attempt, Step, or assistant output |
+| `handled` | consumed with no model run; no model-run Step or assistant output; a post-dispatch Attempt is closed unproven, never `completed` |
 | final completion | `agent_end` + `agent_settled` + final assistant entry with a terminal `stopReason` |
 | cancelled | `abort` success + `agent_settled.aborted:true` + final entry `stopReason:"aborted"` |
 | failed | final assistant entry `stopReason:"error"` or Pi terminal error |
