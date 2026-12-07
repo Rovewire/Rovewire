@@ -9,7 +9,8 @@ use rovewire_core::authority::Authority;
 #[cfg(feature = "node-core")]
 use rovewire_gateway::CoreConfig;
 use rovewire_gateway::{
-    DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, RelayMode, SecretKey,
+    DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, PiHostConfiguration, PiHostSupervisor,
+    RelayMode, SecretKey,
 };
 use serde::Deserialize;
 use tokio::sync::oneshot;
@@ -24,6 +25,7 @@ struct Configuration {
     #[serde(default)]
     relay: bool,
     dsh_host: Option<DshConfiguration>,
+    pi_host: Option<PiHostConfiguration>,
     #[cfg(feature = "node-core")]
     database: Option<String>,
     #[cfg(feature = "node-core")]
@@ -59,7 +61,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(flag) if flag == "--owned" && args.next().is_none() => true,
         _ => return Err("usage: rovewire-gateway CONFIG.json [--owned]".into()),
     };
-    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(path)?)?;
+    let config_path = std::path::Path::new(&path);
+    let config_dir = config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(config_path)?)?;
+    let pi_host = match configuration.pi_host {
+        Some(pi_host) => pi_host.activate(&config_dir)?,
+        None => None,
+    };
     let config = GatewayConfig {
         secret_key: configuration.secret_key,
         allowed_peers: configuration.allowed_peers.iter().copied().collect(),
@@ -111,6 +123,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         gateway
     };
 
+    let pi_supervisor = match pi_host {
+        Some(settings) => Some(PiHostSupervisor::start(settings).await?),
+        None => None,
+    };
+
     let handle = gateway.attach();
     if configuration.relay {
         handle.online().await?;
@@ -148,7 +165,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Iroh stops accepting before it reports the endpoint closed. Stop the
     // accept loops first so they cannot starve the transport during shutdown.
     listeners.shutdown().await;
-    gateway.dispose().await?;
+    let pi_stopped = match pi_supervisor {
+        Some(supervisor) => supervisor.dispose().await,
+        None => Ok(()),
+    };
+    let gateway_stopped = gateway.dispose().await;
+    pi_stopped?;
+    gateway_stopped?;
     Ok(())
 }
 
