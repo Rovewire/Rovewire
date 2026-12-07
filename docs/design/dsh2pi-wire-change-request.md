@@ -450,7 +450,7 @@ Old-peer behavior:
 
 ## 7. Bounded import cut and live handoff
 
-1. On the first successful bind, the adapter fixes
+1. On the first successful bind with read authorization, the adapter fixes
    `cut_native_entry_id` at the current native head. The cut is returned to the
    client and stored with the binding.
 2. Core imports only entries at or before the cut, oldest first, in bounded
