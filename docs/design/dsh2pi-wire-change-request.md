@@ -37,12 +37,12 @@ This note is deliberately narrow:
 | Preserve the current Hello `required`/`optional` name-list shape | Hello remains exactly `{"revision":"...","required":[...],"optional":[...]}`. No per-capability object or metadata is put in Hello; per-host metadata is queried after negotiation (section 3). | Whether the optional name rides revision 1 or requires a new Hello revision under the freeze's change control. |
 | Preserve existing `submit_turn` request fields | `submit_turn` keeps exactly `request_id`, `session_id`, and `prompt` (section 2). No profile digest, host field, or attestation is added. | None. |
 | Query per-host operation metadata after negotiation | A gated `host_describe` operation returns host references, supported operations, import/live/busy constraints, and creation routing (section 3.1). | None. |
-| Define how a new Session selects Pi; reuse `create_session` only when it routes unambiguously, otherwise propose an additive capability-gated operation and document old-peer behavior | Section 5 defines the routing rule: reuse `create_session` only when `host_describe` reports exactly one routable host with `create_session.routing: "unambiguous"`; otherwise use gated `host_create_session`. A forced operation on an old peer is `unsupported_capability`; no fallback to an ambiguous `create_session`. | Whether to ship `host_create_session` in v1 or constrain dsh2pi nodes to a single host and rely only on `create_session`. |
+| Define how a new Session selects Pi; reuse `create_session` only when it routes unambiguously, otherwise propose an additive capability-gated operation and document old-peer behavior | Section 5 defines the routing rule: reuse `create_session` only when `host_describe` reports exactly one routable host overall with `create_session.routing: "unambiguous"` **and the node creates the native binding with it**; otherwise use gated `host_create_session`. A forced operation on an old peer is `unsupported_capability`; no fallback to an ambiguous `create_session`. | Whether to ship `host_create_session` in v1 or constrain dsh2pi nodes to a single host and rely only on `create_session`; the typed error for an ambiguous multi-host `create_session`. |
 | Make bind idempotent and key it by an opaque native reference to a persistent host instance/profile plus native Session identity | `host_bind` is idempotent by `(requester, request_id)` and unique by `(host_ref, native_session_id)`. `host_ref` is opaque, stable across adapter restarts, and contains no path or credential (section 6). | None. |
 | Core owns binding uniqueness, canonical cursor, and import dedup; adapter owns native paths, checkpoints, adoption, and process leases | The ownership split is explicit in section 6.2. Core never sees a native path; the adapter never owns a Core cursor. | None. |
 | Define a bounded import cut and its handoff to live events; no requester-uploaded history or requester-supplied ownership assertion | Section 7 fixes a native import cut at first bind, imports in bounded pages up to that cut, and hands off live events after it. Request bodies contain no entries and no attestation. | Import page bounds and maximum partial-import time. |
 | Separate read, existing-session continuation, and new-session creation; recheck authorization on history, detail, subscriptions, and submission | Section 8 defines three authority classes. Read mode needs a read grant; continuation needs execution access and local adoption, not the create grant; creation needs create + execution + local registration. Every history/detail/subscribe/submit call rechecks authorization. | Exact scope of continuation execution access (workspace-level versus per-session) and any default trust/grant change, which requires a separate proposal. |
-| State where transient text/tool updates travel and how they reconcile with durable finals without duplicate messages | Section 9 defines the optional ephemeral `host_live` pull. It has no Core cursor, acknowledgement, or replay. Transient frames correlate with durable finals by `attempt_id` and `tool_call_id`; the client replaces the transient draft and never creates a second durable message. | Whether `host_live` ships in v1 or v1 is final-only over the durable wire. |
+| State where transient text/tool updates travel and how they reconcile with durable finals without duplicate messages | Section 9 defines the optional ephemeral `host_live` pull. It has no Core cursor, acknowledgement, or replay. Transient frames correlate with durable finals by `attempt_id` and `tool_call_id`; the client replaces the transient draft and never creates a second durable message. | Whether `host_live` ships in v1 or v1 is final-only over the durable wire; if not, the pre-settle visibility requirement is unmet, not skipped. |
 | Unknown required semantics fail explicitly, not passed through as prompt text | Section 10.6 makes unknown required capability, operation, or host event fail explicitly. Unknown slash/reference/attachment text is never passed through as a prompt; typed interaction is follow-up. | A separate optional interaction capability. |
 | Spell out acceptance, pre-dispatch failure, and ambiguous dispatch separately | Section 10 defines all three states with distinct evidence and recovery. Acceptance is not completion; a proven pre-dispatch failure is not `outcome_unknown`; an ambiguous dispatch is `outcome_unknown` and is never auto-resubmitted. | Busy typed error code. |
 | Replay the durable outbox without rerunning prompts; mark unprovable outcomes unknown | Section 10.5 replays durable outbox entries with their original ingress identity; Core dedups and returns the original cursor. Prompt dispatch is never replayed. An unprovable receipt/completion is `outcome_unknown`. | None. |
@@ -124,16 +124,24 @@ host_describe {}
 
 ### 3.2 Old-peer behavior
 
-- A new dialer offering `host_session_v1` as optional to an old acceptor gets an
-  omission in the acceptor's selection; the client disables host-session
-  discovery and does not call any gated operation.
-- An old dialer never offers the capability; a new acceptor keeps the existing
-  DSH-only behavior and does not expose host operations to that link.
+Old-peer behavior depends on the revision decision in section 2:
+
+- **Optional name under the current revision (freeze amendment):** a new dialer
+  offering `host_session_v1` to an old acceptor gets an omission in the
+  acceptor's selection; the client disables host-session discovery and does not
+  call any gated operation. An old dialer never offers the capability; a new
+  acceptor keeps the existing DSH-only behavior and does not expose host
+  operations to that link.
+- **New Hello revision:** an old peer rejects the new revision with
+  `unsupported_capability`. Old-peer connectivity then requires an approved
+  dual-revision transition; until that transition exists, a new dialer must not
+  assume an old peer can negotiate the capability.
 - If a client forces a gated operation on a peer that did not negotiate it, the
   peer returns `unsupported_capability`. It must not reinterpret the request as
   an existing operation or as empty results.
 - If a host has no Pi bridge, the capability is omitted even if the Gateway
-  otherwise supports the revision.
+  otherwise supports the revision. The Hello list shape is unchanged in every
+  case.
 
 ### 3.3 Disabled and unknown capabilities
 
@@ -178,6 +186,9 @@ host_catalog { host_refs?: string[], workspace_ids?: string[] }
   it is not a liveness claim about an external Pi process.
 - `binding` is present only for the calling requester's own binding. It is not a
   cross-requester directory.
+- The requester matches `binding.session_id` to the session row to learn the
+  native Session identity; the catalog does not add a separate native binding
+  object to the frozen Session record.
 - Unregistered sessions are hidden or grouped without paths under host policy;
   the catalog never enables remote workspace registration.
 
@@ -196,8 +207,8 @@ host_bind {
        session_id,
        binding_id,
        mode,
-       cursor,                 // canonical watermark after this page
-       import: {
+       cursor,                 // canonical watermark, or 0 when no history was imported
+       import?: {              // present only when the read grant allows import
          cut_native_entry_id,
          imported_through,
          has_more,
@@ -216,6 +227,10 @@ Rules:
   progress/flow-control inputs, not part of the fingerprint.
 - A repeated request with the same fingerprint and a later `import_after`
   resumes the same binding page; it never creates a second Core session.
+- `import_after` is an opaque resume token minted by the adapter. The requester
+  cannot choose an arbitrary native position, skip entries, or reuse a token
+  from another binding; such a token is rejected as `invalid_request`, and a
+  regressing token as `stale_cursor`.
 - If `(host_ref, native_session_id)` is already bound to the same requester, the
   original `session_id`/`binding_id` is returned. A different requester gets
   `grant_denied`; a second Core session for the same native identity is
@@ -229,6 +244,11 @@ Rules:
   Continuation does not imply read: importing history during a continue bind
   additionally requires the workspace read grant. Without that grant the
   binding is continuation-only and returns no imported entries.
+- For a continuation-only binding without the workspace read grant, `import` is
+  omitted, `cursor` is 0, and no native entry identity or checkpoint is
+  returned. History, detail, and live remain closed; the continuation grant
+  never leaks read metadata. An `import_after` supplied on such a binding is
+  `grant_denied`.
 - If the native cwd does not map to a locally registered workspace, bind is
   rejected. The requester never supplies a path or chooses the workspace.
 - There is no `attestation` field. A requester cannot assert `operator_closed`,
@@ -246,7 +266,8 @@ Rules:
 
 ### 4.3 `host_create_session`
 
-This operation is used only when `create_session` is ambiguous (section 5).
+This operation is used only when `create_session` is ambiguous or cannot create
+the native binding (section 5).
 
 ```text
 host_create_session {
@@ -363,6 +384,14 @@ rule is therefore explicit:
    this capability) and that host reports `routing: "unambiguous"`, the client
    may reuse the frozen `create_session` with its existing fields. The node
    routes that Session to the reported host.
+
+   Reuse is valid only if the node creates the native host binding as part of
+   the same logical Session creation; that binding is in `continue` mode and the
+   node enforces the create + execution authority of section 8. The frozen
+   Session record is not extended with a native ID; the requester matches the
+   returned `session_id` to its requester-scoped catalog row to learn the native
+   identity. If the node cannot create the binding with `create_session`, the
+   routing is not sufficient and the client must use `host_create_session`.
 3. If the node has multiple routable hosts or reports
    `routing: "explicit_required"`, the client must use the gated
    `host_create_session` with the chosen `host_ref`.
@@ -376,9 +405,11 @@ Old-peer behavior:
 - An old peer does not advertise the capability. A forced
   `host_create_session` is `unsupported_capability`.
 - An old client may still call `create_session`; it reaches the node's only host
-  if the routing is unambiguous. If the node has more than one host, the node
-  must not guess, and the request is ambiguous/unavailable rather than silently
-  selecting Pi.
+  if the routing is unambiguous **and the node creates the binding**. If the
+  node has more than one host, it must not guess. A forced `create_session`
+  returns a typed ambiguity error; the exact code is an open coordinator
+  decision (candidates: `unsupported_capability` or a new `ambiguous_host`
+  code). It is never silently routed to Pi.
 - A new client must not fall back from an absent capability to `create_session`
   when it specifically needs Pi and the routing is not known to be unambiguous.
 
@@ -390,8 +421,8 @@ Old-peer behavior:
   adapter restarts, opaque to Core and the requester, and contains no native
   path, file name, credential, or user identifier.
 - Native identity is `(host_ref, native_session_id)`, where
-  `native_session_id` is Pi's header UUID. Paths and titles are presentation
-  only.
+  `native_session_id` is Pi's header UUID. Paths are never sent; titles are
+  presentation-only, untrusted plain text.
 - `workspace_id` is stored for authorization and presentation, but it is not
   part of the native identity key. The adapter resolves the native cwd to a
   locally registered workspace; the requester does not choose the path.
@@ -406,7 +437,7 @@ Old-peer behavior:
 | native paths, session files, checkpoints | adapter | never sent to Core or the requester |
 | adoption of a closed session | adapter, local host action | never accepted from the wire |
 | process leases and exclusivity | adapter | per-state-directory advisory lease; external Pi occupancy is not claimed |
-| studio/live buffering | adapter | ephemeral, no Core cursor, lost on restart |
+| transient/live buffering | adapter | ephemeral, no Core cursor, lost on restart |
 
 - Core's additive state is: a host binding row (`session_id`, `host_ref`,
   `workspace_id`, `native_session_id`, `mode`, `binding_id`, profile digest,
@@ -439,9 +470,11 @@ Old-peer behavior:
 6. If the native history was truncated, compacted, or otherwise cannot supply
    an entry below the cut, the adapter reports an `adaptation_gap` and
    `adaptation_complete: false`. It must not present the prefix as continuous.
-7. No requester-uploaded history exists. Request bodies have no entry array, no
-   checkpoint chosen by the requester, and no ownership assertion. Imported
-   content is produced by the executor-side adapter and committed by Core.
+7. No requester-uploaded history exists. Request bodies have no entry array and
+   no ownership assertion. `import_after` is only the adapter-issued resume
+   token; the requester cannot choose an arbitrary native checkpoint or skip
+   unimported entries. Imported content is produced by the executor-side adapter
+   and committed by Core.
 
 ## 8. Authorization model
 
@@ -471,6 +504,7 @@ Old-peer behavior:
 
 | Surface | Check on every call |
 | --- | --- |
+| `host_describe` | device trust; per-host metadata only, no workspace or session rows |
 | `host_catalog` | device trust; per-workspace read grant; filter unauthorized rows |
 | `host_bind` read | device trust; workspace read grant for the native cwd's registered workspace |
 | `host_bind` continue | device trust; execution access; local adoption; binding owner; read grant only for history import |
@@ -505,9 +539,11 @@ concern; no remote-erasure claim is made.
 - On reconnect, the client discards transient state and pulls the durable suffix
   from its saved cursor (`events_after`) or installs a snapshot. It does not ask
   the server to replay transient frames.
-- If `host_live` is absent, the client renders final-only. The slow fixture in
-  section 11 still passes on its durable assertions; only the pre-settle live
-  visibility row is skipped.
+- If `host_live` is absent, the client renders final-only. The durable rows of
+  the slow fixture can still pass, but the pre-settle text/tool visibility
+  requirement is **not met** and must be recorded as a display gap, not skipped.
+  `host_live` is therefore required for the full Pi Session acceptance gate
+  unless the coordinator changes that requirement.
 
 ## 10. Failure and evidence rules
 
@@ -532,7 +568,8 @@ A failure is pre-dispatch when it is proven before any `prompt` side effect:
 profile rejection, unsupported capability, lease busy, missing model, spawn
 failure, or another validation error. Then:
 
-- there is no native user entry, no model round, and no Attempt execution;
+- there is no native user entry, no model round, and no Attempt allocation or
+  execution;
 - the request is reported as a typed failure, **not** `outcome_unknown`;
 - no automatic retry occurs; a retry is a new request decision.
 
@@ -542,8 +579,8 @@ A dispatch is ambiguous when the adapter cannot prove whether Pi received the
 prompt, for example a crash after writing the prompt but before a durable native
 user entry or acknowledgement. Then:
 
-- the Attempt becomes `outcome_unknown`; it is never automatically
-  resubmitted;
+- the affected Task or allocated Attempt is left `outcome_unknown`; it is never
+  automatically resubmitted;
 - recovery reopens the same native session and looks for a persisted user entry
   matching the request intent;
 - if found, the prompt is treated as received and reconciled from the native
@@ -595,12 +632,14 @@ This is the acceptance contract for the wire path. Rows marked **adapter-only**
 have local portable-adapter coverage; rows marked **pending** require the
 Gateway/DSH integration or the restart driver and are not claimed as verified.
 Windows is the only real-Pi evidence platform; Linux/macOS runtime and DSH UI
-integration remain pending.
+integration remain pending. Rows 1-2 additionally require an approved ephemeral
+`host_live` channel. If that channel is absent, the pre-settle visibility
+requirement is unmet and those rows must not be marked green.
 
 | # | Case | Expected durable/wire behavior | Expected transient behavior | Evidence status |
 | --- | --- | --- | --- | --- |
-| 1 | text streams, then Pi delays settlement | submit accepted; no durable assistant final before settlement; no cursor assigned to deltas | text delta visible in DSH; an attempt-scoped draft only | **to implement** (slow fixture) |
-| 2 | tool starts, then Pi delays settlement | no durable tool result before settlement; tool is not yet terminal in the canonical log | `tool_started` visible; running status | **to implement** (slow fixture) |
+| 1 | text streams, then Pi delays settlement | submit accepted; no durable assistant final before settlement; no cursor assigned to deltas | text delta visible in DSH; an attempt-scoped draft only | **to implement** (slow fixture; requires `host_live`) |
+| 2 | tool starts, then Pi delays settlement | no durable tool result before settlement; tool is not yet terminal in the canonical log | `tool_started` visible; running status | **to implement** (slow fixture; requires `host_live`) |
 | 3 | requester reconnects mid-run | durable suffix ends before the final; no synthetic final; no prompt rerun | transient state may be empty or re-established; no duplicate | **pending Gateway/DSH** |
 | 4 | Pi settles with final text and one tool result | exactly one durable `agent_output` and one durable `tool_call` with the same `tool_call_id`; one verified detail | running hint replaced; late transient dropped | **to implement** (slow fixture) |
 | 5 | requester reconnects after settlement | exactly one final message, one tool result, contiguous cursors; no transient replay | none | **pending Gateway/DSH** |
@@ -615,11 +654,15 @@ integration remain pending.
 | 14 | read-only device tries to continue or submit | `grant_denied`; zero execution; no binding upgrade | not applicable | **adapter-only** |
 | 15 | old peer receives a forced gated operation | `unsupported_capability`; no fallback to `create_session` or prompt text | not applicable | **design** |
 | 16 | lost acceptance reply | `lookup` returns the original Task/Attempt; one execution | not applicable | **adapter-only** (local shape) |
+| 17 | pre-dispatch failure proven before prompt | typed failure; zero prompts; no native user entry; no Attempt allocation/execution; not `outcome_unknown` | not applicable | **adapter-only** |
+| 18 | `handled` disposition with no model run | no model-run Step or output; no Attempt if pre-allocation; a post-dispatch Attempt is closed unproven; never `completed` | no synthetic display | **adapter-only** |
+| 19 | `host_live` absent | final-only durable path; no pre-settle text/tool visibility; not an execution failure | none | **design; pre-settle requirement unmet** |
 
 Pass criteria for rows 1-5: the pre-settle text/tool start is visible, a
 reconnect never produces a second final message or second tool result, durable
 finals are exactly once, and no durable entry is synthesized from a transient
-frame.
+frame. Rows 1-2 require an approved `host_live` channel; without it the
+pre-settle visibility requirement is unmet, not silently waived.
 
 ## 12. Non-goals and follow-up
 
@@ -678,19 +721,22 @@ The local adapter has no wire dependency.
    `backpressure` subtype?
 4. Whether cancellation is in v1 or explicitly unsupported.
 5. Whether the ephemeral `host_live` pull is in v1 or v1 is final-only over the
-   durable wire.
+   durable wire; if excluded, the slow-fixture pre-settle visibility requirement
+   remains unmet and must not be marked passed.
 6. Whether to expose an Attempt-scoped `step_id` correlation label when Pi does
    not persist a model-round boundary.
 7. The exact scope of continuation execution access (workspace-level versus
    per-session) and any change to default trust/grants, which requires a
    separate proposal.
 8. Whether a single-host node may reuse `create_session` under
-   `routing: "unambiguous"`, or whether v1 always requires
-   `host_create_session`.
+   `routing: "unambiguous"` **and create the native binding with it**, or whether
+   v1 always requires `host_create_session`.
 9. Import page bounds (`max_entries`/`max_bytes`) and the maximum time a bind may
    remain partially imported.
 10. The separate optional interaction capability for typed slash actions,
     references, and attachments.
+11. The typed error for an ambiguous `create_session` on a multi-host node
+    (candidates: `unsupported_capability` or a new `ambiguous_host` code).
 
 Until these are reviewed, no wire or Core change is implemented and no
 production capability is claimed.
