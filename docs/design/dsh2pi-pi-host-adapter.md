@@ -17,7 +17,7 @@ The existing Native API can carry **events, cursors, receipts, details, and subm
 - **implemented without a wire change**: a portable Pi host adapter, its projection, durable outbox, request journal, lease, cancellation, and local contract tests;
 - **requires review**: one additive, versioned host-session capability (working name `host_session_v1`; the name is retained as an optional label, operation names remain under review) and the minimal Core binding/import state.
 
-No wire or Core contract change is implemented before that review. The **seven Native API operation shapes and the Hello `required`/`optional` name-list shape are unchanged by this note** (section 4.1). The host-session surface is additive, optional, and reachable only after negotiation; the companion wire request is `docs/design/dsh2pi-wire-change-request.md`.
+No wire or Core contract change is implemented before that review. The **seven Native API operation shapes and the Hello `required`/`optional` name-list shape are unchanged by this note** (section 4.1). The host-session surface is additive, optional, and reachable only after negotiation; the companion wire change request is PR #251 (https://github.com/Rovewire/Rovewire/pull/251).
 
 ### 1.1 Review disposition
 
@@ -33,7 +33,7 @@ No wire or Core contract change is implemented before that review. The **seven N
 | Do not infer internal reasoning or round boundaries the host does not expose | Pi 1.8.0 `turn_start`/`turn_end` are live-only; durable history does not fabricate per-round `step_state`. Reasoning is never inferred from hidden content. | Publication default for reasoning text. |
 | Pi `handled`, `queued`, and `started` dispositions are not interchangeable | Section 7.5 maps each disposition separately. `handled` means the prompt was consumed without a model run; it creates no model-run Attempt/Step and no output. If the disposition is learned after an Attempt was provisionally allocated, that Attempt is closed unproven rather than completed. `queued` has no Attempt yet. `started` begins an Attempt. | Typed command semantics, if `handled` is to carry a command result, are follow-up design. |
 | An extension command consumed without a model run must not fabricate one | `handled` is recorded as host-handled with no model round. Without a typed interaction contract it is reported as an unproven host-handled outcome (`unsupported`), not as a completed turn; it is never converted into a synthetic assistant message. | Separate optional interaction capability for slash actions/references/attachments. |
-| Slow fixture: text and tool start visible before settle; reconnect shows one final message and one tool result | Section 10.3 defines the slow fixture acceptance matrix. Durable finals are separate from transient updates; reconnect pulls only the durable suffix. | Fixture implementation and DSH/Gateway execution. |
+| Slow fixture: text and tool start visible before settle; reconnect shows one final message and one tool result | Section 10.3 defines the slow fixture acceptance matrix. Durable finals are separate from transient updates; reconnect pulls only the durable suffix. The pre-settle live rows require `host_live`; without it that criterion is unmet, not silently skipped. | Fixture implementation, `host_live` v1 decision, and DSH/Gateway execution. |
 | Keep durable finals separate from transient updates | Durable entries own cursor/replay; transient text/tool hints have no cursor, no acknowledgement, and no replay. Live hints are reconciled by stable correlation keys and replaced by the durable final. | Whether the optional ephemeral `host_live` channel ships in v1 or final-only display is acceptable. |
 | Windows adapter-only evidence; Gateway/DSH integration and restart outbox replay are pending | Section 10.6 records exactly what is verified and marks Gateway/DSH integration and restart replay as pending. No integration or restart success is claimed. | Verification after the wire capability is approved. |
 | Typed command/reference/attachment semantics are follow-up design | They are explicit non-goals here and are not required for base Pi Session integration. Unknown command/reference text is never passed through as a prompt. | Separate optional interaction capability after the base path is proven. |
@@ -96,7 +96,7 @@ Read authorization and execution authorization are separate: a read grant may di
 
 | Need | Existing surface | Verdict |
 | --- | --- | --- |
-| create a Core session | `create_session(request_id, workspace_id, profile_json)` | reusable for new sessions only when the node routes creation unambiguously to one host; otherwise an additive capability-gated operation is required |
+| create a Core session | `create_session(request_id, workspace_id, profile_json)` | reusable for new sessions only when the node routes creation unambiguously to one host **and creates the native binding with it**; otherwise an additive capability-gated operation is required |
 | submit a turn | `submit_turn(request_id, session_id, prompt)` | reusable after binding; no busy-specific code and no host field |
 | read history/live | `events_after`, `get_session_snapshot`, `get_detail`, `ack_cursor` | reusable; canonical log is the display source |
 | recover a lost reply | `lookup(request_id)` | reusable |
@@ -154,7 +154,7 @@ The companion wire request normalizes these into the optional capability. The lo
 | list workspaces/sessions | `catalog` | gated `host_catalog` |
 | bind a discovered session read-only | `bind(mode: read)` | gated `host_bind` with `mode: "read"` |
 | bind/adopt for continuation | `bind(mode: continue)` | gated `host_bind` with `mode: "continue"` |
-| create a new native session | `create` | unambiguous `create_session`, or gated `host_create_session` |
+| create a new native session | `create` | unambiguous `create_session` that also creates the native binding, or gated `host_create_session` |
 | read canonical history | `read` | existing `events_after`/`get_session_snapshot` |
 | submit a turn | `submit` | existing `submit_turn` |
 | cancel an active Attempt | `cancel` | optional gated `host_cancel` |
@@ -166,8 +166,9 @@ Rules:
 
 - `catalog` returns only authenticated, authorized workspaces; no absolute host paths, credentials, raw prompts, or extension metadata.
 - `bind` is idempotent by `(requester, request_id)` and by `(host_ref, native_session_id)`. It creates or returns a Core session binding; it never executes a turn.
+- `create_session` is reused for Pi only when the node routes it unambiguously **and** creates the native host binding as part of the same logical creation. The frozen Session record is not extended with a native ID; the requester recovers the native identity by matching the returned Core `session_id` to its requester-scoped catalog row. If the node cannot create the binding in that operation, it must use the gated `host_create_session`.
 - `read` reuses the canonical cursor and snapshot rules. Native history is imported once, idempotently keyed by `(host_ref, native_session_id, native_entry_id)`, before the first post-import event. It does not create a Task or Attempt.
-- `submit` is the existing submission contract plus the binding. An idle session admits one Task/Attempt; a busy session is rejected or queued only if the host profile explicitly documents it. v1 chooses **reject as busy**.
+- `submit` is the existing submission contract plus the binding. An idle session admits one Task/Attempt; a busy session is rejected or queued only if the host capability metadata explicitly documents it. v1 chooses **reject as busy**.
 - `cancel` is optional. If the host cannot provide documented abort evidence, it returns `unsupported_capability`; it must not report `cancelled` without evidence.
 - `lookup` returns the original request record and binding; it never re-executes.
 - `live` is optional, ephemeral, and bounded. It never enters the canonical log and never owns a cursor.
@@ -184,7 +185,7 @@ The exact request/response fields, page bounds, and live handoff are specified i
 
 ### 5.4 Compatibility and old-peer behavior
 
-- Adding an **optional** capability is backward compatible at the Hello level: an old acceptor omits it, and a new dialer disables Pi discovery. An old dialer never offers it, so a new acceptor keeps DSH behavior unchanged.
+- If the coordinator admits the optional name under the current Hello revision (a freeze amendment), an old acceptor omits it and a new dialer disables Pi discovery. An old dialer never offers it, so a new acceptor keeps DSH behavior unchanged. If a new Hello revision is required instead, an old peer rejects the new revision with `unsupported_capability`; an approved dual-revision transition is then required for old-peer links, and this note does not assume it. The Hello shape itself is unchanged either way.
 - Making it **required** would close links to old peers; this is not proposed.
 - A disabled or unknown capability is **not an empty catalog**. The client reports "host sessions unavailable", not "no sessions"; a forced operation is `unsupported_capability`.
 - A new Gateway with no Pi host bridge must omit the capability and return `unsupported_capability` for a forced request.
@@ -235,7 +236,7 @@ The adapter will not disable Pi approvals or widen defaults to make a test pass.
 
 ### 7.1 Discovery and identity
 
-- Identity is `(host_ref, native_session_id)`, where `host_ref` is the opaque persistent host-instance/profile reference and `native_session_id` is the Pi header UUID. Paths and titles are presentation only and are never sent.
+- Identity is `(host_ref, native_session_id)`, where `host_ref` is the opaque persistent host-instance/profile reference and `native_session_id` is the Pi header UUID. Paths are never sent; titles are presentation-only, untrusted plain text.
 - Workspace discovery maps Pi `SessionInfo.cwd` to a locally registered workspace; unregistered sessions appear only under an opaque `unregistered` group if host policy allows, never with absolute paths.
 - Title is `session_info.name` or a bounded first-user-message excerpt; it is untrusted plain text.
 - `running`/`busy` comes from `get_state.isStreaming` only when the adapter owns the process. For closed sessions it is `false`; it is not a liveness proof for external Pi.
@@ -258,6 +259,8 @@ Four layers are kept distinct:
 | **Attempt** | one admitted execution segment | `agent_start` ... `agent_settled` for that admission | Attempt lifecycle; terminal outcome |
 | **Observable model/tool round** | one model inference plus the tool batch it directly triggers, **only if the host exposes a boundary** | live `turn_start`/`turn_end`; not persisted by Pi 1.8.0 | live-only hint in v1; no durable per-round `step_state` is fabricated |
 | **ToolCall** | one tool invocation | assistant `toolCall` block and matching `toolResult` | exactly one durable `tool_call` event at the result (or terminal call), correlated by `toolCallId` |
+
+An Attempt for a post-dispatch `handled` admission is a dispatch record only: it has no `agent_start` and is closed unproven, as shown in the disposition table below.
 
 Rules:
 
@@ -416,7 +419,7 @@ Fixture: isolated Windows temp workspace and session directory, synthetic Pi ses
 | P4 | reconnect after settlement | exactly one final message and one tool result; cursors contiguous; no duplicate; no transient replay | none | **pending Gateway/DSH** |
 | P5 | redeliver the same ingress IDs / retry read | Core returns the original cursor; no second message or tool result | not applicable | **pending wire implementation** |
 
-Pass criteria: the transient phase is visible before settlement, a reconnect never produces a second final message or a second tool result, durable finals are exactly once, and no durable entry is synthesized from a transient frame.
+Pass criteria: the transient phase is visible before settlement, a reconnect never produces a second final message or a second tool result, durable finals are exactly once, and no durable entry is synthesized from a transient frame. P1/P3 require an ephemeral live channel. If `host_live` is not approved in v1, the pre-settle text/tool-start visibility requirement is **not met**; the durable rows can pass, but the fixture must not be marked as closing the review's slow-visibility criterion.
 
 ### 10.4 Restart and replay acceptance matrix
 
@@ -456,7 +459,7 @@ The portable adapter in the `pi-Rovewire` workspace implements the local contrac
 - discovered-session writes require an explicit host-side `operator_closed` adoption; `adapter_created` is never accepted from the wire. A read grant alone cannot write or submit: `submit` requires execution access and a prior continue-mode open by the same peer; the binding records that peer;
 - unknown required native entries stop projection, emit one durable `adaptation_gap`, and make `read` report `adaptation_complete: false` instead of presenting the durable prefix as continuous history;
 - `context_edit` is published as a `pi.context_edit.v1` host event and never rewrites an already-published entry; `bashExecution` is skipped as a Pi 1.8.0 host-only shape;
-- positions come from the full native entry index, so branch switches and later metadata do not move an existing event. A tool call enters durable history at its result entry, so a reader whose cursor passed the call still receives the terminal status; an aborted/errored call without a result is published at the call position. Step completion is placed after the last published event of the step, including compaction/context-edit host events;
+- positions come from the full native entry index, so branch switches and later metadata do not move an existing event. A tool call enters durable history at its result entry, so a reader whose cursor passed the call still receives the terminal status; an aborted/errored call without a result is published at the call position. Correlation-label completion is placed after the last published event of the group, including compaction/context-edit host events;
 - request IDs are deduplicated before lease/runtime work, and journal terminal states are sticky; a concurrent create with a different fingerprint is rejected even while the first create is still running. `create` takes the session lease before spawning Pi, so a second adapter on the same state directory fails busy without a second child or an overwritten binding;
 - runtime creation is single-flighted per session, a Pi child exit drops the cached runtime so the next submit respawns it, and `create` is single-flighted per deterministic session ID;
 - cancellation records the settlement counter before the prompt and waits from that baseline, so a run that settles just before `abort` is reported from the observed record instead of timing out;
@@ -491,8 +494,8 @@ Known local gaps, which the wire review must not treat as solved:
 5. whether to expose an Attempt-scoped `step_id` correlation label, or omit durable step state entirely when Pi does not persist a round boundary;
 6. whether Pi reasoning text is publishable by default;
 7. the exact scope of continuation execution access (workspace-level versus per-session) and any change to default trust/grants, which requires a separate proposal;
-8. whether a node with one host may reuse `create_session` unambiguously, or must always use the capability-gated `host_create_session`;
-9. whether the optional ephemeral `host_live` channel ships in v1, or v1 is final-only over the durable wire;
+8. whether a node with one host may reuse `create_session` unambiguously **and create the native binding with it**, or must always use the capability-gated `host_create_session`;
+9. whether the optional ephemeral `host_live` channel ships in v1, or v1 is final-only over the durable wire; if it does not ship, the slow-fixture pre-settle visibility requirement remains unmet and must not be marked passed;
 10. import page bounds (`max_entries`/`max_bytes`) and the maximum time a bind may remain partially imported;
 11. a separate optional interaction capability for typed slash actions, references, and attachments after the base Pi Session path is proven.
 
