@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -21,6 +21,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+
+const SUPERVISOR_FLAGS: &[&str] = &[
+    "--address",
+    "--token-file",
+    "--instance-id",
+    "--data-dir",
+    "--agent-dir",
+    "--session-dir",
+    "--workspaces-json",
+];
 
 const SECRET_NAMES: &[&str] = &[
     "token",
@@ -84,6 +94,8 @@ struct PiSpawnConfiguration {
 struct PiWorkspaceGrants {
     root: PathBuf,
     #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
     read_peers: Vec<EndpointId>,
     #[serde(default)]
     continue_peers: Vec<EndpointId>,
@@ -111,9 +123,20 @@ pub struct PiHostSettings {
 #[derive(Debug)]
 struct PiWorkspaceSettings {
     root: PathBuf,
+    title: String,
     read_peers: Vec<EndpointId>,
     continue_peers: Vec<EndpointId>,
     create_peers: Vec<EndpointId>,
+}
+
+#[derive(Serialize)]
+struct ServeWorkspace<'a> {
+    id: &'a str,
+    title: &'a str,
+    path: &'a str,
+    read_peers: &'a [EndpointId],
+    continue_peers: &'a [EndpointId],
+    create_peers: &'a [EndpointId],
 }
 
 impl PiHostConfiguration {
@@ -192,17 +215,38 @@ impl PiHostConfiguration {
         };
 
         let mut workspaces = BTreeMap::new();
+        let mut roots = BTreeMap::new();
         for (id, grants) in self.workspaces {
             if !valid_id(&id, 128) {
                 return Err(invalid(format!(
                     "pi_host.workspaces key {id:?} is not a valid workspace identifier"
                 )));
             }
+            let title = match grants.title {
+                Some(title) => {
+                    if title.trim().is_empty()
+                        || title.len() > 256
+                        || title.chars().any(char::is_control)
+                    {
+                        return Err(invalid(format!(
+                            "pi_host.workspaces {id:?} title must be a bounded, non-empty single-line string"
+                        )));
+                    }
+                    title
+                }
+                None => id.clone(),
+            };
             let root = existing_directory(&resolve(&base, grants.root), "pi_host.workspaces root")?;
+            if let Some(existing) = roots.insert(path_key(&root), id.clone()) {
+                return Err(invalid(format!(
+                    "pi_host.workspaces {existing:?} and {id:?} share the same root"
+                )));
+            }
             workspaces.insert(
                 id,
                 PiWorkspaceSettings {
                     root,
+                    title,
                     read_peers: grants.read_peers,
                     continue_peers: grants.continue_peers,
                     create_peers: grants.create_peers,
@@ -255,6 +299,12 @@ impl PiHostSettings {
             .map(|settings| settings.root.as_path())
     }
 
+    pub fn workspace_title(&self, workspace: &str) -> Option<&str> {
+        self.workspaces
+            .get(workspace)
+            .map(|settings| settings.title.as_str())
+    }
+
     /// Catalog, history, detail, and subscription reads for one workspace.
     pub fn can_read(&self, workspace: &str, peer: EndpointId) -> bool {
         self.workspaces
@@ -274,6 +324,40 @@ impl PiHostSettings {
         self.workspaces
             .get(workspace)
             .is_some_and(|settings| settings.create_peers.contains(&peer))
+    }
+
+    /// Canonical `pi-rovewire serve` arguments appended after the operator's
+    /// configured arguments in spawn mode.
+    pub fn serve_args(&self) -> Result<Vec<String>, GatewayError> {
+        let mut workspaces = Vec::with_capacity(self.workspaces.len());
+        for (id, settings) in &self.workspaces {
+            workspaces.push(ServeWorkspace {
+                id,
+                title: &settings.title,
+                path: path_str(&settings.root, "workspace root")?,
+                read_peers: &settings.read_peers,
+                continue_peers: &settings.continue_peers,
+                create_peers: &settings.create_peers,
+            });
+        }
+        let workspaces_json = serde_json::to_string(&workspaces)
+            .map_err(|_| invalid("pi_host workspaces could not be encoded"))?;
+        Ok(vec![
+            "--address".into(),
+            self.address.to_string(),
+            "--token-file".into(),
+            path_str(&self.token_file, "token_file")?.into(),
+            "--instance-id".into(),
+            self.instance_id.clone(),
+            "--data-dir".into(),
+            path_str(&self.data_dir, "data_dir")?.into(),
+            "--agent-dir".into(),
+            path_str(&self.agent_dir, "agent_dir")?.into(),
+            "--session-dir".into(),
+            path_str(&self.session_dir, "session_dir")?.into(),
+            "--workspaces-json".into(),
+            workspaces_json,
+        ])
     }
 
     fn spawn(&self) -> Option<&PiSpawnConfiguration> {
@@ -307,6 +391,11 @@ impl PiSpawnConfiguration {
         for arg in &self.args {
             if arg.contains('\0') {
                 return Err(invalid("pi_host.spawn.args must not contain NUL"));
+            }
+            if reserved_argument(arg) {
+                return Err(invalid(
+                    "pi_host.spawn.args must not include supervisor-managed serve flags",
+                ));
             }
         }
         for (key, value) in &self.env {
@@ -349,15 +438,16 @@ impl PiHostSupervisor {
                 Ok(Self { stop, task })
             }
             PiHostMode::Spawn => {
-                let spawn = settings
+                let mut spawn = (*settings
                     .spawn()
-                    .ok_or_else(|| invalid("pi_host.spawn is required when mode is \"spawn\""))?;
-                let mut child = spawn_child(spawn)?;
+                    .ok_or_else(|| invalid("pi_host.spawn is required when mode is \"spawn\""))?)
+                .clone();
+                spawn.args.extend(settings.serve_args()?);
+                let mut child = spawn_child(&spawn)?;
                 if let Err(error) = wait_for_adapter(address).await {
                     stop_child(&mut child).await;
                     return Err(error);
                 }
-                let spawn = (*spawn).clone();
                 let (stop, receiver) = watch::channel(false);
                 let task = tokio::spawn(supervise_spawn(address, spawn, child, receiver));
                 Ok(Self { stop, task })
@@ -400,6 +490,38 @@ async fn wait_for_adapter(address: SocketAddr) -> Result<(), GatewayError> {
             format!("Pi adapter at {address} did not become reachable"),
         )
     })
+}
+
+enum Readiness {
+    Ready,
+    Stopped,
+    Unreachable,
+}
+
+async fn wait_for_adapter_or_stop(
+    address: SocketAddr,
+    stop: &mut watch::Receiver<bool>,
+) -> Readiness {
+    let started = timeout(STARTUP_TIMEOUT, async {
+        loop {
+            if *stop.borrow() {
+                return Readiness::Stopped;
+            }
+            if probe(address).await {
+                return Readiness::Ready;
+            }
+            tokio::select! {
+                _ = sleep(POLL_INTERVAL) => {}
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        return Readiness::Stopped;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    started.unwrap_or(Readiness::Unreachable)
 }
 
 async fn probe(address: SocketAddr) -> bool {
@@ -463,16 +585,22 @@ async fn supervise_spawn(
         }
         loop {
             match spawn_child(&spawn) {
-                Ok(mut replacement) => {
-                    if wait_for_adapter(address).await.is_ok() {
+                Ok(mut replacement) => match wait_for_adapter_or_stop(address, &mut stop).await {
+                    Readiness::Ready => {
                         child = replacement;
                         break;
                     }
-                    eprintln!(
-                        "rovewire-gateway: replacement Pi adapter at {address} did not become reachable"
-                    );
-                    stop_child(&mut replacement).await;
-                }
+                    Readiness::Stopped => {
+                        stop_child(&mut replacement).await;
+                        return;
+                    }
+                    Readiness::Unreachable => {
+                        eprintln!(
+                            "rovewire-gateway: replacement Pi adapter at {address} did not become reachable"
+                        );
+                        stop_child(&mut replacement).await;
+                    }
+                },
                 Err(error) => {
                     eprintln!("rovewire-gateway: could not respawn Pi adapter: {error}");
                 }
@@ -590,6 +718,21 @@ fn ensure_distinct(paths: &[&PathBuf]) -> Result<(), GatewayError> {
     Ok(())
 }
 
+fn path_str<'a>(path: &'a Path, label: &str) -> Result<&'a str, GatewayError> {
+    path.to_str()
+        .ok_or_else(|| invalid(format!("pi_host {label} must be valid UTF-8")))
+}
+
+#[cfg(windows)]
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 fn resolve(base: &Path, path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         path
@@ -616,6 +759,11 @@ fn valid_id(value: &str, max_len: usize) -> bool {
         && first.is_ascii_alphanumeric()
         && bytes
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+fn reserved_argument(argument: &str) -> bool {
+    let name = argument.split('=').next().unwrap_or(argument);
+    SUPERVISOR_FLAGS.contains(&name)
 }
 
 fn secret_argument(argument: &str) -> bool {
@@ -688,6 +836,7 @@ mod tests {
             "workspaces": {
                 "granted": {
                     "root": "workspace",
+                    "title": "Granted workspace",
                     "read_peers": [peers[0]],
                     "continue_peers": [peers[1]],
                     "create_peers": [peers[2]]
@@ -743,6 +892,10 @@ mod tests {
         assert_eq!(
             settings.workspace_root("granted").unwrap(),
             dir.path().join("workspace").canonicalize().unwrap()
+        );
+        assert_eq!(
+            settings.workspace_title("granted"),
+            Some("Granted workspace")
         );
         assert_eq!(settings.instance_id(), "pi-default");
         assert_eq!(settings.address(), address());
@@ -918,7 +1071,7 @@ mod tests {
         value["mode"] = Value::String("spawn".into());
         value["spawn"] = json!({
             "command": "pi",
-            "args": ["--token-file", "token", "/tmp/secret-project"],
+            "args": ["--credentials-file", "token", "/tmp/secret-project"],
             "env": { "PI_TOKEN_FILE": "token", "TOKENIZERS_PARALLELISM": "false" }
         });
         let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
@@ -982,6 +1135,140 @@ mod tests {
         });
         let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
         assert!(config.activate(dir.path()).is_err());
+    }
+
+    #[test]
+    fn serve_args_match_the_adapter_contract() {
+        #[derive(serde::Serialize)]
+        struct ExpectedWorkspace<'a> {
+            id: &'a str,
+            title: &'a str,
+            path: &'a str,
+            read_peers: &'a [EndpointId],
+            continue_peers: &'a [EndpointId],
+            create_peers: &'a [EndpointId],
+        }
+
+        let dir = tempdir().unwrap();
+        let read = peer();
+        let continued = peer();
+        let create = peer();
+        let settings = configure(&dir, address(), [read, continued, create]);
+        let workspaces_json = serde_json::to_string(&vec![ExpectedWorkspace {
+            id: "granted",
+            title: "Granted workspace",
+            path: settings
+                .workspace_root("granted")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            read_peers: &[read],
+            continue_peers: &[continued],
+            create_peers: &[create],
+        }])
+        .unwrap();
+        let expected = vec![
+            "--address".to_string(),
+            address().to_string(),
+            "--token-file".to_string(),
+            settings.token_file().to_str().unwrap().to_string(),
+            "--instance-id".to_string(),
+            "pi-default".to_string(),
+            "--data-dir".to_string(),
+            settings.data_dir().to_str().unwrap().to_string(),
+            "--agent-dir".to_string(),
+            settings.agent_dir().to_str().unwrap().to_string(),
+            "--session-dir".to_string(),
+            settings.session_dir().to_str().unwrap().to_string(),
+            "--workspaces-json".to_string(),
+            workspaces_json,
+        ];
+        let args = settings.serve_args().unwrap();
+        assert_eq!(args, expected);
+        assert!(args.iter().all(|arg| !arg.contains(&"a".repeat(64))));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--token" | "--secret-key" | "--api-key"))
+        );
+    }
+
+    #[test]
+    fn workspace_title_defaults_to_the_id_and_is_validated() {
+        let dir = tempdir().unwrap();
+        token(dir.path());
+        fs::create_dir(dir.path().join("workspace")).unwrap();
+        let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+        value["workspaces"] = json!({
+            "ws": { "root": "workspace" }
+        });
+        let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+        let settings = config.activate(dir.path()).unwrap().unwrap();
+        assert_eq!(settings.workspace_title("ws"), Some("ws"));
+
+        for title in ["", "   ", "line\nbreak"] {
+            let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+            value["workspaces"] = json!({
+                "ws": { "root": "workspace", "title": title }
+            });
+            let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+            assert!(
+                config.activate(dir.path()).is_err(),
+                "accepted title {title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_workspace_roots_are_rejected() {
+        let dir = tempdir().unwrap();
+        token(dir.path());
+        fs::create_dir(dir.path().join("workspace")).unwrap();
+        let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+        value["workspaces"] = json!({
+            "first": { "root": "workspace" },
+            "second": { "root": "workspace" }
+        });
+        let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+        assert!(config.activate(dir.path()).is_err());
+    }
+
+    #[test]
+    fn operator_args_must_not_override_supervisor_flags() {
+        let dir = tempdir().unwrap();
+        token(dir.path());
+        fs::create_dir(dir.path().join("workspace")).unwrap();
+        for flag in SUPERVISOR_FLAGS {
+            let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+            value["mode"] = Value::String("spawn".into());
+            value["spawn"] = json!({
+                "command": "pi-rovewire",
+                "args": ["serve", flag]
+            });
+            let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+            assert!(
+                config.activate(dir.path()).is_err(),
+                "accepted operator override {flag}"
+            );
+        }
+
+        let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+        value["mode"] = Value::String("spawn".into());
+        value["spawn"] = json!({
+            "command": "pi-rovewire",
+            "args": ["serve", "--address=127.0.0.1:1"]
+        });
+        let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+        assert!(config.activate(dir.path()).is_err());
+
+        let mut value = valid_config(dir.path(), address(), [peer(), peer(), peer()]);
+        value["mode"] = Value::String("spawn".into());
+        value["spawn"] = json!({
+            "command": "pi-rovewire",
+            "args": ["serve", "--pi-cli", "/opt/pi/cli.js", "--provider", "local"]
+        });
+        let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+        assert!(config.activate(dir.path()).unwrap().is_some());
     }
 
     #[test]

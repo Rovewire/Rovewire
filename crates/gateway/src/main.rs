@@ -123,8 +123,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         gateway
     };
 
+    let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let pi_supervisor = match pi_host {
-        Some(settings) => Some(PiHostSupervisor::start(settings).await?),
+        Some(settings) => Some(tokio::select! {
+            result = PiHostSupervisor::start(settings) => result?,
+            result = &mut shutdown => {
+                result?;
+                gateway.dispose().await?;
+                return Ok(());
+            }
+        }),
         None => None,
     };
 
@@ -157,10 +165,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if owned {
         tokio::select! {
             _ = stdin_closed() => {},
-            result = tokio::signal::ctrl_c() => result?,
+            result = &mut shutdown => result?,
         }
     } else {
-        tokio::signal::ctrl_c().await?;
+        shutdown.await?;
     }
     // Iroh stops accepting before it reports the endpoint closed. Stop the
     // accept loops first so they cannot starve the transport during shutdown.
