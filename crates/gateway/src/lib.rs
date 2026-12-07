@@ -6,6 +6,7 @@ mod core_service;
 mod dsh;
 #[cfg(feature = "node-core")]
 mod ingress;
+mod pi_host;
 mod process;
 mod transport;
 mod wire;
@@ -20,6 +21,7 @@ pub use dsh::{DSH_SESSION_V1, DshHost, DshSessionRequest};
 #[cfg(feature = "node-core")]
 pub use ingress::{DeliveryIngress, Executor};
 pub use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey};
+pub use pi_host::{PiHostConfiguration, PiHostSettings, PiHostSupervisor};
 pub use process::OwnedGatewayProcess;
 pub use transport::{DirectMode, Gateway, GatewayConfig, GatewayHandle, Peer};
 pub use wire::ALPN;
