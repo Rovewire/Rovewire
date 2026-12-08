@@ -1,0 +1,742 @@
+//! Blocking loopback bridge from the Gateway to a local Pi adapter.
+//!
+//! The executor runs on a dedicated thread, so this client uses
+//! `std::net::TcpStream` rather than the async `DshHost` client. One request
+//! per connection, 4-byte big-endian length prefix, UTF-8 JSON body, bounded at
+//! 256 KiB outbound and 8 MiB inbound. The adapter credential, address and
+//! frame bounds are validated before any connection is attempted.
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rovewire_core::CoreError;
+use rovewire_core::executor::Executor;
+use rovewire_core::host::AttemptContext;
+use rovewire_host_adapter::{HostAdapter, NativeEntry, NativeEvent, NativeHost};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::pi_host::PiHostSettings;
+use crate::{ErrorCode, GatewayError};
+
+pub(crate) const MAX_LOCAL_REQUEST_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_LOCAL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_IMPORT_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BridgeError {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+impl BridgeError {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid_request", message)
+    }
+
+    pub(crate) fn gateway(&self) -> GatewayError {
+        let code = match self.code.as_str() {
+            "invalid_request" => ErrorCode::InvalidRequest,
+            "authentication" => ErrorCode::Authentication,
+            "grant_denied" => ErrorCode::GrantDenied,
+            "not_found" => ErrorCode::NotFound,
+            "conflict" => ErrorCode::Conflict,
+            "session_busy" => ErrorCode::SessionBusy,
+            "stale_cursor" => ErrorCode::StaleCursor,
+            "unsupported_capability" => ErrorCode::UnsupportedCapability,
+            "payload_too_large" => ErrorCode::PayloadTooLarge,
+            "gateway_unavailable" => ErrorCode::GatewayUnavailable,
+            "execution_failed" => ErrorCode::ExecutionFailed,
+            "outcome_unknown" => ErrorCode::ExecutionFailed,
+            _ => ErrorCode::GatewayUnavailable,
+        };
+        GatewayError::new(
+            code,
+            if self.message.is_empty() {
+                self.code.clone()
+            } else {
+                self.message.clone()
+            },
+        )
+    }
+
+    fn core(&self) -> CoreError {
+        match self.code.as_str() {
+            "conflict" => CoreError::Conflict,
+            "not_found" => CoreError::NotFound,
+            "stale_cursor" => CoreError::InvalidCursor,
+            "grant_denied" | "authentication" => CoreError::Forbidden,
+            "session_busy" => CoreError::SessionBusy,
+            _ => CoreError::HostFailed(if self.message.is_empty() {
+                self.code.clone()
+            } else {
+                self.message.clone()
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum LocalRequest<'a> {
+    Describe,
+    Catalog,
+    Open {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<&'a str>,
+        native_session_id: &'a str,
+        mode: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        import_after: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_entries: Option<u32>,
+    },
+    Create {
+        workspace_id: &'a str,
+        request_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profile_json: Option<&'a str>,
+    },
+    Read {
+        session_id: &'a str,
+        after_native_position: u64,
+        max_entries: u32,
+    },
+    Submit {
+        session_id: &'a str,
+        request_id: &'a str,
+        prompt: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profile_json: Option<&'a str>,
+    },
+    Live {
+        session_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_live_checkpoint: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_frames: Option<u32>,
+    },
+    Cancel {
+        session_id: &'a str,
+        attempt_id: &'a str,
+        request_id: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+struct LocalFrame<'a> {
+    token: &'a str,
+    peer: &'a str,
+    request: &'a LocalRequest<'a>,
+}
+
+#[derive(Deserialize)]
+struct LocalReply {
+    ok: bool,
+    #[serde(default)]
+    data: Value,
+    #[serde(default)]
+    error: Option<LocalError>,
+}
+
+#[derive(Deserialize)]
+struct LocalError {
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AdapterEntry {
+    pub(crate) native_entry_id: String,
+    pub(crate) native_position: u64,
+    pub(crate) event: Value,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DescribeData {
+    pub(crate) instance_id: String,
+    pub(crate) host_ref: String,
+    pub(crate) display_name: String,
+    pub(crate) operations: Vec<String>,
+    #[serde(default)]
+    pub(crate) constraints: Value,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CatalogData {
+    #[serde(default)]
+    pub(crate) workspaces: Vec<CatalogWorkspace>,
+    #[serde(default)]
+    pub(crate) sessions: Vec<CatalogSession>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CatalogWorkspace {
+    pub(crate) workspace_id: String,
+    pub(crate) title: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CatalogSession {
+    #[serde(default)]
+    pub(crate) host_ref: Option<String>,
+    pub(crate) native_session_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) busy: bool,
+    #[serde(default)]
+    pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) modified_at: String,
+    #[serde(default)]
+    pub(crate) message_count: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OpenData {
+    pub(crate) binding_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) native_session_id: String,
+    #[serde(default)]
+    pub(crate) native_head: Option<String>,
+    #[serde(default)]
+    pub(crate) imported_through: Option<String>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
+    #[serde(default)]
+    pub(crate) next_import_after: Option<String>,
+    #[serde(default = "default_true")]
+    pub(crate) adaptation_complete: bool,
+    #[serde(default)]
+    pub(crate) gaps: Vec<String>,
+    #[serde(default)]
+    pub(crate) entries: Vec<AdapterEntry>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ReadData {
+    #[serde(default)]
+    pub(crate) events: Vec<AdapterEntry>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SubmitData {
+    #[serde(default)]
+    pub(crate) cursor: u64,
+    #[serde(default)]
+    pub(crate) events: Vec<AdapterEntry>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LiveData {
+    #[serde(default)]
+    pub(crate) frames: Vec<Value>,
+    #[serde(default)]
+    pub(crate) next_live_checkpoint: Option<String>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CancelData {
+    #[serde(default)]
+    pub(crate) cancelled: bool,
+    #[serde(default)]
+    pub(crate) evidence: Value,
+}
+
+#[derive(Clone)]
+pub(crate) struct PiBridge {
+    address: SocketAddr,
+    token: String,
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl PiBridge {
+    pub(crate) fn new(address: SocketAddr, token: String) -> Result<Self, GatewayError> {
+        if address.port() == 0
+            || !address.ip().is_loopback()
+            || !valid_token(&token)
+            || address.ip().to_string().contains('%')
+        {
+            return Err(GatewayError::new(
+                ErrorCode::InvalidRequest,
+                "invalid Pi adapter address or credential",
+            ));
+        }
+        Ok(Self { address, token })
+    }
+
+    /// Send one framed request and decode the typed local reply.
+    fn request(&self, peer: &str, request: &LocalRequest<'_>) -> Result<Value, BridgeError> {
+        let frame = serde_json::to_vec(&LocalFrame {
+            token: &self.token,
+            peer,
+            request,
+        })
+        .map_err(|_| BridgeError::invalid("request could not be encoded"))?;
+        if frame.len() > MAX_LOCAL_REQUEST_BYTES {
+            return Err(BridgeError::new(
+                "payload_too_large",
+                "local request exceeds the byte limit",
+            ));
+        }
+        let mut stream = TcpStream::connect_timeout(&self.address, CONNECT_TIMEOUT)
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter is unreachable"))?;
+        stream
+            .set_write_timeout(Some(RPC_TIMEOUT))
+            .and_then(|_| stream.set_read_timeout(Some(RPC_TIMEOUT)))
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter timeout setup"))?;
+        let length = u32::try_from(frame.len())
+            .map_err(|_| BridgeError::invalid("local request is too large"))?;
+        stream
+            .write_all(&length.to_be_bytes())
+            .and_then(|_| stream.write_all(&frame))
+            .and_then(|_| stream.flush())
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter write failed"))?;
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter write failed"))?;
+
+        let mut header = [0; 4];
+        stream
+            .read_exact(&mut header)
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter read failed"))?;
+        let size = u32::from_be_bytes(header) as usize;
+        if size == 0 || size > MAX_LOCAL_RESPONSE_BYTES {
+            return Err(BridgeError::new(
+                "payload_too_large",
+                "Pi adapter reply exceeds the byte limit",
+            ));
+        }
+        let mut body = vec![0; size];
+        stream
+            .read_exact(&mut body)
+            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter read failed"))?;
+        let reply: LocalReply = serde_json::from_slice(&body)
+            .map_err(|_| BridgeError::invalid("Pi adapter reply is not valid JSON"))?;
+        if reply.ok {
+            return Ok(reply.data);
+        }
+        let error = reply.error.unwrap_or(LocalError {
+            code: "gateway_unavailable".into(),
+            message: "Pi adapter reported an error".into(),
+        });
+        Err(BridgeError::new(error.code, error.message))
+    }
+
+    pub(crate) fn describe(&self, peer: &str) -> Result<DescribeData, BridgeError> {
+        decode(self.request(peer, &LocalRequest::Describe)?)
+    }
+
+    pub(crate) fn catalog(&self, peer: &str) -> Result<CatalogData, BridgeError> {
+        decode(self.request(peer, &LocalRequest::Catalog)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open(
+        &self,
+        peer: &str,
+        workspace_id: Option<&str>,
+        native_session_id: &str,
+        mode: &str,
+        import_after: Option<&str>,
+        max_entries: Option<u32>,
+    ) -> Result<OpenData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Open {
+                workspace_id,
+                native_session_id,
+                mode,
+                import_after,
+                max_entries,
+            },
+        )?)
+    }
+
+    pub(crate) fn create(
+        &self,
+        peer: &str,
+        workspace_id: &str,
+        request_id: &str,
+        profile_json: Option<&str>,
+    ) -> Result<OpenData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Create {
+                workspace_id,
+                request_id,
+                profile_json,
+            },
+        )?)
+    }
+
+    pub(crate) fn read(
+        &self,
+        peer: &str,
+        session_id: &str,
+        after_native_position: u64,
+        max_entries: u32,
+    ) -> Result<ReadData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Read {
+                session_id,
+                after_native_position,
+                max_entries,
+            },
+        )?)
+    }
+
+    pub(crate) fn submit(
+        &self,
+        peer: &str,
+        session_id: &str,
+        request_id: &str,
+        prompt: &str,
+    ) -> Result<SubmitData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Submit {
+                session_id,
+                request_id,
+                prompt,
+                profile_json: None,
+            },
+        )?)
+    }
+
+    pub(crate) fn live(
+        &self,
+        peer: &str,
+        session_id: &str,
+        after_live_checkpoint: Option<&str>,
+        max_frames: Option<u32>,
+    ) -> Result<LiveData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Live {
+                session_id,
+                after_live_checkpoint,
+                max_frames,
+            },
+        )?)
+    }
+
+    pub(crate) fn cancel(
+        &self,
+        peer: &str,
+        session_id: &str,
+        attempt_id: &str,
+        request_id: &str,
+    ) -> Result<CancelData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Cancel {
+                session_id,
+                attempt_id,
+                request_id,
+            },
+        )?)
+    }
+}
+
+fn decode<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, BridgeError> {
+    serde_json::from_value(value)
+        .map_err(|_| BridgeError::invalid("Pi adapter reply has an unexpected shape"))
+}
+
+#[derive(Clone)]
+pub struct HostRuntime(Arc<Inner>);
+
+struct Inner {
+    settings: Arc<PiHostSettings>,
+    bridge: PiBridge,
+    sessions: Mutex<HashMap<String, AdapterBinding>>,
+    host_ref: Mutex<Option<String>>,
+    outbox: PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct AdapterBinding {
+    pub(crate) adapter_session: String,
+    pub(crate) requester: String,
+}
+
+impl HostRuntime {
+    /// Read the adapter credential once and validate the loopback target.
+    pub fn new(settings: Arc<PiHostSettings>) -> Result<Self, GatewayError> {
+        let token = std::fs::read_to_string(settings.token_file()).map_err(|_| {
+            GatewayError::new(ErrorCode::InvalidRequest, "Pi host token unreadable")
+        })?;
+        let token = token.trim().to_owned();
+        let bridge = PiBridge::new(settings.address(), token)?;
+        let outbox = settings.data_dir().join("rovewire-outbox.sqlite");
+        Ok(Self(Arc::new(Inner {
+            settings,
+            bridge,
+            sessions: Mutex::new(HashMap::new()),
+            host_ref: Mutex::new(None),
+            outbox,
+        })))
+    }
+
+    pub fn settings(&self) -> &PiHostSettings {
+        &self.0.settings
+    }
+
+    pub(crate) fn bridge(&self) -> &PiBridge {
+        &self.0.bridge
+    }
+
+    /// Stable adapter-issued host identity, learned once per Gateway lifetime.
+    pub(crate) fn host_ref(&self, peer: &str) -> Result<String, BridgeError> {
+        if let Some(host_ref) = self.0.host_ref.lock().expect("host ref lock").clone() {
+            return Ok(host_ref);
+        }
+        let describe = self.0.bridge.describe(peer)?;
+        if !valid_host_ref(&describe.host_ref) {
+            return Err(BridgeError::invalid(
+                "adapter returned an unusable host_ref",
+            ));
+        }
+        *self.0.host_ref.lock().expect("host ref lock") = Some(describe.host_ref.clone());
+        Ok(describe.host_ref)
+    }
+
+    pub(crate) fn remember_binding(
+        &self,
+        session_id: &str,
+        requester: &str,
+        adapter_session: &str,
+    ) {
+        self.0.sessions.lock().expect("host session lock").insert(
+            session_id.to_owned(),
+            AdapterBinding {
+                adapter_session: adapter_session.to_owned(),
+                requester: requester.to_owned(),
+            },
+        );
+    }
+
+    pub(crate) fn adapter_binding(&self, session_id: &str) -> Option<AdapterBinding> {
+        self.0
+            .sessions
+            .lock()
+            .expect("host session lock")
+            .get(session_id)
+            .cloned()
+    }
+
+    /// Executor that drives the existing host-adapter outbox per Attempt.
+    pub fn executor(&self) -> Box<dyn Executor> {
+        Box::new(HostSessionExecutor {
+            runtime: self.clone(),
+        })
+    }
+}
+
+struct HostSessionExecutor {
+    runtime: HostRuntime,
+}
+
+impl Executor for HostSessionExecutor {
+    fn execute(
+        &mut self,
+        context: &AttemptContext,
+        delivery: &mut rovewire_core::executor::DeliveryIngress<'_, '_>,
+    ) -> Result<(), CoreError> {
+        let binding = self
+            .runtime
+            .adapter_binding(&context.session_id)
+            .ok_or_else(|| CoreError::HostFailed("host session has no adapter binding".into()))?;
+        if binding.requester.is_empty() {
+            return Err(CoreError::HostFailed(
+                "host session has no requester".into(),
+            ));
+        }
+        let host = PiNativeHost::new(
+            self.runtime.0.bridge.clone(),
+            binding.requester,
+            binding.adapter_session,
+        );
+        let mut adapter = HostAdapter::open(
+            &self.runtime.0.outbox,
+            &namespace(self.runtime.0.settings.instance_id()),
+            host,
+        )?;
+        adapter.execute(context, delivery)
+    }
+}
+
+fn namespace(instance_id: &str) -> String {
+    let label: String = instance_id
+        .chars()
+        .take(80)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if label.is_empty() || label == "rovewire" {
+        "pi-host".into()
+    } else {
+        label
+    }
+}
+
+fn valid_host_ref(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+}
+
+/// One Attempt's native source over the blocking bridge. Positions returned to
+/// the driver are local (1-based); they are translated from adapter positions
+/// anchored at the `submit` cursor.
+pub(crate) struct PiNativeHost {
+    bridge: PiBridge,
+    peer: String,
+    adapter_session: String,
+    base: Option<u64>,
+    buffered: VecDeque<AdapterEntry>,
+}
+
+impl PiNativeHost {
+    fn new(bridge: PiBridge, peer: String, adapter_session: String) -> Self {
+        Self {
+            bridge,
+            peer,
+            adapter_session,
+            base: None,
+            buffered: VecDeque::new(),
+        }
+    }
+}
+
+impl NativeHost for PiNativeHost {
+    fn start(&mut self, context: &AttemptContext) -> Result<(), CoreError> {
+        let data = self
+            .bridge
+            .submit(
+                &self.peer,
+                &self.adapter_session,
+                &context.attempt_id,
+                &context.prompt,
+            )
+            .map_err(|error| error.core())?;
+        self.base = Some(data.cursor);
+        self.buffered = data.events.into_iter().collect();
+        Ok(())
+    }
+
+    fn next(&mut self, _attempt_id: &str, position: u64) -> Result<Option<NativeEntry>, CoreError> {
+        let base = self
+            .base
+            .ok_or_else(|| CoreError::HostFailed("native source was never started".into()))?;
+        let local = position.checked_add(1).ok_or(CoreError::Integrity)?;
+        let target = base.checked_add(local).ok_or(CoreError::Integrity)?;
+        loop {
+            if let Some(index) = self
+                .buffered
+                .iter()
+                .position(|entry| entry.native_position == target)
+            {
+                let entry = self.buffered.remove(index).ok_or(CoreError::Integrity)?;
+                return Ok(Some(translate(entry, local)?));
+            }
+            while self
+                .buffered
+                .front()
+                .is_some_and(|entry| entry.native_position < target)
+            {
+                self.buffered.pop_front();
+            }
+            if let Some(entry) = self.buffered.front()
+                && entry.native_position > target
+            {
+                return Err(CoreError::HostFailed(format!(
+                    "native log is missing position {target}"
+                )));
+            }
+            let page = self
+                .bridge
+                .read(&self.peer, &self.adapter_session, target - 1, 64)
+                .map_err(|error| error.core())?;
+            if page.events.is_empty() {
+                return Ok(None);
+            }
+            for entry in page.events {
+                if entry.native_position >= target
+                    && !self
+                        .buffered
+                        .iter()
+                        .any(|buffered| buffered.native_position == entry.native_position)
+                {
+                    self.buffered.push_back(entry);
+                }
+            }
+        }
+    }
+}
+
+fn translate(entry: AdapterEntry, local: u64) -> Result<NativeEntry, CoreError> {
+    if entry.native_entry_id.is_empty() {
+        return Err(CoreError::Integrity);
+    }
+    let event: NativeEvent = serde_json::from_value(entry.event).map_err(|_| {
+        CoreError::AdaptationGap(format!(
+            "native entry {} is not a recognized event",
+            entry.native_entry_id
+        ))
+    })?;
+    Ok(NativeEntry {
+        position: local,
+        event,
+    })
+}
+
+/// Bound used when one import page is assembled by a Gateway handler.
+pub(crate) fn import_page_within_bounds(entries: &[AdapterEntry]) -> Result<usize, GatewayError> {
+    let mut bytes = 0usize;
+    for (index, entry) in entries.iter().enumerate() {
+        bytes = bytes.saturating_add(entry.event.to_string().len());
+        bytes = bytes.saturating_add(entry.native_entry_id.len());
+        if bytes > MAX_IMPORT_BYTES {
+            return Ok(index);
+        }
+        if index + 1 == 64 {
+            return Ok(index + 1);
+        }
+    }
+    Ok(entries.len())
+}

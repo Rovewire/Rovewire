@@ -3,11 +3,14 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 #[cfg(feature = "node-core")]
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(feature = "node-core")]
 use rovewire_core::authority::Authority;
 #[cfg(feature = "node-core")]
 use rovewire_gateway::CoreConfig;
+#[cfg(feature = "node-core")]
+use rovewire_gateway::HostRuntime;
 use rovewire_gateway::{
     DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, PiHostConfiguration, PiHostSupervisor,
     RelayMode, SecretKey,
@@ -72,6 +75,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(pi_host) => pi_host.activate(&config_dir)?,
         None => None,
     };
+    let pi_settings = pi_host.map(Arc::new);
+    #[cfg(feature = "node-core")]
+    let host_runtime = match &pi_settings {
+        Some(settings) => Some(HostRuntime::new(settings.clone())?),
+        None => None,
+    };
+    #[cfg(not(feature = "node-core"))]
+    let host_runtime = None;
     let config = GatewayConfig {
         secret_key: configuration.secret_key,
         allowed_peers: configuration.allowed_peers.iter().copied().collect(),
@@ -97,12 +108,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authority.grant_workspace(&peer.to_string(), &workspace.id);
             }
         }
+        // Host-bound Sessions reuse the canonical log and detail stores, so
+        // their workspaces and the union of their peer lists are registered
+        // here. Per-class host grants are still enforced by every handler.
+        if let Some(settings) = &pi_settings {
+            for (workspace_id, root, peers) in settings.workspace_peers() {
+                authority.add_workspace(&workspace_id, root);
+                for peer in peers {
+                    authority.grant_workspace(&peer.to_string(), &workspace_id);
+                }
+            }
+        }
         Gateway::bind_with_core(
             config,
             CoreConfig {
                 database,
                 authority,
-                executor: None,
+                executor: host_runtime.as_ref().map(|runtime| runtime.executor()),
             },
         )
         .await?
@@ -123,8 +145,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         gateway
     };
 
+    #[cfg(feature = "node-core")]
+    let gateway = match host_runtime {
+        Some(runtime) => gateway.with_host_session(runtime).await?,
+        None => gateway,
+    };
+
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
-    let pi_supervisor = match pi_host {
+    let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {
         Some(settings) => Some(tokio::select! {
             result = PiHostSupervisor::start(settings) => result?,
             result = &mut shutdown => {

@@ -1,20 +1,31 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
+use rovewire_core::canonical::{canonical_json, sha256_hex};
 use rovewire_core::executor::Executor;
 use rovewire_core::host::AttemptContext;
-use rovewire_core::store::{NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome};
+use rovewire_core::store::{
+    HostBindMode, HostImportEntry, NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome,
+};
+use rovewire_host_adapter::{NativeEvent, ToolStatus};
 use rovewire_protocol::session::{
     AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES, validate_snapshot_page,
 };
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::host_bridge::{AdapterEntry, HostRuntime, OpenData, import_page_within_bounds};
 use crate::ingress::DeliveryIngress;
 use crate::wire::{EncodedReply, MAX_RESPONSE_BYTES, Reply, encode};
-use crate::{ApiRequest, ApiResponse, GatewayError};
+use crate::{
+    ApiRequest, ApiResponse, EndpointId, ErrorCode, GatewayError, HOST_SESSION_V1, HostAccessMode,
+    HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding, HostCatalogSession,
+    HostCreated, HostDescription, HostDescriptionList, HostImportWindow, HostLiveFrame,
+    HostLiveResponse, HostWorkspaceAccess,
+};
 
 const CORE_QUEUE_DEPTH: usize = 8;
 const EXECUTOR_QUEUE_DEPTH: usize = 8;
@@ -73,11 +84,13 @@ enum Job {
     Client(ClientJob),
     Ingress(IngressJob),
     RevokeMember(String, oneshot::Sender<u64>),
+    InstallHost(HostRuntime, oneshot::Sender<()>),
     Stop,
 }
 
 struct ClientJob {
     requester: String,
+    selected: Vec<String>,
     request: ApiRequest,
     windows: Arc<Windows>,
     reply: JobReply,
@@ -227,6 +240,7 @@ impl CoreService {
                     core,
                     authority: config.authority,
                     executor,
+                    host: None,
                 };
                 while let Some(job) = receiver.blocking_recv() {
                     match job {
@@ -234,6 +248,10 @@ impl CoreService {
                         Job::Ingress(operation) => operation(&node),
                         Job::RevokeMember(requester, reply) => {
                             let _ = reply.send(node.authority.revoke_member(&requester));
+                        }
+                        Job::InstallHost(host, reply) => {
+                            node.host = Some(host);
+                            let _ = reply.send(());
                         }
                         // The runner keeps ingress open until it drains admitted work.
                         Job::Stop => {
@@ -257,12 +275,14 @@ impl CoreService {
     pub(crate) async fn call(
         &self,
         requester: String,
+        selected: Vec<String>,
         request: ApiRequest,
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::Client(ClientJob {
             requester,
+            selected,
             request,
             windows,
             reply,
@@ -273,6 +293,12 @@ impl CoreService {
     pub(crate) async fn revoke_member(&self, requester: String) -> Result<u64, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::RevokeMember(requester, reply))?;
+        response.await.map_err(|_| GatewayError::unavailable())
+    }
+
+    pub(crate) async fn install_host(&self, host: HostRuntime) -> Result<(), GatewayError> {
+        let (reply, response) = oneshot::channel();
+        self.enqueue(Job::InstallHost(host, reply))?;
         response.await.map_err(|_| GatewayError::unavailable())
     }
 
@@ -315,12 +341,14 @@ struct Node {
     core: NodeCore,
     authority: Authority,
     executor: Option<mpsc::Sender<Execution>>,
+    host: Option<HostRuntime>,
 }
 
 impl Node {
     fn dispatch_job(&self, job: ClientJob) {
         let ClientJob {
             requester,
+            selected,
             request,
             windows,
             reply,
@@ -331,10 +359,17 @@ impl Node {
                 session_id,
                 prompt,
             } => {
-                self.submit(requester, &request_id, &session_id, &prompt, reply);
+                self.submit(
+                    requester,
+                    &selected,
+                    &request_id,
+                    &session_id,
+                    &prompt,
+                    reply,
+                );
             }
             request => {
-                let _ = reply.send(self.dispatch(&requester, request, windows));
+                let _ = reply.send(self.dispatch(&requester, &selected, request, windows));
             }
         }
     }
@@ -342,6 +377,7 @@ impl Node {
     fn submit(
         &self,
         requester: String,
+        selected: &[String],
         request_id: &str,
         session_id: &str,
         prompt: &str,
@@ -349,6 +385,42 @@ impl Node {
     ) {
         let admission = (|| {
             self.authority.check_member(&requester)?;
+            let host_binding = self.core.host_binding(session_id)?;
+            if host_binding.is_some() {
+                if !selected
+                    .iter()
+                    .any(|capability| capability == HOST_SESSION_V1)
+                {
+                    return Err(GatewayError::new(
+                        ErrorCode::UnsupportedCapability,
+                        HOST_SESSION_V1,
+                    ));
+                }
+                let host = self.host.as_ref().ok_or_else(|| {
+                    GatewayError::new(ErrorCode::UnsupportedCapability, HOST_SESSION_V1)
+                })?;
+                let binding = host_binding.as_ref().expect("checked binding");
+                if binding.mode != rovewire_core::store::HostBindMode::Continue {
+                    return Err(GatewayError::new(
+                        ErrorCode::GrantDenied,
+                        "host binding is read-only",
+                    ));
+                }
+                if !host.settings().can_continue(
+                    &binding.workspace_id,
+                    requester.parse().map_err(|_| {
+                        GatewayError::new(ErrorCode::GrantDenied, "invalid requester identity")
+                    })?,
+                ) {
+                    return Err(GatewayError::new(
+                        ErrorCode::GrantDenied,
+                        "workspace does not allow continuation",
+                    ));
+                }
+                if host.adapter_binding(session_id).is_none() {
+                    host.remember_binding(session_id, &requester, &binding.binding_id);
+                }
+            }
             let executor = self
                 .executor
                 .as_ref()
@@ -360,9 +432,8 @@ impl Node {
                     return Err(GatewayError::unavailable());
                 }
             };
-            let admission = self
-                .core
-                .admit_turn_with_capacity(
+            let admission = if host_binding.is_some() {
+                self.core.admit_host_turn_with_capacity(
                     &requester,
                     request_id,
                     session_id,
@@ -370,8 +441,19 @@ impl Node {
                     &self.authority,
                     permit.is_some(),
                 )?
-                .ok_or_else(|| GatewayError::overloaded("executor queue full"))?;
-            Ok((admission, permit))
+            } else {
+                self.core.admit_turn_with_capacity(
+                    &requester,
+                    request_id,
+                    session_id,
+                    prompt,
+                    &self.authority,
+                    permit.is_some(),
+                )?
+            };
+            admission
+                .map(|admission| (admission, permit))
+                .ok_or_else(|| GatewayError::overloaded("executor queue full"))
         })();
         match admission {
             Ok((admission, permit)) => {
@@ -392,14 +474,584 @@ impl Node {
         }
     }
 
+    fn host(&self) -> Result<&HostRuntime, GatewayError> {
+        self.host
+            .as_ref()
+            .ok_or_else(|| GatewayError::new(ErrorCode::UnsupportedCapability, HOST_SESSION_V1))
+    }
+
+    fn host_peer(requester: &str) -> Result<EndpointId, GatewayError> {
+        requester
+            .parse::<EndpointId>()
+            .map_err(|_| GatewayError::new(ErrorCode::Authentication, "invalid requester identity"))
+    }
+
+    fn host_describe(&self, requester: &str) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let describe = host
+            .bridge()
+            .describe(requester)
+            .map_err(|error| error.gateway())?;
+        let mut constraints = describe.constraints;
+        if !describe
+            .host_ref
+            .starts_with(&format!("{}:", describe.instance_id))
+        {
+            return Err(GatewayError::new(
+                ErrorCode::GatewayUnavailable,
+                "adapter host_ref does not carry the configured instance identity",
+            ));
+        }
+        if !constraints.is_object() {
+            constraints = json!({});
+        }
+        // The Pi host never lets the frozen `create_session` route to it.
+        let slot = constraints
+            .as_object_mut()
+            .expect("constraints object")
+            .entry("create_session")
+            .or_insert_with(|| json!({}));
+        if !slot.is_object() {
+            *slot = json!({});
+        }
+        if let Some(slot) = slot.as_object_mut() {
+            slot.insert("routing".into(), Value::String("explicit_required".into()));
+        }
+        Ok(ApiResponse::HostDescribe(HostDescriptionList {
+            hosts: vec![HostDescription {
+                host_ref: describe.host_ref,
+                display_name: describe.display_name,
+                operations: describe.operations,
+                constraints,
+            }],
+        }))
+    }
+
+    fn host_catalog(
+        &self,
+        requester: &str,
+        host_refs: &[String],
+        workspace_ids: &[String],
+    ) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let host_ref = host.host_ref(requester).map_err(|error| error.gateway())?;
+        if !host_refs.is_empty() && !host_refs.iter().any(|requested| requested == &host_ref) {
+            return Err(GatewayError::new(
+                ErrorCode::NotFound,
+                "requested host is not configured",
+            ));
+        }
+        let settings = host.settings();
+        for workspace_id in workspace_ids {
+            if settings.workspace_root(workspace_id).is_none() {
+                return Err(GatewayError::new(
+                    ErrorCode::NotFound,
+                    "workspace is not registered",
+                ));
+            }
+            if !settings.can_read(workspace_id, peer) {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace does not allow reads",
+                ));
+            }
+        }
+        let catalog = host
+            .bridge()
+            .catalog(requester)
+            .map_err(|error| error.gateway())?;
+        let mut workspaces = Vec::new();
+        let mut readable = HashSet::new();
+        for workspace in catalog.workspaces {
+            if !workspace_ids.is_empty() && !workspace_ids.contains(&workspace.workspace_id) {
+                continue;
+            }
+            if !settings.can_read(&workspace.workspace_id, peer) {
+                continue;
+            }
+            readable.insert(workspace.workspace_id.clone());
+            workspaces.push(HostWorkspaceAccess {
+                can_read: true,
+                can_continue: settings.can_continue(&workspace.workspace_id, peer),
+                can_create: settings.can_create(&workspace.workspace_id, peer),
+                workspace_id: workspace.workspace_id,
+                title: workspace.title,
+            });
+        }
+        let mut sessions = Vec::new();
+        for session in catalog.sessions {
+            if !readable.contains(&session.workspace_id) {
+                continue;
+            }
+            let binding = self
+                .core
+                .host_binding_by_native(&host_ref, &session.native_session_id)?
+                .and_then(|binding| {
+                    self.core
+                        .host_binding_checked(requester, &binding.session_id, &self.authority)
+                        .ok()
+                        .map(|binding| HostCatalogBinding {
+                            session_id: binding.session_id,
+                            mode: match binding.mode {
+                                HostBindMode::Read => HostAccessMode::Read,
+                                HostBindMode::Continue => HostAccessMode::Continue,
+                            },
+                        })
+                });
+            sessions.push(HostCatalogSession {
+                host_ref: host_ref.clone(),
+                native_session_id: session.native_session_id,
+                workspace_id: session.workspace_id,
+                title: session.title,
+                busy: session.busy,
+                created_at: session.created_at,
+                modified_at: session.modified_at,
+                message_count: session.message_count,
+                binding,
+            });
+        }
+        Ok(ApiResponse::HostCatalog(HostCatalog {
+            workspaces,
+            sessions,
+        }))
+    }
+
+    fn host_bind(
+        &self,
+        requester: &str,
+        request_id: &str,
+        host_ref: &str,
+        native_session_id: &str,
+        mode: HostAccessMode,
+        import_after: Option<&str>,
+        max_entries: Option<u32>,
+    ) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
+        if host_ref != expected {
+            return Err(GatewayError::new(
+                ErrorCode::NotFound,
+                "requested host is not configured",
+            ));
+        }
+        let settings = host.settings();
+        let catalog = host
+            .bridge()
+            .catalog(requester)
+            .map_err(|error| error.gateway())?;
+        let native = catalog
+            .sessions
+            .into_iter()
+            .find(|session| {
+                session.native_session_id == native_session_id
+                    && session
+                        .host_ref
+                        .as_deref()
+                        .is_none_or(|session_host| session_host == host_ref)
+            })
+            .ok_or_else(|| {
+                GatewayError::new(ErrorCode::NotFound, "native session is not registered")
+            })?;
+        let workspace_id = native.workspace_id;
+        if settings.workspace_root(&workspace_id).is_none() {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "native session workspace is not registered",
+            ));
+        }
+        let can_read = settings.can_read(&workspace_id, peer);
+        let can_continue = settings.can_continue(&workspace_id, peer);
+        match mode {
+            HostAccessMode::Read if !can_read => {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace does not allow reads",
+                ));
+            }
+            HostAccessMode::Continue if !can_continue => {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace does not allow continuation",
+                ));
+            }
+            _ => {}
+        }
+        let import_allowed = can_read;
+        if import_after.is_some() && !import_allowed {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow import",
+            ));
+        }
+        let page = u32::try_from(max_entries.unwrap_or(64).clamp(1, 64)).unwrap_or(64);
+        let open = host
+            .bridge()
+            .open(
+                requester,
+                Some(&workspace_id),
+                native_session_id,
+                mode.as_str(),
+                import_after,
+                Some(if import_allowed { page } else { 0 }),
+            )
+            .map_err(|error| error.gateway())?;
+        if open.workspace_id != workspace_id {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "native workspace changed during bind",
+            ));
+        }
+        // Recheck after the adapter resolved the workspace.
+        match mode {
+            HostAccessMode::Read if !settings.can_read(&open.workspace_id, peer) => {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace does not allow reads",
+                ));
+            }
+            HostAccessMode::Continue if !settings.can_continue(&open.workspace_id, peer) => {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace does not allow continuation",
+                ));
+            }
+            _ => {}
+        }
+        let digest = sha256_hex(format!("host:{host_ref}").as_bytes());
+        let binding = self.core.host_bind(
+            requester,
+            request_id,
+            &open.binding_id,
+            host_ref,
+            &open.workspace_id,
+            native_session_id,
+            match mode {
+                HostAccessMode::Read => HostBindMode::Read,
+                HostAccessMode::Continue => HostBindMode::Continue,
+            },
+            &digest,
+            &self.authority,
+        )?;
+        host.remember_binding(&binding.session_id, requester, &binding.binding_id);
+        let (cursor, import, adaptation_complete, gaps) = self.host_import_page(
+            requester,
+            &binding.session_id,
+            host_ref,
+            native_session_id,
+            &open,
+            import_allowed,
+        )?;
+        Ok(ApiResponse::HostBind(HostBindResponse {
+            session_id: binding.session_id,
+            binding_id: binding.binding_id,
+            mode,
+            cursor,
+            imported: import,
+            adaptation_complete,
+            gaps,
+        }))
+    }
+
+    fn host_create_session(
+        &self,
+        requester: &str,
+        request_id: &str,
+        host_ref: &str,
+        workspace_id: &str,
+        profile_json: &str,
+    ) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
+        if host_ref != expected {
+            return Err(GatewayError::new(
+                ErrorCode::NotFound,
+                "requested host is not configured",
+            ));
+        }
+        let settings = host.settings();
+        if settings.workspace_root(workspace_id).is_none() {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace is not registered",
+            ));
+        }
+        if !settings.can_create(workspace_id, peer) || !settings.can_continue(workspace_id, peer) {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow session creation",
+            ));
+        }
+        let profile: Value = serde_json::from_str(profile_json).map_err(|_| {
+            GatewayError::new(ErrorCode::InvalidRequest, "profile_json is not valid JSON")
+        })?;
+        if profile
+            .get("schema")
+            .and_then(Value::as_str)
+            .is_none_or(|schema| schema != "rovewire.agent-profile.v1")
+        {
+            return Err(GatewayError::new(
+                ErrorCode::InvalidRequest,
+                "profile schema is not supported",
+            ));
+        }
+        let digest = sha256_hex(canonical_json(&profile).as_bytes());
+        let open = host
+            .bridge()
+            .create(requester, workspace_id, request_id, Some(profile_json))
+            .map_err(|error| error.gateway())?;
+        if open.workspace_id != workspace_id {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "adapter created the session in another workspace",
+            ));
+        }
+        let binding = self.core.host_bind(
+            requester,
+            request_id,
+            &open.binding_id,
+            host_ref,
+            workspace_id,
+            &open.native_session_id,
+            HostBindMode::Continue,
+            &digest,
+            &self.authority,
+        )?;
+        host.remember_binding(&binding.session_id, requester, &binding.binding_id);
+        let import_allowed = settings.can_read(workspace_id, peer);
+        let (cursor, _, _, _) = self.host_import_page(
+            requester,
+            &binding.session_id,
+            host_ref,
+            &open.native_session_id,
+            &open,
+            import_allowed,
+        )?;
+        Ok(ApiResponse::HostCreateSession(HostCreated {
+            session_id: binding.session_id,
+            native_session_id: open.native_session_id,
+            binding_id: binding.binding_id,
+            cursor,
+            state: "accepted".into(),
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn host_import_page(
+        &self,
+        requester: &str,
+        session_id: &str,
+        host_ref: &str,
+        native_session_id: &str,
+        open: &OpenData,
+        enabled: bool,
+    ) -> Result<(u64, Option<HostImportWindow>, bool, Vec<String>), GatewayError> {
+        let mut gaps = open.gaps.clone();
+        let mut adaptation_complete = open.adaptation_complete;
+        if !enabled {
+            return Ok((0, None, adaptation_complete, gaps));
+        }
+        let taken = import_page_within_bounds(&open.entries)?;
+        let page = &open.entries[..taken];
+        let entries: Vec<HostImportEntry> = page.iter().map(import_projection).collect();
+        self.core
+            .host_import_entries(session_id, host_ref, native_session_id, &entries)?;
+        if taken < open.entries.len() {
+            gaps.push("import page exceeded the configured bounds".into());
+            adaptation_complete = false;
+        }
+        let imported_through = open
+            .imported_through
+            .clone()
+            .or_else(|| page.last().map(|entry| entry.native_entry_id.clone()));
+        let has_more = taken < open.entries.len() || open.has_more;
+        self.core.host_set_import(
+            session_id,
+            open.native_head.as_deref(),
+            imported_through.as_deref(),
+            !has_more,
+        )?;
+        let cursor = self
+            .core
+            .host_watermark(requester, session_id, &self.authority)?;
+        Ok((
+            cursor,
+            Some(HostImportWindow {
+                cut_native_entry_id: open.native_head.clone(),
+                imported_through,
+                has_more,
+                next_import_after: if has_more {
+                    open.next_import_after.clone()
+                } else {
+                    None
+                },
+            }),
+            adaptation_complete,
+            gaps,
+        ))
+    }
+
+    fn host_live(
+        &self,
+        requester: &str,
+        session_id: &str,
+        after_live_checkpoint: Option<&str>,
+        max_frames: Option<u32>,
+    ) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let binding = self
+            .core
+            .host_binding_checked(requester, session_id, &self.authority)?;
+        if !host.settings().can_read(&binding.workspace_id, peer) {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow reads",
+            ));
+        }
+        let adapter_session = host
+            .adapter_binding(session_id)
+            .map(|binding| binding.adapter_session)
+            .unwrap_or_else(|| binding.binding_id.clone());
+        let frames = u32::try_from(max_frames.unwrap_or(64).clamp(1, 64)).unwrap_or(64);
+        let data = host
+            .bridge()
+            .live(
+                requester,
+                &adapter_session,
+                after_live_checkpoint,
+                Some(frames),
+            )
+            .map_err(|error| error.gateway())?;
+        let mut parsed = Vec::with_capacity(data.frames.len());
+        for frame in data.frames {
+            let mut frame: HostLiveFrame = serde_json::from_value(frame).map_err(|_| {
+                GatewayError::new(
+                    ErrorCode::ExecutionFailed,
+                    "adapter returned an unusable live frame",
+                )
+            })?;
+            // Ephemeral by contract: never a durable or replayable record.
+            frame.transient = true;
+            parsed.push(frame);
+        }
+        Ok(ApiResponse::HostLive(HostLiveResponse {
+            frames: parsed,
+            next_live_checkpoint: data.next_live_checkpoint,
+            has_more: data.has_more,
+        }))
+    }
+
+    fn host_cancel(
+        &self,
+        requester: &str,
+        session_id: &str,
+        attempt_id: &str,
+        request_id: &str,
+    ) -> Result<ApiResponse, GatewayError> {
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let binding = self
+            .core
+            .host_binding_checked(requester, session_id, &self.authority)?;
+        if binding.mode != HostBindMode::Continue {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "host binding is read-only",
+            ));
+        }
+        if !host.settings().can_continue(&binding.workspace_id, peer) {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow continuation",
+            ));
+        }
+        self.core
+            .check_active_attempt(requester, session_id, attempt_id, &self.authority)?;
+        let adapter_session = host
+            .adapter_binding(session_id)
+            .map(|binding| binding.adapter_session)
+            .unwrap_or_else(|| binding.binding_id.clone());
+        let data = host
+            .bridge()
+            .cancel(requester, &adapter_session, attempt_id, request_id)
+            .map_err(|error| error.gateway())?;
+        let aborted = data
+            .evidence
+            .get("agent_settled_aborted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !data.cancelled || !aborted {
+            return Err(GatewayError::new(
+                ErrorCode::Conflict,
+                "adapter did not prove the run aborted",
+            ));
+        }
+        Ok(ApiResponse::HostCancel(HostCancelResponse {
+            cancelled: true,
+            evidence: data.evidence,
+        }))
+    }
+
     fn dispatch(
         &self,
         requester: &str,
+        selected: &[String],
         request: ApiRequest,
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         self.authority.check_member(requester)?;
         let response = match request {
+            ApiRequest::HostDescribe => self.host_describe(requester)?,
+            ApiRequest::HostCatalog {
+                host_refs,
+                workspace_ids,
+            } => self.host_catalog(requester, &host_refs, &workspace_ids)?,
+            ApiRequest::HostBind {
+                request_id,
+                host_ref,
+                native_session_id,
+                mode,
+                import_after,
+                max_entries,
+            } => self.host_bind(
+                requester,
+                &request_id,
+                &host_ref,
+                &native_session_id,
+                mode,
+                import_after.as_deref(),
+                max_entries,
+            )?,
+            ApiRequest::HostCreateSession {
+                request_id,
+                host_ref,
+                workspace_id,
+                profile_json,
+            } => self.host_create_session(
+                requester,
+                &request_id,
+                &host_ref,
+                &workspace_id,
+                &profile_json,
+            )?,
+            ApiRequest::HostLive {
+                session_id,
+                after_live_checkpoint,
+                max_frames,
+            } => self.host_live(
+                requester,
+                &session_id,
+                after_live_checkpoint.as_deref(),
+                max_frames,
+            )?,
+            ApiRequest::HostCancel {
+                session_id,
+                attempt_id,
+                request_id,
+            } => self.host_cancel(requester, &session_id, &attempt_id, &request_id)?,
             ApiRequest::DshSession { .. } => {
                 unreachable!("DSH requests are dispatched by the Gateway")
             }
@@ -525,12 +1177,24 @@ impl Node {
             ApiRequest::GetDetail {
                 session_id,
                 detail_ref,
-            } => ApiResponse::GetDetail(self.core.get_detail(
-                requester,
-                &session_id,
-                &detail_ref,
-                &self.authority,
-            )?),
+            } => {
+                if self.core.host_binding(&session_id)?.is_some()
+                    && !selected
+                        .iter()
+                        .any(|capability| capability == HOST_SESSION_V1)
+                {
+                    return Err(GatewayError::new(
+                        ErrorCode::UnsupportedCapability,
+                        HOST_SESSION_V1,
+                    ));
+                }
+                ApiResponse::GetDetail(self.core.get_detail(
+                    requester,
+                    &session_id,
+                    &detail_ref,
+                    &self.authority,
+                )?)
+            }
             ApiRequest::Lookup { request_id } => ApiResponse::Lookup(
                 self.core
                     .lookup(requester, &request_id, &self.authority)?
@@ -538,5 +1202,66 @@ impl Node {
             ),
         };
         encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)
+    }
+}
+
+/// Project one native entry into a canonical store payload for import. The
+/// Gateway is the only place that interprets imported native events; Core only
+/// stores the resulting generic kind and payload.
+fn import_projection(entry: &AdapterEntry) -> HostImportEntry {
+    let fallback = || HostImportEntry {
+        native_entry_id: entry.native_entry_id.clone(),
+        kind: "host.event".into(),
+        payload: json!({
+            "host": "pi",
+            "event": "pi.imported_native_entry.v1",
+            "summary": entry.native_entry_id,
+            "optional": true,
+        }),
+    };
+    let Ok(native) = serde_json::from_value::<NativeEvent>(entry.event.clone()) else {
+        return fallback();
+    };
+    let (kind, payload) = match native {
+        NativeEvent::Reasoning(text) => ("reasoning_text", json!({"text": text})),
+        NativeEvent::Output(text) => ("agent_output", json!({"text": text})),
+        NativeEvent::StepStarted(step_id) => (
+            "step_state",
+            json!({"step_id": step_id, "state": "running"}),
+        ),
+        NativeEvent::StepCompleted(step_id) => (
+            "step_state",
+            json!({"step_id": step_id, "state": "completed"}),
+        ),
+        NativeEvent::ToolCall(call) => {
+            let status = tool_status(call.status);
+            (
+                "tool_call",
+                json!({
+                    "tool_call_id": call.tool_call_id,
+                    "name": call.name,
+                    "operation": call.operation,
+                    "status": status,
+                    "summary": format!("Tool call {}: {status}", call.name),
+                    "step_id": call.step_id,
+                    "detail_ref": Value::Null,
+                }),
+            )
+        }
+        _ => return fallback(),
+    };
+    HostImportEntry {
+        native_entry_id: entry.native_entry_id.clone(),
+        kind: kind.into(),
+        payload,
+    }
+}
+
+fn tool_status(status: ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Running => "running",
+        ToolStatus::Completed => "completed",
+        ToolStatus::Failed => "failed",
+        ToolStatus::Cancelled => "cancelled",
     }
 }

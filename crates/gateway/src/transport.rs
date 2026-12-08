@@ -13,9 +13,11 @@ use tokio::time::timeout;
 
 #[cfg(feature = "node-core")]
 use crate::CoreConfig;
-use crate::api::SUPPORTED;
+use crate::api::{HOST_SESSION_V1, SUPPORTED};
 #[cfg(feature = "node-core")]
 use crate::core_service::{CoreService, Windows};
+#[cfg(feature = "node-core")]
+use crate::host_bridge::HostRuntime;
 use crate::wire::{
     ALPN, EncodedReply, MAX_HELLO_BYTES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Reply, decode,
     encode, read_message, write_frame,
@@ -65,6 +67,8 @@ struct State {
     deadline: Duration,
     links: Arc<Semaphore>,
     dsh: Option<DshHost>,
+    #[cfg(feature = "node-core")]
+    host: Option<HostRuntime>,
     #[cfg(feature = "node-core")]
     core: Option<CoreService>,
 }
@@ -118,6 +122,8 @@ impl Gateway {
             links: Arc::new(Semaphore::new(MAX_LINKS)),
             dsh: None,
             #[cfg(feature = "node-core")]
+            host: None,
+            #[cfg(feature = "node-core")]
             core: None,
         }));
         Ok(Self {
@@ -155,6 +161,19 @@ impl Gateway {
     pub fn with_dsh_host(mut self, host: DshHost) -> Result<Self, GatewayError> {
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
         state.dsh = Some(host);
+        Ok(self)
+    }
+
+    /// Install the local Pi host runtime before sharing the Gateway's first
+    /// attachment. With a runtime installed the Gateway accepts and offers the
+    /// optional `host_session_v1` capability.
+    #[cfg(feature = "node-core")]
+    pub async fn with_host_session(mut self, runtime: HostRuntime) -> Result<Self, GatewayError> {
+        if let Some(core) = &self.handle.0.core {
+            core.install_host(runtime.clone()).await?;
+        }
+        let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
+        state.host = Some(runtime);
         Ok(self)
     }
 
@@ -228,7 +247,15 @@ impl GatewayHandle {
     pub fn detach(self) {}
 
     pub async fn dial(&self, remote: EndpointAddr) -> Result<Peer, GatewayError> {
-        self.dial_with_offer(remote, HelloOffer::default()).await
+        #[cfg(feature = "node-core")]
+        let offer = if self.0.host.is_some() {
+            HelloOffer::with_host_session()
+        } else {
+            HelloOffer::default()
+        };
+        #[cfg(not(feature = "node-core"))]
+        let offer = HelloOffer::default();
+        self.dial_with_offer(remote, offer).await
     }
 
     pub async fn dial_with_offer(
@@ -277,7 +304,12 @@ impl GatewayHandle {
         deadline(self.0.deadline, async {
             let conn = incoming.await.map_err(|_| GatewayError::disconnected())?;
             let authenticated = self.0.allowed_peers.contains(&conn.remote_id());
-            match accept_negotiate(&conn, authenticated, self.0.dsh.is_some()).await {
+            #[cfg(feature = "node-core")]
+            let host_available = self.0.host.is_some();
+            #[cfg(not(feature = "node-core"))]
+            let host_available = false;
+            match accept_negotiate(&conn, authenticated, self.0.dsh.is_some(), host_available).await
+            {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
                     close(&conn);
@@ -383,6 +415,7 @@ async fn accept_negotiate(
     conn: &Connection,
     authenticated: bool,
     dsh_available: bool,
+    host_available: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
         .accept_bi()
@@ -393,6 +426,9 @@ async fn accept_negotiate(
         let mut supported = SUPPORTED.to_vec();
         if dsh_available {
             supported.push(DSH_SESSION_V1);
+        }
+        if host_available {
+            supported.push(HOST_SESSION_V1);
         }
         hello.and_then(|hello| select(hello, &supported))
     } else {
@@ -490,7 +526,12 @@ async fn dispatch(
     #[cfg(feature = "node-core")]
     if let Some(core) = &state.core {
         return core
-            .call(link.requester.clone(), request, link.windows.clone())
+            .call(
+                link.requester.clone(),
+                link.selected.clone(),
+                request,
+                link.windows.clone(),
+            )
             .await;
     }
     let _ = state;

@@ -107,7 +107,7 @@ struct PiWorkspaceGrants {
 ///
 /// Grants are read-only here. No operation mutates this value after loading;
 /// configuration activation is by Gateway restart.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PiHostSettings {
     instance_id: String,
     mode: PiHostMode,
@@ -120,7 +120,7 @@ pub struct PiHostSettings {
     workspaces: BTreeMap<String, PiWorkspaceSettings>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PiWorkspaceSettings {
     root: PathBuf,
     title: String,
@@ -303,6 +303,28 @@ impl PiHostSettings {
         self.workspaces
             .get(workspace)
             .map(|settings| settings.title.as_str())
+    }
+
+    /// Workspace roots and the union of their three peer lists, for the local
+    /// Core authority. Per-class host grants are rechecked by every handler.
+    pub fn workspace_peers(&self) -> Vec<(String, PathBuf, Vec<EndpointId>)> {
+        self.workspaces
+            .iter()
+            .map(|(id, settings)| {
+                let mut peers: Vec<EndpointId> = Vec::new();
+                for peer in settings
+                    .read_peers
+                    .iter()
+                    .chain(&settings.continue_peers)
+                    .chain(&settings.create_peers)
+                {
+                    if !peers.contains(peer) {
+                        peers.push(*peer);
+                    }
+                }
+                (id.clone(), settings.root.clone(), peers)
+            })
+            .collect()
     }
 
     /// Catalog, history, detail, and subscription reads for one workspace.
