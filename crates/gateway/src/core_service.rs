@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
+use rovewire_core::executor::Executor;
 use rovewire_core::host::AttemptContext;
 use rovewire_core::store::{NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome};
 use rovewire_protocol::session::{
@@ -13,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::ingress::DeliveryIngress;
 use crate::wire::{EncodedReply, MAX_RESPONSE_BYTES, Reply, encode};
-use crate::{ApiRequest, ApiResponse, Executor, GatewayError};
+use crate::{ApiRequest, ApiResponse, GatewayError};
 
 const CORE_QUEUE_DEPTH: usize = 8;
 const EXECUTOR_QUEUE_DEPTH: usize = 8;
@@ -130,7 +131,7 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
             executor.execute(&context, &mut delivery)
         }))
         .unwrap_or_else(|_| Err(CoreError::Storage("executor stopped unexpectedly".into())));
-        if let Some(terminal) = delivery.terminal {
+        if let Some(terminal) = delivery.terminal() {
             outcome.state = match terminal {
                 AgentAttemptOutcome::Completed => AgentTaskState::Completed,
                 AgentAttemptOutcome::Failed => AgentTaskState::Failed,

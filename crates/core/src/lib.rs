@@ -9,6 +9,7 @@
 
 pub mod authority;
 pub mod canonical;
+pub mod executor;
 pub mod host;
 mod ids;
 pub mod sqlite;

@@ -5,8 +5,8 @@ mod projection;
 use std::path::Path;
 
 use rovewire_core::CoreError;
+use rovewire_core::executor::{DeliveryIngress, Executor};
 use rovewire_core::host::{AttemptContext, IngressEvent, Projection};
-use rovewire_gateway::{DeliveryIngress, Executor};
 use rovewire_protocol::session::AgentAttemptOutcome;
 
 pub use fake::FakeHost;
