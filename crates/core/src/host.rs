@@ -45,6 +45,7 @@ pub struct ToolCallProjection {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CanonicalEvent {
+    Input { text: String },
     Reasoning { text: String },
     Output { text: String },
     StepStarted { step_id: String },

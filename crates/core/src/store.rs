@@ -702,6 +702,9 @@ impl NodeCore {
                     .as_text()
                     .ok_or(CoreError::Integrity)?
                     .to_string();
+                let row = self
+                    .host_binding_row(&session_id)?
+                    .ok_or(CoreError::Integrity)?;
                 let owner = self
                     .one(
                         "SELECT owner FROM sessions WHERE session_id = ?",
@@ -709,11 +712,39 @@ impl NodeCore {
                     )?
                     .and_then(|row| row[0].as_text().map(str::to_string))
                     .ok_or(CoreError::Integrity)?;
-                return if owner == requester {
-                    Err(CoreError::Conflict)
-                } else {
-                    Err(CoreError::Forbidden)
-                };
+                if owner != requester {
+                    return Err(CoreError::Forbidden);
+                }
+                // A read binding may be upgraded to continue with a new
+                // request_id. The original session and binding identity are
+                // retained; reusing the read request_id with another mode is a
+                // fingerprint conflict and is rejected before this point.
+                if row.mode == HostBindMode::Read && mode == HostBindMode::Continue {
+                    if row.binding_id != binding_id {
+                        return Err(CoreError::Conflict);
+                    }
+                    self.none(
+                        "UPDATE host_bindings SET mode = ?, profile_digest = ? WHERE session_id = ?",
+                        &[
+                            SqlValue::text(mode.as_str()),
+                            SqlValue::text(profile_digest),
+                            SqlValue::text(&session_id),
+                        ],
+                    )?;
+                    self.none(
+                        "INSERT INTO host_binding_requests VALUES (?, ?, ?, ?)",
+                        &[
+                            SqlValue::text(requester),
+                            SqlValue::text(request_id),
+                            SqlValue::text(&fingerprint),
+                            SqlValue::text(&row.binding_id),
+                        ],
+                    )?;
+                    return self
+                        .host_binding_row(&session_id)?
+                        .ok_or(CoreError::Integrity);
+                }
+                return Err(CoreError::Conflict);
             }
             let session = SessionRecord {
                 schema: "roverire.session.v1".into(),
@@ -1413,6 +1444,14 @@ impl NodeCore {
             ),
             Projection::Canonical(event) => {
                 match event {
+                    CanonicalEvent::Input { text } => self.append_log(
+                        &context.session_id,
+                        "user_input",
+                        task,
+                        attempt,
+                        None,
+                        json!({"text": text}),
+                    ),
                     CanonicalEvent::Reasoning { text } => self.append_log(
                         &context.session_id,
                         "reasoning_text",
