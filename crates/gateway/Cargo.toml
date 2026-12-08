@@ -22,7 +22,7 @@ iroh-relay = { version = "=1.5.0", default-features = false, features = ["server
 tempfile = "3"
 tokio = { version = "1", features = ["io-std"] }
 
-[[test]]
-name = "fake_pi_adapter"
+[[bin]]
+name = "fake-pi-adapter"
 path = "tests/fake_pi_adapter.rs"
-harness = false
+test = false
