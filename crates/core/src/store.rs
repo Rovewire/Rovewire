@@ -36,14 +36,25 @@ pub const MAX_DETAIL_BYTES: usize = 1024 * 1024;
 ///
 /// Version 1 is the pre-hardening store (identical tables, no
 /// `requests.scheme`, no `ingress`). Version 3 adds a projection digest to
-/// the ingress table. Both upgrades are additive.
-pub const STORE_SCHEMA_VERSION: u32 = 3;
+/// the ingress table. Version 4 adds generic host binding, requester-scoped
+/// binding requests and native-entry import deduplication. Every upgrade is
+/// additive.
+pub const STORE_SCHEMA_VERSION: u32 = 4;
 
 /// Maximum entries returned by one snapshot page.
 pub const SNAPSHOT_PAGE_ENTRIES: usize = 256;
 
 const LEGACY_FINGERPRINT_SCHEME: i64 = 1;
 const CANONICAL_FINGERPRINT_SCHEME: i64 = 2;
+
+/// How a submission treats a busy Session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdmissionPolicy {
+    /// Existing Native API behaviour: a busy Session gets a queued Task.
+    QueueBusy,
+    /// Host-session v1: a busy Session is refused, never queued.
+    HostContinue,
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS requests(
@@ -131,6 +142,35 @@ CREATE TABLE IF NOT EXISTS ingress(
     projection_digest TEXT,
     PRIMARY KEY(session_id, ingress_id)
 );
+CREATE TABLE IF NOT EXISTS host_bindings(
+    session_id TEXT PRIMARY KEY,
+    binding_id TEXT NOT NULL,
+    host_ref TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    native_session_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    profile_digest TEXT NOT NULL,
+    cut_native_entry_id TEXT,
+    imported_through TEXT,
+    import_complete INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS host_bindings_native
+    ON host_bindings(host_ref, native_session_id);
+CREATE TABLE IF NOT EXISTS host_binding_requests(
+    requester TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    binding_id TEXT NOT NULL,
+    PRIMARY KEY(requester, request_id)
+);
+CREATE TABLE IF NOT EXISTS native_entries(
+    host_ref TEXT NOT NULL,
+    native_session_id TEXT NOT NULL,
+    native_entry_id TEXT NOT NULL,
+    cursor INTEGER NOT NULL,
+    PRIMARY KEY(host_ref, native_session_id, native_entry_id)
+);
 ";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -214,6 +254,61 @@ pub enum LookupResult {
     NotFound,
 }
 
+/// Access class of a bound native host session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostBindMode {
+    Read,
+    Continue,
+}
+
+impl HostBindMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Continue => "continue",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, CoreError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "continue" => Ok(Self::Continue),
+            other => Err(CoreError::Storage(format!(
+                "unknown host binding mode {other}"
+            ))),
+        }
+    }
+}
+
+/// Host-agnostic binding between one Core Session and one native host session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBinding {
+    pub session_id: String,
+    pub binding_id: String,
+    pub host_ref: String,
+    pub workspace_id: String,
+    pub native_session_id: String,
+    pub mode: HostBindMode,
+    pub profile_digest: String,
+    pub cut_native_entry_id: Option<String>,
+    pub imported_through: Option<String>,
+    pub import_complete: bool,
+    pub created_at: u64,
+}
+
+/// One already-projected native entry waiting for a canonical cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostImportEntry {
+    pub native_entry_id: String,
+    pub kind: String,
+    pub payload: Value,
+}
+
+/// Profile JSON stored for a host-bound Session. Host sessions have no
+/// Agent Software Profile of their own.
+const HOST_BINDING_PROFILE_JSON: &str = r#"{"schema":"rovewire.host-binding.v1"}"#;
+
 fn parse_state(state: &str) -> Result<AgentTaskState, CoreError> {
     Ok(match state {
         "accepted" => AgentTaskState::Accepted,
@@ -239,6 +334,34 @@ fn parse_outcome(outcome: &str) -> Result<AgentAttemptOutcome, CoreError> {
                 "unknown attempt outcome {other}"
             )));
         }
+    })
+}
+
+fn binding_from_row(row: Vec<SqlValue>) -> Result<HostBinding, CoreError> {
+    if row.len() != 11 {
+        return Err(CoreError::Integrity);
+    }
+    let text = |value: &SqlValue| value.as_text().map(str::to_string);
+    let mode = HostBindMode::parse(
+        row[5]
+            .as_text()
+            .ok_or_else(|| CoreError::Storage("bad host binding mode".into()))?,
+    )?;
+    Ok(HostBinding {
+        session_id: text(&row[0]).ok_or(CoreError::Integrity)?,
+        binding_id: text(&row[1]).ok_or(CoreError::Integrity)?,
+        host_ref: text(&row[2]).ok_or(CoreError::Integrity)?,
+        workspace_id: text(&row[3]).ok_or(CoreError::Integrity)?,
+        native_session_id: text(&row[4]).ok_or(CoreError::Integrity)?,
+        mode,
+        profile_digest: text(&row[6]).ok_or(CoreError::Integrity)?,
+        cut_native_entry_id: text(&row[7]),
+        imported_through: text(&row[8]),
+        import_complete: row[9].as_int() == Some(1),
+        created_at: row[10]
+            .as_int()
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(CoreError::Integrity)?,
     })
 }
 
@@ -514,6 +637,320 @@ impl NodeCore {
         Ok(record)
     }
 
+    fn host_binding_row(&self, session_id: &str) -> Result<Option<HostBinding>, CoreError> {
+        let row = self.one(
+            "SELECT session_id, binding_id, host_ref, workspace_id, native_session_id, mode,
+                    profile_digest, cut_native_entry_id, imported_through, import_complete, created_at
+             FROM host_bindings WHERE session_id = ?",
+            &[SqlValue::text(session_id)],
+        )?;
+        row.map(binding_from_row).transpose()
+    }
+
+    /// Create a Core Session and its native host binding atomically. Replay is
+    /// idempotent by `(requester, request_id)`; native identity uniqueness is
+    /// `(host_ref, native_session_id)`. No Task, Attempt or Step is created.
+    #[allow(clippy::too_many_arguments)]
+    pub fn host_bind(
+        &self,
+        requester: &str,
+        request_id: &str,
+        binding_id: &str,
+        host_ref: &str,
+        workspace_id: &str,
+        native_session_id: &str,
+        mode: HostBindMode,
+        profile_digest: &str,
+        authority: &Authority,
+    ) -> Result<HostBinding, CoreError> {
+        authority.check_member(requester)?;
+        authority.check_workspace(requester, workspace_id)?;
+        let fingerprint = fingerprint(
+            "host_bind",
+            &json!({
+                "host_ref": host_ref,
+                "native_session_id": native_session_id,
+                "mode": mode.as_str()
+            }),
+        );
+        self.write(|| {
+            if let Some(row) = self.one(
+                "SELECT fingerprint, binding_id FROM host_binding_requests
+                 WHERE requester = ? AND request_id = ?",
+                &[SqlValue::text(requester), SqlValue::text(request_id)],
+            )? {
+                if row[0].as_text() != Some(fingerprint.as_str()) {
+                    return Err(CoreError::Conflict);
+                }
+                let binding_id = row[1].as_text().ok_or(CoreError::Integrity)?;
+                let session_id = self
+                    .one(
+                        "SELECT session_id FROM host_bindings WHERE binding_id = ?",
+                        &[SqlValue::text(binding_id)],
+                    )?
+                    .and_then(|row| row[0].as_text().map(str::to_string))
+                    .ok_or(CoreError::Integrity)?;
+                return self
+                    .host_binding_row(&session_id)?
+                    .ok_or(CoreError::Integrity);
+            }
+            if let Some(existing) = self.one(
+                "SELECT session_id FROM host_bindings WHERE host_ref = ? AND native_session_id = ?",
+                &[SqlValue::text(host_ref), SqlValue::text(native_session_id)],
+            )? {
+                let session_id = existing[0]
+                    .as_text()
+                    .ok_or(CoreError::Integrity)?
+                    .to_string();
+                let owner = self
+                    .one(
+                        "SELECT owner FROM sessions WHERE session_id = ?",
+                        &[SqlValue::text(&session_id)],
+                    )?
+                    .and_then(|row| row[0].as_text().map(str::to_string))
+                    .ok_or(CoreError::Integrity)?;
+                return if owner == requester {
+                    Err(CoreError::Conflict)
+                } else {
+                    Err(CoreError::Forbidden)
+                };
+            }
+            let session = SessionRecord {
+                schema: "roverire.session.v1".into(),
+                session_id: new_uuid(),
+                owner: requester.into(),
+                workspace_id: workspace_id.into(),
+                profile_digest: profile_digest.into(),
+                created_at: now_seconds(),
+                busy: false,
+            };
+            self.none(
+                "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, 0)",
+                &[
+                    SqlValue::text(&session.session_id),
+                    SqlValue::text(requester),
+                    SqlValue::text(workspace_id),
+                    SqlValue::text(HOST_BINDING_PROFILE_JSON),
+                    SqlValue::text(profile_digest),
+                    SqlValue::Int(session.created_at as i64),
+                ],
+            )?;
+            self.none(
+                "INSERT INTO host_bindings VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?)",
+                &[
+                    SqlValue::text(&session.session_id),
+                    SqlValue::text(binding_id),
+                    SqlValue::text(host_ref),
+                    SqlValue::text(workspace_id),
+                    SqlValue::text(native_session_id),
+                    SqlValue::text(mode.as_str()),
+                    SqlValue::text(profile_digest),
+                    SqlValue::Int(session.created_at as i64),
+                ],
+            )?;
+            self.none(
+                "INSERT INTO host_binding_requests VALUES (?, ?, ?, ?)",
+                &[
+                    SqlValue::text(requester),
+                    SqlValue::text(request_id),
+                    SqlValue::text(&fingerprint),
+                    SqlValue::text(binding_id),
+                ],
+            )?;
+            self.host_binding_row(&session.session_id)?
+                .ok_or(CoreError::Integrity)
+        })
+    }
+
+    /// Binding row for one Core Session, without authorization.
+    pub fn host_binding(&self, session_id: &str) -> Result<Option<HostBinding>, CoreError> {
+        self.read(|| self.host_binding_row(session_id))
+    }
+
+    /// Binding row for one native identity, without authorization.
+    pub fn host_binding_by_native(
+        &self,
+        host_ref: &str,
+        native_session_id: &str,
+    ) -> Result<Option<HostBinding>, CoreError> {
+        self.read(|| {
+            let session_id = self
+                .one(
+                    "SELECT session_id FROM host_bindings WHERE host_ref = ? AND native_session_id = ?",
+                    &[
+                        SqlValue::text(host_ref),
+                        SqlValue::text(native_session_id),
+                    ],
+                )?
+                .and_then(|row| row[0].as_text().map(str::to_string));
+            session_id
+                .map(|session_id| self.host_binding_row(&session_id))
+                .transpose()
+                .map(Option::flatten)
+        })
+    }
+
+    /// Binding row for a requester that still holds the Session.
+    pub fn host_binding_checked(
+        &self,
+        requester: &str,
+        session_id: &str,
+        authority: &Authority,
+    ) -> Result<HostBinding, CoreError> {
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            self.host_binding_row(session_id)?
+                .ok_or(CoreError::NotFound)
+        })
+    }
+
+    /// Append already-projected native entries once, assigning canonical
+    /// cursors. Redelivery returns the original cursor and appends nothing.
+    /// Imported entries create no Task, Attempt or Step.
+    pub fn host_import_entries(
+        &self,
+        session_id: &str,
+        host_ref: &str,
+        native_session_id: &str,
+        entries: &[HostImportEntry],
+    ) -> Result<Vec<u64>, CoreError> {
+        self.write(|| {
+            let binding = self
+                .host_binding_row(session_id)?
+                .ok_or(CoreError::NotFound)?;
+            if binding.host_ref != host_ref || binding.native_session_id != native_session_id {
+                return Err(CoreError::Integrity);
+            }
+            let mut cursors = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.native_entry_id.is_empty() || entry.kind.is_empty() {
+                    return Err(CoreError::Integrity);
+                }
+                let existing = self.one(
+                    "SELECT cursor FROM native_entries
+                     WHERE host_ref = ? AND native_session_id = ? AND native_entry_id = ?",
+                    &[
+                        SqlValue::text(host_ref),
+                        SqlValue::text(native_session_id),
+                        SqlValue::text(&entry.native_entry_id),
+                    ],
+                )?;
+                if let Some(row) = existing {
+                    cursors.push(
+                        row[0]
+                            .as_int()
+                            .and_then(|cursor| u64::try_from(cursor).ok())
+                            .ok_or(CoreError::Integrity)?,
+                    );
+                    continue;
+                }
+                let cursor = self.append_log(
+                    session_id,
+                    &entry.kind,
+                    None,
+                    None,
+                    None,
+                    entry.payload.clone(),
+                )?;
+                self.none(
+                    "INSERT INTO native_entries VALUES (?, ?, ?, ?)",
+                    &[
+                        SqlValue::text(host_ref),
+                        SqlValue::text(native_session_id),
+                        SqlValue::text(&entry.native_entry_id),
+                        SqlValue::Int(cursor as i64),
+                    ],
+                )?;
+                cursors.push(cursor);
+            }
+            Ok(cursors)
+        })
+    }
+
+    /// Record bounded import progress. The cut is fixed on first set; a later
+    /// different cut is a conflict. Repeating the same values is idempotent.
+    pub fn host_set_import(
+        &self,
+        session_id: &str,
+        cut: Option<&str>,
+        imported_through: Option<&str>,
+        complete: bool,
+    ) -> Result<HostBinding, CoreError> {
+        self.write(|| {
+            let binding = self
+                .host_binding_row(session_id)?
+                .ok_or(CoreError::NotFound)?;
+            if let (Some(existing), Some(proposed)) = (binding.cut_native_entry_id.as_deref(), cut)
+                && existing != proposed
+            {
+                return Err(CoreError::Conflict);
+            }
+            let cut = binding
+                .cut_native_entry_id
+                .clone()
+                .or_else(|| cut.map(str::to_string));
+            let imported_through = imported_through
+                .map(str::to_string)
+                .or(binding.imported_through.clone());
+            let complete = binding.import_complete || complete;
+            self.none(
+                "UPDATE host_bindings SET cut_native_entry_id = ?, imported_through = ?,
+                 import_complete = ? WHERE session_id = ?",
+                &[
+                    cut.clone().map(SqlValue::text).unwrap_or(SqlValue::Null),
+                    imported_through
+                        .clone()
+                        .map(SqlValue::text)
+                        .unwrap_or(SqlValue::Null),
+                    SqlValue::Int(i64::from(complete)),
+                    SqlValue::text(session_id),
+                ],
+            )?;
+            self.host_binding_row(session_id)?
+                .ok_or(CoreError::Integrity)
+        })
+    }
+
+    /// Canonical watermark of one authorized Session.
+    pub fn host_watermark(
+        &self,
+        requester: &str,
+        session_id: &str,
+        authority: &Authority,
+    ) -> Result<u64, CoreError> {
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            self.latest_cursor(session_id)
+        })
+    }
+
+    /// Confirm that the identifier names a still-running Attempt of this
+    /// Session. A settled or unknown Attempt is `NotFound` for cancellation.
+    pub fn check_active_attempt(
+        &self,
+        requester: &str,
+        session_id: &str,
+        attempt_id: &str,
+        authority: &Authority,
+    ) -> Result<(), CoreError> {
+        self.read(|| {
+            self.authorize_read(requester, session_id, authority)?;
+            let outcome = self
+                .one(
+                    "SELECT outcome FROM attempts WHERE session_id = ? AND attempt_id = ?",
+                    &[SqlValue::text(session_id), SqlValue::text(attempt_id)],
+                )?
+                .and_then(|row| row[0].as_text().map(parse_outcome))
+                .transpose()?
+                .ok_or(CoreError::NotFound)?;
+            if outcome == AgentAttemptOutcome::Running {
+                Ok(())
+            } else {
+                Err(CoreError::NotFound)
+            }
+        })
+    }
+
     /// Persist admission without executing the host. Only a fresh idle
     /// submission returns a dispatch context.
     pub fn admit_turn(
@@ -539,6 +976,49 @@ impl NodeCore {
         authority: &Authority,
         dispatch_available: bool,
     ) -> Result<Option<TurnAdmission>, CoreError> {
+        self.admit_turn_inner(
+            requester,
+            request_id,
+            session_id,
+            prompt,
+            authority,
+            dispatch_available,
+            AdmissionPolicy::QueueBusy,
+        )
+    }
+
+    /// Host-session v1 admission: the Session must carry a continue binding
+    /// owned by the requester and a busy Session is refused instead of queued.
+    pub fn admit_host_turn_with_capacity(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
+        self.admit_turn_inner(
+            requester,
+            request_id,
+            session_id,
+            prompt,
+            authority,
+            dispatch_available,
+            AdmissionPolicy::HostContinue,
+        )
+    }
+
+    fn admit_turn_inner(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+        policy: AdmissionPolicy,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
         let fingerprint = fingerprint(
             "submit_turn",
             &json!({"session_id": session_id, "prompt": prompt}),
@@ -546,6 +1026,14 @@ impl NodeCore {
         let legacy = legacy_fingerprint("submit_turn", &[session_id, prompt]);
         self.write(|| {
             let session = self.authorize_read(requester, session_id, authority)?;
+            if policy == AdmissionPolicy::HostContinue {
+                let binding = self
+                    .host_binding_row(session_id)?
+                    .ok_or(CoreError::Forbidden)?;
+                if binding.mode != HostBindMode::Continue {
+                    return Err(CoreError::Forbidden);
+                }
+            }
             if let Some(outcome) =
                 self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint, &legacy)?
             {
@@ -554,6 +1042,9 @@ impl NodeCore {
                     outcome: TurnOutcome { state, ..outcome },
                     dispatch: None,
                 }));
+            }
+            if session.busy && policy == AdmissionPolicy::HostContinue {
+                return Err(CoreError::SessionBusy);
             }
             let queued = session.busy;
             if !queued && !dispatch_available {
@@ -1427,6 +1918,253 @@ fn add_column(conn: &Connection, table: &str, column: &str, sql: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn host_rig(tag: &str) -> (std::path::PathBuf, NodeCore, Authority) {
+        let dir = std::env::temp_dir().join(format!("rovewire-core-{tag}-{}", new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = NodeCore::open(dir.join("core.sqlite").to_str().unwrap()).unwrap();
+        let mut authority = Authority::new(false, true);
+        for member in ["alice", "bob"] {
+            authority.add_member(member);
+        }
+        authority.add_workspace("ws", dir.clone());
+        for member in ["alice", "bob"] {
+            authority.grant_workspace(member, "ws");
+        }
+        (dir, core, authority)
+    }
+
+    fn bind(core: &NodeCore, authority: &Authority, request: &str, native: &str) -> HostBinding {
+        core.host_bind(
+            "alice",
+            request,
+            &format!("binding-{native}"),
+            "pi:host",
+            "ws",
+            native,
+            HostBindMode::Continue,
+            "profile-digest",
+            authority,
+        )
+        .unwrap()
+    }
+
+    fn entry(id: &str, text: &str) -> HostImportEntry {
+        HostImportEntry {
+            native_entry_id: id.into(),
+            kind: "agent_output".into(),
+            payload: json!({"text": text}),
+        }
+    }
+
+    #[test]
+    fn host_bind_replays_is_unique_and_rejects_other_requesters() {
+        let (dir, core, authority) = host_rig("bind");
+        let first = bind(&core, &authority, "r1", "native-1");
+        assert_eq!(first.mode, HostBindMode::Continue);
+        assert_eq!(first.cut_native_entry_id, None);
+        assert!(!first.import_complete);
+        assert_eq!(bind(&core, &authority, "r1", "native-1"), first);
+
+        // Same request id with a different fingerprint is a conflict.
+        assert_eq!(
+            core.host_bind(
+                "alice",
+                "r1",
+                "binding-other",
+                "pi:host",
+                "ws",
+                "native-2",
+                HostBindMode::Continue,
+                "profile-digest",
+                &authority,
+            ),
+            Err(CoreError::Conflict)
+        );
+        // A second Core Session for the same native identity conflicts.
+        assert_eq!(
+            core.host_bind(
+                "alice",
+                "r2",
+                "binding-second",
+                "pi:host",
+                "ws",
+                "native-1",
+                HostBindMode::Continue,
+                "profile-digest",
+                &authority,
+            ),
+            Err(CoreError::Conflict)
+        );
+        // A different requester is denied.
+        assert_eq!(
+            core.host_bind(
+                "bob",
+                "r3",
+                "binding-bob",
+                "pi:host",
+                "ws",
+                "native-1",
+                HostBindMode::Continue,
+                "profile-digest",
+                &authority,
+            ),
+            Err(CoreError::Forbidden)
+        );
+        let read = core
+            .host_bind(
+                "alice",
+                "r4",
+                "binding-read",
+                "pi:host",
+                "ws",
+                "native-2",
+                HostBindMode::Read,
+                "profile-digest",
+                &authority,
+            )
+            .unwrap();
+        assert_eq!(read.mode, HostBindMode::Read);
+        assert_eq!(
+            core.host_binding_by_native("pi:host", "native-1")
+                .unwrap()
+                .unwrap(),
+            first
+        );
+        assert_eq!(
+            core.host_binding(&first.session_id).unwrap().unwrap(),
+            first
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn host_import_dedups_assigns_contiguous_cursors_and_creates_no_task() {
+        let (dir, core, authority) = host_rig("import");
+        let binding = bind(&core, &authority, "r1", "native-1");
+        let page = [entry("e1", "one"), entry("e2", "two")];
+        assert_eq!(
+            core.host_import_entries(&binding.session_id, "pi:host", "native-1", &page)
+                .unwrap(),
+            [1, 2]
+        );
+        // Redelivery returns the original cursors and appends nothing.
+        assert_eq!(
+            core.host_import_entries(&binding.session_id, "pi:host", "native-1", &page)
+                .unwrap(),
+            [1, 2]
+        );
+        assert_eq!(
+            core.host_import_entries(
+                &binding.session_id,
+                "pi:host",
+                "native-1",
+                &[entry("e3", "three")]
+            )
+            .unwrap(),
+            [3]
+        );
+        assert_eq!(
+            core.host_watermark("alice", &binding.session_id, &authority)
+                .unwrap(),
+            3
+        );
+        let snapshot = core
+            .get_session_snapshot("alice", &binding.session_id, &authority)
+            .unwrap();
+        assert!(snapshot.tasks.is_empty());
+        assert_eq!(snapshot.log.len(), 3);
+        assert_eq!(
+            snapshot
+                .log
+                .iter()
+                .map(|entry| entry.session_cursor)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(snapshot.log[0].event_kind, "agent_output");
+        assert_eq!(snapshot.log[0].payload["text"], json!("one"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn host_import_progress_fixes_the_cut_and_survives_reopen() {
+        let (dir, core, authority) = host_rig("progress");
+        let binding = bind(&core, &authority, "r1", "native-1");
+        let first = core
+            .host_set_import(&binding.session_id, Some("head-1"), Some("e1"), false)
+            .unwrap();
+        assert_eq!(first.cut_native_entry_id.as_deref(), Some("head-1"));
+        assert_eq!(first.imported_through.as_deref(), Some("e1"));
+        assert!(!first.import_complete);
+        assert_eq!(
+            core.host_set_import(&binding.session_id, Some("head-2"), None, false),
+            Err(CoreError::Conflict)
+        );
+        let progress = core
+            .host_set_import(&binding.session_id, Some("head-1"), Some("e2"), false)
+            .unwrap();
+        assert_eq!(progress.imported_through.as_deref(), Some("e2"));
+        core.host_set_import(&binding.session_id, None, None, true)
+            .unwrap();
+        drop(core);
+        let core = NodeCore::open(dir.join("core.sqlite").to_str().unwrap()).unwrap();
+        let binding = core.host_binding(&binding.session_id).unwrap().unwrap();
+        assert_eq!(binding.cut_native_entry_id.as_deref(), Some("head-1"));
+        assert_eq!(binding.imported_through.as_deref(), Some("e2"));
+        assert!(binding.import_complete);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reopening_a_version_three_store_keeps_rows_and_cursors() {
+        let (dir, core, authority) = host_rig("v3");
+        let session = core
+            .create_session(
+                "alice",
+                "create",
+                "ws",
+                r#"{"schema":"roverire.agent-profile.v1","software":"fixture","permissions":{"workspace_write":false,"network":false,"approval_policy":"never"}}"#,
+                &authority,
+            )
+            .unwrap();
+        let turn = core
+            .admit_turn("alice", "turn", &session.session_id, "hello", &authority)
+            .unwrap();
+        core.finish_attempt(
+            "alice",
+            &turn.dispatch.unwrap(),
+            AgentAttemptOutcome::Completed,
+            &authority,
+        )
+        .unwrap();
+        let before = core
+            .get_session_snapshot("alice", &session.session_id, &authority)
+            .unwrap();
+        drop(core);
+        {
+            let conn =
+                crate::sqlite::Connection::open(dir.join("core.sqlite").to_str().unwrap()).unwrap();
+            conn.execute_batch(
+                "DROP TABLE host_bindings;
+                 DROP TABLE host_binding_requests;
+                 DROP TABLE native_entries;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let core = NodeCore::open(dir.join("core.sqlite").to_str().unwrap()).unwrap();
+        assert_eq!(core.store_schema_version(), 4);
+        let after = core
+            .get_session_snapshot("alice", &session.session_id, &authority)
+            .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(after.log.len(), 4);
+        let conn =
+            crate::sqlite::Connection::open(dir.join("core.sqlite").to_str().unwrap()).unwrap();
+        assert_eq!(conn.user_version().unwrap(), 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn corrupted_detail_never_reads_as_verified() {

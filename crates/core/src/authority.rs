@@ -182,7 +182,8 @@ impl Authority {
         }
     }
 
-    fn check_workspace(&self, requester: &str, workspace_id: &str) -> Result<(), CoreError> {
+    pub fn check_workspace(&self, requester: &str, workspace_id: &str) -> Result<(), CoreError> {
+        self.check_member(requester)?;
         match self.workspace_access(requester, workspace_id) {
             Access::Active => Ok(()),
             Access::Revoked => Err(CoreError::Revoked),

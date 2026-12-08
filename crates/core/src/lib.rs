@@ -31,6 +31,9 @@ pub enum CoreError {
     Conflict,
     NotFound,
     InvalidCursor,
+    /// A bound host session is already executing a turn. Host-session v1
+    /// rejects rather than queues.
+    SessionBusy,
     Integrity,
     AdaptationGap(String),
     HostFailed(String),
