@@ -1009,6 +1009,7 @@ impl NodeCore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn admit_turn_inner(
         &self,
         requester: &str,

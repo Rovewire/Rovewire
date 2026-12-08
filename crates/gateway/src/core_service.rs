@@ -386,7 +386,7 @@ impl Node {
         let admission = (|| {
             self.authority.check_member(&requester)?;
             let host_binding = self.core.host_binding(session_id)?;
-            if host_binding.is_some() {
+            if let Some(binding) = &host_binding {
                 if !selected
                     .iter()
                     .any(|capability| capability == HOST_SESSION_V1)
@@ -399,7 +399,6 @@ impl Node {
                 let host = self.host.as_ref().ok_or_else(|| {
                     GatewayError::new(ErrorCode::UnsupportedCapability, HOST_SESSION_V1)
                 })?;
-                let binding = host_binding.as_ref().expect("checked binding");
                 if binding.mode != rovewire_core::store::HostBindMode::Continue {
                     return Err(GatewayError::new(
                         ErrorCode::GrantDenied,
@@ -617,6 +616,7 @@ impl Node {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn host_bind(
         &self,
         requester: &str,
@@ -685,7 +685,7 @@ impl Node {
                 "workspace does not allow import",
             ));
         }
-        let page = u32::try_from(max_entries.unwrap_or(64).clamp(1, 64)).unwrap_or(64);
+        let page = max_entries.unwrap_or(64).clamp(1, 64);
         let open = host
             .bridge()
             .open(
@@ -915,7 +915,7 @@ impl Node {
             .adapter_binding(session_id)
             .map(|binding| binding.adapter_session)
             .unwrap_or_else(|| binding.binding_id.clone());
-        let frames = u32::try_from(max_frames.unwrap_or(64).clamp(1, 64)).unwrap_or(64);
+        let frames = max_frames.unwrap_or(64).clamp(1, 64);
         let data = host
             .bridge()
             .live(
