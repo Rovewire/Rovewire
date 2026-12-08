@@ -177,10 +177,21 @@ impl State {
             .map(|position| Entry {
                 id: format!("e{position}"),
                 position,
-                event: if position == 3 {
-                    json!({"Reasoning": "history reasoning"})
-                } else {
-                    json!({"Output": format!("history {position}")})
+                event: match position {
+                    1 => json!({"type": "user_input", "text": "history user"}),
+                    2 => json!({"type": "agent_output", "text": "history 2"}),
+                    3 => json!({"type": "reasoning_text", "text": "history reasoning"}),
+                    4 => json!({
+                        "type": "tool_call",
+                        "tool_call_id": "call-1",
+                        "step_id": "pi-step-e1",
+                        "name": "bash",
+                        "status": "completed",
+                        "summary": "Tool call bash: completed",
+                        "arguments": {"command": "echo hi"},
+                        "result": {"stdout": "hi"}
+                    }),
+                    _ => json!({"type": "agent_output", "text": "history 5"}),
                 },
             })
             .collect();
@@ -221,7 +232,7 @@ impl State {
                 "instance_id": self.instance_id,
                 "host_ref": self.host_ref(),
                 "display_name": "Fake Pi host",
-                "operations": ["catalog", "bind", "create", "live", "cancel", "read", "submit"],
+                "operations": ["catalog", "open", "create", "read", "submit", "live", "cancel", "detail", "lookup"],
                 "constraints": {
                     "import": {"max_entries": 64, "max_bytes": 1048576},
                     "live": {"supported": true, "mode": "ephemeral"},
@@ -331,13 +342,23 @@ impl State {
                 binding.imported = position;
             }
             if max_entries == 0 {
+                let cut = binding.cut.clone().or(session_cut);
+                binding.cut = cut.clone();
+                let cut_index = cut
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix('e'))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let imported_through = Some(format!("pos-{}", binding.imported));
+                let has_more = binding.imported < cut_index;
+                let next = has_more.then(|| format!("pos-{}", binding.imported));
                 (
                     binding.workspace_id.clone(),
                     Vec::new(),
-                    None,
-                    false,
-                    None,
-                    None,
+                    cut,
+                    has_more,
+                    next,
+                    imported_through,
                 )
             } else {
                 let cut = binding.cut.clone().or(session_cut);
@@ -370,7 +391,7 @@ impl State {
                 }
                 let has_more = end < cut_index;
                 let next = has_more.then(|| format!("pos-{end}"));
-                let imported_through = page.last().map(|entry| entry.id.clone());
+                let imported_through = Some(format!("pos-{end}"));
                 (
                     binding.workspace_id.clone(),
                     page,
@@ -434,12 +455,13 @@ impl State {
             "workspace_id": workspace_id,
             "native_session_id": native,
             "native_head": null,
-            "imported_through": null,
+            "imported_through": "pos-0",
             "has_more": false,
             "next_import_after": null,
             "adaptation_complete": true,
             "gaps": [],
             "entries": [],
+            "state": "accepted",
         });
         self.created.insert(request_id.into(), data.clone());
         Ok(data)
@@ -504,8 +526,8 @@ impl State {
         let base = session.head;
         let mut events = Vec::new();
         for (offset, event) in [
-            json!({"Output": format!("answer for {prompt}")}),
-            json!({"Terminal": "Completed"}),
+            json!({"type": "agent_output", "text": format!("answer for {prompt}")}),
+            json!({"type": "terminal", "outcome": "completed"}),
         ]
         .into_iter()
         .enumerate()
@@ -525,7 +547,8 @@ impl State {
             "state": "running",
             "cursor": base,
             "events": events,
-            "gaps": []
+            "gaps": [],
+            "outcome": "completed",
         });
         self.requests.insert(request_id.into(), data.clone());
         Ok(data)

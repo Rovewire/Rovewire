@@ -445,8 +445,29 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
             .collect::<Vec<_>>(),
         [1, 2, 3, 4, 5]
     );
-    assert_eq!(history.entries[0].event_kind, "agent_output");
+    assert_eq!(history.entries[0].event_kind, "user_input");
+    assert_eq!(history.entries[1].event_kind, "agent_output");
     assert_eq!(history.entries[2].event_kind, "reasoning_text");
+    assert_eq!(history.entries[3].event_kind, "tool_call");
+    let tool_call = &history.entries[3];
+    assert_eq!(tool_call.payload["arguments"]["command"], json!("echo hi"));
+    assert_eq!(tool_call.payload["result"]["stdout"], json!("hi"));
+    let detail_ref = tool_call.payload["detail_ref"]
+        .as_str()
+        .expect("tool call detail reference");
+    let ApiResponse::GetDetail(detail) = peer
+        .call(ApiRequest::GetDetail {
+            session_id: first.session_id.clone(),
+            detail_ref: detail_ref.to_string(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected tool call detail")
+    };
+    let content: Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(content["arguments"]["command"], json!("echo hi"));
+    assert_eq!(content["result"]["stdout"], json!("hi"));
 
     // Duplicate bind returns the same session; a changed fingerprint conflicts.
     let ApiResponse::HostBind(replay) = peer

@@ -8,9 +8,9 @@ use rovewire_core::canonical::{canonical_json, sha256_hex};
 use rovewire_core::executor::Executor;
 use rovewire_core::host::AttemptContext;
 use rovewire_core::store::{
-    HostBindMode, HostImportEntry, NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome,
+    HostBindMode, HostImportEntry, MAX_DETAIL_BYTES, NodeCore, SNAPSHOT_PAGE_ENTRIES, TurnOutcome,
 };
-use rovewire_host_adapter::{NativeEvent, ToolStatus};
+use rovewire_host_adapter::{NativeEvent, NativeToolCall, ToolStatus};
 use rovewire_protocol::session::{
     AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES, validate_snapshot_page,
 };
@@ -492,13 +492,10 @@ impl Node {
             .describe(requester)
             .map_err(|error| error.gateway())?;
         let mut constraints = describe.constraints;
-        if !describe
-            .host_ref
-            .starts_with(&format!("{}:", describe.instance_id))
-        {
+        if describe.instance_id != host.settings().instance_id() {
             return Err(GatewayError::new(
                 ErrorCode::GatewayUnavailable,
-                "adapter host_ref does not carry the configured instance identity",
+                "adapter instance identity does not match the configured instance",
             ));
         }
         if !constraints.is_object() {
@@ -834,7 +831,7 @@ impl Node {
             native_session_id: open.native_session_id,
             binding_id: binding.binding_id,
             cursor,
-            state: "accepted".into(),
+            state: open.state.clone().unwrap_or_else(|| "accepted".to_string()),
         }))
     }
 
@@ -858,6 +855,13 @@ impl Node {
         let entries: Vec<HostImportEntry> = page.iter().map(import_projection).collect();
         self.core
             .host_import_entries(session_id, host_ref, native_session_id, &entries)?;
+        // Tool payloads travel through the same authorized SHA-256 detail path
+        // as executed attempts; get_detail re-verifies the digest on read.
+        for entry in page {
+            if let Some((reference, content)) = import_detail(entry) {
+                self.core.insert_detail(session_id, &reference, &content)?;
+            }
+        }
         if taken < open.entries.len() {
             gaps.push("import page exceeded the configured bounds".into());
             adaptation_complete = false;
@@ -1219,10 +1223,11 @@ fn import_projection(entry: &AdapterEntry) -> HostImportEntry {
             "optional": true,
         }),
     };
-    let Ok(native) = serde_json::from_value::<NativeEvent>(entry.event.clone()) else {
+    let Some(native) = NativeEvent::from_adapter(&entry.event) else {
         return fallback();
     };
     let (kind, payload) = match native {
+        NativeEvent::Input(text) => ("user_input", json!({"text": text})),
         NativeEvent::Reasoning(text) => ("reasoning_text", json!({"text": text})),
         NativeEvent::Output(text) => ("agent_output", json!({"text": text})),
         NativeEvent::StepStarted(step_id) => (
@@ -1235,6 +1240,7 @@ fn import_projection(entry: &AdapterEntry) -> HostImportEntry {
         ),
         NativeEvent::ToolCall(call) => {
             let status = tool_status(call.status);
+            let detail_ref = tool_detail(&call).map(|(reference, _)| reference);
             (
                 "tool_call",
                 json!({
@@ -1244,17 +1250,71 @@ fn import_projection(entry: &AdapterEntry) -> HostImportEntry {
                     "status": status,
                     "summary": format!("Tool call {}: {status}", call.name),
                     "step_id": call.step_id,
-                    "detail_ref": Value::Null,
+                    "arguments": call.arguments,
+                    "result": call.result,
+                    "detail_ref": detail_ref,
                 }),
             )
         }
-        _ => return fallback(),
+        NativeEvent::Optional { name } => (
+            "host.event",
+            json!({
+                "host": "pi",
+                "event": name,
+                "summary": entry.event.get("summary").cloned().unwrap_or(Value::Null),
+                "detail_ref": entry.event.get("detail_ref").cloned().unwrap_or(Value::Null),
+                "optional": true,
+                "render_hint": entry.event.get("render_hint").cloned().unwrap_or(Value::Null),
+            }),
+        ),
+        NativeEvent::AdaptationGap(reason) => (
+            "host.event",
+            json!({
+                "host": "pi",
+                "event": "adaptation_gap.v1",
+                "summary": reason,
+                "optional": true,
+            }),
+        ),
+        NativeEvent::Terminal(outcome) => (
+            "host.event",
+            json!({
+                "host": "pi",
+                "event": "pi.imported_terminal.v1",
+                "summary": {"outcome": format!("{outcome:?}")},
+                "optional": true,
+            }),
+        ),
+        NativeEvent::Internal { .. } | NativeEvent::Unknown { .. } => return fallback(),
     };
     HostImportEntry {
         native_entry_id: entry.native_entry_id.clone(),
         kind: kind.into(),
         payload,
     }
+}
+
+fn import_detail(entry: &AdapterEntry) -> Option<(String, String)> {
+    match NativeEvent::from_adapter(&entry.event)? {
+        NativeEvent::ToolCall(call) => tool_detail(&call),
+        _ => None,
+    }
+}
+
+fn tool_detail(call: &NativeToolCall) -> Option<(String, String)> {
+    if call.arguments.is_none() && call.result.is_none() {
+        return None;
+    }
+    let content = json!({
+        "arguments": call.arguments,
+        "result": call.result,
+    })
+    .to_string();
+    if content.len() > MAX_DETAIL_BYTES {
+        return None;
+    }
+    let reference = format!("sha256/{}", sha256_hex(content.as_bytes()));
+    Some((reference, content))
 }
 
 fn tool_status(status: ToolStatus) -> &'static str {

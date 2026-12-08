@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rovewire_core::CoreError;
+use rovewire_core::canonical::sha256_hex;
 use rovewire_core::executor::Executor;
 use rovewire_core::host::AttemptContext;
 use rovewire_host_adapter::{HostAdapter, NativeEntry, NativeEvent, NativeHost};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::pi_host::PiHostSettings;
 use crate::{ErrorCode, GatewayError};
@@ -135,6 +136,11 @@ enum LocalRequest<'a> {
         attempt_id: &'a str,
         request_id: &'a str,
     },
+    Detail {
+        reference: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_digest: Option<&'a str>,
+    },
 }
 
 #[derive(Serialize)]
@@ -165,6 +171,16 @@ pub(crate) struct AdapterEntry {
     pub(crate) native_entry_id: String,
     pub(crate) native_position: u64,
     pub(crate) event: Value,
+    #[serde(default)]
+    pub(crate) detail: Option<AdapterDetail>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct AdapterDetail {
+    pub(crate) reference: String,
+    pub(crate) content: String,
+    #[serde(default)]
+    pub(crate) digest: String,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +243,8 @@ pub(crate) struct OpenData {
     pub(crate) gaps: Vec<String>,
     #[serde(default)]
     pub(crate) entries: Vec<AdapterEntry>,
+    #[serde(default)]
+    pub(crate) state: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -245,6 +263,16 @@ pub(crate) struct SubmitData {
     pub(crate) cursor: u64,
     #[serde(default)]
     pub(crate) events: Vec<AdapterEntry>,
+    #[serde(default)]
+    pub(crate) outcome: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DetailData {
+    pub(crate) reference: String,
+    pub(crate) content: String,
+    #[serde(default)]
+    pub(crate) digest: String,
 }
 
 #[derive(Deserialize)]
@@ -316,9 +344,6 @@ impl PiBridge {
             .write_all(&length.to_be_bytes())
             .and_then(|_| stream.write_all(&frame))
             .and_then(|_| stream.flush())
-            .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter write failed"))?;
-        stream
-            .shutdown(std::net::Shutdown::Write)
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter write failed"))?;
 
         let mut header = [0; 4];
@@ -460,6 +485,22 @@ impl PiBridge {
                 session_id,
                 attempt_id,
                 request_id,
+            },
+        )?)
+    }
+
+    /// Fetch one authorized tool detail and let the caller verify its digest.
+    pub(crate) fn detail(
+        &self,
+        peer: &str,
+        reference: &str,
+        expected_digest: Option<&str>,
+    ) -> Result<DetailData, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::Detail {
+                reference,
+                expected_digest,
             },
         )?)
     }
@@ -620,14 +661,14 @@ fn valid_host_ref(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-/// One Attempt's native source over the blocking bridge. Positions returned to
-/// the driver are local (1-based); they are translated from adapter positions
-/// anchored at the `submit` cursor.
+/// One Attempt's native source over the blocking bridge. Native positions are
+/// absolute for the adapter session lifetime; the bridge seeds the outbox with
+/// the position preceding this Attempt's first entry.
 pub(crate) struct PiNativeHost {
     bridge: PiBridge,
     peer: String,
     adapter_session: String,
-    base: Option<u64>,
+    start_base: Option<u64>,
     buffered: VecDeque<AdapterEntry>,
 }
 
@@ -637,9 +678,57 @@ impl PiNativeHost {
             bridge,
             peer,
             adapter_session,
-            base: None,
+            start_base: None,
             buffered: VecDeque::new(),
         }
+    }
+
+    /// A tool call may arrive with its payload behind the authorized detail
+    /// path. Fetch it once, verify the adapter's digest, and merge the
+    /// arguments/result into the semantic event.
+    fn enrich(&self, entry: &mut AdapterEntry) -> Result<(), CoreError> {
+        let Some(object) = entry.event.as_object_mut() else {
+            return Ok(());
+        };
+        if object.get("type").and_then(Value::as_str) != Some("tool_call")
+            || object.contains_key("arguments")
+            || object.contains_key("result")
+        {
+            return Ok(());
+        }
+        let Some(reference) = object
+            .get("detail_ref")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        let (reference, content) = match entry.detail.take() {
+            Some(detail) => {
+                verify_detail(&detail.reference, &detail.content, &detail.digest)?;
+                (detail.reference, detail.content)
+            }
+            None => {
+                let detail = self
+                    .bridge
+                    .detail(&self.peer, &reference, None)
+                    .map_err(|error| error.core())?;
+                verify_detail(&detail.reference, &detail.content, &detail.digest)?;
+                (detail.reference, detail.content)
+            }
+        };
+        let parsed: Value = serde_json::from_str(&content).map_err(|_| CoreError::Integrity)?;
+        let Some(map) = parsed.as_object() else {
+            return Err(CoreError::Integrity);
+        };
+        if let Some(arguments) = map.get("arguments") {
+            object.insert("arguments".into(), arguments.clone());
+        }
+        if let Some(result) = map.get("result") {
+            object.insert("result".into(), result.clone());
+        }
+        object.insert("detail_ref".into(), Value::String(reference));
+        Ok(())
     }
 }
 
@@ -654,25 +743,47 @@ impl NativeHost for PiNativeHost {
                 &context.prompt,
             )
             .map_err(|error| error.core())?;
-        self.base = Some(data.cursor);
-        self.buffered = data.events.into_iter().collect();
+        let mut entries = data.events;
+        entries.sort_by_key(|entry| entry.native_position);
+        let base = entries
+            .first()
+            .map(|entry| entry.native_position.saturating_sub(1))
+            .unwrap_or(data.cursor);
+        // The adapter reports the terminal outcome beside the fresh events.
+        // Translate it into the driver's terminal projection at the next
+        // absolute position; it is the adapter's own settlement evidence.
+        if let Some(outcome) = data.outcome {
+            let position = entries
+                .last()
+                .map(|entry| entry.native_position.saturating_add(1))
+                .unwrap_or(base.saturating_add(1));
+            entries.push(AdapterEntry {
+                native_entry_id: format!("{}:terminal", context.attempt_id),
+                native_position: position,
+                event: json!({"type": "terminal", "outcome": outcome}),
+                detail: None,
+            });
+        }
+        self.start_base = Some(base);
+        self.buffered = entries.into();
         Ok(())
     }
 
+    fn start_position(&self, _context: &AttemptContext) -> Result<Option<u64>, CoreError> {
+        Ok(self.start_base)
+    }
+
     fn next(&mut self, _attempt_id: &str, position: u64) -> Result<Option<NativeEntry>, CoreError> {
-        let base = self
-            .base
-            .ok_or_else(|| CoreError::HostFailed("native source was never started".into()))?;
-        let local = position.checked_add(1).ok_or(CoreError::Integrity)?;
-        let target = base.checked_add(local).ok_or(CoreError::Integrity)?;
+        let target = position.checked_add(1).ok_or(CoreError::Integrity)?;
         loop {
             if let Some(index) = self
                 .buffered
                 .iter()
                 .position(|entry| entry.native_position == target)
             {
-                let entry = self.buffered.remove(index).ok_or(CoreError::Integrity)?;
-                return Ok(Some(translate(entry, local)?));
+                let mut entry = self.buffered.remove(index).ok_or(CoreError::Integrity)?;
+                self.enrich(&mut entry)?;
+                return Ok(Some(translate(entry, target)?));
             }
             while self
                 .buffered
@@ -690,13 +801,13 @@ impl NativeHost for PiNativeHost {
             }
             let page = self
                 .bridge
-                .read(&self.peer, &self.adapter_session, target - 1, 64)
+                .read(&self.peer, &self.adapter_session, position, 64)
                 .map_err(|error| error.core())?;
             if page.events.is_empty() {
                 return Ok(None);
             }
             for entry in page.events {
-                if entry.native_position >= target
+                if entry.native_position > position
                     && !self
                         .buffered
                         .iter()
@@ -709,20 +820,28 @@ impl NativeHost for PiNativeHost {
     }
 }
 
-fn translate(entry: AdapterEntry, local: u64) -> Result<NativeEntry, CoreError> {
+fn verify_detail(reference: &str, content: &str, digest: &str) -> Result<(), CoreError> {
+    let computed = sha256_hex(content.as_bytes());
+    if reference != format!("sha256/{computed}") {
+        return Err(CoreError::Integrity);
+    }
+    if !digest.is_empty() && digest != computed {
+        return Err(CoreError::Integrity);
+    }
+    Ok(())
+}
+
+fn translate(entry: AdapterEntry, position: u64) -> Result<NativeEntry, CoreError> {
     if entry.native_entry_id.is_empty() {
         return Err(CoreError::Integrity);
     }
-    let event: NativeEvent = serde_json::from_value(entry.event).map_err(|_| {
+    let event = NativeEvent::from_adapter(&entry.event).ok_or_else(|| {
         CoreError::AdaptationGap(format!(
             "native entry {} is not a recognized event",
             entry.native_entry_id
         ))
     })?;
-    Ok(NativeEntry {
-        position: local,
-        event,
-    })
+    Ok(NativeEntry { position, event })
 }
 
 /// Bound used when one import page is assembled by a Gateway handler.
