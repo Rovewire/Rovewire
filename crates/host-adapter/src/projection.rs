@@ -5,8 +5,9 @@ use rovewire_protocol::session::{AgentAttemptOutcome, HostEventEnvelope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub enum NativeEvent {
+    Input(String),
     Reasoning(String),
     Output(String),
     StepStarted(String),
@@ -23,7 +24,136 @@ pub enum NativeEvent {
         payload: Value,
         required: Option<RequiredContent>,
     },
+    AdaptationGap(String),
     Terminal(NativeOutcome),
+}
+
+impl NativeEvent {
+    /// Parse the adapter's semantic event object. The adapter never emits Rust
+    /// enum tags; it emits one object per native entry with a `type` discriminator.
+    pub fn from_adapter(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let event_type = object.get("type")?.as_str()?;
+        match event_type {
+            "user_input" => Some(Self::Input(object.get("text")?.as_str()?.to_owned())),
+            "agent_output" => Some(Self::Output(object.get("text")?.as_str()?.to_owned())),
+            "reasoning_text" => Some(Self::Reasoning(object.get("text")?.as_str()?.to_owned())),
+            "step_state" => {
+                let step_id = object.get("step_id")?.as_str()?.to_owned();
+                match object.get("state")?.as_str()? {
+                    "started" | "running" => Some(Self::StepStarted(step_id)),
+                    "completed" => Some(Self::StepCompleted(step_id)),
+                    _ => None,
+                }
+            }
+            "tool_call" => {
+                let tool_call_id = object.get("tool_call_id")?.as_str()?.to_owned();
+                let step_id = object.get("step_id")?.as_str()?.to_owned();
+                let name = object.get("name")?.as_str()?.to_owned();
+                let status = match object.get("status")?.as_str()? {
+                    "running" => ToolStatus::Running,
+                    "completed" => ToolStatus::Completed,
+                    "failed" => ToolStatus::Failed,
+                    "cancelled" => ToolStatus::Cancelled,
+                    _ => return None,
+                };
+                Some(Self::ToolCall(NativeToolCall {
+                    tool_call_id,
+                    step_id,
+                    name,
+                    operation: object
+                        .get("operation")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    status,
+                    arguments: object.get("arguments").cloned(),
+                    result: object.get("result").cloned(),
+                }))
+            }
+            "host_event" => Some(Self::Optional {
+                name: object
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("host_event")
+                    .to_owned(),
+            }),
+            "adaptation_gap" => Some(Self::AdaptationGap(
+                object
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown adaptation gap")
+                    .to_owned(),
+            )),
+            "terminal" => {
+                let outcome = match object.get("outcome").and_then(Value::as_str)? {
+                    "completed" => NativeOutcome::Completed,
+                    "failed" => NativeOutcome::Failed,
+                    "cancelled" => NativeOutcome::Cancelled,
+                    "outcome_unknown" => NativeOutcome::OutcomeUnknown,
+                    _ => return None,
+                };
+                Some(Self::Terminal(outcome))
+            }
+            _ => Some(Self::Unknown {
+                name: event_type.to_owned(),
+                payload: value.clone(),
+                required: None,
+            }),
+        }
+    }
+
+    /// Parse the legacy externally-tagged Rust shape used by in-process test
+    /// fixtures. The wire never carries this shape.
+    fn from_legacy(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        if object.len() != 1 {
+            return None;
+        }
+        let (tag, payload) = object.iter().next()?;
+        match tag.as_str() {
+            "Input" => Some(Self::Input(payload.as_str()?.to_owned())),
+            "Reasoning" => Some(Self::Reasoning(payload.as_str()?.to_owned())),
+            "Output" => Some(Self::Output(payload.as_str()?.to_owned())),
+            "StepStarted" => Some(Self::StepStarted(payload.as_str()?.to_owned())),
+            "StepCompleted" => Some(Self::StepCompleted(payload.as_str()?.to_owned())),
+            "ToolCall" => serde_json::from_value(payload.clone())
+                .ok()
+                .map(Self::ToolCall),
+            "Optional" => Some(Self::Optional {
+                name: payload.get("name")?.as_str()?.to_owned(),
+            }),
+            "Internal" => Some(Self::Internal {
+                name: payload.get("name")?.as_str()?.to_owned(),
+            }),
+            "Unknown" => Some(Self::Unknown {
+                name: payload.get("name")?.as_str()?.to_owned(),
+                payload: payload.get("payload")?.clone(),
+                required: payload
+                    .get("required")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
+            }),
+            "Terminal" => {
+                let outcome = payload.as_str()?;
+                Some(Self::Terminal(match outcome {
+                    "Completed" => NativeOutcome::Completed,
+                    "Failed" => NativeOutcome::Failed,
+                    "Cancelled" => NativeOutcome::Cancelled,
+                    "OutcomeUnknown" => NativeOutcome::OutcomeUnknown,
+                    _ => return None,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NativeEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        NativeEvent::from_adapter(&value)
+            .or_else(|| NativeEvent::from_legacy(&value))
+            .ok_or_else(|| serde::de::Error::custom("unknown native event shape"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -137,6 +267,7 @@ pub(crate) fn project(
     incomplete: bool,
 ) -> Result<Projected, String> {
     let canonical = match native {
+        NativeEvent::Input(text) => CanonicalEvent::Input { text },
         NativeEvent::Reasoning(text) => CanonicalEvent::Reasoning { text },
         NativeEvent::Output(text) => CanonicalEvent::Output { text },
         NativeEvent::StepStarted(step_id) => CanonicalEvent::StepStarted { step_id },
@@ -150,6 +281,7 @@ pub(crate) fn project(
             )));
         }
         NativeEvent::Internal { .. } => return Ok(Projected::from(Projection::HostOnly)),
+        NativeEvent::AdaptationGap(reason) => return Ok(Projected::from(gap_event(&reason))),
         NativeEvent::Unknown {
             name,
             payload,

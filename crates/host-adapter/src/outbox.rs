@@ -66,6 +66,28 @@ impl Outbox {
         Ok(inserted == 1)
     }
 
+    /// Seed the outbox with the absolute position of the last entry before the
+    /// new Attempt. Positions stay absolute across the session lifetime.
+    pub(crate) fn set_start(&self, context: &AttemptContext, start: u64) -> Result<(), CoreError> {
+        let changed = self
+            .0
+            .execute(
+                "UPDATE adapter_attempts SET position = ?1
+             WHERE attempt_id = ?2 AND session_id = ?3 AND position = 0
+             AND pending IS NULL AND terminal IS NULL",
+                params![
+                    sqlite_position(start)?,
+                    context.attempt_id,
+                    context.session_id,
+                ],
+            )
+            .map_err(storage)?;
+        if changed != 1 {
+            return Err(CoreError::Conflict);
+        }
+        Ok(())
+    }
+
     pub(crate) fn load(&self, context: &AttemptContext) -> Result<Checkpoint, CoreError> {
         let (position, gap, source_lost, pending, terminal) = self
             .0

@@ -20,6 +20,13 @@ use projection::{Projected, gap_event, project, safe_label};
 pub trait NativeHost: Send {
     fn start(&mut self, context: &AttemptContext) -> Result<(), CoreError>;
 
+    /// Absolute position of the last entry before this Attempt's first entry.
+    /// The outbox seeds its checkpoint with this value so positions stay
+    /// absolute across the session lifetime.
+    fn start_position(&self, _context: &AttemptContext) -> Result<Option<u64>, CoreError> {
+        Ok(None)
+    }
+
     /// Read the next event after position, waiting while execution is live.
     /// None means the source cannot provide another event.
     fn next(&mut self, attempt_id: &str, position: u64) -> Result<Option<NativeEntry>, CoreError>;
@@ -80,6 +87,9 @@ impl<H: NativeHost> HostAdapter<H> {
     ) -> Result<RunReport, CoreError> {
         if self.outbox.reserve(context)? {
             self.host.start(context)?;
+            if let Some(start) = self.host.start_position(context)? {
+                self.outbox.set_start(context, start)?;
+            }
         }
 
         loop {
