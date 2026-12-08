@@ -59,39 +59,10 @@ fn free_address() -> SocketAddr {
     listener.local_addr().unwrap()
 }
 
+/// Cargo builds this helper target before the integration test runs and exposes
+/// its absolute path, so the test never has to guess a sibling artifact name.
 fn fake_adapter_executable() -> PathBuf {
-    let directory = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&directory)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                return false;
-            };
-            if !name.starts_with("fake_pi_adapter-") {
-                return false;
-            }
-            if suffix.is_empty() {
-                !name.contains('.')
-            } else {
-                name.ends_with(suffix)
-            }
-        })
-        .collect();
-    candidates.sort_by_key(|path| {
-        path.metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-    });
-    candidates
-        .pop()
-        .expect("fake Pi adapter test binary is missing; run `cargo test -p rovewire-gateway`")
+    PathBuf::from(env!("CARGO_BIN_EXE_fake-pi-adapter"))
 }
 
 fn spawn_fake_adapter(address: SocketAddr, argv_file: Option<&Path>) -> Child {
