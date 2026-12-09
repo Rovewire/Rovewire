@@ -8,6 +8,7 @@ mod dsh;
 mod host_bridge;
 #[cfg(feature = "node-core")]
 mod ingress;
+pub mod lifecycle;
 mod pi_host;
 mod process;
 mod transport;
@@ -28,6 +29,10 @@ pub use host_bridge::HostRuntime;
 #[cfg(feature = "node-core")]
 pub use ingress::{DeliveryIngress, Executor};
 pub use iroh::{EndpointAddr, EndpointId, RelayMode, SecretKey};
+pub use lifecycle::{
+    AdapterRecord, AdapterRegistry, ControlServer, ControlStatus, InstanceLock, LockAcquisition,
+    NotifyOutcome, PiStatus, probe_control, read_instance_lock, request_stop,
+};
 pub use pi_host::{PiHostConfiguration, PiHostSettings, PiHostSupervisor};
 pub use process::OwnedGatewayProcess;
 pub use transport::{DirectMode, Gateway, GatewayConfig, GatewayHandle, Peer};

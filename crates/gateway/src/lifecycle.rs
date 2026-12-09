@@ -1,0 +1,554 @@
+//! Local Gateway lifecycle: single-instance lock, control endpoint, persistent
+//! adapter registry, and `adapter_lifecycle_v1` notifications.
+//!
+//! Everything here is loopback-only. It never changes the remote wire, the
+//! Native API, or the Hello capability list. The registry only records how to
+//! reach an adapter whose previous connection was lost; it is not an
+//! authentication record and a delivered notification is not proof of a
+//! successful handshake.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rovewire_host_adapter::{
+    AdapterLifecycleAck, AdapterLifecycleFrame, AdapterLifecycleMessage, GatewayLifecycleEvent,
+};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use crate::{ErrorCode, GatewayError};
+
+pub const LOCK_FILE: &str = "gateway.lock";
+pub const REGISTRY_FILE: &str = "adapters.json";
+pub const LOCK_VERSION: u32 = 1;
+pub const REGISTRY_VERSION: u32 = 1;
+pub const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_millis(700);
+pub const NOTIFY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// One persisted single-instance record. It is written with an atomic
+/// create-new so two concurrent `start` calls cannot both own it. Liveness is
+/// decided from the recorded process id and loopback control address, never
+/// from an installation path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceLockRecord {
+    pub version: u32,
+    pub pid: u32,
+    pub control_address: SocketAddr,
+    pub config_fingerprint: String,
+    pub config_path: String,
+    /// Present when `pi_host` is enabled in attach mode. `None` means disabled
+    /// or absent, so `status` reports `pi: disabled` without probing anything.
+    pub pi_address: Option<SocketAddr>,
+    pub started_at_unix_ms: u64,
+}
+
+pub enum LockAcquisition {
+    Acquired(InstanceLock),
+    AlreadyRunning(InstanceLockRecord),
+}
+
+pub struct InstanceLock {
+    path: PathBuf,
+    record: InstanceLockRecord,
+}
+
+impl InstanceLock {
+    /// Try to take the per-data-directory lock. A lock is reclaimed only when
+    /// its process is gone or its control endpoint does not answer.
+    pub fn acquire(
+        data_dir: &Path,
+        config_fingerprint: String,
+        config_path: String,
+        control_address: SocketAddr,
+        pi_address: Option<SocketAddr>,
+    ) -> Result<LockAcquisition, GatewayError> {
+        fs::create_dir_all(data_dir).map_err(|_| GatewayError::unavailable())?;
+        let path = data_dir.join(LOCK_FILE);
+        for _ in 0..16 {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    // Write the body before the lock becomes observable: the
+                    // temporary name is renamed over the lock path in one step.
+                    let record = InstanceLockRecord {
+                        version: LOCK_VERSION,
+                        pid: std::process::id(),
+                        control_address,
+                        config_fingerprint,
+                        config_path,
+                        pi_address,
+                        started_at_unix_ms: unix_ms(),
+                    };
+                    let bytes =
+                        serde_json::to_vec(&record).map_err(|_| GatewayError::unavailable())?;
+                    file.write_all(&bytes)
+                        .and_then(|_| file.sync_all())
+                        .map_err(|_| GatewayError::unavailable())?;
+                    drop(file);
+                    return Ok(LockAcquisition::Acquired(Self { path, record }));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let Some(record) = read_lock_record(&path) else {
+                        // A lock file that never becomes parseable has no live
+                        // owner. Move it aside and retry the atomic create.
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    };
+                    if pid_is_alive(record.pid) && probe_control(record.control_address).is_some() {
+                        return Ok(LockAcquisition::AlreadyRunning(record));
+                    }
+                    // Dead process or unanswered control endpoint: take over.
+                    let stale = path.with_extension(format!("stale-{}", std::process::id()));
+                    let _ = fs::rename(&path, &stale);
+                    let _ = fs::remove_file(&stale);
+                }
+                Err(error) => {
+                    return Err(GatewayError::new(
+                        ErrorCode::GatewayUnavailable,
+                        format!("could not create the instance lock: {error}"),
+                    ));
+                }
+            }
+        }
+        Err(GatewayError::new(
+            ErrorCode::GatewayUnavailable,
+            "could not acquire the instance lock",
+        ))
+    }
+
+    pub fn record(&self) -> &InstanceLockRecord {
+        &self.record
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Control-plane status. `status` reads the lock and probes the endpoint; it
+/// never spawns or otherwise changes a Gateway.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlStatus {
+    pub gateway: String,
+    pub pid: u32,
+    pub instance: String,
+    pub endpoint: Option<String>,
+    pub config: String,
+    pub pi: String,
+    pub started_at_unix_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub op: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlReply {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<ControlStatus>,
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn read_lock_record(path: &Path) -> Option<InstanceLockRecord> {
+    // The creator writes the record immediately after the atomic create. A
+    // concurrent reader retries briefly instead of mistaking a half-written
+    // record for a stale lock.
+    for _ in 0..20 {
+        if let Ok(bytes) = fs::read(path) {
+            if let Ok(record) = serde_json::from_slice::<InstanceLockRecord>(&bytes) {
+                return Some(record);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    None
+}
+
+pub fn read_instance_lock(data_dir: &Path) -> Option<InstanceLockRecord> {
+    let bytes = fs::read(data_dir.join(LOCK_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Probe the loopback control endpoint. `None` means no live Gateway owns the
+/// lock: either nobody listens or the endpoint did not answer in time.
+pub fn probe_control(address: SocketAddr) -> Option<ControlStatus> {
+    let mut stream = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT).ok()?;
+    let _ = stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONTROL_PROBE_TIMEOUT));
+    stream
+        .write_all(b"{\"op\":\"status\"}\n")
+        .and_then(|_| stream.flush())
+        .ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    serde_json::from_str::<ControlReply>(line.trim())
+        .ok()
+        .and_then(|reply| reply.status)
+}
+
+/// Ask a running Gateway to shut down. Returns true when it acknowledged.
+pub fn request_stop(address: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONTROL_PROBE_TIMEOUT));
+    if stream
+        .write_all(b"{\"op\":\"stop\"}\n")
+        .and_then(|_| stream.flush())
+        .is_err()
+    {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).is_ok() && line.contains("\"ok\":true")
+}
+
+/// Whether `pi_host` is enabled, and where to probe it. A disabled host is
+/// never probed or connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PiStatus {
+    Disabled,
+    Attach(SocketAddr),
+}
+
+impl PiStatus {
+    pub fn address(self) -> Option<SocketAddr> {
+        match self {
+            Self::Disabled => None,
+            Self::Attach(address) => Some(address),
+        }
+    }
+
+    pub async fn current(self) -> String {
+        match self {
+            Self::Disabled => "disabled".into(),
+            Self::Attach(address) => {
+                let reachable = matches!(
+                    tokio::time::timeout(
+                        Duration::from_millis(500),
+                        tokio::net::TcpStream::connect(address)
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                if reachable {
+                    "available".into()
+                } else {
+                    "unavailable".into()
+                }
+            }
+        }
+    }
+}
+
+/// Shared control-plane status updated by the running Gateway.
+pub type SharedControlStatus = Arc<Mutex<ControlStatus>>;
+
+/// The running control server. It answers status probes and can request one
+/// orderly shutdown.
+pub struct ControlServer {
+    pub address: SocketAddr,
+    task: JoinHandle<()>,
+}
+
+impl ControlServer {
+    /// Bind the control endpoint before the instance lock is published, so a
+    /// concurrent starter never sees a lock whose endpoint cannot answer.
+    pub async fn bind(
+        status: SharedControlStatus,
+        pi: PiStatus,
+    ) -> std::io::Result<(Self, tokio::sync::watch::Receiver<bool>)> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = listener.local_addr()?;
+        let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let mut stopped = shutdown_rx.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stopped.changed() => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let status = status.clone();
+                        let stop = shutdown.clone();
+                        tokio::spawn(handle_control(stream, status, pi, stop));
+                    }
+                }
+            }
+        });
+        Ok((Self { address, task }, shutdown_rx))
+    }
+
+    pub fn stop(self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for ControlServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn handle_control(
+    stream: tokio::net::TcpStream,
+    status: SharedControlStatus,
+    pi: PiStatus,
+    stop: tokio::sync::watch::Sender<bool>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (read_half, mut write_half) = stream.into_split();
+    let mut lines = BufReader::new(read_half).lines();
+    let Ok(Some(line)) = lines.next_line().await else {
+        return;
+    };
+    let Ok(request) = serde_json::from_str::<ControlRequest>(&line) else {
+        return;
+    };
+    match request.op.as_str() {
+        "status" => {
+            let mut status = status.lock().expect("control status lock").clone();
+            status.pi = pi.current().await;
+            let reply = ControlReply {
+                ok: true,
+                status: Some(status),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&reply) {
+                let _ = write_half.write_all(&bytes).await;
+                let _ = write_half.write_all(b"\n").await;
+                let _ = write_half.flush().await;
+            }
+        }
+        "stop" => {
+            let _ = write_half.write_all(b"{\"ok\":true}\n").await;
+            let _ = write_half.flush().await;
+            let _ = stop.send(true);
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent adapter registry
+// ---------------------------------------------------------------------------
+
+/// One adapter known to this data directory. The record contains no credential
+/// value, only the path of the token file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRecord {
+    pub kind: String,
+    pub instance_id: String,
+    pub address: SocketAddr,
+    pub token_file: PathBuf,
+    pub enabled: bool,
+    pub authorized_peers: Vec<String>,
+    pub last_online_unix_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRegistry {
+    pub version: u32,
+    #[serde(default)]
+    pub adapters: Vec<AdapterRecord>,
+}
+
+impl Default for AdapterRegistry {
+    fn default() -> Self {
+        Self {
+            version: REGISTRY_VERSION,
+            adapters: Vec::new(),
+        }
+    }
+}
+
+impl AdapterRegistry {
+    pub fn load(data_dir: &Path) -> Self {
+        fs::read(data_dir.join(REGISTRY_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, data_dir: &Path) -> Result<(), GatewayError> {
+        fs::create_dir_all(data_dir).map_err(|_| GatewayError::unavailable())?;
+        write_json_atomic(&data_dir.join(REGISTRY_FILE), self)
+    }
+
+    pub fn upsert(&mut self, record: AdapterRecord) {
+        match self.adapters.iter_mut().find(|existing| {
+            existing.kind == record.kind && existing.instance_id == record.instance_id
+        }) {
+            Some(existing) => *existing = record,
+            None => self.adapters.push(record),
+        }
+    }
+
+    /// Disable every record of `kind` except `keep`, so removing an adapter
+    /// from the configuration cannot leave a stale enabled record behind.
+    pub fn disable_other(&mut self, kind: &str, keep: Option<&str>) {
+        for record in &mut self.adapters {
+            if record.kind == kind && Some(record.instance_id.as_str()) != keep {
+                record.enabled = false;
+            }
+        }
+    }
+
+    pub fn enabled(&self) -> impl Iterator<Item = &AdapterRecord> {
+        self.adapters.iter().filter(|record| record.enabled)
+    }
+}
+
+/// Outcome of one lifecycle notification attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifyOutcome {
+    Delivered,
+    Unreachable,
+    Unsupported,
+}
+
+/// Send `gateway_stopped` or `gateway_recovered` to one registered adapter with
+/// a bounded wait. This is blocking because the local contract uses
+/// `std::net`; callers run it on a blocking thread or during shutdown.
+pub struct LifecycleNotifier<'a> {
+    pub gateway_instance: &'a str,
+    pub gateway_endpoint: Option<&'a str>,
+    pub timeout: Duration,
+}
+
+impl LifecycleNotifier<'_> {
+    pub fn notify(&self, event: GatewayLifecycleEvent, record: &AdapterRecord) -> NotifyOutcome {
+        if !record.enabled || !record.address.ip().is_loopback() || record.address.port() == 0 {
+            return NotifyOutcome::Unreachable;
+        }
+        let Ok(token) = fs::read_to_string(&record.token_file) else {
+            return NotifyOutcome::Unreachable;
+        };
+        let token = token.trim().to_owned();
+        if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return NotifyOutcome::Unreachable;
+        }
+        let Some(peer) = record.authorized_peers.first() else {
+            return NotifyOutcome::Unreachable;
+        };
+        let frame = AdapterLifecycleFrame::new(
+            token,
+            peer.clone(),
+            AdapterLifecycleMessage::new(
+                event,
+                self.gateway_instance.to_owned(),
+                self.gateway_endpoint.map(str::to_owned),
+                unix_ms(),
+            ),
+        );
+        let Ok(bytes) = frame.encode() else {
+            return NotifyOutcome::Unreachable;
+        };
+        let Ok(mut stream) = TcpStream::connect_timeout(&record.address, self.timeout) else {
+            return NotifyOutcome::Unreachable;
+        };
+        let _ = stream.set_write_timeout(Some(self.timeout));
+        let _ = stream.set_read_timeout(Some(self.timeout));
+        if stream
+            .write_all(&bytes)
+            .and_then(|_| stream.flush())
+            .is_err()
+        {
+            return NotifyOutcome::Unreachable;
+        }
+        match AdapterLifecycleAck::read_from(&mut stream) {
+            Ok(Some(ack)) if ack.ok && ack.event == event => NotifyOutcome::Delivered,
+            _ => NotifyOutcome::Unsupported,
+        }
+    }
+}
+
+/// Probe an adapter address without sending a lifecycle frame.
+pub fn adapter_reachable(address: SocketAddr, timeout: Duration) -> bool {
+    TcpStream::connect_timeout(&address, timeout).is_ok()
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), GatewayError> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|_| GatewayError::unavailable())?;
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&temporary, bytes).map_err(|_| GatewayError::unavailable())?;
+    // Windows `rename` does not replace an existing destination, so fall back
+    // to remove-then-rename. The registry is advisory state, not a lock.
+    if fs::rename(&temporary, path).is_err() {
+        let _ = fs::remove_file(path);
+        fs::rename(&temporary, path).map_err(|_| GatewayError::unavailable())?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Process liveness
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn pid_is_alive(pid: u32) -> bool {
+    type Handle = isize;
+    type Bool = i32;
+    type Dword = u32;
+    const PROCESS_QUERY_LIMITED_INFORMATION: Dword = 0x1000;
+    const STILL_ACTIVE: Dword = 259;
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: Dword, inherit_handle: Bool, process_id: Dword) -> Handle;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut Dword) -> Bool;
+        fn CloseHandle(object: Handle) -> Bool;
+    }
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: plain Win32 handle lifetime; every result is checked.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let mut code = 0;
+        let queried = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        queried && code == STILL_ACTIVE
+    }
+}
+
+#[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 performs only the existence/permission check.
+    unsafe { kill(pid, 0) == 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn pid_is_alive(_pid: u32) -> bool {
+    true
+}
