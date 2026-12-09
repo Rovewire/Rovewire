@@ -18,11 +18,6 @@ use tokio::process::{Child, Command};
 
 const PASSWORD_TOKEN: &str = "a";
 
-fn free_address() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap()
-}
-
 fn token(dir: &TempDir) {
     std::fs::write(dir.path().join("token"), PASSWORD_TOKEN.repeat(64)).unwrap();
 }
@@ -176,9 +171,11 @@ struct MockAdapter {
 
 impl MockAdapter {
     fn start(legacy: bool, log: PathBuf) -> Self {
-        let address = free_address();
+        // Bind port zero directly: a free-then-rebind helper can lose the port
+        // to a parallel test between the two binds.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let listener = TcpListener::bind(address).unwrap();
         listener.set_nonblocking(true).unwrap();
         let thread_stop = stop.clone();
         let thread_log = log.clone();
@@ -360,7 +357,8 @@ async fn pi_unavailable_keeps_the_gateway_running_and_status_reports_it() {
     let dir = TempDir::new().unwrap();
     token(&dir);
     workspace(&dir);
-    let missing = free_address();
+    // Port 1 on loopback is reserved and never listens in these tests.
+    let missing: SocketAddr = "127.0.0.1:1".parse().unwrap();
     let config = attach_config(&dir, missing);
     let mut gateway = RunningGateway::start(&config).await;
     tokio::time::sleep(Duration::from_millis(600)).await;
