@@ -1,6 +1,7 @@
 //! Bidirectional Iroh transport and the R1-A Native API.
 
 mod api;
+pub mod bridge;
 #[cfg(feature = "node-core")]
 mod core_service;
 mod dsh;
