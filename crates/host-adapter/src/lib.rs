@@ -1,4 +1,5 @@
 mod fake;
+mod lifecycle;
 mod outbox;
 mod projection;
 
@@ -10,6 +11,10 @@ use rovewire_core::host::{AttemptContext, IngressEvent, Projection};
 use rovewire_protocol::session::AgentAttemptOutcome;
 
 pub use fake::FakeHost;
+pub use lifecycle::{
+    ADAPTER_LIFECYCLE_V1, AdapterLifecycleAck, AdapterLifecycleFrame, AdapterLifecycleMessage,
+    GatewayLifecycleEvent, MAX_LIFECYCLE_FRAME_BYTES,
+};
 pub use projection::{NativeEvent, NativeOutcome, NativeToolCall, RequiredContent, ToolStatus};
 
 use outbox::{Outbox, Pending};

@@ -238,15 +238,20 @@ dispatch context, and the executor thread drives a bridge `NativeHost`:
 `pi_host` from #252 is the only configuration source; `instance_id` is the
 stable host identity. Behaviour is restart-applied:
 
-- **Enabled, spawn**: the Gateway starts the adapter, connects, and advertises
-  the capability. It stops only the adapter it spawned.
 - **Enabled, attach**: the Gateway connects to an operator-run adapter and
-  never stops it.
-- **Disabled or absent**: no spawn, no connect, no attach, no reconnect, and no
+  never starts, restarts, or stops it. The removed `spawn` mode fails at startup
+  with a migration message; see `docs/design/dsh2pi-pi-host-config.md`.
+- **Adapter unreachable**: the Gateway keeps running and reports
+  `pi: unavailable`. It never waits for the adapter before becoming ready.
+- **Disabled or absent**: no connect, no attach, no reconnect, and no
   advertisement. Cached host references stay unusable: `host_catalog`,
   `host_bind`, `host_live`, `get_detail` and `submit_turn` for a bound host
   session answer `unsupported_capability` because the capability is no longer
-  negotiated. The Gateway never kills a Pi process it did not start.
+  negotiated. The Gateway never kills a Pi process.
+- **Lifecycle**: normal shutdown sends `gateway_stopped` to registered,
+  enabled, authorized adapters; a restart sends `gateway_recovered` so the
+  adapter re-handshakes. Neither message authenticates the adapter and neither
+  replays a prompt (see `docs/design/adapter-lifecycle.md`).
 - **Re-enabled with the same `instance_id`**: the original host identity,
   bindings, native sessions, and imported history are found again.
 

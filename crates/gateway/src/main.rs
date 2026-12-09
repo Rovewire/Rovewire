@@ -1,8 +1,7 @@
 use std::env;
 use std::io::{self, Write};
 use std::net::SocketAddr;
-#[cfg(feature = "node-core")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(feature = "node-core")]
@@ -11,13 +10,43 @@ use rovewire_core::authority::Authority;
 use rovewire_gateway::CoreConfig;
 #[cfg(feature = "node-core")]
 use rovewire_gateway::HostRuntime;
+use rovewire_gateway::lifecycle::{
+    AdapterRecord, AdapterRegistry, ControlServer, ControlStatus, InstanceLock, LifecycleNotifier,
+    LockAcquisition, NOTIFY_TIMEOUT, NotifyOutcome,
+};
 use rovewire_gateway::{
     DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, PiHostConfiguration, PiHostSupervisor,
-    RelayMode, SecretKey,
+    PiStatus, RelayMode, SecretKey,
 };
+use rovewire_host_adapter::GatewayLifecycleEvent;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
+
+const USAGE: &str = "\
+rovewire-gateway — Rovewire Gateway
+
+Usage:
+  rovewire-gateway start  [--config PATH]   Start the Gateway
+  rovewire-gateway status [--config PATH]   Report the running instance; never starts one
+  rovewire-gateway stop   [--config PATH]   Ask the running instance to shut down
+  rovewire-gateway --help                   Show this help
+
+Default configuration when --config is omitted:
+  Windows  %APPDATA%\\Rovewire\\gateway.json
+  Other    $XDG_CONFIG_HOME/rovewire/gateway.json
+           or ~/.config/rovewire/gateway.json
+
+The data directory (instance lock and adapter registry) defaults to the
+configuration file's directory. Set ROVEWIRE_GATEWAY_DATA_DIR to override it.
+
+Compatibility entry (not the documented path):
+  rovewire-gateway CONFIG.json [--owned]
+
+No command starts, restarts, or stops a Pi adapter. Pi is attach-only: run
+`pi-rovewire serve ...` yourself and use pi_host.mode \"attach\".
+";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,27 +82,242 @@ struct Workspace {
     peers: Vec<EndpointId>,
 }
 
+enum Command {
+    Start {
+        config: Option<PathBuf>,
+        owned: bool,
+    },
+    Status {
+        config: Option<PathBuf>,
+    },
+    Stop {
+        config: Option<PathBuf>,
+    },
+    Help,
+}
+
+fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let Some(first) = args.first() else {
+        return Ok(Command::Help);
+    };
+    let mut config = None;
+    let mut owned = false;
+    let subcommand = match first.as_str() {
+        "start" => Some("start"),
+        "status" => Some("status"),
+        "stop" => Some("stop"),
+        "--help" | "-h" | "help" => return Ok(Command::Help),
+        // Legacy entry: the first argument is a configuration path.
+        other if !other.starts_with('-') => None,
+        other => return Err(format!("unknown option {other:?}; use --help")),
+    };
+    let mut index = if subcommand.is_some() {
+        1
+    } else {
+        config = Some(PathBuf::from(&args[0]));
+        1
+    };
+    while index < args.len() {
+        match args[index].as_str() {
+            "--config" => {
+                let Some(path) = args.get(index + 1) else {
+                    return Err("--config requires a path".into());
+                };
+                config = Some(PathBuf::from(path));
+                index += 2;
+            }
+            value if value.starts_with("--config=") => {
+                config = Some(PathBuf::from(&value["--config=".len()..]));
+                index += 1;
+            }
+            "--owned" if subcommand.is_none() => {
+                owned = true;
+                index += 1;
+            }
+            "--help" | "-h" => return Ok(Command::Help),
+            value => return Err(format!("unexpected argument {value:?}; use --help")),
+        }
+    }
+    Ok(match subcommand {
+        Some("start") => Command::Start {
+            config,
+            owned: false,
+        },
+        Some("status") => Command::Status { config },
+        Some("stop") => Command::Stop { config },
+        None => Command::Start { config, owned },
+        _ => unreachable!(),
+    })
+}
+
+fn default_config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("APPDATA").map(|base| PathBuf::from(base).join("Rovewire").join("gateway.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(base) = env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(base).join("rovewire").join("gateway.json"));
+        }
+        env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("rovewire")
+                .join("gateway.json")
+        })
+    }
+}
+
+fn resolve_config_path(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    let path = match explicit {
+        Some(path) => path,
+        None => default_config_path().ok_or_else(|| {
+            "no default configuration directory is available; pass --config PATH".to_string()
+        })?,
+    };
+    Ok(absolute(&path))
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn data_dir(config_path: &Path) -> PathBuf {
+    if let Some(dir) = env::var_os("ROVEWIRE_GATEWAY_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
+fn config_fingerprint(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args_os().skip(1);
-    let path = args
-        .next()
-        .ok_or("usage: rovewire-gateway CONFIG.json [--owned]")?;
-    let owned = match args.next() {
-        None => false,
-        Some(flag) if flag == "--owned" && args.next().is_none() => true,
-        _ => return Err("usage: rovewire-gateway CONFIG.json [--owned]".into()),
+    let command = match parse_command(env::args_os().skip(1).collect()) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("rovewire-gateway: {message}");
+            std::process::exit(2);
+        }
     };
-    let config_path = std::path::Path::new(&path);
+    match command {
+        Command::Help => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Command::Status { config } => run_status(config).await,
+        Command::Stop { config } => run_stop(config).await,
+        Command::Start { config, owned } => run_start(config, owned).await,
+    }
+}
+
+async fn run_status(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = match resolve_config_path(config) {
+        Ok(path) => path,
+        Err(message) => {
+            println!("gateway: stopped");
+            eprintln!("rovewire-gateway: {message}");
+            return Ok(());
+        }
+    };
+    let dir = data_dir(&config_path);
+    let Some(record) = rovewire_gateway::read_instance_lock(&dir) else {
+        println!("gateway: stopped");
+        println!("config: {}", config_path.display());
+        return Ok(());
+    };
+    let Some(status) = rovewire_gateway::probe_control(record.control_address) else {
+        println!("gateway: stopped");
+        println!("config: {}", config_path.display());
+        return Ok(());
+    };
+    println!("gateway: running");
+    println!("pid: {}", status.pid);
+    println!("instance: {}", status.instance);
+    if let Some(endpoint) = &status.endpoint {
+        println!("endpoint: {endpoint}");
+    }
+    println!("config: {}", config_path.display());
+    println!("control: {}", record.control_address);
+    println!("pi: {}", status.pi);
+    Ok(())
+}
+
+async fn run_stop(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = resolve_config_path(config)?;
+    let dir = data_dir(&config_path);
+    let Some(record) = rovewire_gateway::read_instance_lock(&dir) else {
+        println!("gateway: not running");
+        return Ok(());
+    };
+    if rovewire_gateway::probe_control(record.control_address).is_none() {
+        println!("gateway: not running");
+        return Ok(());
+    }
+    if !rovewire_gateway::request_stop(record.control_address) {
+        return Err("the running Gateway did not acknowledge the stop request".into());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while std::time::Instant::now() < deadline {
+        if rovewire_gateway::probe_control(record.control_address).is_none() {
+            println!("gateway: stopped");
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err("the Gateway did not stop within the deadline".into())
+}
+
+async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = resolve_config_path(config)?;
+    let config_bytes = std::fs::read(&config_path).map_err(|error| {
+        format!(
+            "cannot read configuration {}: {error}; use --config PATH",
+            config_path.display()
+        )
+    })?;
+    let configuration: Configuration = serde_json::from_slice(&config_bytes)?;
     let config_dir = config_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."))
+        .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(config_path)?)?;
+    let data_dir = data_dir(&config_path);
+
     let pi_host = match configuration.pi_host {
         Some(pi_host) => pi_host.activate(&config_dir)?,
         None => None,
+    };
+    let pi_status = match &pi_host {
+        Some(settings) => PiStatus::Attach(settings.address()),
+        None => PiStatus::Disabled,
     };
     let pi_settings = pi_host.map(Arc::new);
     #[cfg(feature = "node-core")]
@@ -96,6 +340,91 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_or(DirectMode::Default, DirectMode::Bind),
         ..GatewayConfig::default()
     };
+
+    // Bind the control endpoint first, then take the per-data-directory lock.
+    // A concurrent starter therefore sees either no lock or a lock whose
+    // endpoint is already listening.
+    let fingerprint = config_fingerprint(&config_bytes);
+    let status = Arc::new(std::sync::Mutex::new(ControlStatus {
+        gateway: "running".into(),
+        pid: std::process::id(),
+        instance: fingerprint.clone(),
+        endpoint: None,
+        config: config_path.display().to_string(),
+        pi: "unknown".into(),
+        started_at_unix_ms: unix_ms(),
+    }));
+    let (control, mut stop_rx) = ControlServer::bind(status.clone(), pi_status).await?;
+    let lock_data_dir = data_dir.clone();
+    let lock_fingerprint = fingerprint.clone();
+    let lock_config_path = config_path.display().to_string();
+    let lock_pi_address = pi_status.address();
+    let control_address = control.address;
+    let acquisition = tokio::task::spawn_blocking(move || {
+        InstanceLock::acquire(
+            &lock_data_dir,
+            lock_fingerprint,
+            lock_config_path,
+            control_address,
+            lock_pi_address,
+        )
+    })
+    .await
+    .map_err(|_| "instance lock task failed")??;
+    let mut lock = match acquisition {
+        LockAcquisition::Acquired(lock) => lock,
+        LockAcquisition::AlreadyRunning(record) => {
+            control.stop();
+            println!(
+                "gateway: already running; reusing pid {} at control {}",
+                record.pid, record.control_address
+            );
+            if record.config_fingerprint != fingerprint {
+                println!(
+                    "note: the running instance uses a different configuration; restart it to apply changes"
+                );
+            }
+            return Ok(());
+        }
+    };
+
+    // Preserve adapters that were registered by a previous run; they are the
+    // ones that need gateway_recovered after the previous connection dropped.
+    let mut registry = AdapterRegistry::load(&data_dir);
+    let previously_registered: Vec<String> = registry
+        .adapters
+        .iter()
+        .map(|adapter| adapter.instance_id.clone())
+        .collect();
+    match &pi_settings {
+        Some(settings) => {
+            let record = AdapterRecord {
+                kind: "pi_host".into(),
+                instance_id: settings.instance_id().to_owned(),
+                address: settings.address(),
+                token_file: settings.token_file().to_path_buf(),
+                enabled: true,
+                authorized_peers: settings.authorized_peers(),
+                last_online_unix_ms: rovewire_gateway::lifecycle::adapter_reachable(
+                    settings.address(),
+                    std::time::Duration::from_millis(300),
+                )
+                .then(unix_ms),
+            };
+            registry.disable_other("pi_host", Some(&record.instance_id));
+            registry.upsert(record);
+        }
+        None => registry.disable_other("pi_host", None),
+    }
+    let _ = registry.save(&data_dir);
+    // Only adapters that existed before this start can have lost a previous
+    // connection. A first start has nothing to recover.
+    let previous_enabled: Vec<AdapterRecord> = registry
+        .enabled()
+        .filter(|adapter| previously_registered.contains(&adapter.instance_id))
+        .cloned()
+        .collect();
+
     #[cfg(feature = "node-core")]
     let gateway = if let Some(database) = configuration.database {
         let mut authority = Authority::default();
@@ -153,14 +482,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {
-        Some(settings) => Some(tokio::select! {
-            result = PiHostSupervisor::start(settings) => result?,
-            result = &mut shutdown => {
-                result?;
-                gateway.dispose().await?;
-                return Ok(());
-            }
-        }),
+        Some(settings) => Some(PiHostSupervisor::start(settings).await?),
         None => None,
     };
 
@@ -169,6 +491,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         handle.online().await?;
     }
     let address = serde_json::to_vec(&handle.addr())?;
+    {
+        let mut published = status.lock().expect("control status lock");
+        published.endpoint = Some(serde_json::to_string(&handle.addr())?);
+        published.instance = handle.addr().id.to_string();
+    }
     {
         let mut stdout = io::stdout().lock();
         if owned {
@@ -181,6 +508,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stdout.flush()?;
     }
 
+    // Notify adapters recorded before this start that the Gateway is back.
+    // The notification is not authentication: each adapter re-handshakes on
+    // its own, and no prompt is ever replayed because of it.
+    let endpoint_text = serde_json::to_string(&handle.addr())?;
+    {
+        let notifier = LifecycleNotifier {
+            gateway_instance: &fingerprint,
+            gateway_endpoint: Some(&endpoint_text),
+            timeout: NOTIFY_TIMEOUT,
+        };
+        for record in &previous_enabled {
+            match notifier.notify(GatewayLifecycleEvent::GatewayRecovered, record) {
+                NotifyOutcome::Delivered => eprintln!(
+                    "rovewire-gateway: gateway_recovered delivered to adapter {}",
+                    record.instance_id
+                ),
+                NotifyOutcome::Unsupported => eprintln!(
+                    "rovewire-gateway: adapter {} does not implement adapter_lifecycle_v1; ignoring",
+                    record.instance_id
+                ),
+                NotifyOutcome::Unreachable => eprintln!(
+                    "rovewire-gateway: adapter {} is not running; gateway_recovered skipped",
+                    record.instance_id
+                ),
+            }
+        }
+    }
+
     let mut listeners = JoinSet::new();
     for _ in 0..4 {
         let handle = handle.clone();
@@ -190,22 +545,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    let control_stop = async move {
+        let _ = stop_rx.changed().await;
+    };
+    tokio::pin!(control_stop);
     if owned {
         tokio::select! {
             _ = stdin_closed() => {},
+            _ = &mut control_stop => {},
             result = &mut shutdown => result?,
         }
     } else {
-        shutdown.await?;
+        tokio::select! {
+            _ = &mut control_stop => {},
+            result = &mut shutdown => result?,
+        }
     }
-    // Iroh stops accepting before it reports the endpoint closed. Stop the
-    // accept loops first so they cannot starve the transport during shutdown.
+    // Stop accepting first, then tell registered adapters that this was an
+    // orderly stop. Abrupt exits cannot send this; the adapter observes the
+    // closed connection instead.
     listeners.shutdown().await;
+    {
+        let notifier = LifecycleNotifier {
+            gateway_instance: &fingerprint,
+            gateway_endpoint: Some(&serde_json::to_string(&handle.addr())?),
+            timeout: NOTIFY_TIMEOUT,
+        };
+        for record in registry.enabled() {
+            match notifier.notify(GatewayLifecycleEvent::GatewayStopped, record) {
+                NotifyOutcome::Delivered => eprintln!(
+                    "rovewire-gateway: gateway_stopped delivered to adapter {}",
+                    record.instance_id
+                ),
+                NotifyOutcome::Unsupported => eprintln!(
+                    "rovewire-gateway: adapter {} does not implement adapter_lifecycle_v1; ignoring",
+                    record.instance_id
+                ),
+                NotifyOutcome::Unreachable => {}
+            }
+        }
+    }
     let pi_stopped = match pi_supervisor {
         Some(supervisor) => supervisor.dispose().await,
         None => Ok(()),
     };
     let gateway_stopped = gateway.dispose().await;
+    control.stop();
+    drop(lock);
     pi_stopped?;
     gateway_stopped?;
     Ok(())

@@ -7,6 +7,11 @@
 //! With `ROVEWIRE_FAKE_PI_ADAPTER_SCENARIO` set it speaks the frozen local RPC
 //! v1: one length-prefixed JSON request per connection, authenticated by the
 //! token file. Only synthetic data is used.
+//!
+//! When `ROVEWIRE_FAKE_PI_ADAPTER_LIFECYCLE_LOG` is set, the fake adapter also
+//! implements `adapter_lifecycle_v1`: it logs each received lifecycle event and
+//! acknowledges it with `rehandshake: true`. This simulates a real adapter that
+//! voluntarily performs its own handshake after `gateway_recovered`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
@@ -15,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use rovewire_host_adapter::{AdapterLifecycleAck, AdapterLifecycleFrame};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -68,6 +75,7 @@ fn serve_rpc(address: &str, scenario: &str) {
     let instance_id =
         std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_INSTANCE_ID").unwrap_or("pi-default".into());
     let state_dir = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_STATE_DIR").ok();
+    let lifecycle_log = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_LIFECYCLE_LOG").ok();
     let state = Arc::new(Mutex::new(State::new(&instance_id, scenario, state_dir)));
     let listener = TcpListener::bind(address).expect("fake Pi adapter address");
     let started = Instant::now();
@@ -79,14 +87,22 @@ fn serve_rpc(address: &str, scenario: &str) {
             Ok((stream, _)) => {
                 let token = token.clone();
                 let state = state.clone();
-                std::thread::spawn(move || handle(stream, &token, &state));
+                let lifecycle_log = lifecycle_log.clone();
+                std::thread::spawn(move || {
+                    handle(stream, &token, &state, lifecycle_log.as_deref())
+                });
             }
             Err(_) => return,
         }
     }
 }
 
-fn handle(mut stream: TcpStream, token: &str, state: &Arc<Mutex<State>>) {
+fn handle(
+    mut stream: TcpStream,
+    token: &str,
+    state: &Arc<Mutex<State>>,
+    lifecycle_log: Option<&str>,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut header = [0; 4];
@@ -99,6 +115,26 @@ fn handle(mut stream: TcpStream, token: &str, state: &Arc<Mutex<State>>) {
     }
     let mut body = vec![0; size];
     if stream.read_exact(&mut body).is_err() {
+        return;
+    }
+    if let Some(frame) = AdapterLifecycleFrame::decode_body(&body) {
+        if let Some(path) = lifecycle_log {
+            let record = json!({
+                "event": frame.lifecycle.event.as_str(),
+                "gateway_instance": frame.lifecycle.gateway_instance,
+                "gateway_endpoint": frame.lifecycle.gateway_endpoint,
+                "rehandshake": true,
+            });
+            let mut line = serde_json::to_string(&record).unwrap_or_default();
+            line.push('\n');
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(line.as_bytes()));
+        }
+        let ack = AdapterLifecycleAck::accepted(frame.lifecycle.event);
+        let _ = ack.write_to(&mut stream);
         return;
     }
     let request: Value = match serde_json::from_slice(&body) {
