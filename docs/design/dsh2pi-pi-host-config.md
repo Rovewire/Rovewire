@@ -9,9 +9,9 @@ and no advertised capability.
 `rovewire-gateway start [--config PATH]` loads one optional top-level `pi_host`
 object. `CONFIG.json [--owned]` remains a compatibility entry but is not the
 documented path. The Gateway is **attach-only**: it never starts, restarts, or
-stops a Pi adapter.
-It configures a local Pi adapter process, its filesystem roots, and the remote
-grants of each registered workspace. It is not a second configuration system,
+stops a Pi adapter. It configures the connection to an operator-run local Pi
+adapter, its filesystem roots, and the remote grants of each registered
+workspace. It is not a second configuration system,
 not a GUI, and not a remote management API.
 
 The existing top-level `deny_unknown_fields` behavior is unchanged. A
