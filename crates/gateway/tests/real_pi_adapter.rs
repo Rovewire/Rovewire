@@ -26,6 +26,13 @@ const PROVIDER_ID: &str = "dsh2pi-conformance";
 const MODEL_ID: &str = "dsh2pi-conformance-model";
 
 fn adapter_dir() -> Option<PathBuf> {
+    // This conformance run needs a pinned Node adapter checkout and a built Pi
+    // package, so it is opt-in. Without it the test skips and the fake-adapter
+    // contracts remain the default coverage.
+    if std::env::var("PI_ROVEWIRE_REAL").as_deref() != Ok("1") {
+        eprintln!("SKIP real adapter conformance: set PI_ROVEWIRE_REAL=1 to run it");
+        return None;
+    }
     let candidate = std::env::var("PI_ROVEWIRE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../pi-Rovewire"));
@@ -90,12 +97,20 @@ fn isolated_env(dir: &TempDir) -> Vec<(String, String)> {
 async fn spawn_mock_openai(dir: &TempDir, adapter: &Path) -> (Child, String) {
     let mock_module = adapter.join("tests/support/mock-openai.mjs");
     let script = dir.path().join("mock-openai.mjs");
+    // Node treats a drive-letter path as a URL scheme, so import it as a file
+    // URL with forward slashes on every platform.
+    let mock_url = format!(
+        "file:///{}",
+        mock_module
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
     let source = format!(
-        "import {{ startMockOpenAI }} from {:?};\n\
+        "import {{ startMockOpenAI }} from {mock_url:?};\n\
          const mock = await startMockOpenAI({{ model: {:?} }});\n\
          console.log(JSON.stringify({{ baseUrl: mock.baseUrl }}));\n\
          setInterval(() => {{}}, 1000);\n",
-        mock_module.to_string_lossy(),
         MODEL_ID
     );
     std::fs::write(&script, source).unwrap();
