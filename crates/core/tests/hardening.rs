@@ -844,7 +844,7 @@ fn legacy_store_upgrades_in_place_without_losing_data_or_idempotency() {
 
     let core = NodeCore::open(path).unwrap();
     assert!(core.adopted_legacy_store());
-    assert_eq!(core.store_schema_version(), 3);
+    assert_eq!(core.store_schema_version(), 4);
     // No data loss: the pre-existing Session and its log survive.
     let snapshot = core
         .get_session_snapshot("alice", legacy_session, &authority)
@@ -875,7 +875,7 @@ fn legacy_store_upgrades_in_place_without_losing_data_or_idempotency() {
         Err(CoreError::Conflict)
     );
     let conn = Connection::open(path).unwrap();
-    assert_eq!(conn.user_version().unwrap(), 3);
+    assert_eq!(conn.user_version().unwrap(), 4);
     let rows = conn
         .run(
             "SELECT scheme FROM requests WHERE peer = ? AND request_id = ?",

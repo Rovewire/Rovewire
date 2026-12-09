@@ -120,8 +120,11 @@ The headless binary takes a JSON configuration path and handles incoming
 links. Configuration requires `allowed_peers` (public endpoint IDs). It can
 also set `secret_key` for a stable identity, `bind_addr`, `relay` (defaults to
 false). A build with `node-core` also accepts `database` and `workspaces`
-(objects with `id`, `root`, and `peers`). It announces its endpoint address as one JSON line and exits on
-Ctrl-C. `OwnedGatewayProcess::spawn` starts the same binary in owned mode,
+(objects with `id`, `root`, and `peers`). An optional `pi_host` object manages
+a local Pi adapter and its per-workspace grants; it adds no wire capability and
+does not change negotiation. See
+[Pi host configuration](dsh2pi-pi-host-config.md). It announces its endpoint
+address as one JSON line and exits on Ctrl-C. `OwnedGatewayProcess::spawn` starts the same binary in owned mode,
 where readiness is a length-prefixed address object. Disposing the owned
 process closes its stdin, waits for exit and uses a bounded kill fallback.
 Peer detach works the same way with a separately running shared process.

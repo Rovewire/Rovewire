@@ -3,13 +3,17 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 #[cfg(feature = "node-core")]
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(feature = "node-core")]
 use rovewire_core::authority::Authority;
 #[cfg(feature = "node-core")]
 use rovewire_gateway::CoreConfig;
+#[cfg(feature = "node-core")]
+use rovewire_gateway::HostRuntime;
 use rovewire_gateway::{
-    DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, RelayMode, SecretKey,
+    DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, PiHostConfiguration, PiHostSupervisor,
+    RelayMode, SecretKey,
 };
 use serde::Deserialize;
 use tokio::sync::oneshot;
@@ -24,6 +28,7 @@ struct Configuration {
     #[serde(default)]
     relay: bool,
     dsh_host: Option<DshConfiguration>,
+    pi_host: Option<PiHostConfiguration>,
     #[cfg(feature = "node-core")]
     database: Option<String>,
     #[cfg(feature = "node-core")]
@@ -59,7 +64,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(flag) if flag == "--owned" && args.next().is_none() => true,
         _ => return Err("usage: rovewire-gateway CONFIG.json [--owned]".into()),
     };
-    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(path)?)?;
+    let config_path = std::path::Path::new(&path);
+    let config_dir = config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf();
+    let configuration: Configuration = serde_json::from_reader(std::fs::File::open(config_path)?)?;
+    let pi_host = match configuration.pi_host {
+        Some(pi_host) => pi_host.activate(&config_dir)?,
+        None => None,
+    };
+    let pi_settings = pi_host.map(Arc::new);
+    #[cfg(feature = "node-core")]
+    let host_runtime = match &pi_settings {
+        Some(settings) => Some(HostRuntime::new(settings.clone())?),
+        None => None,
+    };
+    #[cfg(not(feature = "node-core"))]
+    let host_runtime = None;
     let config = GatewayConfig {
         secret_key: configuration.secret_key,
         allowed_peers: configuration.allowed_peers.iter().copied().collect(),
@@ -85,12 +108,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authority.grant_workspace(&peer.to_string(), &workspace.id);
             }
         }
+        // Host-bound Sessions reuse the canonical log and detail stores, so
+        // their workspaces and the union of their peer lists are registered
+        // here. Per-class host grants are still enforced by every handler.
+        if let Some(settings) = &pi_settings {
+            for (workspace_id, root, peers) in settings.workspace_peers() {
+                authority.add_workspace(&workspace_id, root);
+                for peer in peers {
+                    authority.grant_workspace(&peer.to_string(), &workspace_id);
+                }
+            }
+        }
         Gateway::bind_with_core(
             config,
             CoreConfig {
                 database,
                 authority,
-                executor: None,
+                executor: host_runtime.as_ref().map(|runtime| runtime.executor()),
             },
         )
         .await?
@@ -109,6 +143,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?)?
     } else {
         gateway
+    };
+
+    #[cfg(feature = "node-core")]
+    let gateway = match host_runtime {
+        Some(runtime) => gateway.with_host_session(runtime).await?,
+        None => gateway,
+    };
+
+    let mut shutdown = Box::pin(tokio::signal::ctrl_c());
+    let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {
+        Some(settings) => Some(tokio::select! {
+            result = PiHostSupervisor::start(settings) => result?,
+            result = &mut shutdown => {
+                result?;
+                gateway.dispose().await?;
+                return Ok(());
+            }
+        }),
+        None => None,
     };
 
     let handle = gateway.attach();
@@ -140,15 +193,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if owned {
         tokio::select! {
             _ = stdin_closed() => {},
-            result = tokio::signal::ctrl_c() => result?,
+            result = &mut shutdown => result?,
         }
     } else {
-        tokio::signal::ctrl_c().await?;
+        shutdown.await?;
     }
     // Iroh stops accepting before it reports the endpoint closed. Stop the
     // accept loops first so they cannot starve the transport during shutdown.
     listeners.shutdown().await;
-    gateway.dispose().await?;
+    let pi_stopped = match pi_supervisor {
+        Some(supervisor) => supervisor.dispose().await,
+        None => Ok(()),
+    };
+    let gateway_stopped = gateway.dispose().await;
+    pi_stopped?;
+    gateway_stopped?;
     Ok(())
 }
 

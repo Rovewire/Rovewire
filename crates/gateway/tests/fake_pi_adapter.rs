@@ -1,0 +1,599 @@
+//! Test-only fake `pi-rovewire serve` process.
+//!
+//! With `ROVEWIRE_FAKE_PI_ADAPTER_ADDRESS` set and no scenario, it records its
+//! argv and serves the configured loopback address by accepting and dropping
+//! connections (the supervisor lifecycle tests).
+//!
+//! With `ROVEWIRE_FAKE_PI_ADAPTER_SCENARIO` set it speaks the frozen local RPC
+//! v1: one length-prefixed JSON request per connection, authenticated by the
+//! token file. Only synthetic data is used.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() {
+    if let Ok(path) = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_ARGV_FILE") {
+        let argv: Vec<String> = std::env::args_os()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        let encoded = serde_json::to_vec(&argv).expect("encode fake adapter argv");
+        std::fs::File::create(path)
+            .and_then(|mut file| file.write_all(&encoded))
+            .expect("record fake adapter argv");
+    }
+    let scenario = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_SCENARIO").ok();
+    let Ok(address) = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_ADDRESS") else {
+        return;
+    };
+    if let Some(scenario) = scenario {
+        serve_rpc(&address, &scenario);
+        return;
+    }
+    legacy_listen(&address);
+}
+
+fn legacy_listen(address: &str) {
+    let listener = TcpListener::bind(address).expect("fake Pi adapter address");
+    listener.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    loop {
+        if started.elapsed() > Duration::from_secs(60) {
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => drop(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn serve_rpc(address: &str, scenario: &str) {
+    let token = std::fs::read_to_string(
+        std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_TOKEN_FILE").expect("fake adapter token file"),
+    )
+    .expect("read fake adapter token")
+    .trim()
+    .to_owned();
+    let instance_id =
+        std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_INSTANCE_ID").unwrap_or("pi-default".into());
+    let state_dir = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_STATE_DIR").ok();
+    let state = Arc::new(Mutex::new(State::new(&instance_id, scenario, state_dir)));
+    let listener = TcpListener::bind(address).expect("fake Pi adapter address");
+    let started = Instant::now();
+    loop {
+        if started.elapsed() > Duration::from_secs(120) {
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let token = token.clone();
+                let state = state.clone();
+                std::thread::spawn(move || handle(stream, &token, &state));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn handle(mut stream: TcpStream, token: &str, state: &Arc<Mutex<State>>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut header = [0; 4];
+    if stream.read_exact(&mut header).is_err() {
+        return;
+    }
+    let size = u32::from_be_bytes(header) as usize;
+    if size == 0 || size > MAX_REQUEST_BYTES {
+        return;
+    }
+    let mut body = vec![0; size];
+    if stream.read_exact(&mut body).is_err() {
+        return;
+    }
+    let request: Value = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return reply(&mut stream, Err(("invalid_request", "bad JSON"))),
+    };
+    if request["token"].as_str() != Some(token) {
+        return reply(&mut stream, Err(("authentication", "bad token")));
+    }
+    let result = {
+        let mut held = state.lock().expect("fake adapter state");
+        held.dispatch(&request)
+    };
+    match result {
+        Ok(data) => reply(&mut stream, Ok(data)),
+        Err((code, message)) => reply(&mut stream, Err((code, message))),
+    }
+}
+
+fn reply(stream: &mut TcpStream, result: Result<Value, (&'static str, &'static str)>) {
+    let value = match result {
+        Ok(data) => json!({"ok": true, "data": data}),
+        Err((code, message)) => json!({"ok": false, "error": {"code": code, "message": message}}),
+    };
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return;
+    };
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return;
+    }
+    let _ = stream.write_all(&(bytes.len() as u32).to_be_bytes());
+    let _ = stream.write_all(&bytes);
+    let _ = stream.flush();
+}
+
+struct Session {
+    workspace_id: String,
+    title: String,
+    entries: Vec<Entry>,
+    head: u64,
+    created_at: String,
+    modified_at: String,
+    busy: bool,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: String,
+    position: u64,
+    event: Value,
+}
+
+struct BindingState {
+    native_session_id: String,
+    workspace_id: String,
+    cut: Option<String>,
+    imported: u64,
+    import_started: Option<Instant>,
+}
+
+struct State {
+    instance_id: String,
+    scenario: String,
+    state_dir: Option<String>,
+    sessions: BTreeMap<String, Session>,
+    bindings: BTreeMap<String, BindingState>,
+    requests: HashMap<String, Value>,
+    created: HashMap<String, Value>,
+    ops: BTreeMap<String, u64>,
+}
+
+impl State {
+    fn new(instance_id: &str, scenario: &str, state_dir: Option<String>) -> Self {
+        let mut sessions = BTreeMap::new();
+        let entries = (1..=5)
+            .map(|position| Entry {
+                id: format!("e{position}"),
+                position,
+                event: match position {
+                    1 => json!({"type": "user_input", "text": "history user"}),
+                    2 => json!({"type": "agent_output", "text": "history 2"}),
+                    3 => json!({"type": "reasoning_text", "text": "history reasoning"}),
+                    4 => json!({
+                        "type": "tool_call",
+                        "tool_call_id": "call-1",
+                        "step_id": "pi-step-e1",
+                        "name": "bash",
+                        "status": "completed",
+                        "summary": "Tool call bash: completed",
+                        "arguments": {"command": "echo hi"},
+                        "result": {"stdout": "hi"}
+                    }),
+                    _ => json!({"type": "agent_output", "text": "history 5"}),
+                },
+            })
+            .collect();
+        sessions.insert(
+            "native-a".into(),
+            Session {
+                workspace_id: "ws".into(),
+                title: "Native session A".into(),
+                entries,
+                head: 5,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                modified_at: "2026-01-01T00:00:05Z".into(),
+                busy: false,
+            },
+        );
+        Self {
+            instance_id: instance_id.into(),
+            scenario: scenario.into(),
+            state_dir,
+            sessions,
+            bindings: BTreeMap::new(),
+            requests: HashMap::new(),
+            created: HashMap::new(),
+            ops: BTreeMap::new(),
+        }
+    }
+
+    fn host_ref(&self) -> String {
+        format!("{}:fake-stable", self.instance_id)
+    }
+
+    fn dispatch(&mut self, frame: &Value) -> Result<Value, (&'static str, &'static str)> {
+        let request = &frame["request"];
+        let op = request["op"].as_str().unwrap_or("");
+        self.count(op);
+        match op {
+            "describe" => Ok(json!({
+                "instance_id": self.instance_id,
+                "host_ref": self.host_ref(),
+                "display_name": "Fake Pi host",
+                "operations": ["catalog", "open", "create", "read", "submit", "live", "cancel", "detail", "lookup"],
+                "constraints": {
+                    "import": {"max_entries": 64, "max_bytes": 1048576},
+                    "live": {"supported": true, "mode": "ephemeral"},
+                    "busy": {"behavior": "reject"},
+                    "cancel": {"supported": self.scenario != "unsupported-cancel"},
+                    "create_session": {"routing": "explicit_required"}
+                }
+            })),
+            "catalog" => Ok(self.catalog()),
+            "open" => self.open(request),
+            "create" => self.create(request),
+            "read" => self.read(request),
+            "submit" => self.submit(request),
+            "live" => self.live(request),
+            "cancel" => self.cancel(request),
+            _ => Err(("invalid_request", "unknown operation")),
+        }
+    }
+
+    fn count(&mut self, op: &str) {
+        *self.ops.entry(op.to_owned()).or_insert(0) += 1;
+        if let Some(dir) = &self.state_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let path = std::path::Path::new(dir).join("fake-state.json");
+            if let Ok(bytes) = serde_json::to_vec(&self.ops) {
+                let _ = std::fs::write(path, bytes);
+            }
+        }
+    }
+
+    fn catalog(&self) -> Value {
+        let host_ref = self.host_ref();
+        let sessions: Vec<Value> = self
+            .sessions
+            .iter()
+            .map(|(id, session)| {
+                json!({
+                    "host_ref": host_ref,
+                    "native_session_id": id,
+                    "workspace_id": session.workspace_id,
+                    "title": session.title,
+                    "busy": session.busy,
+                    "created_at": session.created_at,
+                    "modified_at": session.modified_at,
+                    "message_count": session.entries.len(),
+                })
+            })
+            .collect();
+        json!({
+            "workspaces": [{
+                "workspace_id": "ws",
+                "title": "Demo workspace",
+                "can_read": true,
+                "can_continue": true,
+                "can_create": true
+            }],
+            "sessions": sessions
+        })
+    }
+
+    fn open(&mut self, request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        let native = request["native_session_id"]
+            .as_str()
+            .ok_or(("invalid_request", "missing native_session_id"))?;
+        if !self.sessions.contains_key(native) {
+            return Err(("not_found", "native session is not registered"));
+        }
+        let binding_id = format!("bind-{native}");
+        if !self.bindings.contains_key(&binding_id) {
+            self.bindings.insert(
+                binding_id.clone(),
+                BindingState {
+                    native_session_id: native.into(),
+                    workspace_id: "ws".into(),
+                    cut: None,
+                    imported: 0,
+                    import_started: None,
+                },
+            );
+        }
+        let requested_after = request["import_after"].as_str();
+        let max_entries = request["max_entries"].as_u64().unwrap_or(64);
+        let (workspace_id, entries, cut, has_more, next, imported_through) = {
+            let session_cut = {
+                let session = self.sessions.get(native).expect("checked session");
+                if session.head == 0 {
+                    None
+                } else {
+                    session
+                        .entries
+                        .get(session.head as usize - 1)
+                        .map(|entry| entry.id.clone())
+                }
+            };
+            let binding = self
+                .bindings
+                .get_mut(&binding_id)
+                .expect("inserted binding");
+            if let Some(token) = requested_after {
+                let position: u64 = token
+                    .strip_prefix("pos-")
+                    .and_then(|value| value.parse().ok())
+                    .ok_or(("invalid_request", "unknown import_after token"))?;
+                if position < binding.imported {
+                    return Err(("stale_cursor", "import_after regressed"));
+                }
+                binding.imported = position;
+            }
+            if max_entries == 0 {
+                let cut = binding.cut.clone().or(session_cut);
+                binding.cut = cut.clone();
+                let cut_index = cut
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix('e'))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let imported_through = Some(format!("pos-{}", binding.imported));
+                let has_more = binding.imported < cut_index;
+                let next = has_more.then(|| format!("pos-{}", binding.imported));
+                (
+                    binding.workspace_id.clone(),
+                    Vec::new(),
+                    cut,
+                    has_more,
+                    next,
+                    imported_through,
+                )
+            } else {
+                let cut = binding.cut.clone().or(session_cut);
+                binding.cut = cut.clone();
+                let cut_index = cut
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix('e'))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                if binding.imported < cut_index {
+                    let started = binding.import_started.get_or_insert_with(Instant::now);
+                    if started.elapsed() > Duration::from_secs(900) {
+                        binding.imported = cut_index;
+                        binding.import_started = None;
+                        return Err(("stale_cursor", "import page expired"));
+                    }
+                }
+                let start = binding.imported;
+                let end = (start + max_entries.min(64)).min(cut_index);
+                let session = self.sessions.get(native).expect("checked session");
+                let page: Vec<Entry> = session
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.position > start && entry.position <= end)
+                    .cloned()
+                    .collect();
+                binding.imported = end;
+                if end == cut_index {
+                    binding.import_started = None;
+                }
+                let has_more = end < cut_index;
+                let next = has_more.then(|| format!("pos-{end}"));
+                let imported_through = Some(format!("pos-{end}"));
+                (
+                    binding.workspace_id.clone(),
+                    page,
+                    cut,
+                    has_more,
+                    next,
+                    imported_through,
+                )
+            }
+        };
+        let entries: Vec<Value> = entries.iter().map(entry_json).collect();
+        Ok(json!({
+            "binding_id": binding_id,
+            "workspace_id": workspace_id,
+            "native_session_id": native,
+            "native_head": cut,
+            "imported_through": imported_through,
+            "has_more": has_more,
+            "next_import_after": next,
+            "adaptation_complete": true,
+            "gaps": [],
+            "entries": entries,
+        }))
+    }
+
+    fn create(&mut self, request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        let request_id = request["request_id"]
+            .as_str()
+            .ok_or(("invalid_request", "missing request_id"))?;
+        let workspace_id = request["workspace_id"].as_str().unwrap_or("ws");
+        if let Some(existing) = self.created.get(request_id) {
+            return Ok(existing.clone());
+        }
+        let sequence = self.created.len() + 1;
+        let native = format!("native-new-{sequence}");
+        let binding_id = format!("bind-{native}");
+        self.sessions.insert(
+            native.clone(),
+            Session {
+                workspace_id: workspace_id.into(),
+                title: "Created session".into(),
+                entries: Vec::new(),
+                head: 0,
+                created_at: "2026-01-02T00:00:00Z".into(),
+                modified_at: "2026-01-02T00:00:00Z".into(),
+                busy: false,
+            },
+        );
+        self.bindings.insert(
+            binding_id.clone(),
+            BindingState {
+                native_session_id: native.clone(),
+                workspace_id: workspace_id.into(),
+                cut: None,
+                imported: 0,
+                import_started: None,
+            },
+        );
+        let data = json!({
+            "binding_id": binding_id,
+            "workspace_id": workspace_id,
+            "native_session_id": native,
+            "native_head": null,
+            "imported_through": "pos-0",
+            "has_more": false,
+            "next_import_after": null,
+            "adaptation_complete": true,
+            "gaps": [],
+            "entries": [],
+            "state": "accepted",
+        });
+        self.created.insert(request_id.into(), data.clone());
+        Ok(data)
+    }
+
+    fn read(&mut self, request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        let binding_id = request["session_id"]
+            .as_str()
+            .ok_or(("invalid_request", "missing session_id"))?;
+        let after = request["after_native_position"].as_u64().unwrap_or(0);
+        let max = (request["max_entries"].as_u64().unwrap_or(64).min(64)) as usize;
+        let binding = self
+            .bindings
+            .get(binding_id)
+            .ok_or(("not_found", "unknown adapter binding"))?;
+        let session = self
+            .sessions
+            .get(&binding.native_session_id)
+            .ok_or(("not_found", "unknown native session"))?;
+        let events: Vec<Value> = session
+            .entries
+            .iter()
+            .filter(|entry| entry.position > after)
+            .take(max)
+            .map(entry_json)
+            .collect();
+        let next = events
+            .last()
+            .map(|entry| entry["native_position"].as_u64().unwrap_or(after))
+            .unwrap_or(after);
+        Ok(json!({
+            "events": events,
+            "next_native_position": next,
+            "has_more": false,
+            "adaptation_complete": true,
+            "gaps": []
+        }))
+    }
+
+    fn submit(&mut self, request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        let request_id = request["request_id"]
+            .as_str()
+            .ok_or(("invalid_request", "missing request_id"))?;
+        if let Some(existing) = self.requests.get(request_id) {
+            return Ok(existing.clone());
+        }
+        if self.scenario == "slow" || self.scenario.starts_with("cancel-") {
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        let binding_id = request["session_id"]
+            .as_str()
+            .ok_or(("invalid_request", "missing session_id"))?;
+        let binding = self
+            .bindings
+            .get(binding_id)
+            .ok_or(("not_found", "unknown adapter binding"))?;
+        let prompt = request["prompt"].as_str().unwrap_or("");
+        let session = self
+            .sessions
+            .get_mut(&binding.native_session_id)
+            .ok_or(("not_found", "unknown native session"))?;
+        let base = session.head;
+        let mut events = Vec::new();
+        for (offset, event) in [
+            json!({"type": "agent_output", "text": format!("answer for {prompt}")}),
+            json!({"type": "terminal", "outcome": "completed"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let position = base + offset as u64 + 1;
+            let id = format!("e{position}");
+            session.entries.push(Entry {
+                id: id.clone(),
+                position,
+                event,
+            });
+            events.push(entry_json(session.entries.last().expect("entry")));
+        }
+        session.head += 2;
+        session.modified_at = "2026-01-02T00:00:05Z".into();
+        let data = json!({
+            "state": "running",
+            "cursor": base,
+            "events": events,
+            "gaps": [],
+            "outcome": "completed",
+        });
+        self.requests.insert(request_id.into(), data.clone());
+        Ok(data)
+    }
+
+    fn live(&self, _request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        Ok(json!({
+            "frames": [
+                {
+                    "kind": "text_delta",
+                    "attempt_id": "attempt-live",
+                    "native_checkpoint": "live-1",
+                    "transient": false,
+                    "text": "streaming draft"
+                },
+                {
+                    "kind": "tool_started",
+                    "attempt_id": "attempt-live",
+                    "tool_call_id": "call-live",
+                    "native_checkpoint": "live-2",
+                    "transient": true,
+                    "status": "running"
+                }
+            ],
+            "next_live_checkpoint": "live-2",
+            "has_more": false
+        }))
+    }
+
+    fn cancel(&mut self, _request: &Value) -> Result<Value, (&'static str, &'static str)> {
+        match self.scenario.as_str() {
+            "unsupported-cancel" => Err(("unsupported_capability", "no abort primitive")),
+            "cancel-no-evidence" => Ok(json!({"cancelled": true, "evidence": {}})),
+            _ => Ok(json!({
+                "cancelled": true,
+                "evidence": {"agent_settled_aborted": true}
+            })),
+        }
+    }
+}
+
+fn entry_json(entry: &Entry) -> Value {
+    json!({
+        "native_entry_id": entry.id,
+        "native_position": entry.position,
+        "event": entry.event,
+    })
+}

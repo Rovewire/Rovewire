@@ -5,9 +5,11 @@ use rovewire_core::{
 };
 use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, SessionLogEntry};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const NATIVE_API: &str = "native_api";
 pub const SESSION_PULL: &str = "session_pull";
+pub const HOST_SESSION_V1: &str = "host_session_v1";
 pub(crate) const SUPPORTED: &[&str] = &[NATIVE_API, SESSION_PULL];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,6 +27,16 @@ impl Default for HelloOffer {
             required: SUPPORTED.iter().map(ToString::to_string).collect(),
             optional: Vec::new(),
         }
+    }
+}
+
+impl HelloOffer {
+    /// Today's offer plus the optional host-session capability. Used only by a
+    /// Gateway that has an enabled `pi_host` configuration.
+    pub fn with_host_session() -> Self {
+        let mut offer = Self::default();
+        offer.optional.push(HOST_SESSION_V1.into());
+        offer
     }
 }
 
@@ -67,6 +79,41 @@ pub enum ApiRequest {
     Lookup {
         request_id: String,
     },
+    HostDescribe,
+    HostCatalog {
+        #[serde(default)]
+        host_refs: Vec<String>,
+        #[serde(default)]
+        workspace_ids: Vec<String>,
+    },
+    HostBind {
+        request_id: String,
+        host_ref: String,
+        native_session_id: String,
+        mode: HostAccessMode,
+        #[serde(default)]
+        import_after: Option<String>,
+        #[serde(default)]
+        max_entries: Option<u32>,
+    },
+    HostCreateSession {
+        request_id: String,
+        host_ref: String,
+        workspace_id: String,
+        profile_json: String,
+    },
+    HostLive {
+        session_id: String,
+        #[serde(default)]
+        after_live_checkpoint: Option<String>,
+        #[serde(default)]
+        max_frames: Option<u32>,
+    },
+    HostCancel {
+        session_id: String,
+        attempt_id: String,
+        request_id: String,
+    },
 }
 
 impl ApiRequest {
@@ -77,6 +124,17 @@ impl ApiRequest {
         }
         if matches!(self, Self::EventsAfter { .. } | Self::AckCursor { .. }) {
             require(selected, SESSION_PULL)?;
+        }
+        if matches!(
+            self,
+            Self::HostDescribe { .. }
+                | Self::HostCatalog { .. }
+                | Self::HostBind { .. }
+                | Self::HostCreateSession { .. }
+                | Self::HostLive { .. }
+                | Self::HostCancel { .. }
+        ) {
+            require(selected, HOST_SESSION_V1)?;
         }
         Ok(())
     }
@@ -101,6 +159,138 @@ pub enum ApiResponse {
     GetSessionSnapshot(Snapshot),
     GetDetail(String),
     Lookup(Lookup),
+    HostDescribe(HostDescriptionList),
+    HostCatalog(HostCatalog),
+    HostBind(HostBindResponse),
+    HostCreateSession(HostCreated),
+    HostLive(HostLiveResponse),
+    HostCancel(HostCancelResponse),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostAccessMode {
+    Read,
+    Continue,
+}
+
+impl HostAccessMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Continue => "continue",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostDescriptionList {
+    pub hosts: Vec<HostDescription>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostDescription {
+    pub host_ref: String,
+    pub display_name: String,
+    pub operations: Vec<String>,
+    pub constraints: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostCatalog {
+    pub workspaces: Vec<HostWorkspaceAccess>,
+    pub sessions: Vec<HostCatalogSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostWorkspaceAccess {
+    pub workspace_id: String,
+    pub title: String,
+    pub can_read: bool,
+    pub can_continue: bool,
+    pub can_create: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostCatalogSession {
+    pub host_ref: String,
+    pub native_session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub busy: bool,
+    pub created_at: String,
+    pub modified_at: String,
+    pub message_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<HostCatalogBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostCatalogBinding {
+    pub session_id: String,
+    pub mode: HostAccessMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostBindResponse {
+    pub session_id: String,
+    pub binding_id: String,
+    pub mode: HostAccessMode,
+    pub cursor: u64,
+    #[serde(rename = "import", skip_serializing_if = "Option::is_none")]
+    pub imported: Option<HostImportWindow>,
+    pub adaptation_complete: bool,
+    pub gaps: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostImportWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_native_entry_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_through: Option<String>,
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_import_after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostCreated {
+    pub session_id: String,
+    pub native_session_id: String,
+    pub binding_id: String,
+    pub cursor: u64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostLiveResponse {
+    pub frames: Vec<HostLiveFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_live_checkpoint: Option<String>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostLiveFrame {
+    pub kind: String,
+    pub attempt_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    pub native_checkpoint: String,
+    pub transient: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostCancelResponse {
+    pub cancelled: bool,
+    pub evidence: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -282,6 +472,8 @@ pub enum ErrorCode {
     UnsupportedCapability,
     GatewayUnavailable,
     Backpressure,
+    /// A host-session turn is already running. Host-session v1 never queues.
+    SessionBusy,
     InvalidRequest,
     PayloadTooLarge,
     NotFound,
@@ -351,6 +543,10 @@ impl From<CoreError> for GatewayError {
                 Self::new(ErrorCode::GrantDenied, "core denied the operation")
             }
             CoreError::InvalidCursor => Self::new(ErrorCode::StaleCursor, "cursor is invalid"),
+            CoreError::SessionBusy => Self::new(
+                ErrorCode::SessionBusy,
+                "host session is already executing a turn",
+            ),
             CoreError::SessionNotFound | CoreError::NotFound => {
                 Self::new(ErrorCode::NotFound, "record not found")
             }

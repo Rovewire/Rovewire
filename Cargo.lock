@@ -2553,6 +2553,7 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "rovewire-core",
+ "rovewire-host-adapter",
  "rovewire-protocol",
  "serde",
  "serde_json",
