@@ -6,15 +6,19 @@ and no advertised capability.
 
 ## Scope
 
-`rovewire-gateway CONFIG.json` gains one optional top-level `pi_host` object.
+`rovewire-gateway start [--config PATH]` loads one optional top-level `pi_host`
+object. `CONFIG.json [--owned]` remains a compatibility entry but is not the
+documented path. The Gateway is **attach-only**: it never starts, restarts, or
+stops a Pi adapter.
 It configures a local Pi adapter process, its filesystem roots, and the remote
 grants of each registered workspace. It is not a second configuration system,
 not a GUI, and not a remote management API.
 
 The existing top-level `deny_unknown_fields` behavior is unchanged. A
 configuration without `pi_host`, or with `"enabled": false`, behaves exactly as
-before. The Gateway does not connect, spawn, attach, or reconnect while the
-object is absent or disabled, and it never stops a user-run Pi process.
+before. The Gateway does not connect or reconnect while the object is absent or
+disabled, and it never starts or stops a user-run Pi process. `"enabled": false`
+stays disabled across status refresh and Gateway restarts.
 
 ## Configuration shape
 
@@ -24,20 +28,12 @@ object is absent or disabled, and it never stops a user-run Pi process.
   "pi_host": {
     "enabled": true,
     "instance_id": "pi-workstation",
-    "mode": "spawn",
+    "mode": "attach",
     "address": "127.0.0.1:39107",
     "token_file": "pi-host/token",
     "data_dir": "pi-host/data",
     "agent_dir": "pi-host/agent",
     "session_dir": "pi-host/sessions",
-    "spawn": {
-      "command": "pi-rovewire",
-      "args": ["serve", "--pi-cli", "pi-host/pi-cli.js"],
-      "cwd": "pi-host",
-      "env": {
-        "PI_CODING_AGENT_DIR": "pi-host/agent"
-      }
-    },
     "workspaces": {
       "project-a": {
         "root": "workspaces/project-a",
@@ -51,7 +47,16 @@ object is absent or disabled, and it never stops a user-run Pi process.
 }
 ```
 
-Attach mode instead of spawn:
+Start the adapter yourself before or after starting the Gateway:
+
+```sh
+pi-rovewire serve --address 127.0.0.1:39107 --token-file pi-host/token \
+  --instance-id pi-workstation --data-dir pi-host/data \
+  --agent-dir pi-host/agent --session-dir pi-host/sessions \
+  --workspaces-json '[...]' --pi-cli pi-host/pi-cli.js
+```
+
+The minimal configuration is:
 
 ```json
 {
@@ -70,13 +75,12 @@ Attach mode instead of spawn:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Defaults to `false`. Connection, process, and filesystem fields are validated only when true; secret-like spawn values are rejected even when false. |
+| `enabled` | Defaults to `false`. Connection and filesystem fields are validated only when true. A disabled host is never probed or connected and stays disabled across status refresh and restart. |
 | `instance_id` | Stable opaque host instance/profile ID, `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}`. Changing it creates a new host identity. |
-| `mode` | `attach` for an operator-run adapter, `spawn` for an adapter owned by the Gateway. |
+| `mode` | Only `attach` is accepted. `spawn` fails at startup with a migration message; the Gateway never owns a Pi process. |
 | `address` | Nonzero loopback TCP address of the local adapter. Non-loopback and `0.0.0.0` are rejected. |
 | `token_file` | Path to the adapter credential. The file must contain exactly 64 hexadecimal characters after trimming. The credential value is never part of the JSON. |
 | `data_dir`, `agent_dir`, `session_dir` | Pi state roots. They are created when enabled and must be distinct. |
-| `spawn.command`, `spawn.args`, `spawn.cwd`, `spawn.env` | Process to launch in spawn mode. The operator supplies the `serve` subcommand and optional Pi flags in `spawn.args`; the Gateway appends its own supervisor flags after them (see below). `cwd` defaults to `data_dir`; discovered provider credentials are inherited, not embedded in the file. |
 | `workspaces.<id>.root` | An existing local directory registered by the PC owner. It is never created or registered by a remote peer. Roots must resolve to distinct directories. |
 | `workspaces.<id>.title` | Human-readable workspace label passed to the adapter. Defaults to the workspace ID; must be non-empty, single-line text of at most 256 bytes. |
 | `workspaces.<id>.read_peers` | Catalog, history, detail, and subscription reads. |
@@ -88,11 +92,9 @@ Gateway configuration file; absolute paths are used as given. This keeps the
 new surface independent of the Gateway process working directory. Existing
 `dsh_host.token_file` behavior is unchanged.
 
-## Appended adapter argv (spawn mode)
+## Operator-run adapter argv
 
-In `spawn` mode the Gateway starts `spawn.command` with the operator's
-`spawn.args` first, then appends the canonical `pi-rovewire serve` supervisor
-arguments in exactly this order:
+The operator runs `pi-rovewire serve` with these arguments:
 
 | Position | Argument | Value |
 | --- | --- | --- |
@@ -110,71 +112,42 @@ Each element is an object whose fields appear in this order: `id`, `title`,
 title (defaulting to the ID), the resolved absolute root, and the three peer
 lists. Elements follow ascending workspace-ID order.
 
-The bare `serve` subcommand and the optional Pi flags (`--pi-cli`,
-`--pi-package`, `--provider`, `--model`, `--tools`) are supplied by the operator
-in `spawn.args`; the Gateway does not add them. `spawn.args` must not contain any
-supervisor-managed flag (`--address`, `--token-file`, `--instance-id`,
-`--data-dir`, `--agent-dir`, `--session-dir`, `--workspaces-json`), written
-either as `--flag value` or `--flag=value`; startup fails with `invalid_request`
-if it does.
-
 No token value, Gateway `secret_key`, or provider credential is ever placed in
 the adapter argv. The adapter reads the token from `--token-file`, never reads a
-Gateway config file, and writes diagnostics to stderr so stdout stays empty for
-the Gateway readiness frame. The same invocation can be run by hand for
-diagnostics (paths absolute in the emitted form):
-
-```sh
-pi-rovewire serve \
-  --address 127.0.0.1:39107 \
-  --token-file pi-host/token \
-  --instance-id pi-workstation \
-  --data-dir pi-host/data \
-  --agent-dir pi-host/agent \
-  --session-dir pi-host/sessions \
-  --workspaces-json '[{"id":"project-a","title":"Project A","path":"/abs/workspaces/project-a","read_peers":["<endpoint-id>"],"continue_peers":["<endpoint-id>"],"create_peers":["<endpoint-id>"]}]' \
-  --pi-cli pi-host/pi-cli.js
-```
+Gateway config file, and writes diagnostics to stderr so stdout stays empty.
 
 ## Validation and secret handling
 
 Startup fails with `invalid_request` when an enabled object has:
 
 - a missing or malformed `instance_id`, workspace ID, workspace title, or workspace root;
-- a non-loopback address, port zero, or an unreachable attach target;
+- a non-loopback address or port zero;
 - a missing, directory, or non-hex `token_file`;
 - overlapping `data_dir`, `agent_dir`, or `session_dir`;
 - two workspaces whose roots resolve to the same directory;
-- `spawn` fields in attach mode, or a missing `spawn` block in spawn mode;
-- an operator `spawn.args` entry that repeats a supervisor-managed serve flag;
-- a spawn argument or environment name that carries a credential value.
+- `mode` other than `attach`, including the removed `spawn` mode;
+- a `spawn` block (the Gateway no longer accepts process configuration);
+- unknown or secret-like fields.
 
-Credential bytes belong in the token file or the inherited parent environment,
-never in `CONFIG.json`. Unknown fields, including `token`, `api_key`, or other
+An unreachable attach target is not a startup error: the Gateway keeps running
+and reports `pi: unavailable`. Credential bytes belong in the token file, never
+in `CONFIG.json`. Unknown fields, including `token`, `api_key`, or other
 secret-like names, are rejected by the existing `deny_unknown_fields` rule.
-Secret-like spawn arguments and environment names are rejected even when the
-object is disabled. Token-file path variables such as `PI_TOKEN_FILE` are
-accepted because they are references, not values.
 
 ## Lifecycle
 
-- **Disabled or absent**: no adapter connection, process spawn, attach attempt,
-  or reconnect. Other Gateway configuration is unaffected.
-- **Attach**: the supervisor verifies the loopback address is reachable before
-  the Gateway announces readiness, then probes liveness for diagnostics. It
-  neither owns nor stops the external process.
-- **Spawn**: the supervisor starts the configured command with the appended
-  supervisor arguments, the configured working directory, and environment
-  additions, waits for the loopback address, and restarts the adapter after an
-  unexpected exit. If shutdown begins while a replacement adapter is starting,
-  the supervisor abandons the replacement immediately instead of waiting out the
-  startup timeout. Adapter stdout is suppressed so it cannot corrupt the Gateway
-  readiness frame; stderr remains visible.
-- **Startup interrupt**: a Ctrl-C that arrives while the supervisor is still
-  starting disposes the Gateway and drops the in-flight spawn, so a child started
-  before readiness is not orphaned.
-- **Shutdown**: the supervisor stops only a child it spawned. An attached,
-  user-run adapter keeps running.
+- **Disabled or absent**: no adapter connection, probe, or reconnect. Other
+  Gateway configuration is unaffected. Disabled stays disabled across status
+  refresh and Gateway restart.
+- **Attach**: the Gateway never waits for the adapter to appear. An unreachable
+  adapter is reported as `pi: unavailable` in `status`; the Gateway keeps
+  running. Liveness probes are diagnostics only.
+- **Shutdown**: no adapter process is touched. The Gateway sends
+  `gateway_stopped` (see `docs/design/adapter-lifecycle.md`) with a bounded wait,
+  then closes its connections.
+- **Restart**: the Gateway sends `gateway_recovered` to adapters recorded in the
+  persistent registry; the adapter re-handshakes. Recovery is not
+  authentication and never replays a prompt.
 - **Activation**: configuration is read once at Gateway start. There is no hot
   reload; edit the file and restart the Gateway.
 
@@ -209,15 +182,12 @@ written by any Gateway or remote operation.
 ## Tests
 
 `cargo test -p rovewire-gateway` covers old configurations, disabled and absent
-inertness, spawn and attach lifecycle, and the exact canonical argv a spawned
-adapter receives. A dedicated fake adapter binary records its own `args_os()` to
-a file, and the spawn test asserts the full vector — operator args followed by
-the seven appended supervisor flags and the compact workspace JSON — while also
-asserting that the token value, Gateway `secret_key`, and a provider credential
-sentinel never appear and that no `--token`, `--secret-key`, `--api-key`, or
-`--password` flag is passed. Disabled and attach paths spawn nothing and append
-nothing; shutdown kills the owned child, while an external adapter survives.
-Further tests cover path resolution, workspace title/root validation, distinct
-directories, reserved-flag rejection, independent per-peer grants, unchanged
-Hello capabilities, and the absence of any remote path that writes the
-configuration.
+inertness, spawn-mode rejection with the migration message, attach lifecycle,
+and the exact `pi-rovewire serve` argv an operator must use. Disabled and attach
+paths start nothing; an external adapter survives shutdown. Gateway lifecycle
+tests cover single-instance reuse, status without spawning, `pi: unavailable`,
+`gateway_stopped`, `gateway_recovered` with a simulated adapter re-handshake and
+no prompt replay, and old-adapter compatibility. Further tests cover path
+resolution, workspace title/root validation, distinct directories,
+independent per-peer grants, unchanged Hello capabilities, and the absence of
+any remote path that writes the configuration.
