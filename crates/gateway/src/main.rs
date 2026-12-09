@@ -31,6 +31,8 @@ Usage:
   rovewire-gateway start  [--config PATH]   Start the Gateway
   rovewire-gateway status [--config PATH]   Report the running instance; never starts one
   rovewire-gateway stop   [--config PATH]   Ask the running instance to shut down
+  rovewire-gateway bridge [--config PATH] [--attach-only] [--print-identity]
+                                            stdio attach proxy for a bundled plugin
   rovewire-gateway --help                   Show this help
 
 Default configuration when --config is omitted:
@@ -93,6 +95,11 @@ enum Command {
     Stop {
         config: Option<PathBuf>,
     },
+    Bridge {
+        config: Option<PathBuf>,
+        print_identity: bool,
+        attach_only: bool,
+    },
     Help,
 }
 
@@ -106,10 +113,13 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
     };
     let mut config = None;
     let mut owned = false;
+    let mut print_identity = false;
+    let mut attach_only = false;
     let subcommand = match first.as_str() {
         "start" => Some("start"),
         "status" => Some("status"),
         "stop" => Some("stop"),
+        "bridge" => Some("bridge"),
         "--help" | "-h" | "help" => return Ok(Command::Help),
         // Legacy entry: the first argument is a configuration path.
         other if !other.starts_with('-') => None,
@@ -138,6 +148,14 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
                 owned = true;
                 index += 1;
             }
+            "--print-identity" if subcommand == Some("bridge") => {
+                print_identity = true;
+                index += 1;
+            }
+            "--attach-only" if subcommand == Some("bridge") => {
+                attach_only = true;
+                index += 1;
+            }
             "--help" | "-h" => return Ok(Command::Help),
             value => return Err(format!("unexpected argument {value:?}; use --help")),
         }
@@ -149,6 +167,11 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
         },
         Some("status") => Command::Status { config },
         Some("stop") => Command::Stop { config },
+        Some("bridge") => Command::Bridge {
+            config,
+            print_identity,
+            attach_only,
+        },
         None => Command::Start { config, owned },
         _ => unreachable!(),
     })
@@ -235,7 +258,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Status { config } => run_status(config).await,
         Command::Stop { config } => run_stop(config).await,
         Command::Start { config, owned } => run_start(config, owned).await,
+        Command::Bridge {
+            config,
+            print_identity,
+            attach_only,
+        } => run_bridge(config, print_identity, attach_only).await,
     }
+}
+
+/// `bridge`: the stdio attach proxy a bundled plugin launches.
+///
+/// It uses the same configuration, data directory and instance lock as
+/// `start`, so a Gateway started from a terminal and one started on demand
+/// are the same single instance.
+async fn run_bridge(
+    config: Option<PathBuf>,
+    print_identity: bool,
+    attach_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = match resolve_config_path(config) {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("rovewire-gateway: {message}");
+            std::process::exit(2);
+        }
+    };
+    let data_dir = data_dir(&config_path);
+    rovewire_gateway::bridge::run(rovewire_gateway::bridge::BridgeOptions {
+        config_path,
+        data_dir,
+        print_identity,
+        attach_only,
+    })
+    .await
+    .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+    Ok(())
 }
 
 async fn run_status(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
