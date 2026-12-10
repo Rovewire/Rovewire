@@ -382,20 +382,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         Some(settings) => Some(HostRuntime::new(settings.clone())?),
         None => None,
     };
-    let config = GatewayConfig {
-        secret_key: configuration.secret_key,
-        allowed_peers: configuration.allowed_peers.iter().copied().collect(),
-        relay_mode: if configuration.relay {
-            RelayMode::Default
-        } else {
-            RelayMode::Disabled
-        },
-        direct: configuration
-            .bind_addr
-            .map_or(DirectMode::Default, DirectMode::Bind),
-        ..GatewayConfig::default()
-    };
-
     // Bind the control endpoint first, then take the per-data-directory lock.
     // A concurrent starter therefore sees either no lock or a lock whose
     // endpoint is already listening.
@@ -441,6 +427,27 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
             }
             return Ok(());
         }
+    };
+
+    // Keep the advertised endpoint stable for request recovery across restarts.
+    let config = GatewayConfig {
+        secret_key: Some(match configuration.secret_key {
+            Some(key) => key,
+            None => rovewire_gateway::bridge::load_or_create_endpoint_key(
+                &data_dir.join("gateway-endpoint.json"),
+            )
+            .map_err(|error| format!("cannot load Gateway endpoint identity: {error}"))?,
+        }),
+        allowed_peers: configuration.allowed_peers.iter().copied().collect(),
+        relay_mode: if configuration.relay {
+            RelayMode::Default
+        } else {
+            RelayMode::Disabled
+        },
+        direct: configuration
+            .bind_addr
+            .map_or(DirectMode::Default, DirectMode::Bind),
+        ..GatewayConfig::default()
     };
 
     // Preserve adapters that were registered by a previous run; they are the

@@ -857,6 +857,7 @@ async fn a_disabled_host_after_restart_hides_the_capability_and_cached_reference
     };
     peer.detach();
     client.dispose().await.unwrap();
+    let original_endpoint = process.addr().id;
     process.dispose().await.unwrap();
 
     let disabled = spawn_gateway(
@@ -864,6 +865,7 @@ async fn a_disabled_host_after_restart_hides_the_capability_and_cached_reference
         gateway_value(&dir, peer_id, Some(address), (&[], &[], &[]), false),
     )
     .await;
+    assert_eq!(disabled.addr().id, original_endpoint);
     let client = Gateway::bind(client_config(key, disabled.addr().id))
         .await
         .unwrap();
