@@ -51,6 +51,36 @@ The open decisions in #251 section 14 are resolved as follows.
 All gated operations require the negotiated capability, a trusted device, and
 the per-surface recheck in #251 section 8.2.
 
+Native DSH also uses revision 1. An enabled DSH host selects the optional
+`host_native_session_v1` extension only when the requester offers it together
+with `host_session_v1`. DSH participates in `host_describe`, `host_catalog`,
+`host_bind`, and `host_create_session`. Requesters select one `host_ref`
+when requesting a catalog on a Gateway with both host types.
+
+A native host can retain its own queue, presentation log, and admission
+journal. The DSH binding gives paired devices the same presentation identity
+for the native session. The paired-device allowlist applies independently to
+each device and workspace creation still requires the explicit creation grant.
+Core-backed Pi bindings retain their own authority and executor rules.
+
+| Native extension operation | Request | Response |
+| --- | --- | --- |
+| `host_read` | `host_ref`, `native_session_id`, optional `after` | `segments`, `cursor`, `more`, `running` |
+| `host_admit` | `host_ref`, `native_session_id`, `request_id`, `prompt` | `accepted` |
+
+`host_read` starts at cursor zero when `after` is omitted. Its response
+cursor is null before the first segment. Every segment carries a `cursor`,
+a namespaced `kind`, and a JSON `payload`. A client advances its cursor
+across unrecognized kinds. DSH currently emits `dsh.presentation.event`
+using its existing privacy-filtered event projection.
+
+`host_admit` preserves DSH's requester-scoped native journal. After a lost
+receipt, retrying the same ID for the same native session and prompt returns
+the original admission verdict. A native error or ambiguous result is never
+an admission verdict. The legacy `dsh_session_v1` acceptor remains available
+for older installed requesters during coordinated upgrades. New requesters
+use the Host Session extension for all DSH session operations.
+
 ```text
 host_describe {}
   -> hosts: [{ host_ref, display_name, operations, constraints }]

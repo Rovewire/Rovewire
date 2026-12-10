@@ -10,6 +10,8 @@ use serde_json::Value;
 pub const NATIVE_API: &str = "native_api";
 pub const SESSION_PULL: &str = "session_pull";
 pub const HOST_SESSION_V1: &str = "host_session_v1";
+/// A native host can own its presentation log and prompt admission.
+pub const HOST_NATIVE_SESSION_V1: &str = "host_native_session_v1";
 pub(crate) const SUPPORTED: &[&str] = &[NATIVE_API, SESSION_PULL];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -114,6 +116,17 @@ pub enum ApiRequest {
         attempt_id: String,
         request_id: String,
     },
+    HostRead {
+        host_ref: String,
+        native_session_id: String,
+        after: Option<u64>,
+    },
+    HostAdmit {
+        host_ref: String,
+        native_session_id: String,
+        request_id: String,
+        prompt: String,
+    },
 }
 
 impl ApiRequest {
@@ -124,6 +137,10 @@ impl ApiRequest {
         }
         if matches!(self, Self::EventsAfter { .. } | Self::AckCursor { .. }) {
             require(selected, SESSION_PULL)?;
+        }
+        if matches!(self, Self::HostRead { .. } | Self::HostAdmit { .. }) {
+            require(selected, HOST_SESSION_V1)?;
+            require(selected, HOST_NATIVE_SESSION_V1)?;
         }
         if matches!(
             self,
@@ -165,6 +182,29 @@ pub enum ApiResponse {
     HostCreateSession(HostCreated),
     HostLive(HostLiveResponse),
     HostCancel(HostCancelResponse),
+    HostRead(HostReadResponse),
+    HostAdmit(HostAdmission),
+}
+
+/// A segment keeps its place in the stream even if a client does not render its kind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostPresentationSegment {
+    pub cursor: u64,
+    pub kind: String,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostReadResponse {
+    pub segments: Vec<HostPresentationSegment>,
+    pub cursor: Option<u64>,
+    pub more: bool,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostAdmission {
+    pub accepted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

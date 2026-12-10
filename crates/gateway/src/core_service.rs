@@ -1056,7 +1056,9 @@ impl Node {
                 attempt_id,
                 request_id,
             } => self.host_cancel(requester, &session_id, &attempt_id, &request_id)?,
-            ApiRequest::DshSession { .. } => {
+            ApiRequest::DshSession { .. }
+            | ApiRequest::HostRead { .. }
+            | ApiRequest::HostAdmit { .. } => {
                 unreachable!("DSH requests are dispatched by the Gateway")
             }
             ApiRequest::CreateSession {
