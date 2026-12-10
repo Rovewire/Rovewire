@@ -2,9 +2,8 @@
 
 //! Conformance test against the real Node `pi-rovewire` adapter.
 //!
-//! The adapter worktree is discovered through `PI_ROVEWIRE_DIR` or the
-//! conventional sibling `.worktrees/pi-Rovewire`. When it is absent the test
-//! reports an explicit skip instead of silently substituting the fake adapter.
+//! Set PI_ROVEWIRE_REAL=1 and select this test with --ignored.
+//! PI_ROVEWIRE_DIR must point to a built adapter with the pinned Pi package.
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -25,29 +24,27 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const PROVIDER_ID: &str = "dsh2pi-conformance";
 const MODEL_ID: &str = "dsh2pi-conformance-model";
 
-fn adapter_dir() -> Option<PathBuf> {
-    // This conformance run needs a pinned Node adapter checkout and a built Pi
-    // package, so it is opt-in. Without it the test skips and the fake-adapter
-    // contracts remain the default coverage.
-    if std::env::var("PI_ROVEWIRE_REAL").as_deref() != Ok("1") {
-        eprintln!("SKIP real adapter conformance: set PI_ROVEWIRE_REAL=1 to run it");
-        return None;
-    }
+fn adapter_dir() -> PathBuf {
+    assert_eq!(
+        std::env::var("PI_ROVEWIRE_REAL").as_deref(),
+        Ok("1"),
+        "set PI_ROVEWIRE_REAL=1 to run real adapter conformance"
+    );
     let candidate = std::env::var("PI_ROVEWIRE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../pi-Rovewire"));
     let cli = candidate.join("dist/cli.js");
     let pi_cli = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
     let pi_pkg = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/index.js");
-    if cli.is_file() && pi_cli.is_file() && pi_pkg.is_file() {
-        Some(candidate)
-    } else {
-        eprintln!(
-            "SKIP real adapter conformance: adapter artifacts missing under {}",
-            candidate.display()
+    let mock_provider = candidate.join("tests/support/mock-openai.mjs");
+    for artifact in [cli, pi_cli, pi_pkg, mock_provider] {
+        assert!(
+            artifact.is_file(),
+            "missing real adapter artifact: {}",
+            artifact.display()
         );
-        None
     }
+    candidate
 }
 
 fn free_port() -> u16 {
@@ -310,10 +307,9 @@ async fn stop(child: &mut Child) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real Pi stack; set PI_ROVEWIRE_REAL=1 and run with --ignored"]
 async fn real_adapter_host_session_shapes_conform() {
-    let Some(adapter) = adapter_dir() else {
-        return;
-    };
+    let adapter = adapter_dir();
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
     let client_key = SecretKey::generate();
