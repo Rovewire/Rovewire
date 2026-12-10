@@ -479,6 +479,7 @@ pub enum ErrorCode {
     NotFound,
     Conflict,
     ExecutionFailed,
+    OutcomeUnknown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -554,6 +555,10 @@ impl From<CoreError> for GatewayError {
             CoreError::AdaptationGap(_) | CoreError::HostFailed(_) => {
                 Self::new(ErrorCode::ExecutionFailed, "executor failed the attempt")
             }
+            CoreError::HostOutcomeUnknown => Self::new(
+                ErrorCode::OutcomeUnknown,
+                "The host may have received the instruction. Check the session before sending again.",
+            ),
             CoreError::Integrity | CoreError::Storage(_) => Self::unavailable(),
         }
     }

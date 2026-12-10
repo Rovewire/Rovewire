@@ -37,6 +37,7 @@ pub enum CoreError {
     Integrity,
     AdaptationGap(String),
     HostFailed(String),
+    HostOutcomeUnknown,
     Storage(String),
 }
 

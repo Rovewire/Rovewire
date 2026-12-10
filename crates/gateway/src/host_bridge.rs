@@ -62,7 +62,7 @@ impl BridgeError {
             "payload_too_large" => ErrorCode::PayloadTooLarge,
             "gateway_unavailable" => ErrorCode::GatewayUnavailable,
             "execution_failed" => ErrorCode::ExecutionFailed,
-            "outcome_unknown" => ErrorCode::ExecutionFailed,
+            "outcome_unknown" => ErrorCode::OutcomeUnknown,
             _ => ErrorCode::GatewayUnavailable,
         };
         GatewayError::new(
@@ -82,6 +82,7 @@ impl BridgeError {
             "stale_cursor" => CoreError::InvalidCursor,
             "grant_denied" | "authentication" => CoreError::Forbidden,
             "session_busy" => CoreError::SessionBusy,
+            "outcome_unknown" | "gateway_unavailable" => CoreError::HostOutcomeUnknown,
             _ => CoreError::HostFailed(if self.message.is_empty() {
                 self.code.clone()
             } else {
