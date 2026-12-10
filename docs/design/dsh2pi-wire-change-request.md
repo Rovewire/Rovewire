@@ -1,8 +1,11 @@
 # dsh2pi minimal wire/Core change request
 
-Status: **review only, revised after review**. Nothing in this note is implemented
-on the wire or in Core. The portable adapter and its local contract tests can
-proceed without it.
+Status: **approved and implemented on main**. The optional capability, Core
+binding/import state, Gateway operations and the DSH requester landed in runtime
+[#253](https://github.com/Rovewire/Rovewire/pull/253) through
+[#257](https://github.com/Rovewire/Rovewire/pull/257). The Pi connector is in
+[pi-Rovewire](https://github.com/Rovewire/pi-Rovewire). A WSL-hosted real chain
+passed; Windows-native real-stack acceptance and publication remain open.
 
 Related design: `docs/design/dsh2pi-pi-host-adapter.md`
 (PR: `docs(dsh2pi): Pi host adapter design and interface review`).
@@ -11,8 +14,8 @@ Related design: `docs/design/dsh2pi-pi-host-adapter.md`
 
 Add an **optional, versioned host-session capability** so a Gateway can expose a
 non-DSH host (Pi first) as a first-class session source. The working capability
-name is `host_session_v1`; the name is retained as an optional label and the
-operation names remain under review. It is not `dsh_session_v1`, because DSH's
+name is `host_session_v1`; the name is an optional label and the operation names
+are frozen in `dsh2pi-host-session-wiring.md`. It is not `dsh_session_v1`, because DSH's
 loopback semantics are not Pi semantics.
 
 This note is deliberately narrow:
@@ -695,48 +698,33 @@ explicitly (`unsupported`) and are never smuggled into `prompt`.
 
 ## 13. Rollout
 
-1. Review this note and the design note; settle operation names, revision
-   mechanics, busy, cancellation, and the `host_live` decision.
-2. Implement the capability behind an optional flag in Core/Gateway; keep the
-   adapter local and separately tested.
-3. Enable for one paired device and one workspace; verify catalog, bounded
-   import, continue-vs-create authority, submit, busy, cancellation evidence,
-   reconnect, and revocation end to end.
-4. Run the slow fixture and restart/replay matrix in section 11; do not mark
-   pending rows green without the actual Gateway/DSH path.
-5. Only then add the DSH requester path and the separate interaction capability.
+1. Review completed; the decisions are frozen in
+   [`dsh2pi-host-session-wiring.md`](dsh2pi-host-session-wiring.md).
+2. Core/Gateway implementation landed in runtime #253, with the lifecycle and
+   attach work in #255–#257.
+3. The DSH requester and sidebar landed in plugin #31–#42; the Pi connector
+   landed in `pi-Rovewire` #1–#5.
+4. The WSL real chain passed catalog, bounded import, continue-vs-create
+   authority, submit, busy, cancellation evidence, reconnect and a disabled
+   host. Do not mark a Windows-native real-stack row green without that run.
+5. The separate typed interaction capability remains a future design and is not
+   part of `host_session_v1`.
 
-Merge order: design note first, this change request second, then the
-Core/Gateway implementation, the DSH requester, and the interaction capability.
-The local adapter has no wire dependency.
+## 14. Coordinator decisions (resolved)
 
-## 14. Open decisions for the coordinator
+| # | Decision | Resolution |
+| --- | --- | --- |
+| 1 | Hello revision mechanics | `host_session_v1` rides the existing revision-1 optional list under the freeze amendment; `required` stays `["native_api","session_pull"]`. |
+| 2 | Operation names | `host_describe`, `host_catalog`, `host_bind`, `host_create_session`, `host_live`, `host_cancel`. |
+| 3 | Busy | New typed error `session_busy`; no queueing. |
+| 4 | Cancellation | Advertised per host; `unsupported_capability` without a host primitive; `cancelled` only with abort evidence. |
+| 5 | `host_live` | In v1; required for the `dsh2pi` acceptance gate and optional for other hosts. |
+| 6 | Attempt-scoped `step_id` | Not exposed; correlation uses `attempt_id`. |
+| 7 | Continuation authority | Workspace-level `continue_peers` plus connector-local adoption and a live lease; requesters never assert adoption. |
+| 8 | Create routing | Pi reports `routing: "explicit_required"`; new Pi Sessions use `host_create_session`; `create_session` stays DSH-only. |
+| 9 | Import bounds | 64 entries, 1 MiB and 900000 ms. |
+| 10 | Interaction capability | Out of scope for v1; unknown slash/reference/attachment input is `unsupported_capability`. |
+| 11 | Ambiguous create | Pi has no ambiguous path; multi-host nodes use `host_create_session`; no new error code. |
 
-1. Hello revision mechanics: may `host_session_v1` ride the existing revision-1
-   optional name list via an explicit freeze amendment, or does it require a
-   new Hello revision and a dual-revision transition?
-2. Final operation names inside `host_session_v1` (`catalog`/`bind`/`create`/
-   `live`/`cancel` prefixes are working names only).
-3. Busy: a new typed error code (for example `session_busy`) or a documented
-   `backpressure` subtype?
-4. Whether cancellation is in v1 or explicitly unsupported.
-5. Whether the ephemeral `host_live` pull is in v1 or v1 is final-only over the
-   durable wire; if excluded, the slow-fixture pre-settle visibility requirement
-   remains unmet and must not be marked passed.
-6. Whether to expose an Attempt-scoped `step_id` correlation label when Pi does
-   not persist a model-round boundary.
-7. The exact scope of continuation execution access (workspace-level versus
-   per-session) and any change to default trust/grants, which requires a
-   separate proposal.
-8. Whether a single-host node may reuse `create_session` under
-   `routing: "unambiguous"` **and create the native binding with it**, or whether
-   v1 always requires `host_create_session`.
-9. Import page bounds (`max_entries`/`max_bytes`) and the maximum time a bind may
-   remain partially imported.
-10. The separate optional interaction capability for typed slash actions,
-    references, and attachments.
-11. The typed error for an ambiguous `create_session` on a multi-host node
-    (candidates: `unsupported_capability` or a new `ambiguous_host` code).
-
-Until these are reviewed, no wire or Core change is implemented and no
-production capability is claimed.
+These decisions are implemented in runtime #253–#257 and plugin #31–#42. Real
+Windows-native acceptance and publication remain open.
