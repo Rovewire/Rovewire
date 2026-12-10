@@ -682,6 +682,20 @@ impl Node {
                 "workspace does not allow import",
             ));
         }
+        let bind_mode = match mode {
+            HostAccessMode::Read => HostBindMode::Read,
+            HostAccessMode::Continue => HostBindMode::Continue,
+        };
+        // Bind and create run on the same Core worker, including adapter calls.
+        self.core.check_host_bind(
+            requester,
+            request_id,
+            host_ref,
+            &workspace_id,
+            native_session_id,
+            bind_mode,
+            &self.authority,
+        )?;
         let page = max_entries.unwrap_or(64).clamp(1, 64);
         let open = host
             .bridge()
@@ -724,10 +738,7 @@ impl Node {
             host_ref,
             &open.workspace_id,
             native_session_id,
-            match mode {
-                HostAccessMode::Read => HostBindMode::Read,
-                HostAccessMode::Continue => HostBindMode::Continue,
-            },
+            bind_mode,
             &digest,
             &self.authority,
         )?;

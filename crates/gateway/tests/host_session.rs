@@ -328,17 +328,23 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
     assert!(wait_reachable(address, Duration::from_secs(5)).await);
     let key = SecretKey::generate();
     let peer_id = key.public();
-    let process = spawn_gateway(
+    let other_key = SecretKey::generate();
+    let other_id = other_key.public();
+    let members = [peer_id, other_id];
+    let mut config = gateway_value(
         &dir,
-        gateway_value(
-            &dir,
-            peer_id,
-            Some(address),
-            (&[peer_id], &[peer_id], &[peer_id]),
-            true,
-        ),
-    )
-    .await;
+        peer_id,
+        Some(address),
+        (&members, &members, &members),
+        true,
+    );
+    config["allowed_peers"] = json!(members);
+    config["workspaces"][0]["peers"] = json!(members);
+    let process = spawn_gateway(&dir, config).await;
+    let other_client = Gateway::bind(client_config(other_key, process.addr().id))
+        .await
+        .unwrap();
+    let other = host_peer(&other_client, &process).await;
     let client = Gateway::bind(client_config(key, process.addr().id))
         .await
         .unwrap();
@@ -485,6 +491,7 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
         panic!("expected bind replay")
     };
     assert_eq!(replay.session_id, first.session_id);
+    let opens = fake_op_count(&dir, "open");
     assert_eq!(
         peer.call(host_bind(
             "bind-1",
@@ -500,6 +507,41 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
         ErrorCode::Conflict
     );
 
+    assert_eq!(fake_op_count(&dir, "open"), opens);
+    let ApiResponse::HostBind(owner) = peer
+        .call(host_bind(
+            "owner-upgrade",
+            &host_ref,
+            "native-a",
+            HostAccessMode::Continue,
+            None,
+            Some(2),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected continue binding")
+    };
+    let opens = fake_op_count(&dir, "open");
+    assert_eq!(
+        other
+            .call(host_bind(
+                "other-bind",
+                &host_ref,
+                "native-a",
+                HostAccessMode::Continue,
+                None,
+                Some(2)
+            ))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::GrantDenied,
+    );
+    assert_eq!(fake_op_count(&dir, "open"), opens);
+    assert_eq!(owner.session_id, first.session_id);
+    assert_eq!(owner.binding_id, first.binding_id);
+    // Submit below with the same binding, after a rejected takeover.
     // Create routing is explicit and replayable.
     let create = ApiRequest::HostCreateSession {
         request_id: "create-1".into(),
@@ -532,6 +574,19 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
     };
     assert_eq!(replay, turn);
     assert_eq!(fake_op_count(&dir, "submit"), 1);
+    let ApiResponse::SubmitTurn(owner_turn) = peer
+        .call(submit("owner-turn", &owner.session_id, "still executable"))
+        .await
+        .unwrap()
+    else {
+        panic!("expected original owner turn")
+    };
+    assert_eq!(
+        owner_turn.state,
+        rovewire_protocol::session::AgentTaskState::Completed
+    );
+    other.detach();
+    other_client.dispose().await.unwrap();
     let ApiResponse::EventsAfter(log) = peer.call(pull(&created.session_id, 0)).await.unwrap()
     else {
         panic!("expected created log")
