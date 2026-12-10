@@ -2,7 +2,8 @@ use std::{collections::HashMap, time::Duration};
 
 use rovewire_gateway::{
     ApiRequest, ApiResponse, DSH_SESSION_V1, DirectMode, DshHost, DshSessionRequest, EndpointId,
-    ErrorCode, Gateway, GatewayConfig, HelloOffer, RelayMode, SecretKey,
+    ErrorCode, Gateway, GatewayConfig, HOST_NATIVE_SESSION_V1, HelloOffer, HostAccessMode,
+    RelayMode, SecretKey,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -18,6 +19,138 @@ fn config(secret: SecretKey, allowed: impl IntoIterator<Item = EndpointId>) -> G
         direct: DirectMode::Bind("127.0.0.1:0".parse().unwrap()),
         deadline: Duration::from_secs(5),
     }
+}
+
+#[tokio::test]
+async fn host_session_preserves_native_history_and_admission_for_two_paired_devices() {
+    let server_key = SecretKey::generate();
+    let keys = [SecretKey::generate(), SecretKey::generate()];
+    let ids = keys.each_ref().map(SecretKey::public);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = DshHost::new(
+        listener.local_addr().unwrap(),
+        "a".repeat(64),
+        HashMap::new(),
+    )
+    .unwrap();
+    let adapter = tokio::spawn(async move {
+        for expected_peer in ids.into_iter().flat_map(|peer| [peer; 4]) {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let size = socket.read_u32().await.unwrap() as usize;
+            let mut bytes = vec![0; size];
+            socket.read_exact(&mut bytes).await.unwrap();
+            let request: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["peer"], expected_peer.to_string());
+            let data = match request["request"]["op"].as_str().unwrap() {
+                "catalog" => {
+                    json!({"workspaces":[{"id":"shared"}], "sessions":[{"id":"pc-session","workspace_id":"shared"}]})
+                }
+                "read" => {
+                    json!({"events":[{"seq":0,"type":"user/message"}],"cursor":0,"more":false,"running":false})
+                }
+                "submit" => {
+                    assert_eq!(request["request"]["session_id"], "pc-session");
+                    assert_eq!(request["request"]["request_id"], "b".repeat(32));
+                    json!({"accepted":true})
+                }
+                unexpected => panic!("unexpected local operation {unexpected}"),
+            };
+            let reply = serde_json::to_vec(&json!({"status":"ok","body":data})).unwrap();
+            socket.write_u32(reply.len() as u32).await.unwrap();
+            socket.write_all(&reply).await.unwrap();
+        }
+    });
+    let server = Gateway::bind(config(server_key.clone(), ids))
+        .await
+        .unwrap()
+        .with_dsh_host(host)
+        .unwrap();
+    let server_handle = server.attach();
+    let mut bound_id = None;
+    for key in keys {
+        let client = Gateway::bind(config(key, [server_key.public()]))
+            .await
+            .unwrap();
+        let accept = tokio::spawn({
+            let handle = server_handle.clone();
+            async move { handle.accept().await }
+        });
+        let mut offer = HelloOffer::with_host_session();
+        offer.optional.push(HOST_NATIVE_SESSION_V1.into());
+        let peer = client
+            .attach()
+            .dial_with_offer(server_handle.addr(), offer)
+            .await
+            .unwrap();
+        accept.await.unwrap().unwrap();
+        let ApiResponse::HostDescribe(description) =
+            peer.call(ApiRequest::HostDescribe).await.unwrap()
+        else {
+            panic!("host description");
+        };
+        let host_ref = description.hosts[0].host_ref.clone();
+        let ApiResponse::HostCatalog(catalog) = peer
+            .call(ApiRequest::HostCatalog {
+                host_refs: vec![host_ref.clone()],
+                workspace_ids: vec![],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("host catalog");
+        };
+        assert!(catalog.workspaces[0].can_continue);
+        assert!(!catalog.workspaces[0].can_create);
+        let native_session_id = catalog.sessions[0].native_session_id.clone();
+        let ApiResponse::HostBind(binding) = peer
+            .call(ApiRequest::HostBind {
+                host_ref: host_ref.clone(),
+                native_session_id: native_session_id.clone(),
+                mode: HostAccessMode::Continue,
+                request_id: "bind".into(),
+                import_after: None,
+                max_entries: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("host binding");
+        };
+        assert_eq!(
+            &binding.session_id,
+            bound_id.get_or_insert_with(|| binding.session_id.clone())
+        );
+        let ApiResponse::HostRead(page) = peer
+            .call(ApiRequest::HostRead {
+                host_ref: host_ref.clone(),
+                native_session_id: native_session_id.clone(),
+                after: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("host history");
+        };
+        assert_eq!(page.cursor, Some(0));
+        assert_eq!(page.segments[0].kind, "dsh.presentation.event");
+        assert_eq!(page.segments[0].payload["type"], "user/message");
+        let ApiResponse::HostAdmit(admission) = peer
+            .call(ApiRequest::HostAdmit {
+                host_ref,
+                native_session_id,
+                request_id: "b".repeat(32),
+                prompt: "Continue".into(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("native admission");
+        };
+        assert!(admission.accepted);
+        client.dispose().await.unwrap();
+    }
+    adapter.await.unwrap();
+    server.dispose().await.unwrap();
 }
 
 #[tokio::test]

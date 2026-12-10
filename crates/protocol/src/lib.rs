@@ -14,6 +14,15 @@ pub struct Hello {
     optional: Vec<String>,
 }
 
+impl Hello {
+    pub fn offers(&self, name: &str) -> bool {
+        self.required
+            .iter()
+            .chain(&self.optional)
+            .any(|offered| offered == name)
+    }
+}
+
 fn parse_hello(payload: &[u8]) -> Option<Hello> {
     // Serde also decodes structs from positional arrays. The wire format uses named fields.
     let first = payload.iter().find(|byte| !byte.is_ascii_whitespace());

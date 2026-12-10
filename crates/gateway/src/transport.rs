@@ -13,9 +13,11 @@ use tokio::time::timeout;
 
 #[cfg(feature = "node-core")]
 use crate::CoreConfig;
-use crate::api::{HOST_SESSION_V1, SUPPORTED};
+use crate::api::{HOST_NATIVE_SESSION_V1, HOST_SESSION_V1, SUPPORTED};
 #[cfg(feature = "node-core")]
 use crate::core_service::{CoreService, Windows};
+#[cfg(feature = "node-core")]
+use crate::dsh::DSH_HOST_REF;
 #[cfg(feature = "node-core")]
 use crate::host_bridge::HostRuntime;
 use crate::wire::{
@@ -423,14 +425,22 @@ async fn accept_negotiate(
         .map_err(|_| GatewayError::disconnected())?;
     let hello = read_message::<Hello>(&mut receive, MAX_HELLO_BYTES).await;
     let result = if authenticated {
-        let mut supported = SUPPORTED.to_vec();
-        if dsh_available {
-            supported.push(DSH_SESSION_V1);
-        }
-        if host_available {
-            supported.push(HOST_SESSION_V1);
-        }
-        hello.and_then(|hello| select(hello, &supported))
+        hello.and_then(|hello| {
+            let mut supported = SUPPORTED.to_vec();
+            let native_host = dsh_available
+                && hello.offers(HOST_SESSION_V1)
+                && hello.offers(HOST_NATIVE_SESSION_V1);
+            if dsh_available {
+                supported.push(DSH_SESSION_V1);
+            }
+            if native_host {
+                supported.push(HOST_NATIVE_SESSION_V1);
+            }
+            if host_available || native_host {
+                supported.push(HOST_SESSION_V1);
+            }
+            select(hello, &supported)
+        })
     } else {
         Err(GatewayError::authentication())
     };
@@ -510,6 +520,64 @@ async fn dispatch(
     request: ApiRequest,
 ) -> Result<EncodedReply, GatewayError> {
     request.check_capabilities(&link.selected)?;
+    if link
+        .selected
+        .iter()
+        .any(|capability| capability == HOST_NATIVE_SESSION_V1)
+    {
+        let peer = link.conn.remote_id();
+        if !state.allowed_peers.contains(&peer) {
+            return Err(GatewayError::authentication());
+        }
+        let host = state.dsh.as_ref().ok_or_else(GatewayError::unavailable)?;
+        #[cfg(feature = "node-core")]
+        if state.host.is_some() {
+            if let ApiRequest::HostCatalog { host_refs, .. } = &request {
+                if host_refs.is_empty()
+                    || (host_refs.iter().any(|id| id == DSH_HOST_REF)
+                        && host_refs.iter().any(|id| id != DSH_HOST_REF))
+                {
+                    return Err(GatewayError::new(
+                        ErrorCode::InvalidRequest,
+                        "Select one host for its workspace catalog",
+                    ));
+                }
+            }
+        }
+        if let Some(response) = host.host_request(peer, &request).await? {
+            #[cfg(feature = "node-core")]
+            let response = {
+                let mut response = response;
+                if let ApiResponse::HostDescribe(described) = &mut response
+                    && state.host.is_some()
+                    && let Some(core) = &state.core
+                    && let Ok(published) = core
+                    .call(
+                        link.requester.clone(),
+                        link.selected.clone(),
+                        ApiRequest::HostDescribe,
+                        link.windows.clone(),
+                    )
+                    .await
+                    && let Reply::Ok(ApiResponse::HostDescribe(other)) =
+                        decode::<Reply<ApiResponse>>(&published.bytes)?
+                {
+                    described.hosts.extend(other.hosts);
+                }
+                response
+            };
+            return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
+        }
+    }
+    if matches!(
+        request,
+        ApiRequest::HostRead { .. } | ApiRequest::HostAdmit { .. }
+    ) {
+        return Err(GatewayError::new(
+            ErrorCode::UnsupportedCapability,
+            "Host does not provide native presentation and admission",
+        ));
+    }
     if let ApiRequest::DshSession { request } = request {
         let peer = link.conn.remote_id();
         if !state.allowed_peers.contains(&peer) {
