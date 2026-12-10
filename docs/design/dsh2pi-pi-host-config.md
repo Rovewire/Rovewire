@@ -1,8 +1,10 @@
 # dsh2pi Pi host Gateway configuration
 
-Status: local configuration only. The Pi host-session wire and Core contract is
-**not approved and not implemented**; this surface adds no Native API operation
-and no advertised capability.
+Status: implemented local configuration. The Pi host-session contract is
+implemented in runtime [#253](https://github.com/Rovewire/Rovewire/pull/253);
+the attach-only Gateway configuration described here landed with
+[#255](https://github.com/Rovewire/Rovewire/pull/255). This surface adds no
+remote Native API operation and is not a GUI or a remote management API.
 
 ## Scope
 

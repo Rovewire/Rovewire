@@ -1,11 +1,16 @@
 # dsh2pi host-session wiring (approved contract)
 
-Status: **approved for implementation, not for merge**. This note freezes the
-decisions needed to wire the optional `host_session_v1` capability into Core,
-the Gateway, the Pi adapter, and the DSH requester. It implements the change
+Status: **approved and implemented on main**. This note froze the decisions
+needed to wire the optional `host_session_v1` capability into Core, the Gateway,
+the Pi connector, and the DSH requester. The implementation landed in runtime
+[#253](https://github.com/Rovewire/Rovewire/pull/253) through
+[#257](https://github.com/Rovewire/Rovewire/pull/257), the DSH requester and
+sidebar in plugin [#31](https://github.com/Rovewire/dsh-Rovewire/pull/31) through
+[#42](https://github.com/Rovewire/dsh-Rovewire/pull/42), and the Pi connector in
+[pi-Rovewire](https://github.com/Rovewire/pi-Rovewire). It implements the change
 request in `docs/design/dsh2pi-wire-change-request.md` (PR #251) on top of the
-adapter design in `docs/design/dsh2pi-pi-host-adapter.md` (PR #250) and the
-Gateway configuration in `docs/design/dsh2pi-pi-host-config.md` (PR #252).
+adapter design in `docs/design/dsh2pi-pi-host-adapter.md` (PR #250). The local
+Gateway configuration is described in `docs/design/dsh2pi-pi-host-config.md`.
 
 Nothing here changes the seven frozen Native API operation shapes, the Hello
 `required`/`optional` name-list shape, or any existing field of any operation.
@@ -318,3 +323,10 @@ detail path and carry a SHA-256 digest that the reader verifies.
 
 A contract test or a scripted fake Gateway does not stand in for the real
 DSH → real Gateway → isolated real Pi run.
+
+The WSL-hosted real chain passed the catalog, bounded import, continue-vs-create
+authority, submit, busy, cancellation evidence, reconnect and disabled-host
+rows against the real DSH requester, Rust Gateway, Node connector and isolated
+Pi 1.8.0. A Windows-native real-stack run is not recorded; the Windows browser
+lab uses a scripted in-process gateway. The full restart matrix remains an
+acceptance contract until dedicated release evidence is recorded.

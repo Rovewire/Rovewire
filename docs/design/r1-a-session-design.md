@@ -1,7 +1,9 @@
 # R1-A Minimal Core + Gateway Vertical Slice: Session Design (v2)
 
-Status: revised design checkpoint, awaiting approval before implementation.
-Baseline: 8278c1a. Branch: feat/r1-core-gateway-new-session.
+Status: implemented on main in [runtime #228](https://github.com/Rovewire/Rovewire/pull/228),
+with the P2 follow-ups recorded in the planning repository.
+Historical design baseline: 8278c1a. Historical branch:
+feat/r1-core-gateway-new-session.
 Supersedes the v1 checkpoint ("one turn = one Task = one Attempt", per-attempt
 cursor only); those requirements were withdrawn by the main agent review.
 
