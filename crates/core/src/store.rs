@@ -744,7 +744,27 @@ impl NodeCore {
                         .host_binding_row(&session_id)?
                         .ok_or(CoreError::Integrity);
                 }
-                return Err(CoreError::Conflict);
+                // Reopening a session this requester already owns is the
+                // documented idempotent case ("bind is idempotent by
+                // (requester, request_id) and by (host_ref, native_session_id)").
+                // A routine second open uses a new request id and must return
+                // the retained session and binding, not a conflict. A different
+                // binding identity or a downgraded mode is a real conflict.
+                if row.binding_id != binding_id || row.mode != mode {
+                    return Err(CoreError::Conflict);
+                }
+                self.none(
+                    "INSERT INTO host_binding_requests VALUES (?, ?, ?, ?)",
+                    &[
+                        SqlValue::text(requester),
+                        SqlValue::text(request_id),
+                        SqlValue::text(&fingerprint),
+                        SqlValue::text(&row.binding_id),
+                    ],
+                )?;
+                return self
+                    .host_binding_row(&session_id)?
+                    .ok_or(CoreError::Integrity);
             }
             let session = SessionRecord {
                 schema: "roverire.session.v1".into(),
@@ -2021,7 +2041,8 @@ mod tests {
             ),
             Err(CoreError::Conflict)
         );
-        // A second Core Session for the same native identity conflicts.
+        // A second Core Session for the same native identity with a different
+        // binding identity conflicts.
         assert_eq!(
             core.host_bind(
                 "alice",
@@ -2036,6 +2057,9 @@ mod tests {
             ),
             Err(CoreError::Conflict)
         );
+        // Reopening with the same native binding identity and a new request id
+        // is the documented idempotent case and returns the retained binding.
+        assert_eq!(bind(&core, &authority, "r5", "native-1"), first);
         // A different requester is denied.
         assert_eq!(
             core.host_bind(
