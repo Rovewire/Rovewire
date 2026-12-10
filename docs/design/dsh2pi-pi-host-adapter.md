@@ -1,6 +1,13 @@
 # dsh2pi: Pi Agent as a Rovewire Host (Design and Minimal Interface Request)
 
-Status: **design revised after review; wire/Core change not approved and not implemented**
+Status: **design approved; connector and wire implemented on main.** The optional
+`host_session_v1` capability, Core binding/import state, Gateway operations and
+the DSH requester landed in runtime [#253](https://github.com/Rovewire/Rovewire/pull/253)
+through [#257](https://github.com/Rovewire/Rovewire/pull/257). The Pi connector is
+implemented in [pi-Rovewire](https://github.com/Rovewire/pi-Rovewire). A
+WSL-hosted real chain passed; Windows-native real-stack acceptance and package
+publication remain open.
+
 Scope: `dsh2pi` only. P3, R3, Mode 2, multi-agent orchestration, and cross-host session migration are out of scope.
 
 ## 1. Outcome and review boundary
@@ -14,12 +21,23 @@ The target is for a DSH user, through the existing `Rovewire Connect` conversati
 
 The existing Native API can carry **events, cursors, receipts, details, and submissions for a Core session**, but it has no operation to list external sessions, bind a Core session to a native Pi session ID, or import an existing native history prefix. `dsh_session_v1` is a DSH-specific loopback extension and must not be presented as Pi semantics. Therefore this document separates:
 
-- **implemented without a wire change**: a portable Pi host adapter, its projection, durable outbox, request journal, lease, cancellation, and local contract tests;
-- **requires review**: one additive, versioned host-session capability (working name `host_session_v1`; the name is retained as an optional label, operation names remain under review) and the minimal Core binding/import state.
+- **implemented without a wire change**: a portable Pi connector, its projection,
+  durable outbox, request journal, lease, cancellation, and local contract tests;
+- **reviewed and implemented**: one additive, versioned host-session capability
+  (`host_session_v1`) and the minimal Core binding/import state.
 
-No wire or Core contract change is implemented before that review. The **seven Native API operation shapes and the Hello `required`/`optional` name-list shape are unchanged by this note** (section 4.1). The host-session surface is additive, optional, and reachable only after negotiation; the companion wire change request is PR #251 (https://github.com/Rovewire/Rovewire/pull/251).
+The review completed and the change is implemented. The **seven Native API
+operation shapes and the Hello `required`/`optional` name-list shape remain
+unchanged** (section 4.1). The host-session surface is additive, optional, and
+reachable only after negotiation; the companion change request is PR
+[#251](https://github.com/Rovewire/Rovewire/pull/251).
 
 ### 1.1 Review disposition
+
+The disposition below is the historical review record. The remaining
+coordinator decisions were resolved in
+[`dsh2pi-host-session-wiring.md`](dsh2pi-host-session-wiring.md) and
+implemented in runtime PR [#253](https://github.com/Rovewire/Rovewire/pull/253).
 
 | Review point | Resolution in this revision | Remaining coordinator decision |
 | --- | --- | --- |
@@ -52,7 +70,11 @@ No wire or Core contract change is implemented before that review. The **seven N
 
 The probe ran with `--agent-dir`, `--session-dir`, `--no-extensions`, `--no-mcp`, `--no-skills`, `--no-prompt-templates`, `--no-context-files`, `--no-themes`, `--no-approve`, `--offline`, and a local mock provider. It did not read real Pi configuration, credentials, extensions, or user history.
 
-**Evidence status:** the verified evidence is Windows adapter-only. It does not establish Gateway/DSH integration or restart outbox replay; both remain pending (section 10.6).
+**Evidence status:** the adapter has Windows local-contract evidence. The
+WSL-hosted real chain exercised the real DSH requester, Rust Gateway, Node
+connector and an isolated real Pi runtime. A Windows-native real-stack run is
+not recorded; the separate Windows browser lab uses a scripted in-process
+gateway. Section 10.6 records the connector status and the remaining boundary.
 
 ## 3. Pi interface choice
 
@@ -309,9 +331,10 @@ Rules:
   - reopen the same native session and look for a persisted user entry matching the request intent;
   - if found, treat the prompt as received and reconcile from the native log;
   - if not provably received, mark `outcome_unknown`; do not resubmit automatically.
-- Adapter restart replays unacknowledged outbox entries first, then resumes from the last acknowledged native position. Replay is not a prompt re-run. The local adapter stages and acknowledges outbox entries but leaves this restart driver to the wire implementation; its `recover()` is a stub.
+- Adapter restart replays unacknowledged outbox entries first, then resumes from the last acknowledged native position. Replay is not a prompt re-run. The connector implements an operator-triggered journal, outbox and binding scan; a future control-plane driver can supply its own replay sink. The Gateway/Core host-session path is implemented, but the full restart matrix remains an acceptance contract rather than a recorded release result.
 - A Core restart closes an orphaned running Attempt as `outcome_unknown` exactly once.
-- The restart matrices in section 10.4 are the acceptance contract; they are **not yet verified** for the wire path.
+- The restart matrices in section 10.4 are the acceptance contract. The code
+  paths exist; a complete Windows-native real-stack run has not been recorded.
 
 ### 7.7 Cancellation
 
@@ -408,34 +431,52 @@ Private/host-only events consume no Core cursor. Optional host events consume a 
 
 ### 10.3 Slow end-to-end fixture acceptance matrix
 
-Fixture: isolated Windows temp workspace and session directory, synthetic Pi session, mock provider. The provider emits assistant text and starts a side-effect-free tool quickly, then delays settlement. DSH is connected through the future Gateway/DSH path for the integration rows; the adapter-only rows can run against the local adapter today.
+The WSL real chain ran this fixture against the real DSH requester, Rust
+Gateway, Node connector and isolated real Pi runtime. The Windows browser lab
+is a separate scripted-gateway run. `Passed (WSL)` below means the real chain;
+`not recorded` means no Windows-native real-stack run exists.
 
 | Phase | Action | Expected durable observation | Expected transient observation | Status |
 | --- | --- | --- | --- | --- |
-| P0 | create/import the isolated session | one bound Core session; imported prefix has contiguous cursors and no duplicates | no live frames before submit | adapter-only, partially covered by existing history/import tests |
-| P1 | submit one prompt; provider streams text and starts one tool, then waits before settling | one accepted Task/Attempt; **no** durable assistant final and **no** durable tool result yet | text delta and tool start visible in DSH; tool shows running; no cursor | **to implement/run** |
-| P2 | reconnect while Pi is still streaming | durable log ends before the final; no synthetic final; no prompt rerun | transient state may be re-established or empty; no durable duplicate | **pending Gateway/DSH** |
-| P3 | Pi settles: final assistant message and one tool result | exactly one durable `agent_output` and one durable `tool_call` with the same `toolCallId`; exactly one detail reference | running hint replaced by terminal status; late transient dropped | **to implement/run** |
-| P4 | reconnect after settlement | exactly one final message and one tool result; cursors contiguous; no duplicate; no transient replay | none | **pending Gateway/DSH** |
-| P5 | redeliver the same ingress IDs / retry read | Core returns the original cursor; no second message or tool result | not applicable | **pending wire implementation** |
+| P0 | create/import the isolated session | one bound Core session; imported prefix has contiguous cursors and no duplicates | no live frames before submit | Passed (WSL): discovery, binding and import marker |
+| P1 | submit one prompt; provider streams text and starts one tool, then waits before settling | one accepted Task/Attempt; **no** durable assistant final and **no** durable tool result yet | text delta and tool start visible in DSH; tool shows running; no cursor | Passed (WSL): live text and tool start before settlement |
+| P2 | reconnect while Pi is still streaming | durable log ends before the final; no synthetic final; no prompt rerun | transient state may be re-established or empty; no durable duplicate | Passed (WSL): reconnect produced no duplicate final or tool result |
+| P3 | Pi settles: final assistant message and one tool result | exactly one durable `agent_output` and one durable `tool_call` with the same `toolCallId`; exactly one detail reference | running hint replaced by terminal status; late transient dropped | Passed (WSL): one final and one tool result |
+| P4 | reconnect after settlement | exactly one final message and one tool result; cursors contiguous; no duplicate; no transient replay | none | Passed (WSL): reconnect kept one of each |
+| P5 | redeliver the same ingress IDs / retry read | Core returns the original cursor; no second message or tool result | not applicable | Passed (WSL) for same-ID replay; the full Core crash matrix is not recorded |
 
-Pass criteria: the transient phase is visible before settlement, a reconnect never produces a second final message or a second tool result, durable finals are exactly once, and no durable entry is synthesized from a transient frame. P1/P3 require an ephemeral live channel. If `host_live` is not approved in v1, the pre-settle text/tool-start visibility requirement is **not met**; the durable rows can pass, but the fixture must not be marked as closing the review's slow-visibility criterion.
+Pass criteria: the transient phase is visible before settlement, a reconnect
+never produces a second final message or a second tool result, durable finals
+are exactly once, and no durable entry is synthesized from a transient frame.
+`host_live` is in v1, so the pre-settle visibility requirement is met in the
+WSL run.
 
 ### 10.4 Restart and replay acceptance matrix
 
+The implementation exists; the status column records whether a dedicated
+current-release acceptance run exists. `Not recorded` is not a claim that the
+code path is absent.
+
 | Scenario | Expected behavior | Status |
 | --- | --- | --- |
-| Crash before `prompt` is called, failure proven | typed pre-dispatch failure; zero prompts; no Attempt/model round; no automatic retry | adapter-only logic documented; restart driver pending |
-| Crash after the prompt may have been written, no native user entry | `outcome_unknown`; zero automatic resubmits; reconcile from the native log | **pending restart driver** |
-| Crash after Pi persisted the user entry, before final | reopen native session, find the entry, reconcile; total prompts exactly one; final once | **pending restart driver** |
-| Crash after the durable final but before outbox acknowledgement | replay durable outbox with the same ingress identity; Core dedups; one final, one cursor | **pending wire/Core integration** |
-| Adapter restart with pending outbox | replay outbox first, resume native checkpoint; never re-run the prompt | **pending restart driver** |
-| Core restart with an orphaned running Attempt | exactly one `outcome_unknown`; no resurrection | existing Core rule; Pi wire path pending |
-| Import interrupted before the cut | resume bounded import from `next_import_after`; no duplicate native entries; explicit gap if native history is unavailable | **pending Core import implementation** |
-| Adapter restart loses transient live frames | durable history unaffected; client pulls durable suffix; no duplicate | adapter-only behavior; wire live path pending |
-| Cancellation evidence lost across restart | report `outcome_unknown` or `unsupported`; never claim `cancelled` without `agent_settled.aborted` | adapter-only; wire pending |
+| Crash before `prompt` is called, failure proven | typed pre-dispatch failure; zero prompts; no Attempt/model round; no automatic retry | Connector logic implemented; dedicated run not recorded |
+| Crash after the prompt may have been written, no native user entry | `outcome_unknown`; zero automatic resubmits; reconcile from the native log | Connector recovery implemented (pi [#1](https://github.com/Rovewire/pi-Rovewire/pull/1)); dedicated run not recorded |
+| Crash after Pi persisted the user entry, before final | reopen native session, find the entry, reconcile; total prompts exactly one; final once | Connector recovery implemented; dedicated run not recorded |
+| Crash after the durable final but before outbox acknowledgement | replay durable outbox with the same ingress identity; Core dedups; one final, one cursor | Connector replay and Core dedup implemented; dedicated run not recorded |
+| Adapter restart with pending outbox | replay outbox first, resume native checkpoint; never re-run the prompt | Connector recovery implemented; dedicated run not recorded |
+| Core restart with an orphaned running Attempt | exactly one `outcome_unknown`; no resurrection | Core rule and Pi wire path implemented; dedicated run not recorded |
+| Import interrupted before the cut | resume bounded import from `next_import_after`; no duplicate native entries; explicit gap if native history is unavailable | Core import implemented ([#253](https://github.com/Rovewire/Rovewire/pull/253)); dedicated run not recorded |
+| Adapter restart loses transient live frames | durable history unaffected; client pulls durable suffix; no duplicate | Implemented; dedicated run not recorded |
+| Cancellation evidence lost across restart | report `outcome_unknown` or `unsupported`; never claim `cancelled` without `agent_settled.aborted` | Connector behavior implemented; wire path implemented; dedicated run not recorded |
 
-### 10.5 Real end-to-end (Windows isolated)
+### 10.5 Real end-to-end (WSL real stack)
+
+The WSL-hosted run exercised the real DSH requester, Rust Gateway, Node
+connector and isolated real Pi 1.8.0. It is not a Windows-native Gateway run;
+the Windows browser lab is a separate scripted-gateway evidence set.
+
+The following rows passed in that run. A Windows-native real-stack run must
+repeat them before that scope is claimed.
 
 - pre-existing Pi session with a unique history marker appears by workspace;
 - open and display history in DSH;
@@ -452,9 +493,11 @@ Pass criteria: the transient phase is visible before settlement, a reconnect nev
 - cancel or explicit unsupported;
 - no remote workspace registration is possible.
 
-### 10.6 Local adapter status (no wire implemented)
+### 10.6 Connector and wire status
 
-The portable adapter in the `pi-Rovewire` workspace implements the local contract tests for many items above. The following behaviours are enforced there and are what the wire review should preserve:
+The portable connector in `pi-Rovewire` implements the local contract tests and
+the frozen `host_session_v1` local subset. The Gateway/Core path is implemented
+in runtime #253–#257. The following behaviours are enforced in the connector:
 
 - discovered-session writes require an explicit host-side `operator_closed` adoption; `adapter_created` is never accepted from the wire. A read grant alone cannot write or submit: `submit` requires execution access and a prior continue-mode open by the same peer; the binding records that peer;
 - unknown required native entries stop projection, emit one durable `adaptation_gap`, and make `read` report `adaptation_complete: false` instead of presenting the durable prefix as continuous history;
@@ -466,37 +509,54 @@ The portable adapter in the `pi-Rovewire` workspace implements the local contrac
 - read/submit return `detail_ref` only; raw tool data is fetched through the authorized, digest-verified `detail` operation;
 - the adapter token is stripped from the Pi child environment (inherited and caller-supplied, case-insensitively on Windows), and a missing tool policy becomes `--no-tools`.
 
-Known local gaps, which the wire review must not treat as solved:
+Local boundaries that remain:
 
 - the local adapter's step ID is a user-entry-derived correlation label, not evidence of a Pi model round; the wire projection must not claim per-round Step fidelity;
 - `disposition: "handled"` is currently recorded as an unproven `outcome_unknown` request because no typed command contract exists; the design treats this as a host-handled command with no model round, not as a completed turn;
-- the local create path cannot resolve a create whose receipt was lost between Pi creating the session and the adapter persisting its binding. That window belongs to the Core-side idempotent create operation, not to the local adapter;
-- `PiHostService.recover()` is a deliberate stub: no journal scan, no outbox replay driver, and no startup reconciliation. It fails closed by leaving a request that cannot be proven complete as stored `outcome_unknown` or `running`; the Gateway/Core driver must not resubmit it.
+- the local create path cannot resolve a create whose receipt was lost between Pi creating the session and the connector persisting its binding. The Core-side idempotent binding now covers the reopen case ([#257](https://github.com/Rovewire/Rovewire/pull/257)); the connector still keeps its local binding;
+- `PiHostService.recover()` is implemented as an operator-triggered startup scan over the journal, bindings, native session files and outbox. It never re-sends a prompt and marks unproven requests `outcome_unknown`. It is not called automatically and has no periodic reconciliation; a control-plane driver can supply its own replay sink.
 
-`pi-Rovewire` is local only and is not a conformance suite for the proposed wire capability.
+`pi-Rovewire` is a connector implementation, not a conformance suite for every
+wire edge. The Gateway/Core implementation in runtime #253–#257 is the reference
+for the wire path.
 
 ### 10.7 Not covered
 
-- real DSH UI end-to-end until the host-session capability is reviewed and implemented;
-- Gateway/DSH integration evidence: the adapter has only its local loopback protocol;
-- restart outbox replay: `recover()` is a stub and no wire driver exists;
-- Linux and macOS runtime acceptance; Linux was exercised under WSL2 with the non-Pi suites only, and macOS has not been built or run;
+- Windows-native real-stack DSH-to-Pi acceptance. The Windows browser lab uses a
+  scripted in-process gateway and is not this chain;
+- the full restart and crash matrix as a recorded release result; the connector
+  and Core implementation exist;
+- macOS runtime acceptance. Linux was exercised under WSL2 with the real chain;
 - attachment to a live external Pi process;
 - token-level durable streaming over the Gateway;
 - typed slash actions, references, and attachments.
 
-## 11. Open decisions
+## 11. Resolved decisions and remaining follow-ups
 
-1. operation names and the final shape of the optional capability (the name `host_session_v1` is retained; it is not a pre-commitment to every operation named here);
-2. whether the optional capability rides the existing revision-1 Hello optional list or requires a new Hello revision under the freeze's change control;
-3. whether busy uses an existing error code or a new typed code;
-4. whether cancellation is in v1 or explicitly unsupported;
-5. whether to expose an Attempt-scoped `step_id` correlation label, or omit durable step state entirely when Pi does not persist a round boundary;
-6. whether Pi reasoning text is publishable by default;
-7. the exact scope of continuation execution access (workspace-level versus per-session) and any change to default trust/grants, which requires a separate proposal;
-8. whether a node with one host may reuse `create_session` unambiguously **and create the native binding with it**, or must always use the capability-gated `host_create_session`;
-9. whether the optional ephemeral `host_live` channel ships in v1, or v1 is final-only over the durable wire; if it does not ship, the slow-fixture pre-settle visibility requirement remains unmet and must not be marked passed;
-10. import page bounds (`max_entries`/`max_bytes`) and the maximum time a bind may remain partially imported;
-11. a separate optional interaction capability for typed slash actions, references, and attachments after the base Pi Session path is proven.
+The coordinator decisions were resolved in
+[`dsh2pi-host-session-wiring.md`](dsh2pi-host-session-wiring.md) and implemented
+in runtime #253. The binding resolutions are:
 
-Until these are reviewed, the adapter remains a local, versioned implementation with no wire/Core change.
+1. `host_session_v1` rides the existing revision-1 optional name list;
+   `required` stays `["native_api","session_pull"]`.
+2. Operation names are `host_describe`, `host_catalog`, `host_bind`,
+   `host_create_session`, `host_live` and `host_cancel`.
+3. Busy uses the typed error `session_busy`; there is no queueing.
+4. Cancellation is advertised per host; `cancelled` requires host abort
+   evidence, otherwise the operation is `unsupported_capability`.
+5. `host_live` ships in v1 and is required for the `dsh2pi` acceptance gate.
+6. No Attempt-scoped `step_id` is exposed; correlation uses `attempt_id`.
+7. Continuation uses workspace-level `continue_peers` plus connector-local
+   adoption and a live lease; a requester never asserts adoption.
+8. The Pi host reports `create_session.routing = "explicit_required"`; new Pi
+   Sessions use `host_create_session`, while `create_session` keeps its DSH-only
+   meaning.
+9. Import bounds are 64 entries, 1 MiB and 900000 ms.
+10. Typed slash actions, references and attachments are outside v1; unknown
+    input is `unsupported_capability`.
+11. A node with more than one routable host uses `host_create_session`; Pi has
+    no ambiguous create path and no new error code is added.
+
+Pi reasoning publication remains a host policy choice; the current connector
+does not publish reasoning text by default. The separate interaction capability
+is a future design, not part of `host_session_v1`.

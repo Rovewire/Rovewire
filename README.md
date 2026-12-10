@@ -11,7 +11,7 @@ The original reference workflow is a remote project test run. One peer offers it
 
 ## Current status
 
-R1-A integrates Node Core, Gateway, Replica, and a controlled Host Adapter on this repository's main branch ([integration PR #228](https://github.com/Rovewire/Rovewire/pull/228)). The separate [DSH plugin](https://github.com/Rovewire/dsh-Rovewire) has a Gateway client and an isolated Web lab. See that lab's [verification split](https://github.com/Rovewire/dsh-Rovewire/blob/main/docs/r1-native-dsh-lab.md#verification-split) before treating it as evidence for a deployed host or a real cross-device Gateway.
+R1-A integrates Node Core, Gateway, Replica, and a controlled Host Adapter on this repository's main branch ([integration PR #228](https://github.com/Rovewire/Rovewire/pull/228)). Main also carries the optional [`host_session_v1` contract](docs/design/dsh2pi-host-session-wiring.md), the Gateway lifecycle and attach bridge ([#253](https://github.com/Rovewire/Rovewire/pull/253)–[#257](https://github.com/Rovewire/Rovewire/pull/257)). The separate [DSH plugin](https://github.com/Rovewire/dsh-Rovewire) has a Gateway client, the DSH sidebar and an isolated Web lab; the [Pi connector](https://github.com/Rovewire/pi-Rovewire) implements the Pi side. A WSL-hosted real chain passed. A Windows-native real-stack package run is not recorded. See the [verification split](https://github.com/Rovewire/dsh-Rovewire/blob/main/docs/r1-native-dsh-lab.md#verification-split) before treating a lab run as evidence for a deployed host or a real cross-device Gateway.
 
 | Component | What to read |
 | --- | --- |
@@ -19,6 +19,7 @@ R1-A integrates Node Core, Gateway, Replica, and a controlled Host Adapter on th
 | Gateway | [Wire and flow control](docs/design/r1-a-gateway-wire.md), [Native API contract](docs/design/r1-a-native-api-freeze.md) |
 | Replica | [Replay, snapshots, and offline reads](docs/design/r1-a-replica-sync.md) |
 | Host Adapter | [Attempt lifecycle, projection, and recovery](docs/design/r1-a-host-adapter.md) |
+| Agent host connector | [Frozen `host_session_v1` decisions](docs/design/dsh2pi-host-session-wiring.md), [Pi connector](https://github.com/Rovewire/pi-Rovewire) |
 
 To run the Rust workspace checks used by [CI](.github/workflows/protocol-interoperability.yml):
 
