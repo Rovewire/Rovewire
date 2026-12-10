@@ -382,8 +382,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         Some(settings) => Some(HostRuntime::new(settings.clone())?),
         None => None,
     };
-    #[cfg(not(feature = "node-core"))]
-    let host_runtime = None;
     let config = GatewayConfig {
         secret_key: configuration.secret_key,
         allowed_peers: configuration.allowed_peers.iter().copied().collect(),

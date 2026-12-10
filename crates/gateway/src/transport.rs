@@ -16,6 +16,7 @@ use crate::CoreConfig;
 use crate::api::{HOST_NATIVE_SESSION_V1, HOST_SESSION_V1, SUPPORTED};
 #[cfg(feature = "node-core")]
 use crate::core_service::{CoreService, Windows};
+#[cfg(feature = "node-core")]
 use crate::dsh::DSH_HOST_REF;
 #[cfg(feature = "node-core")]
 use crate::host_bridge::HostRuntime;
@@ -543,13 +544,14 @@ async fn dispatch(
                 }
             }
         }
-        if let Some(mut response) = host.host_request(peer, &request).await? {
+        if let Some(response) = host.host_request(peer, &request).await? {
             #[cfg(feature = "node-core")]
-            if let ApiResponse::HostDescribe(described) = &mut response
-                && state.host.is_some()
-                && let Some(core) = &state.core
-            {
-                if let Ok(published) = core
+            let response = {
+                let mut response = response;
+                if let ApiResponse::HostDescribe(described) = &mut response
+                    && state.host.is_some()
+                    && let Some(core) = &state.core
+                    && let Ok(published) = core
                     .call(
                         link.requester.clone(),
                         link.selected.clone(),
@@ -562,7 +564,8 @@ async fn dispatch(
                 {
                     described.hosts.extend(other.hosts);
                 }
-            }
+                response
+            };
             return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
         }
     }
