@@ -1,10 +1,13 @@
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::Endpoint;
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
+use iroh::endpoint::{
+    BindError, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+};
 use rovewire_protocol::{Decision, Hello, negotiate};
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -114,7 +117,19 @@ impl Gateway {
             builder
                 .bind()
                 .await
-                .map_err(|_| GatewayError::unavailable())
+                .map_err(|error| match (config.direct, error) {
+                    (DirectMode::Bind(addr), BindError::Sockets { source, .. })
+                        if source.kind() == ErrorKind::AddrInUse =>
+                    {
+                        GatewayError::new(
+                            ErrorCode::GatewayUnavailable,
+                            format!(
+                                "cannot bind Gateway UDP address {addr}: address already in use"
+                            ),
+                        )
+                    }
+                    _ => GatewayError::unavailable(),
+                })
         })
         .await?;
         let handle = GatewayHandle(Arc::new(State {
@@ -435,6 +450,9 @@ async fn accept_negotiate(
             }
             if native_host {
                 supported.push(HOST_NATIVE_SESSION_V1);
+            }
+            if host_available {
+                supported.push(crate::HOST_ATTACHMENTS_V1);
             }
             if host_available || native_host {
                 supported.push(HOST_SESSION_V1);

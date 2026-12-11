@@ -1,6 +1,8 @@
 //! Bidirectional Iroh transport and the R1-A Native API.
 
 mod api;
+mod attachments;
+pub use attachments::{AttachmentRef, HOST_ATTACHMENTS_V1};
 pub mod bridge;
 #[cfg(feature = "node-core")]
 mod core_service;
@@ -19,9 +21,10 @@ pub use api::{
     AgentTaskReceipt, ApiRequest, ApiResponse, AttemptView, ErrorCode, GatewayError,
     HOST_NATIVE_SESSION_V1, HOST_SESSION_V1, HelloOffer, HostAccessMode, HostAdmission,
     HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding, HostCatalogSession,
-    HostCreated, HostDescription, HostDescriptionList, HostImportWindow, HostLiveFrame,
-    HostLiveResponse, HostPresentationSegment, HostReadResponse, HostWorkspaceAccess, Lookup,
-    NATIVE_API, PullBatch, SESSION_PULL, SessionRecord, Snapshot, TaskView, TurnOutcome,
+    HostCreated, HostDescription, HostDescriptionList, HostImportWindow, HostInputCandidate,
+    HostInputKind, HostLiveFrame, HostLiveResponse, HostPresentationSegment, HostReadResponse,
+    HostWorkspaceAccess, Lookup, NATIVE_API, PullBatch, SESSION_PULL, SessionRecord, Snapshot,
+    TaskView, TurnOutcome,
 };
 #[cfg(feature = "node-core")]
 pub use core_service::CoreConfig;

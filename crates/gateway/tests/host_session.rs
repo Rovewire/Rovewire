@@ -328,17 +328,23 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
     assert!(wait_reachable(address, Duration::from_secs(5)).await);
     let key = SecretKey::generate();
     let peer_id = key.public();
-    let process = spawn_gateway(
+    let other_key = SecretKey::generate();
+    let other_id = other_key.public();
+    let members = [peer_id, other_id];
+    let mut config = gateway_value(
         &dir,
-        gateway_value(
-            &dir,
-            peer_id,
-            Some(address),
-            (&[peer_id], &[peer_id], &[peer_id]),
-            true,
-        ),
-    )
-    .await;
+        peer_id,
+        Some(address),
+        (&members, &members, &members),
+        true,
+    );
+    config["allowed_peers"] = json!(members);
+    config["workspaces"][0]["peers"] = json!(members);
+    let process = spawn_gateway(&dir, config).await;
+    let other_client = Gateway::bind(client_config(other_key, process.addr().id))
+        .await
+        .unwrap();
+    let other = host_peer(&other_client, &process).await;
     let client = Gateway::bind(client_config(key, process.addr().id))
         .await
         .unwrap();
@@ -485,6 +491,7 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
         panic!("expected bind replay")
     };
     assert_eq!(replay.session_id, first.session_id);
+    let opens = fake_op_count(&dir, "open");
     assert_eq!(
         peer.call(host_bind(
             "bind-1",
@@ -500,6 +507,41 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
         ErrorCode::Conflict
     );
 
+    assert_eq!(fake_op_count(&dir, "open"), opens);
+    let ApiResponse::HostBind(owner) = peer
+        .call(host_bind(
+            "owner-upgrade",
+            &host_ref,
+            "native-a",
+            HostAccessMode::Continue,
+            None,
+            Some(2),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected continue binding")
+    };
+    let opens = fake_op_count(&dir, "open");
+    assert_eq!(
+        other
+            .call(host_bind(
+                "other-bind",
+                &host_ref,
+                "native-a",
+                HostAccessMode::Continue,
+                None,
+                Some(2)
+            ))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::GrantDenied,
+    );
+    assert_eq!(fake_op_count(&dir, "open"), opens);
+    assert_eq!(owner.session_id, first.session_id);
+    assert_eq!(owner.binding_id, first.binding_id);
+    // Submit below with the same binding, after a rejected takeover.
     // Create routing is explicit and replayable.
     let create = ApiRequest::HostCreateSession {
         request_id: "create-1".into(),
@@ -532,6 +574,19 @@ async fn catalog_bind_import_create_live_and_replay_work_end_to_end() {
     };
     assert_eq!(replay, turn);
     assert_eq!(fake_op_count(&dir, "submit"), 1);
+    let ApiResponse::SubmitTurn(owner_turn) = peer
+        .call(submit("owner-turn", &owner.session_id, "still executable"))
+        .await
+        .unwrap()
+    else {
+        panic!("expected original owner turn")
+    };
+    assert_eq!(
+        owner_turn.state,
+        rovewire_protocol::session::AgentTaskState::Completed
+    );
+    other.detach();
+    other_client.dispose().await.unwrap();
     let ApiResponse::EventsAfter(log) = peer.call(pull(&created.session_id, 0)).await.unwrap()
     else {
         panic!("expected created log")
@@ -738,12 +793,21 @@ async fn a_busy_host_session_is_rejected_without_queueing_or_a_second_submit() {
         panic!("expected bind")
     };
     let session_id = binding.session_id;
-    let pending = {
-        let peer = peer.clone();
-        let session_id = session_id.clone();
-        tokio::spawn(async move { peer.call(submit("turn-busy-1", &session_id, "first")).await })
+    let admit = || ApiRequest::HostSubmit {
+        request_id: "turn-busy-1".into(),
+        session_id: session_id.clone(),
+        prompt: "first".into(),
     };
-    let _ = active_attempt(&peer, &session_id).await;
+    let ApiResponse::HostSubmit(receipt) = peer.call(admit()).await.unwrap() else {
+        panic!("expected a host admission receipt")
+    };
+    use rovewire_protocol::session::AgentTaskState;
+    assert_eq!(receipt.state, AgentTaskState::Running);
+    let ApiResponse::HostSubmit(replay) = peer.call(admit()).await.unwrap() else {
+        panic!("expected the original host admission receipt")
+    };
+    assert_eq!(replay.task_id, receipt.task_id);
+    assert_eq!(replay.attempt_id, receipt.attempt_id);
     assert_eq!(
         peer.call(submit("turn-busy-2", &session_id, "second"))
             .await
@@ -751,8 +815,144 @@ async fn a_busy_host_session_is_rejected_without_queueing_or_a_second_submit() {
             .code,
         ErrorCode::SessionBusy
     );
-    timeout(DEADLINE, pending).await.unwrap().unwrap().unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let ApiResponse::Lookup(rovewire_gateway::Lookup::Task(task)) = peer
+                .call(ApiRequest::Lookup {
+                    request_id: "turn-busy-1".into(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected the durable receipt")
+            };
+            assert_eq!(task.task_id, receipt.task_id);
+            match task.state {
+                AgentTaskState::Running => sleep(Duration::from_millis(25)).await,
+                AgentTaskState::Completed => break,
+                state => panic!("unexpected turn state: {state:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(fake_op_count(&dir, "submit"), 1);
+    peer.detach();
+    client.dispose().await.unwrap();
+    process.dispose().await.unwrap();
+    stop_adapter(adapter).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachment_upload_resumes_on_a_new_link_and_gates_host_admission() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use rovewire_core::canonical::sha256_hex;
+    use rovewire_gateway::{AttachmentRef, HOST_ATTACHMENTS_V1};
+
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let (adapter, address) = spawn_fake(&dir, "normal");
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let peer_id = key.public();
+    let process = spawn_gateway(
+        &dir,
+        gateway_value(
+            &dir,
+            peer_id,
+            Some(address),
+            (&[peer_id], &[peer_id], &[peer_id]),
+            true,
+        ),
+    )
+    .await;
+    let client = Gateway::bind(client_config(key, process.addr().id))
+        .await
+        .unwrap();
+    let connect = || async {
+        let mut offer = HelloOffer::with_host_session();
+        offer.optional.push(HOST_ATTACHMENTS_V1.into());
+        client
+            .attach()
+            .dial_with_offer(process.addr().clone(), offer)
+            .await
+            .unwrap()
+    };
+    let peer = connect().await;
+    let ApiResponse::HostDescribe(describe) = peer.call(ApiRequest::HostDescribe).await.unwrap()
+    else {
+        panic!("expected host");
+    };
+    let ApiResponse::HostBind(binding) = peer
+        .call(host_bind(
+            "bind-attachment",
+            &describe.hosts[0].host_ref,
+            "native-a",
+            HostAccessMode::Continue,
+            None,
+            None,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected binding");
+    };
+
+    let attachment = AttachmentRef {
+        sha256: sha256_hex(b"hello world"),
+        bytes: 11,
+        media_type: "application/octet-stream".into(),
+        name: "note.txt".into(),
+    };
+    let chunk = |offset, bytes: &[u8]| ApiRequest::HostAttachmentChunk {
+        session_id: binding.session_id.clone(),
+        attachment: attachment.clone(),
+        offset,
+        data: STANDARD.encode(bytes),
+    };
+    let turn = ApiRequest::HostSubmitAttached {
+        request_id: "attached-turn".into(),
+        session_id: binding.session_id.clone(),
+        prompt: "Review the attachment".into(),
+        attachments: vec![attachment.clone()],
+    };
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(turn.clone()).await.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(fake_op_count(&dir, "submit_attached"), 0);
+    peer.detach();
+
+    let peer = connect().await;
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"wrong")).await.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"world")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(11)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"world")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(11)
+    );
+    let completed = peer.call(turn.clone()).await.unwrap();
+    assert!(matches!(completed, ApiResponse::HostSubmitAttached(_)));
+    assert_eq!(peer.call(turn).await.unwrap(), completed);
+    assert_eq!(fake_op_count(&dir, "submit_attached"), 1);
+
     peer.detach();
     client.dispose().await.unwrap();
     process.dispose().await.unwrap();
@@ -802,6 +1002,7 @@ async fn a_disabled_host_after_restart_hides_the_capability_and_cached_reference
     };
     peer.detach();
     client.dispose().await.unwrap();
+    let original_endpoint = process.addr().id;
     process.dispose().await.unwrap();
 
     let disabled = spawn_gateway(
@@ -809,6 +1010,7 @@ async fn a_disabled_host_after_restart_hides_the_capability_and_cached_reference
         gateway_value(&dir, peer_id, Some(address), (&[], &[], &[]), false),
     )
     .await;
+    assert_eq!(disabled.addr().id, original_endpoint);
     let client = Gateway::bind(client_config(key, disabled.addr().id))
         .await
         .unwrap();

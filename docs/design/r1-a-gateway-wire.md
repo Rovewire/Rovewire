@@ -118,8 +118,8 @@ admitted Core work within the shutdown deadline.
 
 The headless binary takes a JSON configuration path and handles incoming
 links. Configuration requires `allowed_peers` (public endpoint IDs). It can
-also set `secret_key` for a stable identity, `bind_addr`, `relay` (defaults to
-false). A build with `node-core` also accepts `database` and `workspaces`
+also set `secret_key` to select an explicit identity, `bind_addr`, or `relay`
+(defaults to false). A build with `node-core` also accepts `database` and `workspaces`
 (objects with `id`, `root`, and `peers`). An optional `pi_host` object manages
 a local Pi adapter and its per-workspace grants; it adds no wire capability and
 does not change negotiation. See
@@ -128,6 +128,8 @@ address as one JSON line and exits on Ctrl-C. `OwnedGatewayProcess::spawn` start
 where readiness is a length-prefixed address object. Disposing the owned
 process closes its stdin, waits for exit and uses a bounded kill fallback.
 Peer detach works the same way with a separately running shared process.
+The CLI stores a generated identity in `gateway-endpoint.json` under the Gateway
+data directory when `secret_key` is omitted.
 
 Request FIN lets the response direction drain. A truncated request is never
 dispatched. Connection closure fails pending calls with `disconnected`,

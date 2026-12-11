@@ -2,7 +2,7 @@
 //! lock, and `adapter_lifecycle_v1` notifications.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -84,6 +84,37 @@ fn plain_config(dir: &TempDir) -> PathBuf {
     });
     std::fs::write(&path, value.to_string()).unwrap();
     path
+}
+
+#[tokio::test]
+async fn start_reports_the_occupied_udp_address() {
+    let dir = TempDir::new().unwrap();
+    let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = held.local_addr().unwrap();
+    let config = dir.path().join("gateway.json");
+    std::fs::write(
+        &config,
+        json!({ "bind_addr": addr, "allowed_peers": [] }).to_string(),
+    )
+    .unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rovewire-gateway"));
+    command
+        .args(["start", "--config"])
+        .arg(config)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+        .await
+        .expect("Gateway should fail promptly on a bind conflict")
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(&format!("UDP address {addr}: address already in use")),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "no readiness frame on failure");
+    drop(held);
 }
 
 struct RunningGateway {

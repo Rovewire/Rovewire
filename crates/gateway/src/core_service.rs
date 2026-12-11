@@ -100,7 +100,8 @@ struct Execution {
     requester: String,
     context: AttemptContext,
     outcome: TurnOutcome,
-    reply: JobReply,
+    attached: bool,
+    reply: Option<JobReply>,
 }
 
 pub(crate) struct IngressClient(mpsc::Sender<Job>);
@@ -121,8 +122,12 @@ impl IngressClient {
     }
 }
 
-fn submit_reply(outcome: TurnOutcome) -> Result<EncodedReply, GatewayError> {
-    let response = Reply::Ok(ApiResponse::SubmitTurn(outcome.into()));
+fn submit_reply(outcome: TurnOutcome, attached: bool) -> Result<EncodedReply, GatewayError> {
+    let response = Reply::Ok(if attached {
+        ApiResponse::HostSubmitAttached(outcome.into())
+    } else {
+        ApiResponse::SubmitTurn(outcome.into())
+    });
     encode(&response, MAX_RESPONSE_BYTES).map(EncodedReply::plain)
 }
 
@@ -131,6 +136,7 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
         requester,
         context,
         mut outcome,
+        attached,
         reply,
     } = execution;
     let execution_context = context.clone();
@@ -175,13 +181,15 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
             }
             result?;
         }
-        submit_reply(outcome)
+        submit_reply(outcome, attached)
     })();
     if result.is_err() {
         // If finalization already committed, abandonment keeps that outcome.
         let _ = client.call(move |core, _| core.abandon_attempt(&execution_context));
     }
-    let _ = reply.send(result);
+    if let Some(reply) = reply {
+        let _ = reply.send(result);
+    }
 }
 
 struct Admission {
@@ -365,6 +373,41 @@ impl Node {
                     &request_id,
                     &session_id,
                     &prompt,
+                    false,
+                    None,
+                    reply,
+                );
+            }
+            ApiRequest::HostSubmit {
+                request_id,
+                session_id,
+                prompt,
+            } => {
+                self.submit(
+                    requester,
+                    &selected,
+                    &request_id,
+                    &session_id,
+                    &prompt,
+                    true,
+                    None,
+                    reply,
+                );
+            }
+            ApiRequest::HostSubmitAttached {
+                request_id,
+                session_id,
+                prompt,
+                attachments,
+            } => {
+                self.submit(
+                    requester,
+                    &selected,
+                    &request_id,
+                    &session_id,
+                    &prompt,
+                    false,
+                    Some(&attachments),
                     reply,
                 );
             }
@@ -374,6 +417,7 @@ impl Node {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         &self,
         requester: String,
@@ -381,11 +425,19 @@ impl Node {
         request_id: &str,
         session_id: &str,
         prompt: &str,
+        admit_only: bool,
+        attachments: Option<&[crate::AttachmentRef]>,
         reply: JobReply,
     ) {
         let admission = (|| {
             self.authority.check_member(&requester)?;
             let host_binding = self.core.host_binding(session_id)?;
+            if admit_only && host_binding.is_none() {
+                return Err(GatewayError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "not a Core-backed host session",
+                ));
+            }
             if let Some(binding) = &host_binding {
                 if !selected
                     .iter()
@@ -420,6 +472,12 @@ impl Node {
                     host.remember_binding(session_id, &requester, &binding.binding_id);
                 }
             }
+            let ready = if let Some(items) = attachments {
+                let root = self.attachment_root(&requester, session_id)?;
+                crate::attachments::resolve(root, &requester, session_id, items)?
+            } else {
+                Vec::new()
+            };
             let executor = self
                 .executor
                 .as_ref()
@@ -431,7 +489,18 @@ impl Node {
                     return Err(GatewayError::unavailable());
                 }
             };
-            let admission = if host_binding.is_some() {
+            let admission = if let Some(items) = attachments {
+                let manifest = serde_json::to_vec(items).map_err(|_| CoreError::Integrity)?;
+                self.core.admit_attached_host_turn(
+                    &requester,
+                    request_id,
+                    session_id,
+                    prompt,
+                    &sha256_hex(&manifest),
+                    &self.authority,
+                    permit.is_some(),
+                )?
+            } else if host_binding.is_some() {
                 self.core.admit_host_turn_with_capacity(
                     &requester,
                     request_id,
@@ -451,26 +520,66 @@ impl Node {
                 )?
             };
             admission
-                .map(|admission| (admission, permit))
+                .map(|admission| (admission, permit, ready))
                 .ok_or_else(|| GatewayError::overloaded("executor queue full"))
         })();
         match admission {
-            Ok((admission, permit)) => {
-                if let Some(context) = admission.dispatch {
+            Ok((admission, permit, ready)) => {
+                let (reply, admission_reply) = if admit_only {
+                    let response =
+                        Reply::Ok(ApiResponse::HostSubmit(admission.outcome.clone().into()));
+                    (
+                        None,
+                        Some((
+                            reply,
+                            encode(&response, MAX_RESPONSE_BYTES).map(EncodedReply::plain),
+                        )),
+                    )
+                } else {
+                    (Some(reply), None)
+                };
+                if let Some(mut context) = admission.dispatch {
+                    context.attachments = ready;
                     permit.expect("dispatch capacity reserved").send(Execution {
                         requester,
                         context,
                         outcome: admission.outcome,
+                        attached: attachments.is_some(),
                         reply,
                     });
-                } else {
-                    let _ = reply.send(submit_reply(admission.outcome));
+                } else if let Some(reply) = reply {
+                    let _ = reply.send(submit_reply(admission.outcome, attachments.is_some()));
+                }
+                if let Some((reply, receipt)) = admission_reply {
+                    let _ = reply.send(receipt);
                 }
             }
             Err(error) => {
                 let _ = reply.send(Err(error));
             }
         }
+    }
+
+    fn attachment_root(
+        &self,
+        requester: &str,
+        session_id: &str,
+    ) -> Result<&std::path::Path, GatewayError> {
+        let host = self.host()?;
+        let binding = self
+            .core
+            .host_binding_checked(requester, session_id, &self.authority)?;
+        if binding.mode != HostBindMode::Continue
+            || !host
+                .settings()
+                .can_continue(&binding.workspace_id, Self::host_peer(requester)?)
+        {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "session does not grant attachment uploads",
+            ));
+        }
+        Ok(host.settings().data_dir())
     }
 
     fn host(&self) -> Result<&HostRuntime, GatewayError> {
@@ -491,6 +600,8 @@ impl Node {
             .bridge()
             .describe(requester)
             .map_err(|error| error.gateway())?;
+        let mut operations = describe.operations;
+        operations.push("submit_admission".into());
         let mut constraints = describe.constraints;
         if describe.instance_id != host.settings().instance_id() {
             return Err(GatewayError::new(
@@ -517,7 +628,7 @@ impl Node {
             hosts: vec![HostDescription {
                 host_ref: describe.host_ref,
                 display_name: describe.display_name,
-                operations: describe.operations,
+                operations,
                 constraints,
             }],
         }))
@@ -682,6 +793,20 @@ impl Node {
                 "workspace does not allow import",
             ));
         }
+        let bind_mode = match mode {
+            HostAccessMode::Read => HostBindMode::Read,
+            HostAccessMode::Continue => HostBindMode::Continue,
+        };
+        // Bind and create run on the same Core worker, including adapter calls.
+        self.core.check_host_bind(
+            requester,
+            request_id,
+            host_ref,
+            &workspace_id,
+            native_session_id,
+            bind_mode,
+            &self.authority,
+        )?;
         let page = max_entries.unwrap_or(64).clamp(1, 64);
         let open = host
             .bridge()
@@ -724,10 +849,7 @@ impl Node {
             host_ref,
             &open.workspace_id,
             native_session_id,
-            match mode {
-                HostAccessMode::Read => HostBindMode::Read,
-                HostAccessMode::Continue => HostBindMode::Continue,
-            },
+            bind_mode,
             &digest,
             &self.authority,
         )?;
@@ -871,19 +993,22 @@ impl Node {
             .clone()
             .or_else(|| page.last().map(|entry| entry.native_entry_id.clone()));
         let has_more = taken < open.entries.len() || open.has_more;
-        self.core.host_set_import(
-            session_id,
-            open.native_head.as_deref(),
-            imported_through.as_deref(),
-            !has_more,
-        )?;
+        let cut = open.native_head.as_deref().filter(|head| !head.is_empty());
+        self.core
+            .host_set_import(session_id, cut, imported_through.as_deref(), !has_more)
+            .map_err(|error| match error {
+                CoreError::Conflict => {
+                    GatewayError::new(ErrorCode::Conflict, "host import cut changed")
+                }
+                other => other.into(),
+            })?;
         let cursor = self
             .core
             .host_watermark(requester, session_id, &self.authority)?;
         Ok((
             cursor,
             Some(HostImportWindow {
-                cut_native_entry_id: open.native_head.clone(),
+                cut_native_entry_id: cut.map(str::to_owned),
                 imported_through,
                 has_more,
                 next_import_after: if has_more {
@@ -895,6 +1020,43 @@ impl Node {
             adaptation_complete,
             gaps,
         ))
+    }
+
+    fn host_input_candidates(
+        &self,
+        requester: &str,
+        session_id: &str,
+        kind: crate::HostInputKind,
+        query: &str,
+    ) -> Result<ApiResponse, GatewayError> {
+        if query.len() > 512 || query.chars().any(char::is_control) {
+            return Err(GatewayError::new(
+                ErrorCode::InvalidRequest,
+                "invalid input query",
+            ));
+        }
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let binding = self
+            .core
+            .host_binding_checked(requester, session_id, &self.authority)?;
+        if !host.settings().can_read(&binding.workspace_id, peer)
+            || !host.settings().can_continue(&binding.workspace_id, peer)
+        {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow input discovery",
+            ));
+        }
+        let adapter_session = host
+            .adapter_binding(session_id)
+            .map(|binding| binding.adapter_session)
+            .unwrap_or(binding.binding_id);
+        let candidates = host
+            .bridge()
+            .input_candidates(requester, &adapter_session, kind, query)
+            .map_err(|error| error.gateway())?;
+        Ok(ApiResponse::HostInputCandidates(candidates))
     }
 
     fn host_live(
@@ -1041,6 +1203,11 @@ impl Node {
                 &workspace_id,
                 &profile_json,
             )?,
+            ApiRequest::HostInputCandidates {
+                session_id,
+                kind,
+                query,
+            } => self.host_input_candidates(requester, &session_id, kind, &query)?,
             ApiRequest::HostLive {
                 session_id,
                 after_live_checkpoint,
@@ -1076,7 +1243,27 @@ impl Node {
                     )?
                     .into(),
             ),
-            ApiRequest::SubmitTurn { .. } => unreachable!("submission is dispatched separately"),
+            ApiRequest::SubmitTurn { .. }
+            | ApiRequest::HostSubmit { .. }
+            | ApiRequest::HostSubmitAttached { .. } => {
+                unreachable!("submission is dispatched separately")
+            }
+            ApiRequest::HostAttachmentChunk {
+                session_id,
+                attachment,
+                offset,
+                data,
+            } => {
+                let root = self.attachment_root(requester, &session_id)?;
+                ApiResponse::HostAttachmentChunk(crate::attachments::put(
+                    root,
+                    requester,
+                    &session_id,
+                    &attachment,
+                    offset,
+                    &data,
+                )?)
+            }
             ApiRequest::EventsAfter {
                 session_id,
                 saved_cursor,

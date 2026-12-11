@@ -54,9 +54,17 @@ pub struct BridgeOptions {
 /// The file holds only the secret key JSON. It is created with owner-only
 /// permissions where the platform supports them.
 pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey, Box<dyn std::error::Error + Send + Sync>> {
-    std::fs::create_dir_all(data_dir)?;
-    let path = data_dir.join(KEY_FILE);
-    match File::open(&path) {
+    load_or_create_endpoint_key(&data_dir.join(KEY_FILE))
+}
+
+/// Load a persisted endpoint key or create an owner-only key file.
+pub fn load_or_create_endpoint_key(
+    path: &Path,
+) -> Result<SecretKey, Box<dyn std::error::Error + Send + Sync>> {
+    if let Some(parent) = path.parent().filter(|part| !part.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match File::open(path) {
         Ok(file) => Ok(serde_json::from_reader(file)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let key = SecretKey::generate();
@@ -67,7 +75,7 @@ pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey, Box<dyn std::err
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let file = options.open(&path)?;
+            let file = options.open(path)?;
             serde_json::to_writer(file, &key)?;
             Ok(key)
         }

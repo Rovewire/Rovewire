@@ -113,6 +113,11 @@ enum LocalRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
     },
+    InputCandidates {
+        session_id: &'a str,
+        kind: crate::HostInputKind,
+        query: &'a str,
+    },
     Read {
         session_id: &'a str,
         after_native_position: u64,
@@ -124,6 +129,12 @@ enum LocalRequest<'a> {
         prompt: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
+    },
+    SubmitAttached {
+        session_id: &'a str,
+        request_id: &'a str,
+        prompt: &'a str,
+        attachments: &'a [rovewire_core::host::AttemptAttachment],
     },
     Live {
         session_id: &'a str,
@@ -374,6 +385,23 @@ impl PiBridge {
         Err(BridgeError::new(error.code, error.message))
     }
 
+    pub(crate) fn input_candidates(
+        &self,
+        peer: &str,
+        session_id: &str,
+        kind: crate::HostInputKind,
+        query: &str,
+    ) -> Result<Vec<crate::HostInputCandidate>, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::InputCandidates {
+                session_id,
+                kind,
+                query,
+            },
+        )?)
+    }
+
     pub(crate) fn describe(&self, peer: &str) -> Result<DescribeData, BridgeError> {
         decode(self.request(peer, &LocalRequest::Describe)?)
     }
@@ -444,16 +472,24 @@ impl PiBridge {
         session_id: &str,
         request_id: &str,
         prompt: &str,
+        attachments: &[rovewire_core::host::AttemptAttachment],
     ) -> Result<SubmitData, BridgeError> {
-        decode(self.request(
-            peer,
-            &LocalRequest::Submit {
+        let request = if attachments.is_empty() {
+            LocalRequest::Submit {
                 session_id,
                 request_id,
                 prompt,
                 profile_json: None,
-            },
-        )?)
+            }
+        } else {
+            LocalRequest::SubmitAttached {
+                session_id,
+                request_id,
+                prompt,
+                attachments,
+            }
+        };
+        decode(self.request(peer, &request)?)
     }
 
     pub(crate) fn live(
@@ -742,6 +778,7 @@ impl NativeHost for PiNativeHost {
                 &self.adapter_session,
                 &context.attempt_id,
                 &context.prompt,
+                &context.attachments,
             )
             .map_err(|error| error.core())?;
         let mut entries = data.events;

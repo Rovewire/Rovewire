@@ -2,9 +2,8 @@
 
 //! Conformance test against the real Node `pi-rovewire` adapter.
 //!
-//! The adapter worktree is discovered through `PI_ROVEWIRE_DIR` or the
-//! conventional sibling `.worktrees/pi-Rovewire`. When it is absent the test
-//! reports an explicit skip instead of silently substituting the fake adapter.
+//! Set PI_ROVEWIRE_REAL=1 and select this test with --ignored.
+//! PI_ROVEWIRE_DIR must point to a built adapter with the pinned Pi package.
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -25,29 +24,27 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const PROVIDER_ID: &str = "dsh2pi-conformance";
 const MODEL_ID: &str = "dsh2pi-conformance-model";
 
-fn adapter_dir() -> Option<PathBuf> {
-    // This conformance run needs a pinned Node adapter checkout and a built Pi
-    // package, so it is opt-in. Without it the test skips and the fake-adapter
-    // contracts remain the default coverage.
-    if std::env::var("PI_ROVEWIRE_REAL").as_deref() != Ok("1") {
-        eprintln!("SKIP real adapter conformance: set PI_ROVEWIRE_REAL=1 to run it");
-        return None;
-    }
+fn adapter_dir() -> PathBuf {
+    assert_eq!(
+        std::env::var("PI_ROVEWIRE_REAL").as_deref(),
+        Ok("1"),
+        "set PI_ROVEWIRE_REAL=1 to run real adapter conformance"
+    );
     let candidate = std::env::var("PI_ROVEWIRE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../pi-Rovewire"));
     let cli = candidate.join("dist/cli.js");
     let pi_cli = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
     let pi_pkg = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/index.js");
-    if cli.is_file() && pi_cli.is_file() && pi_pkg.is_file() {
-        Some(candidate)
-    } else {
-        eprintln!(
-            "SKIP real adapter conformance: adapter artifacts missing under {}",
-            candidate.display()
+    let mock_provider = candidate.join("tests/support/mock-openai.mjs");
+    for artifact in [cli, pi_cli, pi_pkg, mock_provider] {
+        assert!(
+            artifact.is_file(),
+            "missing real adapter artifact: {}",
+            artifact.display()
         );
-        None
     }
+    candidate
 }
 
 fn free_port() -> u16 {
@@ -210,13 +207,12 @@ async fn spawn_real_adapter(dir: &TempDir, adapter: &Path, address: &str, peer: 
 }
 
 fn write_session_fixture(dir: &TempDir, workspace: &Path, native_session_id: &str) {
-    let canonical = std::fs::canonicalize(workspace).unwrap();
     let header = json!({
         "type": "session",
         "version": 3,
         "id": native_session_id,
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "cwd": canonical.to_string_lossy(),
+        "cwd": workspace.to_string_lossy(),
     });
     let user = json!({
         "type": "message",
@@ -310,10 +306,9 @@ async fn stop(child: &mut Child) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real Pi stack; set PI_ROVEWIRE_REAL=1 and run with --ignored"]
 async fn real_adapter_host_session_shapes_conform() {
-    let Some(adapter) = adapter_dir() else {
-        return;
-    };
+    let adapter = adapter_dir();
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
     let client_key = SecretKey::generate();
@@ -469,6 +464,78 @@ async fn real_adapter_host_session_shapes_conform() {
             .any(|entry| entry.event_kind == "agent_output"),
         "real adapter history lost the agent output"
     );
+
+    let ApiResponse::HostCreateSession(created) = peer
+        .call(ApiRequest::HostCreateSession {
+            request_id: "conformance-create".into(),
+            host_ref: host_ref.clone(),
+            workspace_id: "ws".into(),
+            profile_json: json!({ "schema": "rovewire.agent-profile.v1", "workspace_id": "ws" })
+                .to_string(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected new session");
+    };
+    let mut task_ids = std::collections::BTreeSet::new();
+    for index in 0..3 {
+        let ApiResponse::SubmitTurn(turn) = peer
+            .call(ApiRequest::SubmitTurn {
+                request_id: format!("new-session-turn-{index}"),
+                session_id: created.session_id.clone(),
+                prompt: format!("give answer {index} for the reopened session"),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected submitted turn");
+        };
+        assert_eq!(
+            turn.state,
+            rovewire_protocol::session::AgentTaskState::Completed
+        );
+        assert!(task_ids.insert(turn.task_id));
+        let ApiResponse::HostBind(reopened) = peer
+            .call(host_bind(
+                &format!("new-session-reopen-{index}"),
+                &host_ref,
+                &created.native_session_id,
+                HostAccessMode::Continue,
+                None,
+                None,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected reopened session");
+        };
+        assert_eq!(reopened.session_id, created.session_id);
+        let import = reopened.imported.expect("readable session");
+        assert_eq!(import.cut_native_entry_id, None);
+        assert!(!import.has_more);
+    }
+    let ApiResponse::EventsAfter(reopened_history) = peer
+        .call(ApiRequest::EventsAfter {
+            session_id: created.session_id,
+            saved_cursor: 0,
+            max_entries: 256,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected reopened history");
+    };
+    for kind in ["user_input", "agent_output"] {
+        assert_eq!(
+            reopened_history
+                .entries
+                .iter()
+                .filter(|entry| entry.event_kind == kind)
+                .count(),
+            3,
+        );
+    }
 
     peer.detach();
     client.dispose().await.unwrap();

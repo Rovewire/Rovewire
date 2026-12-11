@@ -58,6 +58,18 @@ pub enum ApiRequest {
         session_id: String,
         prompt: String,
     },
+    HostAttachmentChunk {
+        session_id: String,
+        attachment: crate::AttachmentRef,
+        offset: u64,
+        data: String,
+    },
+    HostSubmitAttached {
+        request_id: String,
+        session_id: String,
+        prompt: String,
+        attachments: Vec<crate::AttachmentRef>,
+    },
     EventsAfter {
         session_id: String,
         saved_cursor: u64,
@@ -104,6 +116,17 @@ pub enum ApiRequest {
         workspace_id: String,
         profile_json: String,
     },
+    /// Admit a Core-backed host turn and return its durable receipt immediately.
+    HostSubmit {
+        request_id: String,
+        session_id: String,
+        prompt: String,
+    },
+    HostInputCandidates {
+        session_id: String,
+        kind: HostInputKind,
+        query: String,
+    },
     HostLive {
         session_id: String,
         #[serde(default)]
@@ -132,6 +155,13 @@ pub enum ApiRequest {
 impl ApiRequest {
     pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
         require(selected, NATIVE_API)?;
+        if matches!(
+            self,
+            Self::HostAttachmentChunk { .. } | Self::HostSubmitAttached { .. }
+        ) {
+            require(selected, HOST_SESSION_V1)?;
+            require(selected, crate::HOST_ATTACHMENTS_V1)?;
+        }
         if matches!(self, Self::DshSession { .. }) {
             require(selected, crate::DSH_SESSION_V1)?;
         }
@@ -148,6 +178,8 @@ impl ApiRequest {
                 | Self::HostCatalog { .. }
                 | Self::HostBind { .. }
                 | Self::HostCreateSession { .. }
+                | Self::HostSubmit { .. }
+                | Self::HostInputCandidates { .. }
                 | Self::HostLive { .. }
                 | Self::HostCancel { .. }
         ) {
@@ -171,6 +203,8 @@ pub enum ApiResponse {
     DshSession(serde_json::Value),
     CreateSession(SessionRecord),
     SubmitTurn(TurnOutcome),
+    HostSubmitAttached(TurnOutcome),
+    HostAttachmentChunk(u64),
     EventsAfter(PullBatch),
     AckCursor,
     GetSessionSnapshot(Snapshot),
@@ -180,6 +214,8 @@ pub enum ApiResponse {
     HostCatalog(HostCatalog),
     HostBind(HostBindResponse),
     HostCreateSession(HostCreated),
+    HostSubmit(TurnOutcome),
+    HostInputCandidates(Vec<HostInputCandidate>),
     HostLive(HostLiveResponse),
     HostCancel(HostCancelResponse),
     HostRead(HostReadResponse),
@@ -602,4 +638,20 @@ impl From<CoreError> for GatewayError {
             CoreError::Integrity | CoreError::Storage(_) => Self::unavailable(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostInputKind {
+    Command,
+    File,
+    Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct HostInputCandidate {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }

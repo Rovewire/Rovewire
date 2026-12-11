@@ -665,106 +665,26 @@ impl NodeCore {
     ) -> Result<HostBinding, CoreError> {
         authority.check_member(requester)?;
         authority.check_workspace(requester, workspace_id)?;
-        let fingerprint = fingerprint(
-            "host_bind",
-            &json!({
-                "host_ref": host_ref,
-                "native_session_id": native_session_id,
-                "mode": mode.as_str()
-            }),
-        );
+        let fingerprint = Self::host_bind_fingerprint(host_ref, native_session_id, mode);
         self.write(|| {
-            if let Some(row) = self.one(
-                "SELECT fingerprint, binding_id FROM host_binding_requests
-                 WHERE requester = ? AND request_id = ?",
-                &[SqlValue::text(requester), SqlValue::text(request_id)],
-            )? {
-                if row[0].as_text() != Some(fingerprint.as_str()) {
+            if let Some((row, replay)) = self.resolve_host_bind(requester, request_id, host_ref, native_session_id, mode, &fingerprint)? {
+                if row.binding_id != binding_id || row.workspace_id != workspace_id {
                     return Err(CoreError::Conflict);
                 }
-                let binding_id = row[1].as_text().ok_or(CoreError::Integrity)?;
-                let session_id = self
-                    .one(
-                        "SELECT session_id FROM host_bindings WHERE binding_id = ?",
-                        &[SqlValue::text(binding_id)],
-                    )?
-                    .and_then(|row| row[0].as_text().map(str::to_string))
-                    .ok_or(CoreError::Integrity)?;
-                return self
-                    .host_binding_row(&session_id)?
-                    .ok_or(CoreError::Integrity);
-            }
-            if let Some(existing) = self.one(
-                "SELECT session_id FROM host_bindings WHERE host_ref = ? AND native_session_id = ?",
-                &[SqlValue::text(host_ref), SqlValue::text(native_session_id)],
-            )? {
-                let session_id = existing[0]
-                    .as_text()
-                    .ok_or(CoreError::Integrity)?
-                    .to_string();
-                let row = self
-                    .host_binding_row(&session_id)?
-                    .ok_or(CoreError::Integrity)?;
-                let owner = self
-                    .one(
-                        "SELECT owner FROM sessions WHERE session_id = ?",
-                        &[SqlValue::text(&session_id)],
-                    )?
-                    .and_then(|row| row[0].as_text().map(str::to_string))
-                    .ok_or(CoreError::Integrity)?;
-                if owner != requester {
-                    return Err(CoreError::Forbidden);
+                if replay {
+                    return Ok(row);
                 }
-                // A read binding may be upgraded to continue with a new
-                // request_id. The original session and binding identity are
-                // retained; reusing the read request_id with another mode is a
-                // fingerprint conflict and is rejected before this point.
-                if row.mode == HostBindMode::Read && mode == HostBindMode::Continue {
-                    if row.binding_id != binding_id {
-                        return Err(CoreError::Conflict);
-                    }
+                if row.mode != mode {
                     self.none(
                         "UPDATE host_bindings SET mode = ?, profile_digest = ? WHERE session_id = ?",
-                        &[
-                            SqlValue::text(mode.as_str()),
-                            SqlValue::text(profile_digest),
-                            SqlValue::text(&session_id),
-                        ],
+                        &[SqlValue::text(mode.as_str()), SqlValue::text(profile_digest), SqlValue::text(&row.session_id)],
                     )?;
-                    self.none(
-                        "INSERT INTO host_binding_requests VALUES (?, ?, ?, ?)",
-                        &[
-                            SqlValue::text(requester),
-                            SqlValue::text(request_id),
-                            SqlValue::text(&fingerprint),
-                            SqlValue::text(&row.binding_id),
-                        ],
-                    )?;
-                    return self
-                        .host_binding_row(&session_id)?
-                        .ok_or(CoreError::Integrity);
-                }
-                // Reopening a session this requester already owns is the
-                // documented idempotent case ("bind is idempotent by
-                // (requester, request_id) and by (host_ref, native_session_id)").
-                // A routine second open uses a new request id and must return
-                // the retained session and binding, not a conflict. A different
-                // binding identity or a downgraded mode is a real conflict.
-                if row.binding_id != binding_id || row.mode != mode {
-                    return Err(CoreError::Conflict);
                 }
                 self.none(
                     "INSERT INTO host_binding_requests VALUES (?, ?, ?, ?)",
-                    &[
-                        SqlValue::text(requester),
-                        SqlValue::text(request_id),
-                        SqlValue::text(&fingerprint),
-                        SqlValue::text(&row.binding_id),
-                    ],
+                    &[SqlValue::text(requester), SqlValue::text(request_id), SqlValue::text(&fingerprint), SqlValue::text(&row.binding_id)],
                 )?;
-                return self
-                    .host_binding_row(&session_id)?
-                    .ok_or(CoreError::Integrity);
+                return self.host_binding_row(&row.session_id)?.ok_or(CoreError::Integrity);
             }
             let session = SessionRecord {
                 schema: "roverire.session.v1".into(),
@@ -811,6 +731,113 @@ impl NodeCore {
             self.host_binding_row(&session.session_id)?
                 .ok_or(CoreError::Integrity)
         })
+    }
+
+    fn host_bind_fingerprint(
+        host_ref: &str,
+        native_session_id: &str,
+        mode: HostBindMode,
+    ) -> String {
+        fingerprint(
+            "host_bind",
+            &json!({
+                "host_ref": host_ref,
+                "native_session_id": native_session_id,
+                "mode": mode.as_str()
+            }),
+        )
+    }
+
+    /// Check ownership and idempotency before opening the native session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_host_bind(
+        &self,
+        requester: &str,
+        request_id: &str,
+        host_ref: &str,
+        workspace_id: &str,
+        native_session_id: &str,
+        mode: HostBindMode,
+        authority: &Authority,
+    ) -> Result<(), CoreError> {
+        authority.check_member(requester)?;
+        authority.check_workspace(requester, workspace_id)?;
+        let fingerprint = Self::host_bind_fingerprint(host_ref, native_session_id, mode);
+        self.read(|| {
+            let existing = self.resolve_host_bind(
+                requester,
+                request_id,
+                host_ref,
+                native_session_id,
+                mode,
+                &fingerprint,
+            )?;
+            if existing.is_some_and(|(row, _)| row.workspace_id != workspace_id) {
+                return Err(CoreError::Conflict);
+            }
+            Ok(())
+        })
+    }
+
+    fn resolve_host_bind(
+        &self,
+        requester: &str,
+        request_id: &str,
+        host_ref: &str,
+        native_session_id: &str,
+        mode: HostBindMode,
+        fingerprint: &str,
+    ) -> Result<Option<(HostBinding, bool)>, CoreError> {
+        if let Some(row) = self.one(
+            "SELECT fingerprint, binding_id FROM host_binding_requests
+             WHERE requester = ? AND request_id = ?",
+            &[SqlValue::text(requester), SqlValue::text(request_id)],
+        )? {
+            if row[0].as_text() != Some(fingerprint) {
+                return Err(CoreError::Conflict);
+            }
+            let binding_id = row[1].as_text().ok_or(CoreError::Integrity)?;
+            let session_id = self
+                .one(
+                    "SELECT session_id FROM host_bindings WHERE binding_id = ?",
+                    &[SqlValue::text(binding_id)],
+                )?
+                .and_then(|row| row[0].as_text().map(str::to_string))
+                .ok_or(CoreError::Integrity)?;
+            let binding = self
+                .host_binding_row(&session_id)?
+                .ok_or(CoreError::Integrity)?;
+            return Ok(Some((binding, true)));
+        }
+        if let Some(existing) = self.one(
+            "SELECT session_id FROM host_bindings WHERE host_ref = ? AND native_session_id = ?",
+            &[SqlValue::text(host_ref), SqlValue::text(native_session_id)],
+        )? {
+            let session_id = existing[0]
+                .as_text()
+                .ok_or(CoreError::Integrity)?
+                .to_string();
+            let row = self
+                .host_binding_row(&session_id)?
+                .ok_or(CoreError::Integrity)?;
+            let owner = self
+                .one(
+                    "SELECT owner FROM sessions WHERE session_id = ?",
+                    &[SqlValue::text(&session_id)],
+                )?
+                .and_then(|row| row[0].as_text().map(str::to_string))
+                .ok_or(CoreError::Integrity)?;
+            if owner != requester {
+                return Err(CoreError::Forbidden);
+            }
+            if row.mode != mode
+                && !(row.mode == HostBindMode::Read && mode == HostBindMode::Continue)
+            {
+                return Err(CoreError::Conflict);
+            }
+            return Ok(Some((row, false)));
+        }
+        Ok(None)
     }
 
     /// Binding row for one Core Session, without authorization.
@@ -931,15 +958,18 @@ impl NodeCore {
             let binding = self
                 .host_binding_row(session_id)?
                 .ok_or(CoreError::NotFound)?;
-            if let (Some(existing), Some(proposed)) = (binding.cut_native_entry_id.as_deref(), cut)
+            // Older adapters reported an empty string for a session with no import cut.
+            let existing_cut = binding
+                .cut_native_entry_id
+                .as_deref()
+                .filter(|id| !id.is_empty());
+            let cut = cut.filter(|id| !id.is_empty());
+            if let (Some(existing), Some(proposed)) = (existing_cut, cut)
                 && existing != proposed
             {
                 return Err(CoreError::Conflict);
             }
-            let cut = binding
-                .cut_native_entry_id
-                .clone()
-                .or_else(|| cut.map(str::to_string));
+            let cut = existing_cut.or(cut).map(str::to_owned);
             let imported_through = imported_through
                 .map(str::to_string)
                 .or(binding.imported_through.clone());
@@ -1035,6 +1065,7 @@ impl NodeCore {
             authority,
             dispatch_available,
             AdmissionPolicy::QueueBusy,
+            None,
         )
     }
 
@@ -1057,6 +1088,30 @@ impl NodeCore {
             authority,
             dispatch_available,
             AdmissionPolicy::HostContinue,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_attached_host_turn(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        attachment_fingerprint: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
+        self.admit_turn_inner(
+            requester,
+            request_id,
+            session_id,
+            prompt,
+            authority,
+            dispatch_available,
+            AdmissionPolicy::HostContinue,
+            Some(attachment_fingerprint),
         )
     }
 
@@ -1070,12 +1125,24 @@ impl NodeCore {
         authority: &Authority,
         dispatch_available: bool,
         policy: AdmissionPolicy,
+        attachment_fingerprint: Option<&str>,
     ) -> Result<Option<TurnAdmission>, CoreError> {
-        let fingerprint = fingerprint(
-            "submit_turn",
-            &json!({"session_id": session_id, "prompt": prompt}),
-        );
-        let legacy = legacy_fingerprint("submit_turn", &[session_id, prompt]);
+        let (fingerprint, legacy) = match attachment_fingerprint {
+            Some(attachments) => (
+                fingerprint(
+                    "host_submit_attached",
+                    &json!({"session_id": session_id, "prompt": prompt, "attachments": attachments}),
+                ),
+                legacy_fingerprint("host_submit_attached", &[session_id, prompt, attachments]),
+            ),
+            None => (
+                fingerprint(
+                    "submit_turn",
+                    &json!({"session_id": session_id, "prompt": prompt}),
+                ),
+                legacy_fingerprint("submit_turn", &[session_id, prompt]),
+            ),
+        };
         self.write(|| {
             let session = self.authorize_read(requester, session_id, authority)?;
             if policy == AdmissionPolicy::HostContinue {
@@ -1174,6 +1241,7 @@ impl NodeCore {
                 task_id,
                 attempt_id,
                 prompt: prompt.into(),
+                attachments: Vec::new(),
             });
             Ok(Some(TurnAdmission { outcome, dispatch }))
         })
@@ -1918,6 +1986,7 @@ impl NodeCore {
                 task_id: row[1].as_text().ok_or(CoreError::Integrity)?.into(),
                 session_id: row[2].as_text().ok_or(CoreError::Integrity)?.into(),
                 prompt: String::new(),
+                attachments: Vec::new(),
             })?;
         }
         Ok(())
@@ -2149,6 +2218,27 @@ mod tests {
         assert_eq!(snapshot.log[0].event_kind, "agent_output");
         assert_eq!(snapshot.log[0].payload["text"], json!("one"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_empty_import_cut_accepts_the_first_real_cut() {
+        let (dir, core, authority) = host_rig("empty-cut");
+        let binding = bind(&core, &authority, "r1", "native-empty");
+        core.none(
+            "UPDATE host_bindings SET cut_native_entry_id = '' WHERE session_id = ?",
+            &[SqlValue::text(&binding.session_id)],
+        )
+        .unwrap();
+        let updated = core
+            .host_set_import(&binding.session_id, Some("real-cut"), Some("pos-0"), true)
+            .unwrap();
+        assert_eq!(updated.cut_native_entry_id.as_deref(), Some("real-cut"));
+        assert_eq!(
+            core.host_set_import(&binding.session_id, Some("other-cut"), None, true),
+            Err(CoreError::Conflict)
+        );
+        drop(core);
+        drop(dir);
     }
 
     #[test]

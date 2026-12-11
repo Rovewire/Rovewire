@@ -19,7 +19,7 @@ R1-A integrates Node Core, Gateway, Replica, and a controlled Host Adapter on th
 | Gateway | [Wire and flow control](docs/design/r1-a-gateway-wire.md), [Native API contract](docs/design/r1-a-native-api-freeze.md) |
 | Replica | [Replay, snapshots, and offline reads](docs/design/r1-a-replica-sync.md) |
 | Host Adapter | [Attempt lifecycle, projection, and recovery](docs/design/r1-a-host-adapter.md) |
-| Agent host connector | [Frozen `host_session_v1` decisions](docs/design/dsh2pi-host-session-wiring.md), [Pi connector](https://github.com/Rovewire/pi-Rovewire) |
+| Agent host connector | [Frozen `host_session_v1` decisions](docs/design/dsh2pi-host-session-wiring.md), [interactive sessions: attachments, streaming, slash/`@`](docs/design/dsh2pi-interaction-and-streaming.md), [Pi connector](https://github.com/Rovewire/pi-Rovewire) |
 
 To run the Rust workspace checks used by [CI](.github/workflows/protocol-interoperability.yml):
 

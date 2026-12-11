@@ -105,6 +105,16 @@ pub struct AttemptContext {
     pub task_id: String,
     pub attempt_id: String,
     pub prompt: String,
+    pub attachments: Vec<AttemptAttachment>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct AttemptAttachment {
+    pub path: std::path::PathBuf,
+    pub sha256: String,
+    pub bytes: u64,
+    pub media_type: String,
+    pub name: String,
 }
 
 /// Sink receiving events already classified by the adapter at projection
