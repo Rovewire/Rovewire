@@ -1065,6 +1065,7 @@ impl NodeCore {
             authority,
             dispatch_available,
             AdmissionPolicy::QueueBusy,
+            None,
         )
     }
 
@@ -1087,6 +1088,30 @@ impl NodeCore {
             authority,
             dispatch_available,
             AdmissionPolicy::HostContinue,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_attached_host_turn(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        attachment_fingerprint: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
+        self.admit_turn_inner(
+            requester,
+            request_id,
+            session_id,
+            prompt,
+            authority,
+            dispatch_available,
+            AdmissionPolicy::HostContinue,
+            Some(attachment_fingerprint),
         )
     }
 
@@ -1100,12 +1125,24 @@ impl NodeCore {
         authority: &Authority,
         dispatch_available: bool,
         policy: AdmissionPolicy,
+        attachment_fingerprint: Option<&str>,
     ) -> Result<Option<TurnAdmission>, CoreError> {
-        let fingerprint = fingerprint(
-            "submit_turn",
-            &json!({"session_id": session_id, "prompt": prompt}),
-        );
-        let legacy = legacy_fingerprint("submit_turn", &[session_id, prompt]);
+        let (fingerprint, legacy) = match attachment_fingerprint {
+            Some(attachments) => (
+                fingerprint(
+                    "host_submit_attached",
+                    &json!({"session_id": session_id, "prompt": prompt, "attachments": attachments}),
+                ),
+                legacy_fingerprint("host_submit_attached", &[session_id, prompt, attachments]),
+            ),
+            None => (
+                fingerprint(
+                    "submit_turn",
+                    &json!({"session_id": session_id, "prompt": prompt}),
+                ),
+                legacy_fingerprint("submit_turn", &[session_id, prompt]),
+            ),
+        };
         self.write(|| {
             let session = self.authorize_read(requester, session_id, authority)?;
             if policy == AdmissionPolicy::HostContinue {
@@ -1204,6 +1241,7 @@ impl NodeCore {
                 task_id,
                 attempt_id,
                 prompt: prompt.into(),
+                attachments: Vec::new(),
             });
             Ok(Some(TurnAdmission { outcome, dispatch }))
         })
@@ -1948,6 +1986,7 @@ impl NodeCore {
                 task_id: row[1].as_text().ok_or(CoreError::Integrity)?.into(),
                 session_id: row[2].as_text().ok_or(CoreError::Integrity)?.into(),
                 prompt: String::new(),
+                attachments: Vec::new(),
             })?;
         }
         Ok(())

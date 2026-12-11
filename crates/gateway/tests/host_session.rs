@@ -815,6 +815,122 @@ async fn a_busy_host_session_is_rejected_without_queueing_or_a_second_submit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachment_upload_resumes_on_a_new_link_and_gates_host_admission() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use rovewire_core::canonical::sha256_hex;
+    use rovewire_gateway::{AttachmentRef, HOST_ATTACHMENTS_V1};
+
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let (adapter, address) = spawn_fake(&dir, "normal");
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let peer_id = key.public();
+    let process = spawn_gateway(
+        &dir,
+        gateway_value(
+            &dir,
+            peer_id,
+            Some(address),
+            (&[peer_id], &[peer_id], &[peer_id]),
+            true,
+        ),
+    )
+    .await;
+    let client = Gateway::bind(client_config(key, process.addr().id))
+        .await
+        .unwrap();
+    let connect = || async {
+        let mut offer = HelloOffer::with_host_session();
+        offer.optional.push(HOST_ATTACHMENTS_V1.into());
+        client
+            .attach()
+            .dial_with_offer(process.addr().clone(), offer)
+            .await
+            .unwrap()
+    };
+    let peer = connect().await;
+    let ApiResponse::HostDescribe(describe) = peer.call(ApiRequest::HostDescribe).await.unwrap()
+    else {
+        panic!("expected host");
+    };
+    let ApiResponse::HostBind(binding) = peer
+        .call(host_bind(
+            "bind-attachment",
+            &describe.hosts[0].host_ref,
+            "native-a",
+            HostAccessMode::Continue,
+            None,
+            None,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected binding");
+    };
+
+    let attachment = AttachmentRef {
+        sha256: sha256_hex(b"hello world"),
+        bytes: 11,
+        media_type: "application/octet-stream".into(),
+        name: "note.txt".into(),
+    };
+    let chunk = |offset, bytes: &[u8]| ApiRequest::HostAttachmentChunk {
+        session_id: binding.session_id.clone(),
+        attachment: attachment.clone(),
+        offset,
+        data: STANDARD.encode(bytes),
+    };
+    let turn = ApiRequest::HostSubmitAttached {
+        request_id: "attached-turn".into(),
+        session_id: binding.session_id.clone(),
+        prompt: "Review the attachment".into(),
+        attachments: vec![attachment.clone()],
+    };
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(turn.clone()).await.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(fake_op_count(&dir, "submit_attached"), 0);
+    peer.detach();
+
+    let peer = connect().await;
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"wrong")).await.unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        peer.call(chunk(0, b"hello ")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(6)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"world")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(11)
+    );
+    assert_eq!(
+        peer.call(chunk(6, b"world")).await.unwrap(),
+        ApiResponse::HostAttachmentChunk(11)
+    );
+    let completed = peer.call(turn.clone()).await.unwrap();
+    assert!(matches!(completed, ApiResponse::HostSubmitAttached(_)));
+    assert_eq!(peer.call(turn).await.unwrap(), completed);
+    assert_eq!(fake_op_count(&dir, "submit_attached"), 1);
+
+    peer.detach();
+    client.dispose().await.unwrap();
+    process.dispose().await.unwrap();
+    stop_adapter(adapter).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disabled_host_after_restart_hides_the_capability_and_cached_references() {
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);

@@ -281,7 +281,7 @@ impl State {
             "open" => self.open(request),
             "create" => self.create(request),
             "read" => self.read(request),
-            "submit" => self.submit(request),
+            "submit" | "submit_attached" => self.submit(request),
             "live" => self.live(request),
             "cancel" => self.cancel(request),
             _ => Err(("invalid_request", "unknown operation")),

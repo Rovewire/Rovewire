@@ -58,6 +58,18 @@ pub enum ApiRequest {
         session_id: String,
         prompt: String,
     },
+    HostAttachmentChunk {
+        session_id: String,
+        attachment: crate::AttachmentRef,
+        offset: u64,
+        data: String,
+    },
+    HostSubmitAttached {
+        request_id: String,
+        session_id: String,
+        prompt: String,
+        attachments: Vec<crate::AttachmentRef>,
+    },
     EventsAfter {
         session_id: String,
         saved_cursor: u64,
@@ -132,6 +144,13 @@ pub enum ApiRequest {
 impl ApiRequest {
     pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
         require(selected, NATIVE_API)?;
+        if matches!(
+            self,
+            Self::HostAttachmentChunk { .. } | Self::HostSubmitAttached { .. }
+        ) {
+            require(selected, HOST_SESSION_V1)?;
+            require(selected, crate::HOST_ATTACHMENTS_V1)?;
+        }
         if matches!(self, Self::DshSession { .. }) {
             require(selected, crate::DSH_SESSION_V1)?;
         }
@@ -171,6 +190,8 @@ pub enum ApiResponse {
     DshSession(serde_json::Value),
     CreateSession(SessionRecord),
     SubmitTurn(TurnOutcome),
+    HostSubmitAttached(TurnOutcome),
+    HostAttachmentChunk(u64),
     EventsAfter(PullBatch),
     AckCursor,
     GetSessionSnapshot(Snapshot),
