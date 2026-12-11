@@ -31,7 +31,7 @@ The open decisions in #251 section 14 are resolved as follows.
 | 7 | Continuation authority scope | Workspace-level `continue_peers` in the Gateway configuration **plus** adapter-local adoption and a live adapter lease. A requester never asserts adoption. |
 | 8 | Create routing | The Pi host always reports `create_session.routing = "explicit_required"`. `create_session` never routes to Pi; new Pi Sessions use `host_create_session` with an explicit `host_ref`. The frozen `create_session` keeps its DSH-only meaning. |
 | 9 | Import bounds | `max_entries = 64`, `max_bytes = 1048576`, `max_partial_ms = 900000` (see section 6). |
-| 10 | Interaction capability | Pi input discovery uses the additive operation below. Unknown commands and unresolved typed references are rejected. |
+| 10 | Interaction capability | Pi input discovery uses the additive operation below; known slash commands and `@` references are resolved through the submit path, while unknown typed input is rejected. Pi attachments use the optional attachment channel described below. |
 | 11 | Ambiguous `create_session` | Cannot occur for Pi because routing is `explicit_required`. A node with more than one routable host still uses `host_create_session`; no new error code is added. |
 
 ### Pi input discovery
@@ -67,6 +67,34 @@ durable turn result.
   `unsupported_capability`; no fallback to `create_session` or prompt text.
 
 ## 3. Wire surface
+
+### Pi attachment channel
+
+The optional `host_attachments_v1` capability extends Pi continuation sessions.
+It is negotiated alongside `host_session_v1`. The authenticated requester sends
+`host_attachment_chunk { session_id, attachment, offset, data }` on separate
+request streams, where `data` is at most 16 KiB of bytes encoded in base64.
+`attachment` contains `sha256`, `bytes`, `media_type`, and `name`.
+The reply is the acknowledged end offset. On a lost reply the requester may
+repeat the same offset and bytes on a new link using the same peer identity.
+
+The Gateway scopes storage to the peer and Core session, checks the current
+continue grant, verifies size and SHA-256, decodes declared images within a
+4096-pixel per-side limit, and
+publishes the completed file by rename. Incomplete uploads cannot be
+resolved by `host_submit_attached { request_id, session_id, prompt, attachments }`.
+The submit request contains references and supports up to eight objects,
+8 MiB per object and 16 MiB total. The ordered manifest participates in
+the idempotency fingerprint. The Core receipt and busy semantics are the
+same as for plain text.
+
+The Gateway passes verified local references to the Pi connector through
+its token-authenticated `submit_attached` operation. Configure the Gateway and
+connector to use the same Pi host data directory. Images reach Pi RPC as
+`prompt.images`, while other files are referenced by name and local path for
+Pi's read tool. The storage directory holds up to 256 MiB or 4096 objects.
+Expired partial uploads are removed on a subsequent write after one hour.
+Completed files remain available for file references in Pi's native history.
 
 All gated operations require the negotiated capability, a trusted device, and
 the per-surface recheck in #251 section 8.2.

@@ -1,6 +1,8 @@
 //! Bidirectional Iroh transport and the R1-A Native API.
 
 mod api;
+mod attachments;
+pub use attachments::{AttachmentRef, HOST_ATTACHMENTS_V1};
 pub mod bridge;
 #[cfg(feature = "node-core")]
 mod core_service;

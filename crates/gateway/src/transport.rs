@@ -451,6 +451,9 @@ async fn accept_negotiate(
             if native_host {
                 supported.push(HOST_NATIVE_SESSION_V1);
             }
+            if host_available {
+                supported.push(crate::HOST_ATTACHMENTS_V1);
+            }
             if host_available || native_host {
                 supported.push(HOST_SESSION_V1);
             }
