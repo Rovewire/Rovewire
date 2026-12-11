@@ -793,12 +793,21 @@ async fn a_busy_host_session_is_rejected_without_queueing_or_a_second_submit() {
         panic!("expected bind")
     };
     let session_id = binding.session_id;
-    let pending = {
-        let peer = peer.clone();
-        let session_id = session_id.clone();
-        tokio::spawn(async move { peer.call(submit("turn-busy-1", &session_id, "first")).await })
+    let admit = || ApiRequest::HostSubmit {
+        request_id: "turn-busy-1".into(),
+        session_id: session_id.clone(),
+        prompt: "first".into(),
     };
-    let _ = active_attempt(&peer, &session_id).await;
+    let ApiResponse::HostSubmit(receipt) = peer.call(admit()).await.unwrap() else {
+        panic!("expected a host admission receipt")
+    };
+    use rovewire_protocol::session::AgentTaskState;
+    assert_eq!(receipt.state, AgentTaskState::Running);
+    let ApiResponse::HostSubmit(replay) = peer.call(admit()).await.unwrap() else {
+        panic!("expected the original host admission receipt")
+    };
+    assert_eq!(replay.task_id, receipt.task_id);
+    assert_eq!(replay.attempt_id, receipt.attempt_id);
     assert_eq!(
         peer.call(submit("turn-busy-2", &session_id, "second"))
             .await
@@ -806,7 +815,27 @@ async fn a_busy_host_session_is_rejected_without_queueing_or_a_second_submit() {
             .code,
         ErrorCode::SessionBusy
     );
-    timeout(DEADLINE, pending).await.unwrap().unwrap().unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let ApiResponse::Lookup(rovewire_gateway::Lookup::Task(task)) = peer
+                .call(ApiRequest::Lookup {
+                    request_id: "turn-busy-1".into(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected the durable receipt")
+            };
+            assert_eq!(task.task_id, receipt.task_id);
+            match task.state {
+                AgentTaskState::Running => sleep(Duration::from_millis(25)).await,
+                AgentTaskState::Completed => break,
+                state => panic!("unexpected turn state: {state:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(fake_op_count(&dir, "submit"), 1);
     peer.detach();
     client.dispose().await.unwrap();

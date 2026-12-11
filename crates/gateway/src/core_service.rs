@@ -100,7 +100,7 @@ struct Execution {
     requester: String,
     context: AttemptContext,
     outcome: TurnOutcome,
-    reply: JobReply,
+    reply: Option<JobReply>,
 }
 
 pub(crate) struct IngressClient(mpsc::Sender<Job>);
@@ -181,7 +181,9 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
         // If finalization already committed, abandonment keeps that outcome.
         let _ = client.call(move |core, _| core.abandon_attempt(&execution_context));
     }
-    let _ = reply.send(result);
+    if let Some(reply) = reply {
+        let _ = reply.send(result);
+    }
 }
 
 struct Admission {
@@ -353,8 +355,14 @@ impl Node {
             windows,
             reply,
         } = job;
+        let admit_only = matches!(&request, ApiRequest::HostSubmit { .. });
         match request {
             ApiRequest::SubmitTurn {
+                request_id,
+                session_id,
+                prompt,
+            }
+            | ApiRequest::HostSubmit {
                 request_id,
                 session_id,
                 prompt,
@@ -365,6 +373,7 @@ impl Node {
                     &request_id,
                     &session_id,
                     &prompt,
+                    admit_only,
                     reply,
                 );
             }
@@ -381,11 +390,18 @@ impl Node {
         request_id: &str,
         session_id: &str,
         prompt: &str,
+        admit_only: bool,
         reply: JobReply,
     ) {
         let admission = (|| {
             self.authority.check_member(&requester)?;
             let host_binding = self.core.host_binding(session_id)?;
+            if admit_only && host_binding.is_none() {
+                return Err(GatewayError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "not a Core-backed host session",
+                ));
+            }
             if let Some(binding) = &host_binding {
                 if !selected
                     .iter()
@@ -456,6 +472,19 @@ impl Node {
         })();
         match admission {
             Ok((admission, permit)) => {
+                let (reply, admission_reply) = if admit_only {
+                    let response =
+                        Reply::Ok(ApiResponse::HostSubmit(admission.outcome.clone().into()));
+                    (
+                        None,
+                        Some((
+                            reply,
+                            encode(&response, MAX_RESPONSE_BYTES).map(EncodedReply::plain),
+                        )),
+                    )
+                } else {
+                    (Some(reply), None)
+                };
                 if let Some(context) = admission.dispatch {
                     permit.expect("dispatch capacity reserved").send(Execution {
                         requester,
@@ -463,8 +492,11 @@ impl Node {
                         outcome: admission.outcome,
                         reply,
                     });
-                } else {
+                } else if let Some(reply) = reply {
                     let _ = reply.send(submit_reply(admission.outcome));
+                }
+                if let Some((reply, receipt)) = admission_reply {
+                    let _ = reply.send(receipt);
                 }
             }
             Err(error) => {
@@ -491,6 +523,8 @@ impl Node {
             .bridge()
             .describe(requester)
             .map_err(|error| error.gateway())?;
+        let mut operations = describe.operations;
+        operations.push("submit_admission".into());
         let mut constraints = describe.constraints;
         if describe.instance_id != host.settings().instance_id() {
             return Err(GatewayError::new(
@@ -517,7 +551,7 @@ impl Node {
             hosts: vec![HostDescription {
                 host_ref: describe.host_ref,
                 display_name: describe.display_name,
-                operations: describe.operations,
+                operations,
                 constraints,
             }],
         }))
@@ -1090,7 +1124,9 @@ impl Node {
                     )?
                     .into(),
             ),
-            ApiRequest::SubmitTurn { .. } => unreachable!("submission is dispatched separately"),
+            ApiRequest::SubmitTurn { .. } | ApiRequest::HostSubmit { .. } => {
+                unreachable!("submission is dispatched separately")
+            }
             ApiRequest::EventsAfter {
                 session_id,
                 saved_cursor,

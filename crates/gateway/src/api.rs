@@ -104,6 +104,12 @@ pub enum ApiRequest {
         workspace_id: String,
         profile_json: String,
     },
+    /// Admit a Core-backed host turn and return its durable receipt immediately.
+    HostSubmit {
+        request_id: String,
+        session_id: String,
+        prompt: String,
+    },
     HostLive {
         session_id: String,
         #[serde(default)]
@@ -148,6 +154,7 @@ impl ApiRequest {
                 | Self::HostCatalog { .. }
                 | Self::HostBind { .. }
                 | Self::HostCreateSession { .. }
+                | Self::HostSubmit { .. }
                 | Self::HostLive { .. }
                 | Self::HostCancel { .. }
         ) {
@@ -180,6 +187,7 @@ pub enum ApiResponse {
     HostCatalog(HostCatalog),
     HostBind(HostBindResponse),
     HostCreateSession(HostCreated),
+    HostSubmit(TurnOutcome),
     HostLive(HostLiveResponse),
     HostCancel(HostCancelResponse),
     HostRead(HostReadResponse),
