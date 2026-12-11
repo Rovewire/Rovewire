@@ -31,8 +31,23 @@ The open decisions in #251 section 14 are resolved as follows.
 | 7 | Continuation authority scope | Workspace-level `continue_peers` in the Gateway configuration **plus** adapter-local adoption and a live adapter lease. A requester never asserts adoption. |
 | 8 | Create routing | The Pi host always reports `create_session.routing = "explicit_required"`. `create_session` never routes to Pi; new Pi Sessions use `host_create_session` with an explicit `host_ref`. The frozen `create_session` keeps its DSH-only meaning. |
 | 9 | Import bounds | `max_entries = 64`, `max_bytes = 1048576`, `max_partial_ms = 900000` (see section 6). |
-| 10 | Interaction capability | Out of scope. Unknown slash/`@`/attachment input is `unsupported_capability`, never prompt text. |
+| 10 | Interaction capability | Pi input discovery uses the additive operation below. Unknown commands and unresolved typed references are rejected. |
 | 11 | Ambiguous `create_session` | Cannot occur for Pi because routing is `explicit_required`. A node with more than one routable host still uses `host_create_session`; no new error code is added. |
+
+### Pi input discovery
+
+`host_input_candidates` is an additive `host_session_v1` operation. It
+takes a bound Core `session_id`, a `kind` of `command`, `file`, or
+`session`, and a search `query` of at most 512 UTF-8 bytes. Its data is
+an array of candidates with `id`, `label`, and optional `description`.
+The Gateway checks membership, the binding, and workspace read and
+continue grants before forwarding the query with the authenticated peer
+and adapter binding ID. The Pi adapter rechecks the writable binding.
+
+Selections use the established `submit_turn` admission and receipt path.
+The adapter resolves references on the Pi host before invoking Pi RPC.
+A command handled without a model run returns its Pi notification as a
+durable turn result.
 
 ## 2. Negotiation and availability
 

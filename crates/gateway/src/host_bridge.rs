@@ -113,6 +113,11 @@ enum LocalRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
     },
+    InputCandidates {
+        session_id: &'a str,
+        kind: crate::HostInputKind,
+        query: &'a str,
+    },
     Read {
         session_id: &'a str,
         after_native_position: u64,
@@ -372,6 +377,23 @@ impl PiBridge {
             message: "Pi adapter reported an error".into(),
         });
         Err(BridgeError::new(error.code, error.message))
+    }
+
+    pub(crate) fn input_candidates(
+        &self,
+        peer: &str,
+        session_id: &str,
+        kind: crate::HostInputKind,
+        query: &str,
+    ) -> Result<Vec<crate::HostInputCandidate>, BridgeError> {
+        decode(self.request(
+            peer,
+            &LocalRequest::InputCandidates {
+                session_id,
+                kind,
+                query,
+            },
+        )?)
     }
 
     pub(crate) fn describe(&self, peer: &str) -> Result<DescribeData, BridgeError> {

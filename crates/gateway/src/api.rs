@@ -110,6 +110,11 @@ pub enum ApiRequest {
         session_id: String,
         prompt: String,
     },
+    HostInputCandidates {
+        session_id: String,
+        kind: HostInputKind,
+        query: String,
+    },
     HostLive {
         session_id: String,
         #[serde(default)]
@@ -155,6 +160,7 @@ impl ApiRequest {
                 | Self::HostBind { .. }
                 | Self::HostCreateSession { .. }
                 | Self::HostSubmit { .. }
+                | Self::HostInputCandidates { .. }
                 | Self::HostLive { .. }
                 | Self::HostCancel { .. }
         ) {
@@ -188,6 +194,7 @@ pub enum ApiResponse {
     HostBind(HostBindResponse),
     HostCreateSession(HostCreated),
     HostSubmit(TurnOutcome),
+    HostInputCandidates(Vec<HostInputCandidate>),
     HostLive(HostLiveResponse),
     HostCancel(HostCancelResponse),
     HostRead(HostReadResponse),
@@ -610,4 +617,20 @@ impl From<CoreError> for GatewayError {
             CoreError::Integrity | CoreError::Storage(_) => Self::unavailable(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostInputKind {
+    Command,
+    File,
+    Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct HostInputCandidate {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
