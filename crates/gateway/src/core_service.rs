@@ -911,6 +911,43 @@ impl Node {
         ))
     }
 
+    fn host_input_candidates(
+        &self,
+        requester: &str,
+        session_id: &str,
+        kind: crate::HostInputKind,
+        query: &str,
+    ) -> Result<ApiResponse, GatewayError> {
+        if query.len() > 512 || query.chars().any(char::is_control) {
+            return Err(GatewayError::new(
+                ErrorCode::InvalidRequest,
+                "invalid input query",
+            ));
+        }
+        let host = self.host()?;
+        let peer = Self::host_peer(requester)?;
+        let binding = self
+            .core
+            .host_binding_checked(requester, session_id, &self.authority)?;
+        if !host.settings().can_read(&binding.workspace_id, peer)
+            || !host.settings().can_continue(&binding.workspace_id, peer)
+        {
+            return Err(GatewayError::new(
+                ErrorCode::GrantDenied,
+                "workspace does not allow input discovery",
+            ));
+        }
+        let adapter_session = host
+            .adapter_binding(session_id)
+            .map(|binding| binding.adapter_session)
+            .unwrap_or(binding.binding_id);
+        let candidates = host
+            .bridge()
+            .input_candidates(requester, &adapter_session, kind, query)
+            .map_err(|error| error.gateway())?;
+        Ok(ApiResponse::HostInputCandidates(candidates))
+    }
+
     fn host_live(
         &self,
         requester: &str,
@@ -1055,6 +1092,11 @@ impl Node {
                 &workspace_id,
                 &profile_json,
             )?,
+            ApiRequest::HostInputCandidates {
+                session_id,
+                kind,
+                query,
+            } => self.host_input_candidates(requester, &session_id, kind, &query)?,
             ApiRequest::HostLive {
                 session_id,
                 after_live_checkpoint,
