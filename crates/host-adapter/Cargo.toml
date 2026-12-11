@@ -13,7 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-iroh-relay = { version = "=1.5.0", default-features = false, features = ["server", "tls-ring"] }
+iroh-relay = { version = "=1.6.0", default-features = false, features = ["server", "tls-ring"] }
 rovewire-gateway = { path = "../gateway" }
 rovewire-replica = { path = "../replica" }
 tempfile = "3"

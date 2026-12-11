@@ -22,7 +22,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
-iroh-relay = { version = "=1.5.0", default-features = false, features = ["server", "tls-ring"] }
+iroh-relay = { version = "=1.6.0", default-features = false, features = ["server", "tls-ring"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-std"] }
 
