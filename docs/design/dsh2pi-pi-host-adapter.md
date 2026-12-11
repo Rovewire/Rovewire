@@ -529,7 +529,10 @@ for the wire path.
 - macOS runtime acceptance. Linux was exercised under WSL2 with the real chain;
 - attachment to a live external Pi process;
 - token-level durable streaming over the Gateway;
-- typed slash actions, references, and attachments.
+- typed slash actions, references, and attachments in `host_session_v1`; the
+  separate interaction capability is approved in
+  [`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md) and
+  is not implemented.
 
 ## 11. Resolved decisions and remaining follow-ups
 
@@ -552,11 +555,14 @@ in runtime #253. The binding resolutions are:
    Sessions use `host_create_session`, while `create_session` keeps its DSH-only
    meaning.
 9. Import bounds are 64 entries, 1 MiB and 900000 ms.
-10. Typed slash actions, references and attachments are outside v1; unknown
-    input is `unsupported_capability`.
+10. Typed slash actions, references and attachments are outside `host_session_v1`;
+    unknown input is `unsupported_capability`. The separate optional interaction
+    capability is approved in
+    [`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md).
 11. A node with more than one routable host uses `host_create_session`; Pi has
     no ambiguous create path and no new error code is added.
 
 Pi reasoning publication remains a host policy choice; the current connector
-does not publish reasoning text by default. The separate interaction capability
-is a future design, not part of `host_session_v1`.
+does not publish reasoning text by default. The approved interaction design
+keeps that policy and requires a thinking status when reasoning text is not
+publishable, instead of fabricated content.

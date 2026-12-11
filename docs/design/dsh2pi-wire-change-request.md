@@ -50,7 +50,7 @@ This note is deliberately narrow:
 | Spell out acceptance, pre-dispatch failure, and ambiguous dispatch separately | Section 10 defines all three states with distinct evidence and recovery. Acceptance is not completion; a proven pre-dispatch failure is not `outcome_unknown`; an ambiguous dispatch is `outcome_unknown` and is never auto-resubmitted. | Busy typed error code. |
 | Replay the durable outbox without rerunning prompts; mark unprovable outcomes unknown | Section 10.5 replays durable outbox entries with their original ingress identity; Core dedups and returns the original cursor. Prompt dispatch is never replayed. An unprovable receipt/completion is `outcome_unknown`. | None. |
 | A disabled or unknown capability is not an empty catalog | Section 3.3 requires an explicit "host sessions unavailable" state. An absent capability or a forced operation is `unsupported_capability`; `hosts: []` means no host configured, not "disabled". No synthesized empty session list. | None. |
-| Recommend a separate optional interaction capability for typed slash actions, references, and attachments once the base Pi Session path is proven | Section 12 recommends a separate optional capability after the base path. Unknown command/reference/attachment semantics are not part of `host_session_v1` and are never smuggled into prompt text. | Follow-up design after acceptance. |
+| Recommend a separate optional interaction capability for typed slash actions, references, and attachments once the base Pi Session path is proven | The separate optional capability is now specified in `dsh2pi-interaction-and-streaming.md` (attachments, live streaming, and remote slash/`@` pass-through). Unknown command/reference/attachment semantics are not part of `host_session_v1` and are never smuggled into prompt text. | Freeze the capability and operation names before implementation. |
 
 ## 2. Frozen surface check
 
@@ -678,14 +678,22 @@ pre-settle visibility requirement is unmet, not silently waived.
 - no token-level durable streaming over the Gateway;
 - no remote workspace registration or remote repository creation;
 - no cross-requester binding or sharing in v1;
-- no typed slash actions, references, or attachments in `host_session_v1`.
+- no typed slash actions, references, or attachments in `host_session_v1`; the
+  separate interaction capability is defined in
+  [`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md).
 
 ### 12.2 Follow-up interaction capability
 
 Typed slash actions, `@references`, and attachments are not part of the base Pi
-Session path. Once catalog/bind/continue/create/submit/reconnect is proven, a
-separate optional interaction capability should define:
+Session path. The separate optional interaction capability is **approved** in
+[`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md),
+which defines:
 
+- an independent attachment data plane and a blocking input barrier with
+  explicit timeout and failure-unlock boundaries;
+- send-immediate optimistic rendering and live thinking/text/tool frames;
+- remote slash-command and `@`-reference catalogs served by the host and passed
+  through as structured input;
 - how a requester declares a typed action without sending its text as a prompt;
 - how a host returns a command result that is explicitly not a model turn;
 - how references and attachments are authorized, bounded, and correlated with
@@ -693,8 +701,8 @@ separate optional interaction capability should define:
 - how `handled` dispositions report command outcomes without fabricating a model
   round.
 
-Until that exists, unknown command/reference/attachment semantics fail
-explicitly (`unsupported`) and are never smuggled into `prompt`.
+This capability is a design; it is not implemented, and `host_session_v1` keeps
+unknown typed input as `unsupported` rather than smuggling it into `prompt`.
 
 ## 13. Rollout
 
@@ -707,8 +715,9 @@ explicitly (`unsupported`) and are never smuggled into `prompt`.
 4. The WSL real chain passed catalog, bounded import, continue-vs-create
    authority, submit, busy, cancellation evidence, reconnect and a disabled
    host. Do not mark a Windows-native real-stack row green without that run.
-5. The separate typed interaction capability remains a future design and is not
-   part of `host_session_v1`.
+5. The separate typed interaction capability is approved in
+   `dsh2pi-interaction-and-streaming.md` and is not implemented; it remains
+   outside `host_session_v1`.
 
 ## 14. Coordinator decisions (resolved)
 
@@ -723,7 +732,7 @@ explicitly (`unsupported`) and are never smuggled into `prompt`.
 | 7 | Continuation authority | Workspace-level `continue_peers` plus connector-local adoption and a live lease; requesters never assert adoption. |
 | 8 | Create routing | Pi reports `routing: "explicit_required"`; new Pi Sessions use `host_create_session`; `create_session` stays DSH-only. |
 | 9 | Import bounds | 64 entries, 1 MiB and 900000 ms. |
-| 10 | Interaction capability | Out of scope for v1; unknown slash/reference/attachment input is `unsupported_capability`. |
+| 10 | Interaction capability | Out of scope for `host_session_v1`; unknown slash/reference/attachment input is `unsupported_capability`. The separate capability is specified in `dsh2pi-interaction-and-streaming.md`. |
 | 11 | Ambiguous create | Pi has no ambiguous path; multi-host nodes use `host_create_session`; no new error code. |
 
 These decisions are implemented in runtime #253–#257 and plugin #31–#42. Real

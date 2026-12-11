@@ -12,6 +12,12 @@ request in `docs/design/dsh2pi-wire-change-request.md` (PR #251) on top of the
 adapter design in `docs/design/dsh2pi-pi-host-adapter.md` (PR #250). The local
 Gateway configuration is described in `docs/design/dsh2pi-pi-host-config.md`.
 
+The follow-up interactive surfaces (the attachment data plane, optimistic send
+with live streaming, and remote slash/`@` pass-through) are approved separately
+in
+[`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md).
+They belong to a separate optional capability and change nothing in this note.
+
 Nothing here changes the seven frozen Native API operation shapes, the Hello
 `required`/`optional` name-list shape, or any existing field of any operation.
 `host_session_v1` is additive and unreachable unless negotiated.
@@ -31,7 +37,7 @@ The open decisions in #251 section 14 are resolved as follows.
 | 7 | Continuation authority scope | Workspace-level `continue_peers` in the Gateway configuration **plus** adapter-local adoption and a live adapter lease. A requester never asserts adoption. |
 | 8 | Create routing | The Pi host always reports `create_session.routing = "explicit_required"`. `create_session` never routes to Pi; new Pi Sessions use `host_create_session` with an explicit `host_ref`. The frozen `create_session` keeps its DSH-only meaning. |
 | 9 | Import bounds | `max_entries = 64`, `max_bytes = 1048576`, `max_partial_ms = 900000` (see section 6). |
-| 10 | Interaction capability | Out of scope. Unknown slash/`@`/attachment input is `unsupported_capability`, never prompt text. |
+| 10 | Interaction capability | Out of scope for `host_session_v1`. Unknown slash/`@`/attachment input is `unsupported_capability`, never prompt text. The separate follow-up capability is specified in `dsh2pi-interaction-and-streaming.md`. |
 | 11 | Ambiguous `create_session` | Cannot occur for Pi because routing is `explicit_required`. A node with more than one routable host still uses `host_create_session`; no new error code is added. |
 
 ## 2. Negotiation and availability
@@ -302,6 +308,11 @@ replay, lost on adapter restart. Text deltas are an attempt-scoped draft;
 durable final supersedes the draft, and a late transient frame is dropped. On
 reconnect the client discards transient state and pulls the durable suffix with
 `events_after`.
+
+Live rendering is a first-class surface of the separate interactive capability
+in [`dsh2pi-interaction-and-streaming.md`](dsh2pi-interaction-and-streaming.md):
+optimistic send, thinking/text deltas, and tool state are required there, while
+the frame semantics above stay unchanged.
 
 Private host context, credentials, approval details, and full tool payloads
 never leave the adapter. Tool details are available only through the authorized
