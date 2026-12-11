@@ -207,13 +207,12 @@ async fn spawn_real_adapter(dir: &TempDir, adapter: &Path, address: &str, peer: 
 }
 
 fn write_session_fixture(dir: &TempDir, workspace: &Path, native_session_id: &str) {
-    let canonical = std::fs::canonicalize(workspace).unwrap();
     let header = json!({
         "type": "session",
         "version": 3,
         "id": native_session_id,
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "cwd": canonical.to_string_lossy(),
+        "cwd": workspace.to_string_lossy(),
     });
     let user = json!({
         "type": "message",
@@ -465,6 +464,78 @@ async fn real_adapter_host_session_shapes_conform() {
             .any(|entry| entry.event_kind == "agent_output"),
         "real adapter history lost the agent output"
     );
+
+    let ApiResponse::HostCreateSession(created) = peer
+        .call(ApiRequest::HostCreateSession {
+            request_id: "conformance-create".into(),
+            host_ref: host_ref.clone(),
+            workspace_id: "ws".into(),
+            profile_json: json!({ "schema": "rovewire.agent-profile.v1", "workspace_id": "ws" })
+                .to_string(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected new session");
+    };
+    let mut task_ids = std::collections::BTreeSet::new();
+    for index in 0..3 {
+        let ApiResponse::SubmitTurn(turn) = peer
+            .call(ApiRequest::SubmitTurn {
+                request_id: format!("new-session-turn-{index}"),
+                session_id: created.session_id.clone(),
+                prompt: format!("give answer {index} for the reopened session"),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected submitted turn");
+        };
+        assert_eq!(
+            turn.state,
+            rovewire_protocol::session::AgentTaskState::Completed
+        );
+        assert!(task_ids.insert(turn.task_id));
+        let ApiResponse::HostBind(reopened) = peer
+            .call(host_bind(
+                &format!("new-session-reopen-{index}"),
+                &host_ref,
+                &created.native_session_id,
+                HostAccessMode::Continue,
+                None,
+                None,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected reopened session");
+        };
+        assert_eq!(reopened.session_id, created.session_id);
+        let import = reopened.imported.expect("readable session");
+        assert_eq!(import.cut_native_entry_id, None);
+        assert!(!import.has_more);
+    }
+    let ApiResponse::EventsAfter(reopened_history) = peer
+        .call(ApiRequest::EventsAfter {
+            session_id: created.session_id,
+            saved_cursor: 0,
+            max_entries: 256,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected reopened history");
+    };
+    for kind in ["user_input", "agent_output"] {
+        assert_eq!(
+            reopened_history
+                .entries
+                .iter()
+                .filter(|entry| entry.event_kind == kind)
+                .count(),
+            3,
+        );
+    }
 
     peer.detach();
     client.dispose().await.unwrap();

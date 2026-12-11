@@ -958,15 +958,18 @@ impl NodeCore {
             let binding = self
                 .host_binding_row(session_id)?
                 .ok_or(CoreError::NotFound)?;
-            if let (Some(existing), Some(proposed)) = (binding.cut_native_entry_id.as_deref(), cut)
+            // Older adapters reported an empty string for a session with no import cut.
+            let existing_cut = binding
+                .cut_native_entry_id
+                .as_deref()
+                .filter(|id| !id.is_empty());
+            let cut = cut.filter(|id| !id.is_empty());
+            if let (Some(existing), Some(proposed)) = (existing_cut, cut)
                 && existing != proposed
             {
                 return Err(CoreError::Conflict);
             }
-            let cut = binding
-                .cut_native_entry_id
-                .clone()
-                .or_else(|| cut.map(str::to_string));
+            let cut = existing_cut.or(cut).map(str::to_owned);
             let imported_through = imported_through
                 .map(str::to_string)
                 .or(binding.imported_through.clone());
@@ -2176,6 +2179,27 @@ mod tests {
         assert_eq!(snapshot.log[0].event_kind, "agent_output");
         assert_eq!(snapshot.log[0].payload["text"], json!("one"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_empty_import_cut_accepts_the_first_real_cut() {
+        let (dir, core, authority) = host_rig("empty-cut");
+        let binding = bind(&core, &authority, "r1", "native-empty");
+        core.none(
+            "UPDATE host_bindings SET cut_native_entry_id = '' WHERE session_id = ?",
+            &[SqlValue::text(&binding.session_id)],
+        )
+        .unwrap();
+        let updated = core
+            .host_set_import(&binding.session_id, Some("real-cut"), Some("pos-0"), true)
+            .unwrap();
+        assert_eq!(updated.cut_native_entry_id.as_deref(), Some("real-cut"));
+        assert_eq!(
+            core.host_set_import(&binding.session_id, Some("other-cut"), None, true),
+            Err(CoreError::Conflict)
+        );
+        drop(core);
+        drop(dir);
     }
 
     #[test]

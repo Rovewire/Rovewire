@@ -882,19 +882,22 @@ impl Node {
             .clone()
             .or_else(|| page.last().map(|entry| entry.native_entry_id.clone()));
         let has_more = taken < open.entries.len() || open.has_more;
-        self.core.host_set_import(
-            session_id,
-            open.native_head.as_deref(),
-            imported_through.as_deref(),
-            !has_more,
-        )?;
+        let cut = open.native_head.as_deref().filter(|head| !head.is_empty());
+        self.core
+            .host_set_import(session_id, cut, imported_through.as_deref(), !has_more)
+            .map_err(|error| match error {
+                CoreError::Conflict => {
+                    GatewayError::new(ErrorCode::Conflict, "host import cut changed")
+                }
+                other => other.into(),
+            })?;
         let cursor = self
             .core
             .host_watermark(requester, session_id, &self.authority)?;
         Ok((
             cursor,
             Some(HostImportWindow {
-                cut_native_entry_id: open.native_head.clone(),
+                cut_native_entry_id: cut.map(str::to_owned),
                 imported_through,
                 has_more,
                 next_import_after: if has_more {
