@@ -48,7 +48,7 @@ implemented in runtime PR [#253](https://github.com/Rovewire/Rovewire/pull/253).
 | Workspace registration is local only | Remote peers never register, create, or map workspaces. Catalog exposes only already-registered workspaces; an unregistered session is hidden or shown without a path under host policy. | None. |
 | Preserve explicit denies and host approvals; do not widen defaults | Explicit deny wins over any default or negotiated capability. Host adoption/approval is checked before every continuation; capability negotiation never bypasses it. | Any default trust/grant change needs a separate proposal; this note makes none. |
 | Draw the line between a user Turn/Attempt, an observable model/tool round, and one ToolCall | Section 7.3 defines the four layers. Tool start/result correlate by the same stable `toolCallId`; a round is durable only when the host exposes a durable boundary. | Whether to expose an Attempt-scoped `step_id` label when Pi does not persist round boundaries. |
-| Do not infer internal reasoning or round boundaries the host does not expose | Pi 1.8.0 `turn_start`/`turn_end` are live-only; durable history does not fabricate per-round `step_state`. Reasoning is never inferred from hidden content. | Publication default for reasoning text. |
+| Do not infer internal reasoning or round boundaries the host does not expose | Pi 1.8.0 `turn_start`/`turn_end` are live-only; durable history does not fabricate per-round `step_state`. Thinking deltas come from Pi's published RPC events. | Publication default for historical reasoning text. |
 | Pi `handled`, `queued`, and `started` dispositions are not interchangeable | Section 7.5 maps each disposition separately. `handled` means the prompt was consumed without a model run; it creates no model-run Attempt/Step and no output. If the disposition is learned after an Attempt was provisionally allocated, that Attempt is closed unproven rather than completed. `queued` has no Attempt yet. `started` begins an Attempt. | Typed command semantics, if `handled` is to carry a command result, are follow-up design. |
 | An extension command consumed without a model run must not fabricate one | `handled` is recorded as host-handled with no model round. Without a typed interaction contract it is reported as an unproven host-handled outcome (`unsupported`), not as a completed turn; it is never converted into a synthetic assistant message. | Separate optional interaction capability for slash actions/references/attachments. |
 | Slow fixture: text and tool start visible before settle; reconnect shows one final message and one tool result | Section 10.3 defines the slow fixture acceptance matrix. Durable finals are separate from transient updates; reconnect pulls only the durable suffix. The pre-settle live rows require `host_live`; without it that criterion is unmet, not silently skipped. | Fixture implementation, `host_live` v1 decision, and DSH/Gateway execution. |
@@ -557,6 +557,7 @@ in runtime #253. The binding resolutions are:
 11. A node with more than one routable host uses `host_create_session`; Pi has
     no ambiguous create path and no new error code is added.
 
-Pi reasoning publication remains a host policy choice; the current connector
-does not publish reasoning text by default. The separate interaction capability
-is a future design, not part of `host_session_v1`.
+Authorized session readers receive Pi's `thinking_delta` events through
+`host_live` alongside text and tool updates. Historical reasoning projection
+remains a host policy choice. The separate interaction capability is outside
+`host_session_v1`.
