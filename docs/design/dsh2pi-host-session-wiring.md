@@ -12,6 +12,10 @@ request in `docs/design/dsh2pi-wire-change-request.md` (PR #251) on top of the
 adapter design in `docs/design/dsh2pi-pi-host-adapter.md` (PR #250). The local
 Gateway configuration is described in `docs/design/dsh2pi-pi-host-config.md`.
 
+See [interactive Pi Sessions](dsh2pi-interaction-and-streaming.md) for the
+implemented attachment channel and admission barrier, optimistic send with
+live streaming, and remote slash/`@` input.
+
 Nothing here changes the seven frozen Native API operation shapes, the Hello
 `required`/`optional` name-list shape, or any existing field of any operation.
 `host_session_v1` is additive and unreachable unless negotiated.
@@ -31,7 +35,7 @@ The open decisions in #251 section 14 are resolved as follows.
 | 7 | Continuation authority scope | Workspace-level `continue_peers` in the Gateway configuration **plus** adapter-local adoption and a live adapter lease. A requester never asserts adoption. |
 | 8 | Create routing | The Pi host always reports `create_session.routing = "explicit_required"`. `create_session` never routes to Pi; new Pi Sessions use `host_create_session` with an explicit `host_ref`. The frozen `create_session` keeps its DSH-only meaning. |
 | 9 | Import bounds | `max_entries = 64`, `max_bytes = 1048576`, `max_partial_ms = 900000` (see section 6). |
-| 10 | Interaction capability | Pi input discovery uses the additive operation below; known slash commands and `@` references are resolved through the submit path, while unknown typed input is rejected. Pi attachments use the optional attachment channel described below. |
+| 10 | Interactive Pi Sessions | Bound remote slash and `@` candidates use the Pi input discovery operation below. Verified file uploads use the optional `host_attachments_v1` channel. |
 | 11 | Ambiguous `create_session` | Cannot occur for Pi because routing is `explicit_required`. A node with more than one routable host still uses `host_create_session`; no new error code is added. |
 
 ### Pi input discovery
@@ -345,6 +349,10 @@ replay, lost on adapter restart. Text deltas are an attempt-scoped draft;
 durable final supersedes the draft, and a late transient frame is dropped. On
 reconnect the client discards transient state and pulls the durable suffix with
 `events_after`.
+
+The DSH requester uses these frames for
+[optimistic send and live rendering](dsh2pi-interaction-and-streaming.md#send-and-live-rendering),
+including Pi thinking, text deltas, and tool state.
 
 Private host context, credentials, approval details, and full tool payloads
 never leave the adapter. Tool details are available only through the authorized

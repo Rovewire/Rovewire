@@ -529,7 +529,9 @@ for the wire path.
 - macOS runtime acceptance. Linux was exercised under WSL2 with the real chain;
 - attachment to a live external Pi process;
 - token-level durable streaming over the Gateway;
-- typed slash actions, references, and attachments.
+See [interactive Pi Sessions](dsh2pi-interaction-and-streaming.md) for
+implemented remote input discovery, command and reference resolution, and
+attachment handling.
 
 ## 11. Resolved decisions and remaining follow-ups
 
@@ -552,12 +554,12 @@ in runtime #253. The binding resolutions are:
    Sessions use `host_create_session`, while `create_session` keeps its DSH-only
    meaning.
 9. Import bounds are 64 entries, 1 MiB and 900000 ms.
-10. Typed slash actions, references and attachments are outside v1; unknown
-    input is `unsupported_capability`.
+10. Pi input discovery extends `host_session_v1`. The optional
+    `host_attachments_v1` capability adds the verified attachment upload and
+    submit path. See [interactive Pi Sessions](dsh2pi-interaction-and-streaming.md).
 11. A node with more than one routable host uses `host_create_session`; Pi has
     no ambiguous create path and no new error code is added.
 
 Authorized session readers receive Pi's `thinking_delta` events through
 `host_live` alongside text and tool updates. Historical reasoning projection
-remains a host policy choice. The separate interaction capability is outside
-`host_session_v1`.
+remains a host policy choice.
