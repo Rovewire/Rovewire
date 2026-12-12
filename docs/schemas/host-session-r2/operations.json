@@ -1,0 +1,749 @@
+{
+  "host.describe": {
+    "input": [
+      "host_refs"
+    ],
+    "output": "profile and features",
+    "dsh": "Hello + configured bridges",
+    "pi": "Hello + configured bridges",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "catalog.list": {
+    "input": [
+      "workspace_ids",
+      "query",
+      "page",
+      "limit"
+    ],
+    "output": "workspace and opaque session handles",
+    "dsh": "list",
+    "pi": "SessionManager.list",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "catalog.search": {
+    "input": [
+      "workspace_ids",
+      "query",
+      "page",
+      "limit"
+    ],
+    "output": "filtered catalog and page",
+    "dsh": "list + local title filter",
+    "pi": "SessionManager.list + local title filter",
+    "evidence": {}
+  },
+  "session.create": {
+    "input": [
+      "profile"
+    ],
+    "output": "binding and session without a prompt",
+    "dsh": "create",
+    "pi": "create + Pi runtime",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "session.bind": {
+    "input": [
+      "native_handle",
+      "mode",
+      "import_after",
+      "max_entries"
+    ],
+    "output": "binding and import checkpoint",
+    "dsh": "observeSession",
+    "pi": "open and import",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "session.resume": {
+    "input": [],
+    "output": "active session without a prompt",
+    "dsh": null,
+    "pi": "ensureRuntime + get_state",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "session.rename": {
+    "input": [
+      "title"
+    ],
+    "output": "receipt and title",
+    "dsh": "rename",
+    "pi": "set_session_name + get_state",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "session.archive": {
+    "input": [
+      "archived"
+    ],
+    "output": "receipt and archive state",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "history.page": {
+    "input": [
+      "before",
+      "through",
+      "limit",
+      "max_bytes",
+      "window"
+    ],
+    "output": "stable historical cut",
+    "dsh": "observeSession",
+    "pi": "active branch",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "sync.snapshot": {
+    "input": [
+      "page",
+      "limit",
+      "max_bytes"
+    ],
+    "output": "immutable view and pages",
+    "dsh": "observeSession",
+    "pi": "active branch",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "sync.pull": {
+    "input": [
+      "view_id",
+      "after",
+      "limit",
+      "max_bytes",
+      "wait_ms"
+    ],
+    "output": "contiguous events or stale cursor",
+    "dsh": "observeSession",
+    "pi": "active branch",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations",
+        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "sync.ack": {
+    "input": [
+      "view_id",
+      "cursor"
+    ],
+    "output": "durable acknowledged cursor",
+    "dsh": "Core watermark",
+    "pi": "Core watermark",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "live.baseline": {
+    "input": [],
+    "output": "epoch and active blocks",
+    "dsh": "follow snapshot",
+    "pi": "assistant event cache",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "live.pull": {
+    "input": [
+      "epoch",
+      "after",
+      "limit",
+      "max_bytes",
+      "wait_ms"
+    ],
+    "output": "bounded deltas or gap",
+    "dsh": "follow assistant-stream",
+    "pi": "message_update",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "state.read": {
+    "input": [
+      "keys",
+      "after",
+      "timeout_ms"
+    ],
+    "output": "state projections",
+    "dsh": "state",
+    "pi": "get_state",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "state.wait": {
+    "input": [
+      "keys",
+      "after",
+      "timeout_ms"
+    ],
+    "output": "idle, input required or timeout",
+    "dsh": "wait",
+    "pi": null,
+    "evidence": {
+      "dsh": {
+        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts"
+      }
+    }
+  },
+  "message.submit": {
+    "input": [
+      "client_message_id",
+      "mode",
+      "content",
+      "client_time_zone",
+      "reply_to",
+      "profile_override"
+    ],
+    "output": "receipt followed by independent evidence",
+    "dsh": "prompt queue",
+    "pi": "prompt start",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations",
+        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "attempt.retry": {
+    "input": [
+      "attempt_id",
+      "reason"
+    ],
+    "output": "new attempt linked to its predecessor",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "attempt.cancel": {
+    "input": [
+      "attempt_id",
+      "reason"
+    ],
+    "output": "matched aborted attempt evidence",
+    "dsh": null,
+    "pi": "abort",
+    "evidence": {}
+  },
+  "request.lookup": {
+    "input": [
+      "original_request_id"
+    ],
+    "output": "original admission and latest outcome",
+    "dsh": "Gateway journal",
+    "pi": "Gateway and Core lookup",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider"
+      }
+    }
+  },
+  "queue.update": {
+    "input": [
+      "action",
+      "item_id",
+      "content",
+      "placement",
+      "position"
+    ],
+    "output": "accepted action and revision",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "interaction.respond": {
+    "input": [
+      "interaction_id",
+      "revision",
+      "decision",
+      "answers",
+      "value"
+    ],
+    "output": "one winning answer for a live interaction",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "input.candidates": {
+    "input": [
+      "kind",
+      "query",
+      "page"
+    ],
+    "output": "typed candidates",
+    "dsh": null,
+    "pi": "get_commands + scoped references",
+    "evidence": {}
+  },
+  "command.invoke": {
+    "input": [
+      "command_id",
+      "arguments",
+      "content"
+    ],
+    "output": "explicit command receipt",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "model.list": {
+    "input": [
+      "page"
+    ],
+    "output": "choices and safe failures",
+    "dsh": "modelCatalog",
+    "pi": "get_available_models",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "model.select": {
+    "input": [
+      "model",
+      "scope"
+    ],
+    "output": "receipt and observed selection",
+    "dsh": null,
+    "pi": "set_model + get_state",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts"
+      }
+    }
+  },
+  "context.compact": {
+    "input": [
+      "instructions",
+      "expected_range"
+    ],
+    "output": "receipt followed by the observed boundary",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "session.fork": {
+    "input": [
+      "anchor",
+      "allow_migration",
+      "title"
+    ],
+    "output": "distinct child with source anchor",
+    "dsh": "fork through visible message",
+    "pi": null,
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway, installed stream controller and simulated mutations"
+      }
+    }
+  },
+  "session.clone": {
+    "input": [
+      "anchor",
+      "allow_migration",
+      "title"
+    ],
+    "output": "full-copy child and source",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "history.revert": {
+    "input": [
+      "anchor",
+      "preview"
+    ],
+    "output": "preview or receipt for history only",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "workspace.restore": {
+    "input": [
+      "anchor",
+      "preview"
+    ],
+    "output": "preview or receipt for files only",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "agent.list": {
+    "input": [
+      "page"
+    ],
+    "output": "authorized children",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "agent.start": {
+    "input": [
+      "profile",
+      "content"
+    ],
+    "output": "child receipt",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "agent.send": {
+    "input": [
+      "agent_id",
+      "content"
+    ],
+    "output": "child delivery receipt",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "agent.interrupt": {
+    "input": [
+      "agent_id"
+    ],
+    "output": "child interruption evidence",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "job.list": {
+    "input": [
+      "page"
+    ],
+    "output": "job page",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "job.cancel": {
+    "input": [
+      "job_id"
+    ],
+    "output": "matched job receipt",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "plan.update": {
+    "input": [
+      "plan",
+      "revision"
+    ],
+    "output": "accepted revision",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  },
+  "resource.begin": {
+    "input": [
+      "kind",
+      "media_type",
+      "bytes",
+      "sha256",
+      "name"
+    ],
+    "output": "scoped upload handle",
+    "dsh": "Core staging",
+    "pi": "Core staging",
+    "evidence": {
+      "dsh": {
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "resource.write": {
+    "input": [
+      "upload_id",
+      "offset",
+      "data",
+      "chunk_sha256"
+    ],
+    "output": "next verified offset",
+    "dsh": "Core ranged write",
+    "pi": "Core ranged write",
+    "evidence": {
+      "dsh": {
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "resource.finish": {
+    "input": [
+      "upload_id"
+    ],
+    "output": "verified resource",
+    "dsh": "Core verification",
+    "pi": "Core verification",
+    "evidence": {
+      "dsh": {
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "resource.read": {
+    "input": [
+      "resource_id",
+      "offset",
+      "max_bytes",
+      "expected_sha256"
+    ],
+    "output": "data and digest",
+    "dsh": "Core scoped range",
+    "pi": "Core scoped range",
+    "evidence": {
+      "dsh": {
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "environment": "paired gateway and local provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs"
+      }
+    }
+  },
+  "extension.invoke": {
+    "input": [
+      "namespace",
+      "version",
+      "action",
+      "value"
+    ],
+    "output": "registered extension result",
+    "dsh": null,
+    "pi": null,
+    "evidence": {}
+  }
+}

@@ -1,0 +1,204 @@
+use rovewire_core::{
+    canonical::sha256_hex,
+    exchange::{Binding, Journal},
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn binding() -> Binding {
+    Binding::new(
+        "host",
+        "workspace",
+        "native",
+        "local",
+        "adapter",
+        "continue",
+    )
+}
+fn row(n: usize) -> Value {
+    json!({"key":n.to_string(),"kind":"message.committed","entity_id":format!("m{n}"),"payload":{"message_id":format!("m{n}"),"content":[{"type":"text","id":"p","text":"hello"}]}})
+}
+
+#[test]
+fn immutable_cuts_conflicts_and_recovery() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let mut store = Journal::open(&path).unwrap();
+    let b = store.bind("p", &binding()).unwrap();
+    assert_eq!(store.bind("p", &binding()).unwrap().session, b.session);
+    assert!(store.binding("other", &b.session).is_err());
+    store.begin("p", "key", "digest", &json!({})).unwrap();
+    assert!(store.begin("p", "key", "digest", &json!({})).is_err());
+    store
+        .ingest(&b, &Value::Null, &json!("a"), &[row(1), row(2)])
+        .unwrap();
+    let first = store
+        .page(&b, "sync.snapshot", &json!({"limit":1}))
+        .unwrap();
+    let mut bad = row(1);
+    bad["payload"]["message_id"] = json!("wrong");
+    assert_eq!(
+        store.ingest(&b, &json!("a"), &json!("bad"), &[row(3), bad]),
+        Err("integrity_failure")
+    );
+    assert_eq!(store.tail(&b).unwrap(), 2);
+    drop(store);
+    let mut store = Journal::open(&path).unwrap();
+    assert!(store.lookup("p", "key").unwrap().unwrap().2.is_none());
+    assert!(store.lookup("other", "key").unwrap().is_none());
+    store.finish("p", "key", &json!({"ok":true})).unwrap();
+    assert!(store.finish("p", "key", &json!({})).is_err());
+    store
+        .ingest(&b, &json!("a"), &json!("b"), &[row(2), row(3)])
+        .unwrap();
+    let last = store
+        .page(&b, "sync.snapshot", &json!({"page":first["next"]}))
+        .unwrap();
+    assert_eq!(last["snapshot_id"], first["snapshot_id"]);
+    assert_eq!(last["records"][0]["cursor"], "2");
+    assert_eq!(last["has_more"], false);
+    let pull = store
+        .page(&b, "sync.pull", &json!({"view_id":b.view,"after":"2"}))
+        .unwrap();
+    assert_eq!(pull["events"][0]["cursor"], "3");
+    assert!(
+        store
+            .page(&b, "sync.ack", &json!({"view_id":b.view,"cursor":"4"}))
+            .is_err()
+    );
+    assert!(
+        store
+            .page(&b, "sync.pull", &json!({"view_id":"wrong","after":"0"}))
+            .is_err()
+    );
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn immutable_resources_check_integrity_and_peer() {
+    let mut j = Journal::open(Path::new(":memory:")).unwrap();
+    let b = binding();
+    let data = b"abcdef";
+    let hash = sha256_hex(data);
+    let (upload, _) = j
+        .resource(
+            "p",
+            &b,
+            "resource.begin",
+            &json!({"kind":"file","media_type":"text/plain","bytes":"6","sha256":hash}),
+            &[],
+        )
+        .unwrap();
+    let id = &upload["upload_id"];
+    let write = |at: &str, bytes: &[u8]| json!({"upload_id":id,"offset":at,"chunk_sha256":sha256_hex(bytes)});
+    assert!(
+        j.resource("p", &b, "resource.write", &write("1", b"a"), b"a")
+            .is_err()
+    );
+    for _ in 0..2 {
+        j.resource("p", &b, "resource.write", &write("0", b"abc"), b"abc")
+            .unwrap();
+    }
+    assert!(
+        j.resource("p", &b, "resource.write", &write("0", b"xyz"), b"xyz")
+            .is_err()
+    );
+    assert_eq!(
+        j.resource("p", &b, "resource.write", &write("2", b"c\0"), b"c\0"),
+        Err("conflict")
+    );
+    let finish = json!({"upload_id":id});
+    assert!(
+        j.resource("p", &b, "resource.finish", &finish, &[])
+            .is_err()
+    );
+    j.resource("p", &b, "resource.write", &write("3", b"def"), b"def")
+        .unwrap();
+    j.resource("p", &b, "resource.finish", &finish, &[])
+        .unwrap();
+    let read = json!({"resource_id":id,"offset":"1","max_bytes":3,"expected_sha256":hash});
+    assert!(j.resource("q", &b, "resource.read", &read, &[]).is_err());
+    assert_eq!(
+        j.resource("p", &b, "resource.read", &read, &[]).unwrap().1,
+        b"bcd"
+    );
+}
+
+#[test]
+fn indexed_history_samples() {
+    for size in [100, 1000, 10000] {
+        let mut j = Journal::open(Path::new(":memory:")).unwrap();
+        let b = binding();
+        let mut prev = Value::Null;
+        for i in (0..size).step_by(100) {
+            let next = json!(i.to_string());
+            j.ingest(&b, &prev, &next, &(i..i + 100).map(row).collect::<Vec<_>>())
+                .unwrap();
+            prev = next;
+        }
+        let read = || j.page(&b, "history.page", &json!({})).unwrap();
+        assert_eq!(read()["records"].as_array().unwrap().len(), 50);
+        let samples: Vec<_> = (0..30)
+            .map(|_| {
+                let now = std::time::Instant::now();
+                let page = read();
+                let elapsed = now.elapsed().as_micros();
+                assert_eq!(page["records"][49]["cursor"], size.to_string());
+                elapsed
+            })
+            .collect();
+        println!("tail_us {size} {samples:?}");
+    }
+}
+
+#[test]
+fn resume_large_resource_after_reopen() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let mut store = Journal::open(&path).unwrap();
+    let b = store.bind("peer", &binding()).unwrap();
+    let bytes: Vec<u8> = (0..8388608)
+        .map(|i| ((i / 32768 + i) % 251) as u8)
+        .collect();
+    let sha = sha256_hex(&bytes);
+    let now = std::time::Instant::now();
+    let meta = json!({"kind":"file","bytes":"8388608","sha256":sha});
+    let id = store
+        .resource("peer", &b, "resource.begin", &meta, &[])
+        .unwrap()
+        .0["upload_id"]
+        .clone();
+    for (i, data) in bytes.chunks(32768).enumerate() {
+        let body =
+            json!({"offset":(i*32768).to_string(),"upload_id":id,"chunk_sha256":sha256_hex(data)});
+        let next = store
+            .resource("peer", &b, "resource.write", &body, data)
+            .unwrap();
+        if i == 127 {
+            drop(store);
+            store = Journal::open(&path).unwrap();
+            assert_eq!(
+                store
+                    .resource("peer", &b, "resource.write", &body, data)
+                    .unwrap(),
+                next
+            );
+        }
+    }
+    store
+        .resource("peer", &b, "resource.finish", &json!({"upload_id":id}), &[])
+        .unwrap();
+    let elapsed = now.elapsed();
+    for (i, data) in bytes.chunks(262144).enumerate() {
+        let body = json!({"offset":(i*262144).to_string(),"resource_id":id,"max_bytes":262144,"expected_sha256":sha});
+        let answer = store
+            .resource("peer", &b, "resource.read", &body, &[])
+            .unwrap();
+        assert_eq!(answer.1, data);
+        assert_eq!(answer.0["eof"], i == 31);
+    }
+    println!(
+        "resource_8mib_us write_finish={} read={}",
+        elapsed.as_micros(),
+        (now.elapsed() - elapsed).as_micros()
+    );
+}

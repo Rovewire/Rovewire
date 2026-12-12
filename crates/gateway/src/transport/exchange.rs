@@ -1,0 +1,1109 @@
+//! Opt-in session service. Never probe a legacy local endpoint with an R2 request.
+use super::*;
+use crate::{HostAccessMode, HostCatalog};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rovewire_core::{
+    canonical::sha256_hex,
+    exchange::{Binding, Journal, Result as R},
+};
+use rovewire_protocol::exchange::decimal;
+use serde_json::{Value, json};
+use std::{path::Path, sync::Mutex};
+
+pub(super) struct Runtime {
+    store: Arc<Mutex<Journal>>,
+    dsh: bool,
+    pi: bool,
+    pulls: Mutex<HashSet<String>>,
+}
+struct Route<'a> {
+    rt: &'a Runtime,
+    state: &'a State,
+    link: &'a Link,
+}
+struct Pull<'a>(&'a Runtime, String);
+impl Drop for Pull<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.0.pulls.lock() {
+            set.remove(&self.1);
+        }
+    }
+}
+fn code(err: GatewayError) -> &'static str {
+    match err.code {
+        ErrorCode::GrantDenied | ErrorCode::Authentication => "grant_denied",
+        ErrorCode::Revoked => "revoked",
+        ErrorCode::InvalidRequest => "invalid_request",
+        ErrorCode::NotFound => "not_found",
+        ErrorCode::StaleCursor => "stale_cursor",
+        ErrorCode::Conflict => "conflict",
+        ErrorCode::SessionBusy => "session_busy",
+        ErrorCode::UnsupportedCapability => "unsupported_capability",
+        ErrorCode::PayloadTooLarge => "payload_too_large",
+        ErrorCode::Backpressure => "backpressure",
+        ErrorCode::ExecutionFailed => "execution_failed",
+        ErrorCode::OutcomeUnknown => "outcome_unknown",
+        _ => "gateway_unavailable",
+    }
+}
+fn s(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or_default().into()
+}
+fn handle(peer: &str, host: &str, workspace: &str, native: &str) -> String {
+    sha256_hex(
+        json!([peer, host, workspace, native])
+            .to_string()
+            .as_bytes(),
+    )
+}
+fn features(dsh: bool, write: bool) -> Vec<&'static str> {
+    let mut names = vec![
+        "host.describe",
+        "catalog.list",
+        "catalog.search",
+        "session.bind",
+        "request.lookup",
+        "history.page",
+        "sync.snapshot",
+        "sync.pull",
+        "sync.ack",
+        "state.read",
+        "content.text",
+        "resource.read",
+    ];
+    if write {
+        names.extend([
+            "session.create",
+            "message.submit",
+            "resource.begin",
+            "resource.write",
+            "resource.finish",
+        ])
+    }
+    if dsh {
+        names.extend(["state.wait", "live.baseline", "live.pull"]);
+        if write {
+            names.extend([
+                "content.image",
+                "content.interleaved",
+                "session.rename",
+                "model.list",
+                "session.fork",
+            ])
+        }
+    }
+    if !dsh {
+        names.extend(["live.baseline", "live.pull"]);
+        if write {
+            names.extend([
+                "attempt.cancel",
+                "content.image",
+                "content.file",
+                "session.resume",
+                "session.rename",
+                "model.list",
+                "model.select",
+                "input.candidates",
+            ])
+        }
+    }
+    names
+}
+fn profile(host: &str, write: bool) -> Value {
+    let dsh = host == DSH_HOST_REF;
+    let fs = features(dsh, write)
+        .into_iter()
+        .map(|name| {
+            let direction = match name {
+                "sync.pull" | "live.pull" => "subscribe",
+                "session.create" | "session.bind" | "message.submit" | "attempt.cancel"
+                | "session.resume" | "session.rename" | "session.fork" | "model.select"
+                | "resource.begin" | "resource.write" | "resource.finish" => "write",
+                _ => "read",
+            };
+            let mut f = json!({"name":name,"directions":[direction],"version":1});
+            if name == "session.fork" {
+                f["kinds"] = json!(["message"]);
+                f["modes"] = json!(["through"]);
+            }
+            if name == "model.select" {
+                f["modes"] = json!(["session"]);
+            }
+            if name == "message.submit" {
+                f["modes"] = if dsh {
+                    json!(["queue"])
+                } else {
+                    json!(["start"])
+                }
+            }
+            if matches!(name, "content.image" | "content.file") {
+                f["directions"] = json!(["write"]);
+                f["modes"] = if dsh {
+                    json!(["interleaved", "media_only"])
+                } else {
+                    json!(["after_text"])
+                };
+                if dsh {
+                    f["limits"] = json!({"inline_image_bytes":32768})
+                }
+            }
+            if name == "content.interleaved" {
+                f["directions"] = json!(["write"]);
+                f["kinds"] = json!(["text", "image"]);
+            }
+            if name == "content.text" && write {
+                f["directions"] = json!(["read", "write"])
+            }
+            f
+        })
+        .collect::<Vec<_>>();
+    json!({"host_ref":host,"profile_id":format!("{host}/2/{write}"),"epoch":"1","features":fs,"adapter_version":"unknown","native_version":"unknown",
+ "limits":{"request_bytes":65536,"response_bytes":8388608,"entries":256,"upload_bytes":32768,"download_bytes":262144,"file_bytes":8388608}})
+}
+
+impl Runtime {
+    pub(super) fn open(path: &Path, dsh: bool, pi: bool) -> Result<Self, GatewayError> {
+        Ok(Self {
+            store: Arc::new(Mutex::new(
+                Journal::open(path).map_err(|_| GatewayError::unavailable())?,
+            )),
+            dsh,
+            pi,
+            pulls: Mutex::default(),
+        })
+    }
+    async fn db<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Journal) -> R<T> + Send + 'static,
+    ) -> R<T> {
+        let db = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut j = db.lock().map_err(|_| "gateway_unavailable")?;
+            f(&mut j)
+        })
+        .await
+        .map_err(|_| "gateway_unavailable")?
+    }
+    pub(super) async fn exchange(&self, state: &State, link: &Link, x: &Exchange) -> Value {
+        let route = Route {
+            rt: self,
+            state,
+            link,
+        };
+        match route.run(x).await {
+            Ok(v) => v,
+            Err(e) => x.reply(Err(e)),
+        }
+    }
+}
+
+impl Route<'_> {
+    async fn check(&self) -> R<()> {
+        if !self
+            .state
+            .allowed_peers
+            .contains(&self.link.conn.remote_id())
+        {
+            return Err("grant_denied");
+        }
+        if let Some(core) = &self.state.core {
+            core.check_r2(self.link.requester.clone())
+                .await
+                .map_err(code)?
+        }
+        Ok(())
+    }
+    async fn api(&self, dsh: bool, req: ApiRequest) -> R<ApiResponse> {
+        if dsh {
+            if !self.rt.dsh {
+                return Err("unsupported_capability");
+            }
+            return self
+                .state
+                .dsh
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .host_request(self.link.conn.remote_id(), &req)
+                .await
+                .map_err(code)?
+                .ok_or("unsupported_capability");
+        }
+        if !self.rt.pi {
+            return Err("unsupported_capability");
+        }
+        let data = self
+            .state
+            .core
+            .as_ref()
+            .ok_or("gateway_unavailable")?
+            .call(
+                self.link.requester.clone(),
+                self.link.selected.clone(),
+                req,
+                self.link.windows.clone(),
+            )
+            .await
+            .map_err(code)?;
+        decode::<Reply<ApiResponse>>(&data.bytes)
+            .and_then(Reply::into_result)
+            .map_err(code)
+    }
+    async fn catalog(&self, h: &str) -> R<HostCatalog> {
+        match self
+            .api(
+                h == DSH_HOST_REF,
+                ApiRequest::HostCatalog {
+                    host_refs: vec![h.into()],
+                    workspace_ids: vec![],
+                },
+            )
+            .await?
+        {
+            ApiResponse::HostCatalog(c) => Ok(c),
+            _ => Err("gateway_unavailable"),
+        }
+    }
+    async fn allowed(&self, h: &str, w: &str, write: bool) -> R<()> {
+        self.check().await?;
+        if h == DSH_HOST_REF {
+            return if self.rt.dsh {
+                Ok(())
+            } else {
+                Err("unsupported_capability")
+            };
+        }
+        if !self.rt.pi {
+            return Err("unsupported_capability");
+        }
+        let rt = self.state.host.as_ref().ok_or("gateway_unavailable")?;
+        let p = self.link.conn.remote_id();
+        if !rt.settings().can_read(w, p) || write && !rt.settings().can_continue(w, p) {
+            return Err("grant_denied");
+        }
+        let r = rt.clone();
+        let peer = self.link.requester.clone();
+        let host = tokio::task::spawn_blocking(move || r.host_ref(&peer))
+            .await
+            .map_err(|_| "gateway_unavailable")?
+            .map_err(|_| "gateway_unavailable")?;
+        if host != h {
+            return Err("stale_binding");
+        }
+        Ok(())
+    }
+    async fn run(&self, x: &Exchange) -> R<Value> {
+        self.check().await?;
+        x.validate()?;
+        let op = x.op.as_str();
+        let t = &x.target;
+        let b = &x.body;
+        let peer = &self.link.requester;
+        if !x.extensions.is_empty() || !x.accept_loss.is_empty() {
+            return Err("unsupported_semantics");
+        }
+        if op == "host.describe" {
+            if !x.if_match.is_null() || !x.requires.is_empty() {
+                return Err("unsupported_semantics");
+            }
+            let mut hosts = vec![];
+            let mut profiles = vec![];
+            for dsh in [true, false] {
+                if !(if dsh { self.rt.dsh } else { self.rt.pi }) {
+                    continue;
+                }
+                let ApiResponse::HostDescribe(list) =
+                    self.api(dsh, ApiRequest::HostDescribe).await?
+                else {
+                    return Err("gateway_unavailable");
+                };
+                for h in list.hosts {
+                    if b["host_refs"]
+                        .as_array()
+                        .is_some_and(|a| !a.contains(&json!(h.host_ref)))
+                    {
+                        continue;
+                    }
+                    let p = profile(&h.host_ref, true);
+                    hosts.push(json!({"host_ref":h.host_ref,"display_name":h.display_name,"profile_id":p["profile_id"],"adapter_version":p["adapter_version"],"native_version":p["native_version"]}));
+                    profiles.push(p);
+                }
+            }
+            return Ok(x.reply(Ok(json!({"hosts":hosts,"profiles":profiles}))));
+        }
+        let lookup = op == "request.lookup";
+        let id = if lookup {
+            s(b, "original_request_id")
+        } else {
+            x.request_id.clone()
+        };
+        let mut host = s(t, "host_ref");
+        let mut workspace = s(t, "workspace_id");
+        let mut binding = None;
+        if let Some(sid) = t["session_id"].as_str() {
+            let (p, sid) = (peer.clone(), sid.to_string());
+            let item = self.rt.db(move |j| j.binding(&p, &sid)).await?;
+            if item.binding != t["binding_id"]
+                || (!host.is_empty() && item.host != host)
+                || (!workspace.is_empty() && item.workspace != workspace)
+            {
+                return Err("stale_binding");
+            }
+            host = item.host.clone();
+            workspace = item.workspace.clone();
+            binding = Some(item);
+        }
+        let write = matches!(
+            op,
+            "session.create"
+                | "session.bind"
+                | "session.resume"
+                | "session.rename"
+                | "session.fork"
+                | "model.select"
+                | "message.submit"
+                | "attempt.cancel"
+                | "resource.begin"
+                | "resource.write"
+                | "resource.finish"
+        );
+        // All supported mutation keys are ASCII and numbers are safe integers.
+        let digest = if write {
+            let canonical = serde_json::to_value(x).map_err(|_| "invalid_request")?;
+            sha256_hex(&serde_json::to_vec(&canonical).map_err(|_| "invalid_request")?)
+        } else {
+            String::new()
+        };
+        if lookup && (!x.requires.is_empty() || !x.if_match.is_null()) {
+            return Err("unsupported_semantics");
+        }
+        if lookup || write {
+            let (p, key) = (peer.clone(), id.clone());
+            if let Some((old, route, reply)) = self.rt.db(move |j| j.lookup(&p, &key)).await? {
+                self.allowed(&s(&route, "host"), &s(&route, "workspace"), false)
+                    .await?;
+                if lookup {
+                    if t.as_object()
+                        .unwrap()
+                        .iter()
+                        .any(|(k, v)| route["target"][k] != *v)
+                    {
+                        return Err("stale_binding");
+                    }
+                    if let Some(v) = &reply
+                        && v["op"] == "message.submit"
+                        && v["result"].is_object()
+                    {
+                        let mut outcome = v["result"].clone();
+                        if route["host"] != DSH_HOST_REF {
+                            let result = self
+                                .api(
+                                    false,
+                                    ApiRequest::Lookup {
+                                        request_id: id.clone(),
+                                    },
+                                )
+                                .await?;
+                            let ApiResponse::Lookup(crate::Lookup::Task(task)) = result else {
+                                return Err("outcome_unknown");
+                            };
+                            if outcome["task_id"] != task.task_id {
+                                return Err("integrity_failure");
+                            }
+                            outcome["state"] = json!(task.state);
+                        }
+                        return Ok(x.reply(Ok(
+                            json!({"found":true,"receipt":v["result"],"outcome":outcome}),
+                        )));
+                    }
+                    return Ok(x.reply(Ok(match reply {
+                        Some(v) => json!({"found":true,"outcome":v}),
+                        None => json!({"found":true,"outcome":{"state":"outcome_unknown"}}),
+                    })));
+                }
+                if old != digest {
+                    return Err("conflict");
+                }
+                return reply.ok_or("outcome_unknown");
+            }
+            if lookup {
+                return Ok(x.reply(Ok(json!({"found":false}))));
+            }
+        }
+        let dsh = host == DSH_HOST_REF;
+        if !matches!(
+            op,
+            "catalog.list" | "catalog.search" | "session.create" | "session.bind"
+        ) && binding.is_none()
+        {
+            return Err("stale_binding");
+        }
+        let writable = binding.as_ref().is_none_or(|b| b.mode == "continue");
+        if !writable && write {
+            return Err("grant_denied");
+        }
+        let fs = features(dsh, writable);
+        if !fs.contains(&op) || x.requires.iter().any(|k| !fs.contains(&k.as_str())) {
+            return Err("unsupported_capability");
+        }
+        if x.if_match.get("profile_epoch").is_some_and(|v| v != "1") {
+            return Err("stale_revision");
+        }
+        if x.if_match.as_object().is_some_and(|m| {
+            m.keys().any(|k| {
+                k != "profile_epoch"
+                    && !(op == "attempt.cancel" && k == "attempt_id" && m[k] == b[k])
+            })
+        }) {
+            return Err("unsupported_semantics");
+        }
+        let mut native = String::new();
+        if matches!(op, "catalog.list" | "catalog.search" | "session.bind") {
+            let catalog = self.catalog(&host).await?;
+            if op != "session.bind" {
+                let query = s(b, "query").to_lowercase();
+                let offset = if b.get("page").is_some() {
+                    decimal(&b["page"]).ok_or("stale_cursor")?
+                } else {
+                    0
+                } as usize;
+                let limit = b["limit"].as_u64().unwrap_or(64) as usize;
+                let selected = |w: &str| {
+                    (workspace.is_empty() || workspace == w)
+                        && b["workspace_ids"]
+                            .as_array()
+                            .is_none_or(|a| a.iter().any(|v| v == w))
+                };
+                let ws = catalog
+                    .workspaces
+                    .iter()
+                    .filter(|w| selected(&w.workspace_id))
+                    .map(|w| {
+                        let dirs = [
+                            ("read", w.can_read),
+                            ("continue", w.can_continue),
+                            ("create", w.can_create),
+                        ]
+                        .into_iter()
+                        .filter_map(|(n, yes)| yes.then_some(n))
+                        .collect::<Vec<_>>();
+                        json!({"workspace_id":w.workspace_id,"directions":dirs})
+                    })
+                    .collect::<Vec<_>>();
+                let mut sessions=catalog.sessions.iter().filter(|a|selected(&a.workspace_id)&&a.title.to_lowercase().contains(&query)).skip(offset).take(limit+1).map(|a|json!({
+           "workspace_id":a.workspace_id,"host_ref":host,"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
+        })).collect::<Vec<_>>();
+                let more = sessions.len() > limit;
+                sessions.truncate(limit);
+                let mut v = json!({"workspaces":ws,"sessions":sessions,"has_more":more});
+                if more {
+                    v["next"] = json!((offset + limit).to_string())
+                }
+                return Ok(x.reply(Ok(v)));
+            }
+            let entry = catalog
+                .sessions
+                .into_iter()
+                .find(|a| {
+                    handle(peer, &host, &a.workspace_id, &a.native_session_id) == b["native_handle"]
+                })
+                .ok_or("not_found")?;
+            if !workspace.is_empty() && workspace != entry.workspace_id {
+                return Err("grant_denied");
+            }
+            workspace = entry.workspace_id;
+            native = entry.native_session_id;
+            if b.get("import_after").is_some() {
+                return Err("unsupported_semantics");
+            }
+        }
+        self.allowed(
+            &host,
+            &workspace,
+            (write && (op != "session.bind" || b["mode"] == "continue"))
+                || matches!(op, "model.list" | "input.candidates"),
+        )
+        .await?;
+        if dsh
+            && matches!(op, "session.fork" | "model.list")
+            && !self
+                .state
+                .dsh
+                .as_ref()
+                .is_some_and(|h| h.can_create(self.link.conn.remote_id(), &workspace))
+        {
+            return Err("grant_denied");
+        }
+        if op == "session.fork" {
+            let a = &b["anchor"];
+            if b.get("title").is_some()
+                || b["allow_migration"] == true
+                || a["kind"] != "message"
+                || a["boundary"] != "through"
+                || a.as_object().is_none_or(|o| o.len() != 4)
+                || !a["ref"]
+                    .as_str()
+                    .is_some_and(rovewire_protocol::exchange::id)
+            {
+                return Err("unsupported_semantics");
+            }
+            let item = binding.clone().ok_or("stale_binding")?;
+            let anchor = a.clone();
+            self.rt
+                .db(move |j| j.verify_message(&item, &anchor))
+                .await?;
+        }
+        if op == "message.submit" && dsh {
+            let parts = b["content"].as_array().ok_or("invalid_request")?;
+            if b["mode"] != "queue"
+                || b.get("reply_to").is_some()
+                || b.get("profile_override").is_some()
+                || parts.iter().filter(|p| p["type"] == "image").count() > 8
+                || parts.iter().any(|p| {
+                    p.as_object().is_none_or(|o| o.len() != 3)
+                        || match p["type"].as_str() {
+                            Some("text") => !p["text"].is_string(),
+                            Some("image") => !p["resource_id"]
+                                .as_str()
+                                .is_some_and(rovewire_protocol::exchange::id),
+                            _ => true,
+                        }
+                })
+                || parts
+                    .iter()
+                    .all(|p| p["type"] == "text" && s(p, "text").trim().is_empty())
+            {
+                return Err("unsupported_semantics");
+            }
+        }
+        if op == "message.submit" && !dsh {
+            let content = b["content"].as_array().ok_or("invalid_request")?;
+            if b["mode"] != "start"
+                || b.as_object().unwrap().len() != 3
+                || content.len() > 9
+                || content[1..].iter().any(|part| {
+                    !matches!(part["type"].as_str(), Some("image" | "file"))
+                        || !part["resource_id"]
+                            .as_str()
+                            .is_some_and(rovewire_protocol::exchange::id)
+                        || part.as_object().is_none_or(|o| o.len() != 3)
+                })
+                || content[0]["type"] != "text"
+                || content[0].as_object().unwrap().len() != 3
+                || content[0]["text"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty() || s.trim_start().starts_with(['/', '!']))
+            {
+                return Err("unsupported_semantics");
+            }
+        }
+        if op == "session.bind"
+            && b.get("max_entries")
+                .is_some_and(|n| dsh || n.as_u64().unwrap_or_default() > 64)
+        {
+            return Err("unsupported_semantics");
+        }
+        if op == "session.create"
+            && b["profile"] != json!({})
+            && (dsh
+                || b["profile"].as_object().is_none_or(|o| {
+                    o.iter().any(|(key, value)| match key.as_str() {
+                        "tools" => value.as_array().is_none_or(|v| {
+                            v.is_empty()
+                                || v.iter().any(|n| {
+                                    !n.as_str().is_some_and(rovewire_protocol::exchange::id)
+                                })
+                        }),
+                        "approval_policy" => value != "never",
+                        "streaming" => value != "final_only",
+                        _ => true,
+                    })
+                }))
+            || op == "history.page" && b.get("window").is_some()
+            || op == "attempt.cancel" && b.get("reason").is_some()
+        {
+            return Err("unsupported_semantics");
+        }
+        if write {
+            let route = json!({"host":host,"workspace":workspace,"target":t});
+            let (p, key) = (peer.clone(), id.clone());
+            self.rt
+                .db(move |j| j.begin(&p, &key, &digest, &route))
+                .await?;
+        }
+        let result = if let Some(item) = binding {
+            self.bound(x, item).await
+        } else {
+            self.open(x, &host, &workspace, native).await
+        };
+        let reply = x.reply(match result {
+            Err("gateway_unavailable" | "execution_failed" | "adaptation_incomplete") if write => {
+                Err("outcome_unknown")
+            }
+            other => other,
+        });
+        if write {
+            let (p, v) = (peer.clone(), reply.clone());
+            self.rt
+                .db(move |j| j.finish(&p, &id, &v))
+                .await
+                .map_err(|_| "outcome_unknown")?;
+        }
+        Ok(reply)
+    }
+    async fn open(&self, x: &Exchange, h: &str, w: &str, native: String) -> R<Value> {
+        let dsh = h == DSH_HOST_REF;
+        let request_id = x.request_id.clone();
+        let mode = if x.body["mode"] == "read" {
+            HostAccessMode::Read
+        } else {
+            HostAccessMode::Continue
+        };
+        let req = if x.op == "session.create" {
+            let mut profile = json!({"schema":"rovewire.agent-profile.v1","workspace_id":w});
+            for key in ["tools", "approval_policy", "streaming"] {
+                if let Some(value) = x.body["profile"].get(key) {
+                    profile[key] = value.clone();
+                }
+            }
+            ApiRequest::HostCreateSession {
+                request_id,
+                host_ref: h.into(),
+                workspace_id: w.into(),
+                profile_json: profile.to_string(),
+            }
+        } else {
+            ApiRequest::HostBind {
+                request_id,
+                host_ref: h.into(),
+                native_session_id: native.clone(),
+                mode,
+                import_after: None,
+                max_entries: x.body["max_entries"].as_u64().map(|n| n.min(64) as u32),
+            }
+        };
+        let (local, adapter, native) = match self.api(dsh, req).await? {
+            ApiResponse::HostBind(r) => (r.session_id, r.binding_id, native),
+            ApiResponse::HostCreateSession(r) => (r.session_id, r.binding_id, r.native_session_id),
+            _ => return Err("outcome_unknown"),
+        };
+        let b = Binding::new(h, w, &native, &local, &adapter, mode.as_str());
+        let peer = self.link.requester.clone();
+        let b = self
+            .rt
+            .db(move |j| j.bind(&peer, &b))
+            .await
+            .map_err(|_| "outcome_unknown")?;
+        let p = profile(h, b.mode == "continue");
+        let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
+        Ok(
+            json!({"binding":{"session_id":b.session,"binding_id":b.binding,"mode":b.mode,"profile":p,"import":checkpoint},
+    "session":{"session_id":b.session,"workspace_id":w,"host_ref":h,"revision":"1","state":"unknown","profile_id":p["profile_id"]},"import":checkpoint}),
+        )
+    }
+    async fn bridge(&self, b: &Binding, x: &Exchange, op: &str, body: Value) -> R<Value> {
+        let dsh = b.host == DSH_HOST_REF;
+        let local = Exchange {
+            op: op.into(),
+            target: json!({"session_id":if dsh{&b.native}else{&b.adapter},"binding_id":b.binding,"workspace_id":b.workspace}),
+            body,
+            ..x.clone()
+        };
+        let mut data = serde_json::to_value(&local).map_err(|_| "invalid_request")?;
+        data["method"] = json!("host_exchange");
+        let mut v = if dsh {
+            self.state
+                .dsh
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .exchange(
+                    self.link.conn.remote_id(),
+                    &json!({"op":"host_exchange","exchange":data}),
+                )
+                .await
+                .map_err(code)?
+        } else {
+            let rt = self.state.host.clone().ok_or("gateway_unavailable")?;
+            let peer = self.link.requester.clone();
+            tokio::task::spawn_blocking(move || rt.bridge().exchange(&peer, &data))
+                .await
+                .map_err(|_| "gateway_unavailable")?
+                .map_err(code)?
+        };
+        if !local.matches(&v) {
+            return Err("adaptation_incomplete");
+        }
+        if let Some(e) = v.get("error") {
+            return Err(match e["code"].as_str() {
+                Some("stale_cursor") => "stale_cursor",
+                Some("stale_revision") => "stale_revision",
+                Some("unsupported_capability") => "unsupported_capability",
+                Some("grant_denied") => "grant_denied",
+                Some("payload_too_large") => "payload_too_large",
+                Some("session_busy") => "session_busy",
+                Some("unsupported_semantics") => "unsupported_semantics",
+                Some("outcome_unknown") => "outcome_unknown",
+                Some("rate_limited") => "rate_limited",
+                Some("invalid_request") => "invalid_request",
+                _ => "adaptation_incomplete",
+            });
+        }
+        Ok(v["result"].take())
+    }
+    async fn attachments(&self, b: &Binding, items: &[Value]) -> R<Vec<crate::AttachmentRef>> {
+        let mut refs = Vec::new();
+        let mut total = 0;
+        let mut files = false;
+        for item in items {
+            let (peer, binding, id) = (
+                self.link.requester.clone(),
+                b.clone(),
+                s(item, "resource_id"),
+            );
+            let (meta, bytes) = self.rt.db(move |j| j.blob(&peer, &binding, &id)).await?;
+            total += bytes.len();
+            if total > 16777216 || bytes.is_empty() {
+                return Err("payload_too_large");
+            }
+            let media_type = s(&meta, "media_type");
+            if item["type"] != meta["kind"]
+                || match s(item, "type").as_str() {
+                    "file" => {
+                        files = true;
+                        media_type != "application/octet-stream"
+                    }
+                    "image" => {
+                        files
+                            || !matches!(
+                                media_type.as_str(),
+                                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                            )
+                    }
+                    _ => true,
+                }
+            {
+                return Err("unsupported_semantics");
+            }
+            let attachment = crate::AttachmentRef {
+                sha256: s(&meta, "sha256"),
+                bytes: bytes.len() as u64,
+                media_type,
+                name: meta["name"].as_str().unwrap_or("attachment").into(),
+            };
+            for (i, chunk) in bytes.chunks(16384).enumerate() {
+                let request = ApiRequest::HostAttachmentChunk {
+                    session_id: b.local.clone(),
+                    attachment: attachment.clone(),
+                    offset: (i * 16384) as u64,
+                    data: STANDARD.encode(chunk),
+                };
+                let ApiResponse::HostAttachmentChunk(next) = self.api(false, request).await? else {
+                    return Err("integrity_failure");
+                };
+                if next < ((i * 16384) + chunk.len()) as u64 {
+                    return Err("integrity_failure");
+                }
+            }
+            refs.push(attachment);
+        }
+        Ok(refs)
+    }
+
+    async fn bound(&self, x: &Exchange, b: Binding) -> R<Value> {
+        let dsh = b.host == DSH_HOST_REF;
+        let body = &x.body;
+        let op = x.op.as_str();
+        let request_id = x.request_id.clone();
+        match op {
+            "message.submit"
+                if dsh
+                    && (body["content"].as_array().unwrap().len() != 1
+                        || body["content"][0]["type"] != "text"
+                        || body.get("client_time_zone").is_some()) =>
+            {
+                let mut local = body.clone();
+                let mut total = 0;
+                for part in local["content"].as_array_mut().unwrap() {
+                    if part["type"] != "image" {
+                        continue;
+                    }
+                    let (peer, item, id) = (
+                        self.link.requester.clone(),
+                        b.clone(),
+                        s(part, "resource_id"),
+                    );
+                    let (meta, bytes) = self.rt.db(move |j| j.blob(&peer, &item, &id)).await?;
+                    total += bytes.len();
+                    if total > 32768 {
+                        return Err("payload_too_large");
+                    }
+                    let media = s(&meta, "media_type");
+                    if meta["kind"] != "image"
+                        || !matches!(
+                            media.as_str(),
+                            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                        )
+                    {
+                        return Err("unsupported_semantics");
+                    }
+                    crate::attachments::validate_image(&media, &bytes).map_err(code)?;
+                    part["media_type"] = json!(media);
+                    part["data"] = json!(STANDARD.encode(bytes));
+                    if let Some(name) = meta.get("name") {
+                        part["name"] = name.clone()
+                    }
+                }
+                self.allowed(&b.host, &b.workspace, true).await?;
+                self.bridge(&b, x, op, local).await
+            }
+            "message.submit" => {
+                let prompt = s(&body["content"][0], "text");
+                let req = if dsh {
+                    ApiRequest::HostAdmit {
+                        host_ref: b.host,
+                        native_session_id: b.native,
+                        request_id,
+                        prompt,
+                    }
+                } else {
+                    let content = body["content"].as_array().ok_or("invalid_request")?;
+                    if content.len() > 1 {
+                        let attachments = self.attachments(&b, &content[1..]).await?;
+                        let req = ApiRequest::HostSubmitAttached {
+                            session_id: b.local,
+                            request_id,
+                            prompt,
+                            attachments,
+                        };
+                        let data = self
+                            .state
+                            .core
+                            .as_ref()
+                            .ok_or("gateway_unavailable")?
+                            .r2_admit(self.link.requester.clone(), req)
+                            .await
+                            .map_err(code)?;
+                        let response = decode::<Reply<ApiResponse>>(&data.bytes)
+                            .and_then(Reply::into_result)
+                            .map_err(code)?;
+                        let ApiResponse::HostSubmit(r) = response else {
+                            return Err("outcome_unknown");
+                        };
+                        let mut v = json!({"receipt_id":x.request_id,"client_message_id":body["client_message_id"],"state":r.state,"task_id":r.task_id});
+                        if let Some(id) = r.attempt_id {
+                            v["attempt_id"] = json!(id)
+                        }
+                        return Ok(v);
+                    }
+                    ApiRequest::HostSubmit {
+                        session_id: b.local,
+                        request_id,
+                        prompt,
+                    }
+                };
+                let mut v = json!({"receipt_id":x.request_id,"client_message_id":body["client_message_id"],"state":"accepted"});
+                match self.api(dsh, req).await? {
+                    ApiResponse::HostAdmit(r) if r.accepted => v["state"] = json!("queued"),
+                    ApiResponse::HostSubmit(r) => {
+                        v["task_id"] = json!(r.task_id);
+                        v["state"] = json!(r.state);
+                        if let Some(id) = r.attempt_id {
+                            v["attempt_id"] = json!(id)
+                        }
+                    }
+                    _ => return Err("outcome_unknown"),
+                }
+                Ok(v)
+            }
+            "attempt.cancel" => {
+                let attempt_id = s(body, "attempt_id");
+                let req = ApiRequest::HostCancel {
+                    session_id: b.local,
+                    attempt_id: attempt_id.clone(),
+                    request_id,
+                };
+                match self.api(false, req).await? {
+                    ApiResponse::HostCancel(r)
+                        if r.cancelled
+                            && r.evidence["attempt_id"] == attempt_id
+                            && r.evidence["agent_settled_aborted"] == true =>
+                    {
+                        Ok(
+                            json!({"receipt_id":x.request_id,"state":"cancelled","attempt_id":attempt_id,"evidence":r.evidence}),
+                        )
+                    }
+                    _ => Err("outcome_unknown"),
+                }
+            }
+            "input.candidates" => {
+                if body.get("page").is_some() {
+                    return Err("unsupported_semantics");
+                }
+                let kind = serde_json::from_value(body["kind"].clone())
+                    .map_err(|_| "unsupported_semantics")?;
+                let req = ApiRequest::HostInputCandidates {
+                    session_id: b.local,
+                    kind,
+                    query: s(body, "query"),
+                };
+                let ApiResponse::HostInputCandidates(items) = self.api(false, req).await? else {
+                    return Err("gateway_unavailable");
+                };
+                let mut v = json!({"candidates":items});
+                for item in v["candidates"].as_array_mut().unwrap() {
+                    item["kind"] = body["kind"].clone()
+                }
+                Ok(v)
+            }
+            "history.page" | "sync.pull" | "sync.ack" | "sync.snapshot" => {
+                if !self
+                    .rt
+                    .pulls
+                    .lock()
+                    .map_err(|_| "gateway_unavailable")?
+                    .insert(b.view.clone())
+                {
+                    return Err("backpressure");
+                }
+                let _guard = Pull(self.rt, b.view.clone());
+                let body = body.clone();
+                let op = op.to_string();
+                if op != "sync.ack" && body.get("page").is_none() && body.get("through").is_none() {
+                    let item = b.clone();
+                    let (mut checkpoint, tail) = self
+                        .rt
+                        .db(move |j| Ok((j.checkpoint(&item)?, j.tail(&item)?)))
+                        .await?;
+                    if op == "sync.pull"
+                        && (body["view_id"] != b.view
+                            || decimal(&body["after"]).is_none_or(|n| n > tail as u64))
+                    {
+                        return Err("stale_cursor");
+                    }
+                    if op != "sync.pull" || decimal(&body["after"]) == Some(tail as u64) {
+                        for page_number in 0..64 {
+                            let mut page=self.bridge(&b,x,"sync.pull",json!({"view_id":b.view,"after":checkpoint.as_str().unwrap_or("0"),"limit":256})).await?;
+                            let next = page["next"].take();
+                            let more = page["has_more"].as_bool().ok_or("adaptation_incomplete")?;
+                            if !next.is_string() || more && next == checkpoint {
+                                return Err("adaptation_incomplete");
+                            }
+                            let Value::Array(records) = page["records"].take() else {
+                                return Err("adaptation_incomplete");
+                            };
+                            if records.len() > 256 {
+                                return Err("payload_too_large");
+                            }
+                            if next != checkpoint || !records.is_empty() {
+                                let item = b.clone();
+                                let prior = checkpoint;
+                                let n = next.clone();
+                                self.rt
+                                    .db(move |j| j.ingest(&item, &prior, &n, &records))
+                                    .await?;
+                            }
+                            checkpoint = next;
+                            if !more {
+                                break;
+                            }
+                            if page_number == 63 {
+                                return Err("backpressure");
+                            }
+                        }
+                    }
+                }
+                self.allowed(&b.host, &b.workspace, false).await?;
+                self.rt.db(move |j| j.page(&b, &op, &body)).await
+            }
+            "session.fork" if dsh => {
+                let native = self.bridge(&b, x, op, body.clone()).await?;
+                let child = s(&native, "native_session_id");
+                if child == b.native || child.is_empty() {
+                    return Err("outcome_unknown");
+                }
+                let catalog = self.catalog(&b.host).await.map_err(|_| "outcome_unknown")?;
+                if !catalog
+                    .sessions
+                    .iter()
+                    .any(|r| r.workspace_id == b.workspace && r.native_session_id == child)
+                {
+                    return Err("outcome_unknown");
+                }
+                let mut result = self
+                    .open(x, &b.host, &b.workspace, child)
+                    .await
+                    .map_err(|_| "outcome_unknown")?;
+                result["receipt"] = json!({"receipt_id":x.request_id,"state":"completed","entity_id":result["session"]["session_id"]});
+                result["session"]["branch"] = json!({"branch_id":result["session"]["session_id"],"source_session_id":b.session,"anchor":body["anchor"],"inherited":true});
+                Ok(result)
+            }
+            "session.resume" | "session.rename" | "model.select" => {
+                let mut v = self.bridge(&b, x, op, body.clone()).await?;
+                if v["receipt"]["receipt_id"] != x.request_id || !v["session"].is_object() {
+                    return Err("outcome_unknown");
+                }
+                let mut observed = v["session"].take();
+                let (item, info) = (b.clone(), observed.clone());
+                let revision = self
+                    .rt
+                    .db(move |j| j.session_revision(&item, &info))
+                    .await
+                    .map_err(|_| "outcome_unknown")?;
+                observed["session_id"] = json!(b.session);
+                observed["workspace_id"] = json!(b.workspace);
+                observed["host_ref"] = json!(b.host);
+                observed["revision"] = json!(revision);
+                observed["profile_id"] = profile(&b.host, true)["profile_id"].take();
+                v["session"] = observed;
+                Ok(v)
+            }
+            "state.read" | "state.wait" => {
+                let mut v = self.bridge(&b, x, op, body.clone()).await?;
+                let projections = v["projections"]
+                    .as_array_mut()
+                    .ok_or("adaptation_incomplete")?;
+                if projections.len() > 64 {
+                    return Err("payload_too_large");
+                }
+                for p in projections {
+                    let mut item = b.clone();
+                    let key = p["key"]
+                        .as_str()
+                        .filter(|s| rovewire_protocol::exchange::id(s))
+                        .ok_or("adaptation_incomplete")?;
+                    item.view = format!("{}/projection/{key}", item.view);
+                    let observation = json!([p["value"], p["freshness"]]);
+                    let rev = self
+                        .rt
+                        .db(move |j| j.session_revision(&item, &observation))
+                        .await?;
+                    p["revision"] = json!(rev);
+                }
+                self.check().await?;
+                Ok(v)
+            }
+            "model.list" | "live.baseline" | "live.pull" => {
+                self.bridge(&b, x, op, body.clone()).await
+            }
+            "resource.begin" | "resource.write" | "resource.finish" | "resource.read" => {
+                let bytes = if op == "resource.write" {
+                    STANDARD
+                        .decode(s(body, "data"))
+                        .map_err(|_| "invalid_request")?
+                } else {
+                    vec![]
+                };
+                let (peer, body, op) = (self.link.requester.clone(), body.clone(), op.to_string());
+                self.rt
+                    .db(move |j| {
+                        let (mut answer, chunk) = j.resource(&peer, &b, &op, &body, &bytes)?;
+                        if op == "resource.read" {
+                            answer["data"] = json!(STANDARD.encode(chunk))
+                        }
+                        Ok(answer)
+                    })
+                    .await
+            }
+            _ => Err("unsupported_capability"),
+        }
+    }
+}

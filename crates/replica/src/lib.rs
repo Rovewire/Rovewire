@@ -2,6 +2,7 @@
 
 mod bindings;
 mod detail;
+pub mod exchange;
 mod store;
 mod sync;
 

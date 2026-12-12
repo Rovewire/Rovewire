@@ -364,22 +364,22 @@ impl DshHost {
         })
     }
 
-    fn can_create(&self, peer: EndpointId, workspace: &str) -> bool {
+    pub(crate) fn can_create(&self, peer: EndpointId, workspace: &str) -> bool {
         self.creation_grants
             .get(workspace)
             .is_some_and(|peers| peers.contains(&peer))
     }
 
-    async fn exchange(
+    pub(crate) async fn exchange<T: Serialize>(
         &self,
         peer: EndpointId,
-        request: &DshSessionRequest,
+        request: &T,
     ) -> Result<Value, GatewayError> {
         #[derive(Serialize)]
-        struct LocalRequest<'a> {
+        struct LocalRequest<'a, T> {
             token: &'a str,
             peer: String,
-            request: &'a DshSessionRequest,
+            request: &'a T,
         }
         let payload = encode(
             &LocalRequest {

@@ -95,6 +95,9 @@ impl BridgeError {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum LocalRequest<'a> {
+    HostExchange {
+        exchange: &'a Value,
+    },
     Describe,
     Catalog,
     Open {
@@ -383,6 +386,11 @@ impl PiBridge {
             message: "Pi adapter reported an error".into(),
         });
         Err(BridgeError::new(error.code, error.message))
+    }
+
+    pub(crate) fn exchange(&self, peer: &str, exchange: &Value) -> Result<Value, GatewayError> {
+        self.request(peer, &LocalRequest::HostExchange { exchange })
+            .map_err(|e| e.gateway())
     }
 
     pub(crate) fn input_candidates(

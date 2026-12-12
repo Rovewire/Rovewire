@@ -1,0 +1,97 @@
+"""Verify every pinned R2 field graph. Run with --require-complete to gate rollout."""
+import argparse
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+INDEX = json.loads((ROOT / "index.json").read_text(encoding="utf8"))
+
+
+def verify(source, meta):
+    text = (ROOT / (source + ".json")).read_text(encoding="utf8")
+    if hashlib.sha256(text.encode()).hexdigest() != meta["sha256_lf"]:
+        raise ValueError(f"Snapshot changed for {source}")
+    graph = json.loads(text)
+    if graph["version"] != meta["version"] or graph["source"] != source:
+        raise ValueError(f"Wrong source identity for {source}")
+    counts = Counter()
+    visited = set()
+    stack = [node for _, _, node, _ in graph["roots"]]
+    while stack:
+        node = stack.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        for relation, key, presence, child, rule, typ, location in graph["edges"].get(node, []):
+            if relation not in ("field", "items", "index", "or", "and"):
+                raise ValueError(f"Unknown edge at {source}/{node}/{key}")
+            if presence not in ("required", "optional", "branch"):
+                raise ValueError(f"Missing presence at {source}/{node}/{key}")
+            if not all(isinstance(v, str) for v in (key, child, typ, location, rule)):
+                raise ValueError(f"Invalid field at {source}/{node}/{key}")
+            counts[rule] += 1
+            stack.append(child)
+    if set(graph["edges"]) - visited or len(graph["roots"]) != meta["roots"]:
+        raise ValueError(f"Unreachable nodes or missing roots in {source}")
+    if dict(counts) != meta["dispositions"] or sum(counts.values()) != meta["edges"]:
+        raise ValueError(f"Field register changed for {source}")
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-complete", action="store_true")
+    args = parser.parse_args()
+    totals = Counter()
+    print("snapshot roots edges restricted candidates unresolved")
+    for source, meta in INDEX.items():
+        counts = verify(source, meta)
+        totals.update(counts)
+        print(source, meta["roots"], meta["edges"], counts["restricted"],
+              sum(v for k, v in counts.items() if k.startswith("Usage.tokens.")), counts["unresolved"])
+    n = sum(meta["roots"] for meta in INDEX.values())
+    if (len(INDEX), n, sum(totals.values())) != (10, 5461, 38178):
+        raise ValueError("Pinned inventory mismatch")
+    print(f"{n} roots, {sum(totals.values())} edges (audit only)")
+    operations(args.require_complete)
+
+
+def operations(complete):
+    spec = json.loads((ROOT.parent / "host-session-r2-request.schema.json").read_text())
+    routes = json.loads((ROOT / "operations.json").read_text())
+    inputs = {v["properties"]["op"]["const"]: list(v["properties"]["body"]["properties"])
+              for v in spec["oneOf"]}
+    if set(routes) != set(inputs) or set(routes) != set(spec["properties"]["op"]["enum"]):
+        raise ValueError("Operation registry differs from the request schema")
+    gateway = (ROOT.parents[2] / 'crates/gateway/src/transport/exchange.rs').read_text(encoding='utf8')
+    features = gateway.split("fn features(", 1)[1].split("fn profile(", 1)[0]
+    common, separate = features.split("if dsh {", 1)
+    dsh, pi = separate.split("if !dsh {", 1)
+    for host, segment in (("pi", pi), ("dsh", dsh)):
+        enabled = {op for op in routes if f'"{op}"' in common + segment}
+        declared = {op for op in routes if routes[op][host]}
+        if enabled != declared:
+            raise ValueError(f"Update the {host} operation index for {enabled ^ declared}")
+    missing = []
+    pending = []
+    for op, route in routes.items():
+        if route["input"] != inputs[op] or not route["output"]:
+            raise ValueError(f"Invalid route contract for {op}")
+        if not (route["dsh"] or route["pi"]):
+            missing.append(op)
+        for host in ("dsh", "pi"):
+            if not route[host]:
+                continue
+            proof = route["evidence"].get(host, {})
+            if not all(proof.get(k) for k in ("versions", "input", "output", "errors", "correlation", "effects", "run")):
+                pending.append((op, host))
+    print(f"{len(routes)-len(missing)}/{len(routes)} operations routed, {len(pending)} paths awaiting full evidence")
+    print("No route for " + ", ".join(missing))
+    if complete and (missing or pending):
+        raise SystemExit("R2 rollout blocked by missing operation paths or evidence")
+
+
+if __name__ == "__main__":
+    main()
