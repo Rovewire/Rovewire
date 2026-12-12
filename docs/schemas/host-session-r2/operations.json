@@ -12,15 +12,28 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "empty selector",
+        "output": "profile and features",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "host reference and catalog addressability",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "empty selector",
+        "output": "profile and features",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "host reference and catalog addressability",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -40,15 +53,28 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "configured host",
+        "output": "workspace and opaque session handles",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "native handle consumed by bind",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "configured host",
+        "output": "workspace and opaque session handles",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "native handle consumed by bind",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -62,7 +88,36 @@
     "output": "filtered catalog and page",
     "dsh": "list + local title filter",
     "pi": "SessionManager.list + local title filter",
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "nonmatching random title",
+        "output": "filtered catalog and page",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "empty filtered list",
+        "scope": "exercised profile only"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "nonmatching random title",
+        "output": "filtered catalog and page",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "empty filtered list",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "session.create": {
     "input": [
@@ -74,10 +129,31 @@
     "evidence": {
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "authorized workspace profile",
+        "output": "binding and session without a prompt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "new binding without a prompt",
+        "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "authorized workspace profile",
+        "output": "binding and session without a prompt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "new binding without a prompt",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -97,15 +173,28 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "continue with native handle",
+        "output": "binding and import checkpoint",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "binding used for history",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "continue with native handle",
+        "output": "binding and import checkpoint",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "binding used for history",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -120,9 +209,15 @@
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "input": "existing binding",
+        "output": "active session without a prompt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "held runtime with no prompt",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -139,17 +234,29 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "nonempty title",
+        "output": "receipt and title",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "returned title",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "input": "nonempty title",
+        "output": "receipt and title",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "returned title",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -158,9 +265,24 @@
       "archived"
     ],
     "output": "receipt and archive state",
-    "dsh": null,
+    "dsh": "workspaceController.archiveSession / unarchiveSession without stopping activity",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "archive then unarchive",
+        "output": "receipt and archive state",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "workspace membership checked in both directions",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "history.page": {
     "input": [
@@ -176,10 +298,31 @@
     "evidence": {
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "through snapshot cursor",
+        "output": "stable historical cut",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "known historical message",
+        "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "through snapshot cursor",
+        "output": "stable historical cut",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "known historical message",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -198,17 +341,30 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "initial cut",
+        "output": "immutable view and pages",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "seed message found",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "initial cut",
+        "output": "immutable view and pages",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "seed message found",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -229,20 +385,32 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
         "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "snapshot view and cursor",
+        "output": "contiguous events or stale cursor",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "observed committed suffix or empty suffix",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
         "connector": "pi-Rovewire/tests/real-host.test.ts",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "snapshot view and cursor",
+        "output": "contiguous events or stale cursor",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "observed committed suffix or empty suffix",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -257,10 +425,31 @@
     "evidence": {
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "observed cursor",
+        "output": "durable acknowledged cursor",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "acknowledgement echoes observed position",
+        "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "observed cursor",
+        "output": "durable acknowledged cursor",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "acknowledgement echoes observed position",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -275,15 +464,29 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "current binding",
+        "output": "epoch and active blocks",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "epoch consumed by live pull",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "current binding",
+        "output": "epoch and active blocks",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "epoch consumed by live pull",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -304,15 +507,29 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "epoch and revision",
+        "output": "bounded deltas or gap",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "frames returned for the requested position",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "epoch and revision",
+        "output": "bounded deltas or gap",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "frames returned for the requested position",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -328,10 +545,31 @@
     "evidence": {
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "explicit projection keys",
+        "output": "state projections",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "bound state and dialog handles",
+        "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "explicit projection keys",
+        "output": "state projections",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "bound state and dialog handles",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -346,7 +584,19 @@
     "pi": null,
     "evidence": {
       "dsh": {
-        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts"
+        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "100 ms timeout",
+        "output": "idle, input required or timeout",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "passive timeout",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -368,17 +618,29 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations",
-        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "connector": "dsh-Rovewire/tests/dsh-host-projection.test.ts",
+        "input": "typed text and client ID",
+        "output": "receipt followed by independent evidence",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "delivery observed at controller or provider",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "typed text and client ID",
+        "output": "receipt followed by independent evidence",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "delivery observed at controller or provider",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -387,10 +649,25 @@
       "attempt_id",
       "reason"
     ],
-    "output": "new attempt linked to its predecessor",
-    "dsh": null,
+    "output": "queued retry receipt and predecessor ID, successor pending actual execution",
+    "dsh": "conversationContinuation + empty retry prompt",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "failed attempt handle",
+        "output": "queued retry receipt and predecessor ID, successor pending actual execution",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "empty followup with retry source once, execution unobserved",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "attempt.cancel": {
     "input": [
@@ -398,9 +675,38 @@
       "reason"
     ],
     "output": "matched aborted attempt evidence",
-    "dsh": null,
+    "dsh": "cancel + matched turn/end aborted by user",
     "pi": "abort",
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "active attempt ID",
+        "output": "matched aborted attempt evidence",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "matched aborted settlement",
+        "scope": "exercised profile only"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "active attempt ID",
+        "output": "matched aborted attempt evidence",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "matched aborted settlement",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "request.lookup": {
     "input": [
@@ -412,10 +718,31 @@
     "evidence": {
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "original submit ID",
+        "output": "original admission and latest outcome",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "matching admission found",
+        "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "original submit ID",
+        "output": "original admission and latest outcome",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "matching admission found",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -432,7 +759,7 @@
     "pi": null,
     "evidence": {
       "dsh": {
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
         "versions": [
           "0.2.2-rc.3",
           "0.2.2-rc.5"
@@ -442,7 +769,9 @@
         "errors": "missing revision, stale edit, unavailable steer, unsupported clear, concurrent update",
         "correlation": "receipt_id and entity_id, duplicate edit, private head checked against fresh state",
         "effects": "installed command and state controllers, synthetic inbox checked after edit, steer and remove",
-        "connector": "dsh-Rovewire/tests/dsh-queue.test.ts"
+        "connector": "dsh-Rovewire/tests/dsh-queue.test.ts",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -455,9 +784,38 @@
       "value"
     ],
     "output": "one winning answer for a live interaction",
-    "dsh": null,
-    "pi": null,
-    "evidence": {}
+    "dsh": "live approval or user-questions waterfall callback",
+    "pi": "extension_ui_request to extension_ui_response",
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "live handle and revision",
+        "output": "one winning answer for a live interaction",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "one answer at native consumer, consumed handle rejected",
+        "scope": "exercised profile only"
+      },
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "live handle and revision",
+        "output": "one winning answer for a live interaction",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "one answer at native consumer, consumed handle rejected",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "input.candidates": {
     "input": [
@@ -468,7 +826,22 @@
     "output": "typed candidates",
     "dsh": null,
     "pi": "get_commands + scoped references",
-    "evidence": {}
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "command name query",
+        "output": "typed candidates",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "returned ID used by invoke",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "command.invoke": {
     "input": [
@@ -481,7 +854,7 @@
     "pi": "get_commands + explicit prompt + task lookup",
     "evidence": {
       "pi": {
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
         "versions": [
           "1.8.0",
           "1.10.0"
@@ -490,7 +863,9 @@
         "output": "task receipt and task lookup",
         "errors": "unknown name, reference expansion and literal slash refused",
         "correlation": "receipt replay, task_id matches lookup",
-        "effects": "local extension receives exact arguments once without a provider call"
+        "effects": "local extension receives exact arguments once without a provider call",
+        "environment": "real CLI and extension, local test provider",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -507,17 +882,29 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "current binding",
+        "output": "choices and safe failures",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "model choices",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "input": "current binding",
+        "output": "choices and safe failures",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "model choices",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -535,9 +922,15 @@
           "1.8.0",
           "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "connector": "pi-Rovewire/tests/real-host.test.ts"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "connector": "pi-Rovewire/tests/real-host.test.ts",
+        "input": "session scope and advertised model",
+        "output": "receipt and observed selection",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "effective model ID returned",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -551,7 +944,7 @@
     "pi": "compact + get_entries + get_state",
     "evidence": {
       "pi": {
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
         "versions": [
           "1.8.0",
           "1.10.0"
@@ -560,7 +953,9 @@
         "output": "completed receipt, first_kept and tokens_before",
         "errors": "range refused, busy refused, changed body conflicts",
         "correlation": "receipt entity_id matches compaction projection, same request replayed",
-        "effects": "local provider receives instructions, exactly one persisted boundary, original message retained"
+        "effects": "local provider receives instructions, exactly one persisted boundary, original message retained",
+        "environment": "real CLI and extension, local test provider",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -579,8 +974,14 @@
           "0.2.2-rc.3",
           "0.2.2-rc.5"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway, installed stream controller and simulated mutations"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "message through, exact revision",
+        "output": "distinct child with source anchor",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "distinct child, source and inclusive index",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -591,9 +992,24 @@
       "title"
     ],
     "output": "full-copy child and source",
-    "dsh": null,
+    "dsh": "sessionController.fork through observed head",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "observed head at-head",
+        "output": "full-copy child and source",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "distinct child with final index, independent native seed test",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "history.revert": {
     "input": [
@@ -603,7 +1019,15 @@
     "output": "preview or receipt for history only",
     "dsh": null,
     "pi": null,
-    "evidence": {}
+    "evidence": {},
+    "reference": {
+      "codex": [
+        "0.141.0 thread/rollback",
+        "0.177.3 thread/revert"
+      ],
+      "run": "crates/host-adapter/tests/recovery.rs",
+      "scope": "conversion and prefix check only"
+    }
   },
   "workspace.restore": {
     "input": [
@@ -613,16 +1037,39 @@
     "output": "preview or receipt for files only",
     "dsh": null,
     "pi": null,
-    "evidence": {}
+    "evidence": {},
+    "reference": {
+      "claude": [
+        "0.3.304 rewind_files",
+        "0.3.346 rewind_files"
+      ],
+      "run": "crates/host-adapter/tests/recovery.rs",
+      "scope": "conversion and dry-run separation only"
+    }
   },
   "agent.list": {
     "input": [
       "page"
     ],
     "output": "authorized children",
-    "dsh": null,
+    "dsh": "subagents.listDescendants direct continuable children",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "current parent",
+        "output": "authorized children",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "only authorized direct child returned",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "agent.start": {
     "input": [
@@ -630,9 +1077,24 @@
       "content"
     ],
     "output": "child receipt",
-    "dsh": null,
+    "dsh": "subagents.startActivation spawn with parent delivery",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "label and text",
+        "output": "child receipt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "child handle matches list",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "agent.send": {
     "input": [
@@ -640,36 +1102,96 @@
       "content"
     ],
     "output": "child delivery receipt",
-    "dsh": null,
+    "dsh": "subagents.prompt queue",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "listed child and text",
+        "output": "child delivery receipt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "child prompt recorded",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "agent.interrupt": {
     "input": [
       "agent_id"
     ],
-    "output": "child interruption evidence",
-    "dsh": null,
+    "output": "matched child interrupt admission",
+    "dsh": "subagents.interruptByUser",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "listed child ID",
+        "output": "matched child interrupt admission",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "matched interrupt recorded",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "job.list": {
     "input": [
       "page"
     ],
     "output": "job page",
-    "dsh": null,
+    "dsh": "jobController.list owned jobs",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "current binding",
+        "output": "job page",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "private and foreign entries excluded",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "job.cancel": {
     "input": [
       "job_id"
     ],
     "output": "matched job receipt",
-    "dsh": null,
+    "dsh": "jobController.kill",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "owned job handle",
+        "output": "matched job receipt",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "one kill on replay",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "plan.update": {
     "input": [
@@ -677,9 +1199,24 @@
       "revision"
     ],
     "output": "accepted revision",
-    "dsh": null,
+    "dsh": "append todo/write to the attached session",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "plan handle, prior revision and items",
+        "output": "accepted revision",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "readback and stale update refusal",
+        "scope": "exercised profile only"
+      }
+    }
   },
   "resource.begin": {
     "input": [
@@ -694,15 +1231,34 @@
     "pi": "Core staging",
     "evidence": {
       "dsh": {
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "kind, media type, size and digest",
+        "output": "scoped upload handle",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "upload ID consumed by write",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "kind, media type, size and digest",
+        "output": "scoped upload handle",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "upload ID consumed by write",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -718,15 +1274,34 @@
     "pi": "Core ranged write",
     "evidence": {
       "dsh": {
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "base64 range and digest",
+        "output": "next verified offset",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "next offset matches size",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "base64 range and digest",
+        "output": "next verified offset",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "next offset matches size",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -739,15 +1314,34 @@
     "pi": "Core verification",
     "evidence": {
       "dsh": {
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "completed upload ID",
+        "output": "verified resource",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "returned handle consumed by read",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "completed upload ID",
+        "output": "verified resource",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "returned handle consumed by read",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -763,15 +1357,34 @@
     "pi": "Core scoped range",
     "evidence": {
       "dsh": {
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to DSH",
+        "environment": "installed controllers, simulated storage, agents and mutation sinks",
+        "input": "bounded byte range",
+        "output": "data and digest",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "source bytes round trip",
+        "scope": "exercised profile only"
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
-        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
-        "environment": "paired gateway and local provider",
-        "journal": "Rovewire/crates/core/tests/exchange.rs"
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "journal": "Rovewire/crates/core/tests/exchange.rs",
+        "input": "bounded byte range",
+        "output": "data and digest",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "source bytes round trip",
+        "scope": "exercised profile only"
       }
     }
   },
@@ -784,7 +1397,22 @@
     ],
     "output": "registered extension result",
     "dsh": null,
-    "pi": null,
-    "evidence": {}
+    "pi": "get_session_stats for rovewire.pi.stats v1 read",
+    "evidence": {
+      "pi": {
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts#R2 paired DSH requester to Pi",
+        "environment": "real CLI and extension, local test provider",
+        "input": "rovewire.pi.stats v1 read",
+        "output": "registered extension result",
+        "errors": "traceOperations rejects unknown body field before dispatch",
+        "correlation": "traceOperations checks request ID and operation on the paired connection",
+        "effects": "session counters, unregistered action rejected",
+        "scope": "exercised profile only"
+      }
+    }
   }
 }

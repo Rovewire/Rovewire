@@ -19,9 +19,41 @@ The first reader must select both session capabilities and use the authenticated
 - On Pi, discover `input.candidates` of kind `command`. Supply the exact returned `command_id` and a string `arguments` in `command.invoke`. The checked profile accepts one line without surrounding whitespace, control characters, attachment blocks or reference expansion. A fresh directory check precedes Core admission. Pi checks availability again before prompting. Follow the task receipt via `request.lookup`. Command-only notification text is still outside the R2 branch projection.
 - Pi `context.compact` takes optional `instructions`. Refuse `expected_range`. Check write ownership, an idle runtime, no pending messages and a branch head. Require a new compaction entry matching the RPC summary, parent, retained entry and token count before reporting completion. Match `receipt.entity_id` against `projection.changed` with key `compaction`. Keep the summary private. A slow provider may exceed the bridge deadline. Treat timeouts as unknown and reconcile history before another attempt.
 
+### Additional controls and authority
+
+Keep `ROVEWIRE_R2_CONTROL_GRANTS` unset until the selected bridge provides the corresponding services. It is a JSON array of exact requester identity, host reference, workspace ID and operation names. A minimal DSH example follows. Replace the two placeholders with values observed on the authorized connection.
+
+```json
+[{"peer":"<authenticated requester>","host":"dsh:local","workspace":"<workspace ID>","operations":["interaction.respond"]}]
+```
+
+Read the environment at Gateway startup. The grant complements the existing workspace permissions. A continuing binding is required even for privileged listings. Child creation also requires creation authority. The unbound profile omits restricted features. Inspect the binding's profile after opening. The granted subset has its own profile ID and opaque epoch. Echo that epoch in `if_match.profile_epoch` for controls and rebind after a stale revision. Reordering grants leaves the effective epoch unchanged. A Gateway restart, grant changes or plugin disposal can invalidate a live interaction. Never treat a previously received handle as authorization.
+
+| Operation | Request and native behavior | Result and limits |
+| --- | --- | --- |
+| `interaction.respond` | Explicitly read `keys=["session.interactions"]` on the intended writer. Echo one pending `interaction_id` and `revision` with exactly one answer field. | Single-use live handle. DSH finishes a callback. Pi acknowledges the one-way response write. A repeated request ID can recover its receipt. A new request cannot reuse a consumed handle. |
+| DSH `session.archive` | Boolean `archived`. Archive with `stopActivity=false` or unarchive. | Verify membership in the returned archive set. Never stop a running session to archive it. |
+| DSH `session.clone` | Read `keys=["session.controls"]` and submit `controls.head` as `anchor`. Fork at the inclusive final native sequence with migration off. | Separate child, full inherited prefix at the selected cut. The host can append a seed marker and close open turns. Reject a stale head, title override or migration. |
+| DSH `attempt.retry` | Submit `controls.retry_attempt_id` as `attempt_id` after a sequenced continuation projection. No reason override. | Empty queue prompt on the same attached session. A queued predecessor link makes no assertion about successor generation. |
+| DSH `attempt.cancel` | Submit `controls.active_attempt_id`. Compare the current running turn and log length just before synchronous cancel with inbox preservation. | Require the same turn's user-abort ending. A mismatched, absent or late ending leaves the outcome unknown. Pi uses the original Core attempt as the adapter submission key, independently of the cancel request ID. |
+| DSH `agent.list`, `agent.start`, `agent.send`, `agent.interrupt` | List direct continuable children. Start with `profile={label,name?}` and ordered text `content`. Send text to the listed `agent_id` or interrupt it. | Spawn provider and parent delivery only. Child admission, queued input and interrupt acceptance do not prove completion. |
+| DSH `job.list`, `job.cancel` | Read owned jobs, cancel using the returned `job_id`. | A requested cancellation is pending. A job already finished can be reported independently. Lists return at most 64 rows per page. Pass `next` as `page`. A changed roster invalidates that cursor. |
+| DSH `plan.update` | Read `controls.plan`. Echo its `revision` and submit `plan={plan_id,items}`. Items have unique trimmed `text` and `state` from `pending`, `in_progress` or `completed`. | Up to 128 items, at most one active. Append native `todo/write` and return the new visible revision. A new turn resets the plan. |
+| Pi `extension.invoke` | Only `{"namespace":"rovewire.pi.stats","version":1,"action":"read","value":{}}`. | Match the runtime session before returning message and token counters as decimal strings. No raw RPC forwarding. |
+
+DSH reserves the responder for one peer and binding on an explicit read for 60 seconds. Reads renew ownership. An existing question retains its original deadline. Timed claims and special intent cards remain with native listeners. Standard approvals accept `decision` equal to `allow_once`, `reject` or `cancel`. Standard questions accept `answers` with one `{id,selected_ids,custom?}` per question. Use the offered option IDs. An interrupted request, changed agent or expired lease cannot be answered. No permission is persisted.
+
+Pi dialogs are limited to the live attempt and runtime, at most 32 pending with a local maximum lifetime of 60 seconds. Confirm uses a boolean `value`, select an offered choice ID, input and editor a text `value`. Explicit cancellation uses `decision="cancel"`. Native request IDs stay in the connector. A one-way write carries no proof of the extension's subsequent behavior.
+
+### History and file recovery reference codecs
+
+`rovewire_host_adapter::recovery` converts a validated, authorized request against a complete caller-owned snapshot. Require exact binding, session, head precondition, handle and revision. Only the `before` boundary is supported here. Codex 0.141.0 uses the removed suffix length and checks the returned turns. Version 0.177.3 names the first excluded turn and requires retained IDs rehydrated through `thread/turns/list`. Preview is local. Claude SDK 0.3.304 and 0.3.346 use `rewind_files` on a user-message checkpoint, with explicit `dry_run`. Only counts leave the result conversion. Native error, wrong correlation or incomplete readback cannot yield success.
+
+These codecs have no execution authority. Neither pinned DSH nor Pi provides these two operations through the selected interfaces. Keep both disabled. A child fork, a context edit or a diff does not authorize changing stored history or writing the workspace.
+
 ### Validation and evidence
 
-Run `cargo test --locked --workspace --test exchange` for focused checks and `cargo test --locked --workspace --all-targets` for regressions. Run `python docs/schemas/host-session-r2/verify.py` to validate the inventory. Add `--require-complete` for the operation evidence gate. The gate currently blocks rollout.
+Run `cargo test --locked --workspace --test exchange` for focused checks and `cargo test --locked --workspace --all-targets` for regressions. Run `python docs/schemas/host-session-r2/verify.py` to validate the inventory. Supply `--paired-logs <first.log> <second.log>` to check correlated success coverage against both versions of each connector. Each paired test also rejects an unknown input field per operation. The index describes those exercised profiles only. Add `--require-complete` for the operation evidence gate. The gate currently blocks rollout.
 
 In each version graph the root tuple is group, name, node and source location. Each edge tuple is relation, key, presence, reference, disposition or candidate, type display and source location. Resolve references within the same graph and guard against cycles. Type displays may be shortened. Snapshot digests refer to the audit exports. Use the upstream release to verify a native shape. The graphs include SDK declarations outside session dispatch. Map shared behavior once and verify every active owner, direction, alias and side effect independently.
 

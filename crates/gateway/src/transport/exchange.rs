@@ -15,6 +15,37 @@ pub(super) struct Runtime {
     dsh: bool,
     pi: bool,
     pulls: Mutex<HashSet<String>>,
+    grants: Vec<ControlGrant>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlGrant {
+    peer: String,
+    host: String,
+    workspace: String,
+    operations: Vec<String>,
+}
+
+fn restricted(op: &str, dsh: bool) -> bool {
+    dsh && op == "attempt.cancel"
+        || matches!(
+            op,
+            "session.archive"
+                | "session.clone"
+                | "attempt.retry"
+                | "interaction.respond"
+                | "agent.list"
+                | "agent.start"
+                | "agent.send"
+                | "agent.interrupt"
+                | "job.list"
+                | "job.cancel"
+                | "plan.update"
+                | "extension.invoke"
+                | "history.revert"
+                | "workspace.restore"
+        )
 }
 struct Route<'a> {
     rt: &'a Runtime,
@@ -74,6 +105,7 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
     if write {
         names.extend([
             "session.create",
+            "interaction.respond",
             "message.submit",
             "resource.begin",
             "resource.write",
@@ -85,11 +117,22 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
         if write {
             names.extend([
                 "content.image",
+                "attempt.cancel",
                 "content.interleaved",
                 "session.rename",
                 "model.list",
                 "session.fork",
                 "queue.update",
+                "session.archive",
+                "session.clone",
+                "attempt.retry",
+                "plan.update",
+                "agent.list",
+                "agent.start",
+                "agent.send",
+                "agent.interrupt",
+                "job.list",
+                "job.cancel",
             ])
         }
     }
@@ -107,14 +150,39 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
                 "context.compact",
                 "input.candidates",
                 "command.invoke",
+                "extension.invoke",
             ])
         }
     }
     names
 }
-fn profile(host: &str, write: bool) -> Value {
+// The unbound legacy-compatible subset keeps its original epoch. Granted features
+// have a stable order regardless of how many matching policy entries named them.
+fn control_epoch(dsh: bool, enabled: &[&str]) -> String {
+    let names = enabled
+        .iter()
+        .copied()
+        .filter(|n| restricted(n, dsh))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return "1".into();
+    }
+    sha256_hex(names.join("\n").as_bytes())
+}
+
+fn profile(host: &str, write: bool, grants: &[&str]) -> Value {
     let dsh = host == DSH_HOST_REF;
     let fs = features(dsh, write)
+        .into_iter()
+        .filter(|name| !restricted(name, dsh) || grants.contains(name))
+        .collect::<Vec<_>>();
+    let epoch = control_epoch(dsh, &fs);
+    let mut profile_id = format!("{host}/2/{write}");
+    if epoch != "1" {
+        profile_id.push('/');
+        profile_id.push_str(&epoch);
+    }
+    let fs = fs
         .into_iter()
         .map(|name| {
             let direction = match name {
@@ -123,9 +191,23 @@ fn profile(host: &str, write: bool) -> Value {
                 | "command.invoke" | "queue.update" | "context.compact" | "session.resume"
                 | "session.rename" | "session.fork" | "model.select" | "resource.begin"
                 | "resource.write" | "resource.finish" => "write",
+                "agent.list" | "job.list" => "read",
+                "interaction.respond" => "respond",
+                n if restricted(n, dsh) => "write",
                 _ => "read",
             };
             let mut f = json!({"name":name,"directions":[direction],"version":1});
+            if name == "extension.invoke" {
+                f["kinds"] = json!(["rovewire.pi.stats"]);
+                f["modes"] = json!(["read"]);
+            }
+            if name == "interaction.respond" {
+                f["kinds"] = if dsh {
+                    json!(["approval", "question"])
+                } else {
+                    json!(["confirm", "select", "input", "editor"])
+                };
+            }
             if name == "command.invoke" {
                 f["modes"] = json!(["slash"]);
                 f["kinds"] = json!(["text"]);
@@ -169,7 +251,7 @@ fn profile(host: &str, write: bool) -> Value {
             f
         })
         .collect::<Vec<_>>();
-    json!({"host_ref":host,"profile_id":format!("{host}/2/{write}"),"epoch":"1","features":fs,"adapter_version":"unknown","native_version":"unknown",
+    json!({"host_ref":host,"profile_id":profile_id,"epoch":epoch,"features":fs,"adapter_version":"unknown","native_version":"unknown",
  "limits":{"request_bytes":65536,"response_bytes":8388608,"entries":256,"upload_bytes":32768,"download_bytes":262144,"file_bytes":8388608}})
 }
 
@@ -182,6 +264,13 @@ impl Runtime {
             dsh,
             pi,
             pulls: Mutex::default(),
+            grants: match std::env::var("ROVEWIRE_R2_CONTROL_GRANTS") {
+                Ok(raw) => serde_json::from_str(&raw).map_err(|_| {
+                    GatewayError::new(ErrorCode::InvalidRequest, "invalid R2 control grant list")
+                })?,
+                Err(std::env::VarError::NotPresent) => vec![],
+                Err(_) => return Err(GatewayError::unavailable()),
+            },
         })
     }
     async fn db<T: Send + 'static>(
@@ -210,6 +299,15 @@ impl Runtime {
 }
 
 impl Route<'_> {
+    fn grants(&self, host: &str, workspace: &str) -> Vec<&str> {
+        self.rt
+            .grants
+            .iter()
+            .filter(|g| g.peer == self.link.requester && g.host == host && g.workspace == workspace)
+            .flat_map(|g| g.operations.iter().map(String::as_str))
+            .filter(|op| restricted(op, host == DSH_HOST_REF))
+            .collect()
+    }
     async fn check(&self) -> R<()> {
         if !self
             .state
@@ -335,7 +433,7 @@ impl Route<'_> {
                     {
                         continue;
                     }
-                    let p = profile(&h.host_ref, true);
+                    let p = profile(&h.host_ref, true, &[]);
                     hosts.push(json!({"host_ref":h.host_ref,"display_name":h.display_name,"profile_id":p["profile_id"],"adapter_version":p["adapter_version"],"native_version":p["native_version"]}));
                     profiles.push(p);
                 }
@@ -364,23 +462,25 @@ impl Route<'_> {
             workspace = item.workspace.clone();
             binding = Some(item);
         }
-        let write = matches!(
-            op,
-            "session.create"
-                | "session.bind"
-                | "session.resume"
-                | "session.rename"
-                | "session.fork"
-                | "model.select"
-                | "queue.update"
-                | "context.compact"
-                | "command.invoke"
-                | "message.submit"
-                | "attempt.cancel"
-                | "resource.begin"
-                | "resource.write"
-                | "resource.finish"
-        );
+        let privileged = restricted(op, host == DSH_HOST_REF);
+        let write = privileged && !matches!(op, "agent.list" | "job.list")
+            || matches!(
+                op,
+                "session.create"
+                    | "session.bind"
+                    | "session.resume"
+                    | "session.rename"
+                    | "session.fork"
+                    | "model.select"
+                    | "queue.update"
+                    | "context.compact"
+                    | "command.invoke"
+                    | "message.submit"
+                    | "attempt.cancel"
+                    | "resource.begin"
+                    | "resource.write"
+                    | "resource.finish"
+            );
         // All supported mutation keys are ASCII and numbers are safe integers.
         let digest = if write {
             let canonical = serde_json::to_value(x).map_err(|_| "invalid_request")?;
@@ -396,6 +496,14 @@ impl Route<'_> {
             if let Some((old, route, reply)) = self.rt.db(move |j| j.lookup(&p, &key)).await? {
                 self.allowed(&s(&route, "host"), &s(&route, "workspace"), false)
                     .await?;
+                if let Some(action) = reply.as_ref().and_then(|v| v["op"].as_str())
+                    && restricted(action, route["host"] == DSH_HOST_REF)
+                    && !self
+                        .grants(&s(&route, "host"), &s(&route, "workspace"))
+                        .contains(&action)
+                {
+                    return Err("grant_denied");
+                }
                 if lookup {
                     if t.as_object()
                         .unwrap()
@@ -456,11 +564,39 @@ impl Route<'_> {
         if !writable && write {
             return Err("grant_denied");
         }
-        let fs = features(dsh, writable);
+        let grants = self.grants(&host, &workspace);
+        let mut fs = features(dsh, writable);
+        if privileged && fs.contains(&op) && !grants.contains(&op) {
+            return Err("grant_denied");
+        }
+        fs.retain(|n| !restricted(n, dsh) || grants.contains(n));
+        let controls = matches!(op, "state.read" | "state.wait")
+            && b["keys"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|v| v == "session.controls" || v == "session.interactions")
+            });
+        if controls
+            && (!writable
+                || grants.is_empty()
+                || b["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k == "session.interactions")
+                    && !grants.contains(&"interaction.respond"))
+        {
+            return Err("grant_denied");
+        }
         if !fs.contains(&op) || x.requires.iter().any(|k| !fs.contains(&k.as_str())) {
             return Err("unsupported_capability");
         }
-        if x.if_match.get("profile_epoch").is_some_and(|v| v != "1") {
+        if x.if_match.get("profile_epoch").is_some_and(|v| {
+            if binding.is_some() {
+                v != &control_epoch(dsh, &fs)
+            } else {
+                v != "1"
+            }
+        }) {
             return Err("stale_revision");
         }
         if x.if_match.as_object().is_some_and(|m| {
@@ -470,6 +606,10 @@ impl Route<'_> {
                         && !dsh
                         && b["mode"] != "start"
                         && k == "attempt_id")
+                    && !(op == "interaction.respond"
+                        && k == "interaction_revision"
+                        && m[k] == b["revision"])
+                    && !(op == "plan.update" && k == "entity_revision" && m[k] == b["revision"])
                     && !(op == "queue.update" && k == "entity_revision")
                     && !(op == "attempt.cancel" && k == "attempt_id" && m[k] == b[k])
             })
@@ -540,11 +680,16 @@ impl Route<'_> {
             &host,
             &workspace,
             (write && (op != "session.bind" || b["mode"] == "continue"))
+                || controls
+                || privileged
                 || matches!(op, "model.list" | "input.candidates"),
         )
         .await?;
         if dsh
-            && matches!(op, "session.fork" | "model.list")
+            && matches!(
+                op,
+                "session.fork" | "session.clone" | "agent.start" | "model.list"
+            )
             && !self
                 .state
                 .dsh
@@ -552,6 +697,26 @@ impl Route<'_> {
                 .is_some_and(|h| h.can_create(self.link.conn.remote_id(), &workspace))
         {
             return Err("grant_denied");
+        }
+        if op == "session.clone"
+            && (b["anchor"]["kind"] != "head"
+                || b["anchor"]["boundary"] != "at-head"
+                || b["anchor"].as_object().is_none_or(|m| m.len() != 4)
+                || b.get("title").is_some()
+                || b["allow_migration"] == true)
+        {
+            return Err("unsupported_semantics");
+        }
+        if op == "attempt.retry" && b.get("reason").is_some() {
+            return Err("unsupported_semantics");
+        }
+        if op == "extension.invoke"
+            && (b["namespace"] != "rovewire.pi.stats"
+                || b["version"] != 1
+                || b["action"] != "read"
+                || b["value"] != json!({}))
+        {
+            return Err("unsupported_semantics");
         }
         if op == "command.invoke" {
             let command = s(b, "command_id");
@@ -772,7 +937,7 @@ impl Route<'_> {
             .db(move |j| j.bind(&peer, &b))
             .await
             .map_err(|_| "outcome_unknown")?;
-        let p = profile(h, b.mode == "continue");
+        let p = profile(h, b.mode == "continue", &self.grants(h, w));
         let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
         Ok(
             json!({"binding":{"session_id":b.session,"binding_id":b.binding,"mode":b.mode,"profile":p,"import":checkpoint},
@@ -813,6 +978,9 @@ impl Route<'_> {
         }
         if let Some(e) = v.get("error") {
             return Err(match e["code"].as_str() {
+                Some("interaction_expired") => "interaction_expired",
+                Some("conflict") => "conflict",
+                Some("not_found") => "not_found",
                 Some("stale_cursor") => "stale_cursor",
                 Some("stale_revision") => "stale_revision",
                 Some("unsupported_capability") => "unsupported_capability",
@@ -1036,8 +1204,22 @@ impl Route<'_> {
                 }
                 Ok(v)
             }
+            "attempt.cancel" if dsh => {
+                let result = self.bridge(&b, x, op, body.clone()).await?;
+                if result["receipt_id"] != x.request_id
+                    || result["attempt_id"] != body["attempt_id"]
+                    || result["evidence"]["attempt_id"] != body["attempt_id"]
+                    || result["evidence"]["agent_settled_aborted"] != true
+                    || result["state"] != "cancelled"
+                {
+                    return Err("outcome_unknown");
+                }
+                Ok(result)
+            }
             "attempt.cancel" => {
                 let attempt_id = s(body, "attempt_id");
+                // HostBridge submits the Core attempt ID as Pi's native journal key.
+                let request_id = attempt_id.clone();
                 let req = ApiRequest::HostCancel {
                     session_id: b.local,
                     attempt_id: attempt_id.clone(),
@@ -1175,7 +1357,7 @@ impl Route<'_> {
                 self.allowed(&b.host, &b.workspace, false).await?;
                 self.rt.db(move |j| j.page(&b, &op, &body)).await
             }
-            "session.fork" if dsh => {
+            "session.fork" | "session.clone" if dsh => {
                 let native = self.bridge(&b, x, op, body.clone()).await?;
                 let child = s(&native, "native_session_id");
                 if child == b.native || child.is_empty() {
@@ -1197,7 +1379,7 @@ impl Route<'_> {
                 result["session"]["branch"] = json!({"branch_id":result["session"]["session_id"],"source_session_id":b.session,"anchor":body["anchor"],"inherited":true});
                 Ok(result)
             }
-            "session.resume" | "session.rename" | "model.select" => {
+            "session.resume" | "session.rename" | "model.select" | "session.archive" => {
                 let mut v = self.bridge(&b, x, op, body.clone()).await?;
                 if v["receipt"]["receipt_id"] != x.request_id || !v["session"].is_object() {
                     return Err("outcome_unknown");
@@ -1213,7 +1395,9 @@ impl Route<'_> {
                 observed["workspace_id"] = json!(b.workspace);
                 observed["host_ref"] = json!(b.host);
                 observed["revision"] = json!(revision);
-                observed["profile_id"] = profile(&b.host, true)["profile_id"].take();
+                observed["profile_id"] =
+                    profile(&b.host, true, &self.grants(&b.host, &b.workspace))["profile_id"]
+                        .take();
                 v["session"] = observed;
                 Ok(v)
             }
@@ -1268,8 +1452,74 @@ impl Route<'_> {
                 }
                 Ok(v)
             }
+            "agent.list" | "job.list" => {
+                let result = self.bridge(&b, x, op, body.clone()).await?;
+                let key = if op == "agent.list" { "agents" } else { "jobs" };
+                if result[key].as_array().is_none_or(|a| a.len() > 64)
+                    || !result["has_more"].is_boolean()
+                {
+                    return Err("adaptation_incomplete");
+                }
+                self.allowed(&b.host, &b.workspace, true).await?;
+                Ok(result)
+            }
+            "agent.start"
+            | "agent.send"
+            | "agent.interrupt"
+            | "job.cancel"
+            | "attempt.retry"
+            | "interaction.respond"
+            | "plan.update"
+            | "extension.invoke" => {
+                let result = self.bridge(&b, x, op, body.clone()).await?;
+                let r = &result["receipt"];
+                let target = match op {
+                    "job.cancel" => Some("job_id"),
+                    "agent.send" | "agent.interrupt" => Some("agent_id"),
+                    "interaction.respond" => Some("interaction_id"),
+                    "attempt.retry" => Some("attempt_id"),
+                    _ => None,
+                };
+                let expected = match op {
+                    "job.cancel" => match result["outcome"].as_str() {
+                        Some("requested") => "accepted",
+                        Some("already-finished") => "completed",
+                        _ => return Err("outcome_unknown"),
+                    },
+                    "agent.start" | "agent.interrupt" => "accepted",
+                    "interaction.respond" if !dsh => "accepted",
+                    "agent.send" | "attempt.retry" => "queued",
+                    _ => "completed",
+                };
+                if r["receipt_id"] != x.request_id
+                    || r["state"] != expected
+                    || target.is_some_and(|k| r["entity_id"] != body[k])
+                    || op == "plan.update"
+                        && (decimal(&result["plan"]["revision"]).is_none()
+                            || r["entity_id"] != body["plan"]["plan_id"]
+                            || result["plan"]["plan_id"] != r["entity_id"]
+                            || result["plan"]["items"] != body["plan"]["items"])
+                    || op == "agent.start"
+                        && (!result["agent"]["agent_id"].is_string()
+                            || result["agent"]["agent_id"] != r["entity_id"])
+                    || op == "agent.send" && !result["message_id"].is_string()
+                    || op == "attempt.retry"
+                        && result["predecessor_attempt_id"] != body["attempt_id"]
+                    || op == "extension.invoke" && !result["value"].is_object()
+                {
+                    return Err("outcome_unknown");
+                }
+                Ok(result)
+            }
             "state.read" | "state.wait" => {
-                let mut v = self.bridge(&b, x, op, body.clone()).await?;
+                let mut local = body.clone();
+                if body["keys"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|k| k == "session.controls" || k == "session.interactions")
+                }) {
+                    local["control_grants"] = json!(self.grants(&b.host, &b.workspace));
+                }
+                let mut v = self.bridge(&b, x, op, local).await?;
                 if dsh && v.get("queue").is_some() {
                     if v["queue"].is_null() {
                         v.as_object_mut().unwrap().remove("queue_proof");

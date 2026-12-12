@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -43,6 +44,7 @@ def verify(source, meta):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-complete", action="store_true")
+    parser.add_argument("--paired-logs", nargs="+", type=Path, help="Check paired Gateway test logs against every executable direction")
     args = parser.parse_args()
     totals = Counter()
     print("snapshot roots edges restricted candidates unresolved")
@@ -55,10 +57,10 @@ def main():
     if (len(INDEX), n, sum(totals.values())) != (10, 5461, 38178):
         raise ValueError("Pinned inventory mismatch")
     print(f"{n} roots, {sum(totals.values())} edges (audit only)")
-    operations(args.require_complete)
+    operations(args.require_complete, args.paired_logs)
 
 
-def operations(complete):
+def operations(complete, logs):
     spec = json.loads((ROOT.parent / "host-session-r2-request.schema.json").read_text())
     routes = json.loads((ROOT / "operations.json").read_text())
     inputs = {v["properties"]["op"]["const"]: list(v["properties"]["body"]["properties"])
@@ -87,10 +89,34 @@ def operations(complete):
             proof = route["evidence"].get(host, {})
             if not all(proof.get(k) for k in ("versions", "input", "output", "errors", "correlation", "effects", "run")):
                 pending.append((op, host))
-    print(f"{len(routes)-len(missing)}/{len(routes)} operations routed, {len(pending)} paths awaiting full evidence")
+    print(f"{len(routes)-len(missing)}/{len(routes)} operations routed, {len(pending)} routed paths missing evidence entries")
     print("No route for " + ", ".join(missing))
+    if logs:
+        paired(routes, logs)
     if complete and (missing or pending):
         raise SystemExit("R2 rollout blocked by missing operation paths or evidence")
+
+
+def paired(routes, logs):
+    expected = {(host, INDEX[source]["version"]) for host, sources in
+                (("pi", ("pi18", "pi110")), ("dsh", ("dsh3", "dsh5"))) for source in sources}
+    seen = set()
+    for path in logs:
+        log = path.read_text(encoding="utf-8-sig")
+        if not re.search(r"fail 0\b", log) or not re.search(r"cancelled 0\b", log):
+            raise ValueError(f"Missing clean test summary in {path.name}")
+        rows = re.findall(r"R2 paths (pi|dsh) (\S+) (\S+)", log)
+        if not rows:
+            raise ValueError(f"No executable coverage in {path.name}")
+        for host, version, paths in rows:
+            want = {op for op, item in routes.items() if item[host]}
+            got = set(paths.split(","))
+            if want != got:
+                raise ValueError(f"Missing or extra paths for {host} {version}: {want ^ got}")
+            seen.add((host, version))
+            print(f"Paired {host} {version} exercised {len(got)} paths")
+    if seen != expected:
+        raise ValueError(f"Unexpected or missing versions: {seen ^ expected}")
 
 
 if __name__ == "__main__":
