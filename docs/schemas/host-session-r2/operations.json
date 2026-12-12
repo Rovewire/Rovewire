@@ -360,8 +360,8 @@
       "profile_override"
     ],
     "output": "receipt followed by independent evidence",
-    "dsh": "prompt queue",
-    "pi": "prompt start",
+    "dsh": "prompt queue + steer",
+    "pi": "prompt start + steer + follow_up",
     "evidence": {
       "dsh": {
         "versions": [
@@ -374,7 +374,8 @@
       },
       "pi": {
         "versions": [
-          "1.8.0"
+          "1.8.0",
+          "1.10.0"
         ],
         "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
         "environment": "paired gateway and local provider"
@@ -427,9 +428,23 @@
       "position"
     ],
     "output": "accepted action and revision",
-    "dsh": null,
+    "dsh": "state + updateQueue + state",
     "pi": null,
-    "evidence": {}
+    "evidence": {
+      "dsh": {
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "versions": [
+          "0.2.2-rc.3",
+          "0.2.2-rc.5"
+        ],
+        "input": "queued user text with an RPC source, edit blocks, steer and remove by item_id",
+        "output": "action, completed receipt, queue and queue_revision",
+        "errors": "missing revision, stale edit, unavailable steer, unsupported clear, concurrent update",
+        "correlation": "receipt_id and entity_id, duplicate edit, private head checked against fresh state",
+        "effects": "installed command and state controllers, synthetic inbox checked after edit, steer and remove",
+        "connector": "dsh-Rovewire/tests/dsh-queue.test.ts"
+      }
+    }
   },
   "interaction.respond": {
     "input": [
@@ -463,8 +478,21 @@
     ],
     "output": "explicit command receipt",
     "dsh": null,
-    "pi": null,
-    "evidence": {}
+    "pi": "get_commands + explicit prompt + task lookup",
+    "evidence": {
+      "pi": {
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "input": "exact command candidate and text arguments",
+        "output": "task receipt and task lookup",
+        "errors": "unknown name, reference expansion and literal slash refused",
+        "correlation": "receipt replay, task_id matches lookup",
+        "effects": "local extension receives exact arguments once without a provider call"
+      }
+    }
   },
   "model.list": {
     "input": [
@@ -520,8 +548,21 @@
     ],
     "output": "receipt followed by the observed boundary",
     "dsh": null,
-    "pi": null,
-    "evidence": {}
+    "pi": "compact + get_entries + get_state",
+    "evidence": {
+      "pi": {
+        "run": "dsh-Rovewire/tests/pi-host-e2e.test.ts",
+        "versions": [
+          "1.8.0",
+          "1.10.0"
+        ],
+        "input": "instructions, no range",
+        "output": "completed receipt, first_kept and tokens_before",
+        "errors": "range refused, busy refused, changed body conflicts",
+        "correlation": "receipt entity_id matches compaction projection, same request replayed",
+        "effects": "local provider receives instructions, exactly one persisted boundary, original message retained"
+      }
+    }
   },
   "session.fork": {
     "input": [

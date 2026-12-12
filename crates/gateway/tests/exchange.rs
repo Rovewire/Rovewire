@@ -50,16 +50,29 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
                     json!({"workspaces":[{"id":"w","path":"private"}],"sessions":[{"id":"native-private","workspace_id":"w","title":"test"}]})
                 }
                 "read" => json!({"events":[],"cursor":-1,"more":false,"running":false}),
-                "submit" => {
-                    calls += 1;
-                    assert_eq!(calls, 1);
-                    assert_eq!(req["prompt"], "hello");
-                    json!({"accepted":true})
-                }
                 "host_exchange" => {
                     let x = &req["exchange"];
                     assert_eq!(x["target"]["session_id"], "native-private");
-                    json!({"revision":2,"op":x["op"],"request_id":x["request_id"],"result":{"next":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m"}}],"has_more":false}})
+                    assert_eq!(x["target"]["workspace_id"], "w");
+                    let result = match x["op"].as_str().unwrap() {
+                        "message.submit" => {
+                            calls += 1;
+                            let body = &x["body"];
+                            assert_eq!(body["mode"], "queue");
+                            assert_eq!(body["content"][0]["text"], "hello");
+                            assert_eq!(
+                                body["client_message_id"],
+                                if calls == 1 { "e1" } else { "bad-echo" }
+                            );
+                            assert!(calls <= 2);
+                            json!({"state":"queued","receipt_id":x["request_id"],"client_message_id":"e1"})
+                        }
+                        "sync.pull" => {
+                            json!({"next":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m"}}],"has_more":false})
+                        }
+                        _ => panic!(),
+                    };
+                    json!({"revision":2,"op":x["op"],"request_id":x["request_id"],"result":result})
                 }
                 _ => panic!(),
             };
@@ -135,6 +148,16 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
             .unwrap_err()["code"],
         "conflict"
     );
+    let mut mismatch = body.clone();
+    mismatch["client_message_id"] = json!("bad-echo");
+    for _ in 0..2 {
+        let error = request(8, "message.submit", t.clone(), mismatch.clone())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error["code"], "outcome_unknown");
+        assert_eq!(error["effect"], "unknown");
+    }
     let snap = request(4, "sync.snapshot", t.clone(), json!({}))
         .await
         .unwrap()

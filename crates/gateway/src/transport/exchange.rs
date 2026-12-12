@@ -89,6 +89,7 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
                 "session.rename",
                 "model.list",
                 "session.fork",
+                "queue.update",
             ])
         }
     }
@@ -103,7 +104,9 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
                 "session.rename",
                 "model.list",
                 "model.select",
+                "context.compact",
                 "input.candidates",
+                "command.invoke",
             ])
         }
     }
@@ -117,11 +120,20 @@ fn profile(host: &str, write: bool) -> Value {
             let direction = match name {
                 "sync.pull" | "live.pull" => "subscribe",
                 "session.create" | "session.bind" | "message.submit" | "attempt.cancel"
-                | "session.resume" | "session.rename" | "session.fork" | "model.select"
-                | "resource.begin" | "resource.write" | "resource.finish" => "write",
+                | "command.invoke" | "queue.update" | "context.compact" | "session.resume"
+                | "session.rename" | "session.fork" | "model.select" | "resource.begin"
+                | "resource.write" | "resource.finish" => "write",
                 _ => "read",
             };
             let mut f = json!({"name":name,"directions":[direction],"version":1});
+            if name == "command.invoke" {
+                f["modes"] = json!(["slash"]);
+                f["kinds"] = json!(["text"]);
+            }
+            if name == "queue.update" {
+                f["modes"] = json!(["edit", "remove", "steer"]);
+                f["kinds"] = json!(["text"]);
+            }
             if name == "session.fork" {
                 f["kinds"] = json!(["message"]);
                 f["modes"] = json!(["through"]);
@@ -131,9 +143,9 @@ fn profile(host: &str, write: bool) -> Value {
             }
             if name == "message.submit" {
                 f["modes"] = if dsh {
-                    json!(["queue"])
+                    json!(["queue", "steer"])
                 } else {
-                    json!(["start"])
+                    json!(["start", "steer", "follow_up"])
                 }
             }
             if matches!(name, "content.image" | "content.file") {
@@ -360,6 +372,9 @@ impl Route<'_> {
                 | "session.rename"
                 | "session.fork"
                 | "model.select"
+                | "queue.update"
+                | "context.compact"
+                | "command.invoke"
                 | "message.submit"
                 | "attempt.cancel"
                 | "resource.begin"
@@ -390,11 +405,11 @@ impl Route<'_> {
                         return Err("stale_binding");
                     }
                     if let Some(v) = &reply
-                        && v["op"] == "message.submit"
+                        && matches!(v["op"].as_str(), Some("message.submit" | "command.invoke"))
                         && v["result"].is_object()
                     {
                         let mut outcome = v["result"].clone();
-                        if route["host"] != DSH_HOST_REF {
+                        if route["host"] != DSH_HOST_REF && outcome.get("task_id").is_some() {
                             let result = self
                                 .api(
                                     false,
@@ -451,6 +466,11 @@ impl Route<'_> {
         if x.if_match.as_object().is_some_and(|m| {
             m.keys().any(|k| {
                 k != "profile_epoch"
+                    && !(op == "message.submit"
+                        && !dsh
+                        && b["mode"] != "start"
+                        && k == "attempt_id")
+                    && !(op == "queue.update" && k == "entity_revision")
                     && !(op == "attempt.cancel" && k == "attempt_id" && m[k] == b[k])
             })
         }) {
@@ -533,6 +553,58 @@ impl Route<'_> {
         {
             return Err("grant_denied");
         }
+        if op == "command.invoke" {
+            let command = s(b, "command_id");
+            if b.get("content").is_some()
+                || command.is_empty()
+                || command
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '/')
+                || command.contains("[rovewire-ref:")
+                || b["arguments"].as_str().is_none_or(|args| {
+                    args.trim() != args
+                        || args.contains("[rovewire-ref:")
+                        || args.chars().any(char::is_control)
+                })
+            {
+                return Err("unsupported_semantics");
+            }
+        }
+        if op == "context.compact" && b.get("expected_range").is_some() {
+            return Err("unsupported_semantics");
+        }
+        if op == "queue.update" {
+            if !matches!(b["action"].as_str(), Some("edit" | "remove" | "steer"))
+                || b.get("placement").is_some()
+                || b.get("position").is_some()
+            {
+                return Err("unsupported_semantics");
+            }
+            if decimal(&x.if_match["entity_revision"]).is_none()
+                || !b["item_id"]
+                    .as_str()
+                    .is_some_and(rovewire_protocol::exchange::id)
+                || (b["action"] == "edit") != b.get("content").is_some()
+            {
+                return Err("invalid_request");
+            }
+            if let Some(parts) = b["content"].as_array() {
+                let mut ids = HashSet::new();
+                if parts.len() > 256
+                    || parts.iter().any(|p| {
+                        p["type"] != "text"
+                            || !p["text"].is_string()
+                            || p.as_object().is_none_or(|m| m.len() != 3)
+                            || !p["id"].as_str().is_some_and(|i| {
+                                rovewire_protocol::exchange::id(i) && ids.insert(i)
+                            })
+                    })
+                    || parts.iter().all(|p| s(p, "text").trim().is_empty())
+                {
+                    return Err("unsupported_semantics");
+                }
+            }
+        }
         if op == "session.fork" {
             let a = &b["anchor"];
             if b.get("title").is_some()
@@ -554,7 +626,7 @@ impl Route<'_> {
         }
         if op == "message.submit" && dsh {
             let parts = b["content"].as_array().ok_or("invalid_request")?;
-            if b["mode"] != "queue"
+            if !matches!(b["mode"].as_str(), Some("queue" | "steer"))
                 || b.get("reply_to").is_some()
                 || b.get("profile_override").is_some()
                 || parts.iter().filter(|p| p["type"] == "image").count() > 8
@@ -578,6 +650,11 @@ impl Route<'_> {
         if op == "message.submit" && !dsh {
             let content = b["content"].as_array().ok_or("invalid_request")?;
             if b["mode"] != "start"
+                && (!matches!(b["mode"].as_str(), Some("steer" | "follow_up"))
+                    || content.len() != 1
+                    || !x.if_match["attempt_id"]
+                        .as_str()
+                        .is_some_and(rovewire_protocol::exchange::id))
                 || b.as_object().unwrap().len() != 3
                 || content.len() > 9
                 || content[1..].iter().any(|part| {
@@ -589,9 +666,11 @@ impl Route<'_> {
                 })
                 || content[0]["type"] != "text"
                 || content[0].as_object().unwrap().len() != 3
-                || content[0]["text"]
-                    .as_str()
-                    .is_none_or(|s| s.trim().is_empty() || s.trim_start().starts_with(['/', '!']))
+                || content[0]["text"].as_str().is_none_or(|s| {
+                    s.trim().is_empty()
+                        || s.contains("[rovewire-ref:")
+                        || s.trim_start().starts_with(['/', '!'])
+                })
             {
                 return Err("unsupported_semantics");
             }
@@ -808,18 +887,50 @@ impl Route<'_> {
         Ok(refs)
     }
 
+    // Keep the connector fingerprint private. Only the per-view counter leaves the Gateway.
+    async fn queue_revision(&self, b: &Binding, v: &mut Value) -> R<Value> {
+        let proof = v
+            .as_object_mut()
+            .and_then(|m| m.remove("queue_proof"))
+            .filter(|p| {
+                p.as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+            .ok_or("adaptation_incomplete")?;
+        let mut item = b.clone();
+        item.view.push_str("/queue");
+        let observation = proof.clone();
+        let rev = self
+            .rt
+            .db(move |j| j.session_revision(&item, &observation))
+            .await?;
+        let items = v["queue"].as_array_mut().ok_or("adaptation_incomplete")?;
+        let mut ids = HashSet::new();
+        if items.len() > 256 {
+            return Err("payload_too_large");
+        }
+        for item in items {
+            if !item["queue_id"]
+                .as_str()
+                .is_some_and(|id| rovewire_protocol::exchange::id(id) && ids.insert(id.to_owned()))
+                || !matches!(item["placement"].as_str(), Some("next_step" | "next_turn"))
+                || !item["content"].is_array()
+            {
+                return Err("adaptation_incomplete");
+            }
+            item["revision"] = json!(rev);
+        }
+        v["queue_revision"] = json!(rev);
+        Ok(proof)
+    }
+
     async fn bound(&self, x: &Exchange, b: Binding) -> R<Value> {
         let dsh = b.host == DSH_HOST_REF;
         let body = &x.body;
         let op = x.op.as_str();
         let request_id = x.request_id.clone();
         match op {
-            "message.submit"
-                if dsh
-                    && (body["content"].as_array().unwrap().len() != 1
-                        || body["content"][0]["type"] != "text"
-                        || body.get("client_time_zone").is_some()) =>
-            {
+            "message.submit" if dsh => {
                 let mut local = body.clone();
                 let mut total = 0;
                 for part in local["content"].as_array_mut().unwrap() {
@@ -853,18 +964,30 @@ impl Route<'_> {
                     }
                 }
                 self.allowed(&b.host, &b.workspace, true).await?;
-                self.bridge(&b, x, op, local).await
+                let receipt = self.bridge(&b, x, op, local).await?;
+                if receipt["receipt_id"] != x.request_id
+                    || receipt["client_message_id"] != body["client_message_id"]
+                    || receipt["state"] != "queued"
+                {
+                    return Err("outcome_unknown");
+                }
+                Ok(receipt)
+            }
+            "message.submit" if body["mode"] != "start" => {
+                let receipt = self.bridge(&b, x, op, body.clone()).await?;
+                if receipt["receipt_id"] != x.request_id
+                    || receipt["client_message_id"] != body["client_message_id"]
+                    || receipt["target_attempt_id"] != x.if_match["attempt_id"]
+                    || receipt["mode"] != body["mode"]
+                    || !matches!(receipt["state"].as_str(), Some("queued" | "completed"))
+                {
+                    return Err("outcome_unknown");
+                }
+                Ok(receipt)
             }
             "message.submit" => {
                 let prompt = s(&body["content"][0], "text");
-                let req = if dsh {
-                    ApiRequest::HostAdmit {
-                        host_ref: b.host,
-                        native_session_id: b.native,
-                        request_id,
-                        prompt,
-                    }
-                } else {
+                let req = {
                     let content = body["content"].as_array().ok_or("invalid_request")?;
                     if content.len() > 1 {
                         let attachments = self.attachments(&b, &content[1..]).await?;
@@ -901,8 +1024,7 @@ impl Route<'_> {
                     }
                 };
                 let mut v = json!({"receipt_id":x.request_id,"client_message_id":body["client_message_id"],"state":"accepted"});
-                match self.api(dsh, req).await? {
-                    ApiResponse::HostAdmit(r) if r.accepted => v["state"] = json!("queued"),
+                match self.api(false, req).await? {
                     ApiResponse::HostSubmit(r) => {
                         v["task_id"] = json!(r.task_id);
                         v["state"] = json!(r.state);
@@ -933,6 +1055,45 @@ impl Route<'_> {
                     }
                     _ => Err("outcome_unknown"),
                 }
+            }
+            "command.invoke" if !dsh => {
+                let name = s(body, "command_id");
+                let query = ApiRequest::HostInputCandidates {
+                    session_id: b.local.clone(),
+                    kind: crate::HostInputKind::Command,
+                    query: name.clone(),
+                };
+                let ApiResponse::HostInputCandidates(items) = self.api(false, query).await? else {
+                    return Err("gateway_unavailable");
+                };
+                if items
+                    .iter()
+                    .filter(|candidate| candidate.id == name)
+                    .count()
+                    != 1
+                {
+                    return Err("unsupported_capability");
+                }
+                self.allowed(&b.host, &b.workspace, true).await?;
+                let args = s(body, "arguments");
+                let prompt = if args.is_empty() {
+                    format!("/{name}")
+                } else {
+                    format!("/{name} {args}")
+                };
+                let req = ApiRequest::HostSubmit {
+                    session_id: b.local,
+                    request_id,
+                    prompt,
+                };
+                let ApiResponse::HostSubmit(r) = self.api(false, req).await? else {
+                    return Err("outcome_unknown");
+                };
+                let mut receipt = json!({"receipt_id":x.request_id,"command_id":name,"task_id":r.task_id,"state":r.state});
+                if let Some(id) = r.attempt_id {
+                    receipt["attempt_id"] = json!(id);
+                }
+                Ok(receipt)
             }
             "input.candidates" => {
                 if body.get("page").is_some() {
@@ -1056,8 +1217,66 @@ impl Route<'_> {
                 v["session"] = observed;
                 Ok(v)
             }
+            "queue.update" if dsh => {
+                let key = format!("{}/queue", b.view);
+                if !self
+                    .rt
+                    .pulls
+                    .lock()
+                    .map_err(|_| "gateway_unavailable")?
+                    .insert(key.clone())
+                {
+                    return Err("backpressure");
+                }
+                let _guard = Pull(self.rt, key);
+                let mut current = self
+                    .bridge(&b, x, "state.read", json!({"keys":["session.queue"]}))
+                    .await?;
+                let proof = self.queue_revision(&b, &mut current).await?;
+                if current["queue_revision"] != x.if_match["entity_revision"] {
+                    return Err("stale_revision");
+                }
+                let mut local = x.clone();
+                local.if_match["head"] = proof;
+                self.allowed(&b.host, &b.workspace, true).await?;
+                let mut v = self.bridge(&b, &local, op, body.clone()).await?;
+                if v["receipt"]["receipt_id"] != x.request_id
+                    || v["receipt"]["state"] != "completed"
+                    || v["receipt"]["entity_id"] != body["item_id"]
+                    || v["action"] != body["action"]
+                {
+                    return Err("outcome_unknown");
+                }
+                self.queue_revision(&b, &mut v)
+                    .await
+                    .map_err(|_| "outcome_unknown")?;
+                Ok(v)
+            }
+            "context.compact" if !dsh => {
+                let v = self.bridge(&b, x, op, body.clone()).await?;
+                let c = &v["compaction"];
+                if v["receipt"]["receipt_id"] != x.request_id
+                    || v["receipt"]["state"] != "completed"
+                    || v["receipt"]["entity_id"] != c["id"]
+                    || c["phase"] != "completed"
+                    || decimal(&c["tokens_before"]).is_none()
+                    || !["id", "first_kept"]
+                        .iter()
+                        .all(|k| c[*k].as_str().is_some_and(rovewire_protocol::exchange::id))
+                {
+                    return Err("outcome_unknown");
+                }
+                Ok(v)
+            }
             "state.read" | "state.wait" => {
                 let mut v = self.bridge(&b, x, op, body.clone()).await?;
+                if dsh && v.get("queue").is_some() {
+                    if v["queue"].is_null() {
+                        v.as_object_mut().unwrap().remove("queue_proof");
+                    } else {
+                        self.queue_revision(&b, &mut v).await?;
+                    }
+                }
                 let projections = v["projections"]
                     .as_array_mut()
                     .ok_or("adaptation_incomplete")?;
