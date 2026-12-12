@@ -14,6 +14,30 @@ Two independent deadlines gate one dispatch, and either rejects the request on i
 
 Deadlines are half-open: a record is live while `issued_at <= now < expires_at`. At the expiry tick the request is refused; one tick earlier it is admitted.
 
+### Online dispatch window
+
+The fixed `project.test` worker allows at most five seconds from its local
+sample before the signed challenge to the last check before writing the start
+record. The exchange, queueing, process creation and opening the log all use
+that budget. The member lease, task grant and wall-clock cutoff can shorten it.
+The local adapter passes an absolute monotonic deadline between Python
+processes on the same host. It never accepts a requester-supplied clock.
+
+An expired confirmation before acceptance spends no grant. After acceptance,
+expiry before the start write commits a `dispatch_denied` event for the original
+attempt. Lookup and replay return that receipt. A delayed open can leave an
+empty log. Only a complete start record counts as a workload start.
+
+The check governs permission to issue the first write. Scheduling and the
+filesystem can delay the write itself. The cutoff gives no bound on storage
+completion or propagation of a remote revocation. Already running attempts
+follow their separate stop protocol.
+
+The [dispatch window tests](../../experiments/authorization/test_dispatch_window.py)
+exercise both sides of acceptance and the write boundary. The [signed worker
+test](../../experiments/authorization/online-worker.test.mjs) exercises the local
+handoff with elapsed time advancing independently of the wall clock.
+
 ### Refusal precedence
 
 Every refusal carries the first condition that fails, in this order. The order is

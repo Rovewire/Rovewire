@@ -15,9 +15,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from test_single_use import (CancelledBeforeAcceptance, InvalidAcceptanceDeadline, SubmissionConflict,
-                             cancel_before_acceptance, initialize, prune_expired_cancellations,
-                             prune_replay_window, receipt_source, submit)
+from test_single_use import (CancelledBeforeAcceptance, ConfirmationExpired, InvalidAcceptanceDeadline,
+                             SubmissionConflict, cancel_before_acceptance, initialize,
+                             prune_expired_cancellations, prune_replay_window, receipt_source, submit)
 
 
 STILL_ACTIVE = 259
@@ -254,11 +254,15 @@ def main(workspace, operation, peer, *arguments):
         if isinstance(outcome, int):
             record["exit_code"] = outcome
         print(json.dumps(record))
-    elif operation == "lookup":
+    elif operation in ("lookup", "lookup-for-confirmation"):
         request_id, = arguments
         with closing(sqlite3.connect(workspace / "worker.sqlite")) as db:
             rendered = receipt(db, peer, request_id)
-        print(rendered if rendered is not None else "not_found")
+        if operation == "lookup-for-confirmation":
+            # Local only. Decimal text preserves nanoseconds across the JS handoff.
+            print(json.dumps({"receipt": rendered, "sampledNs": str(time.monotonic_ns())}))
+        else:
+            print(rendered if rendered is not None else "not_found")
     elif operation == "recover":
         # One executor boot: adopt departed workers' attempts and prune the window.
         print(json.dumps(recover_local_attempts(workspace, now=int(time.time()))))
@@ -311,18 +315,25 @@ def main(workspace, operation, peer, *arguments):
                     print(receipt(db, peer, request_id) or f"{prior[0]} {prior[1]}")
     elif operation == "prune":
         print(json.dumps({"pruned": prune_expired_cancellations(workspace, now=int(time.time()))}))
-    elif operation in ("submit", "submit-leased"):
+    elif operation in ("submit", "submit-leased", "submit-confirmed"):
         membership_deadline = None
-        if operation == "submit-leased":
+        confirmation_deadline_ns = None
+        if operation in ("submit-leased", "submit-confirmed"):
             lease_end, *arguments = arguments
             membership_deadline = int(lease_end)
+        if operation == "submit-confirmed":
+            confirmation_end, *arguments = arguments
+            confirmation_deadline_ns = int(confirmation_end)
         request_id, *deadline = arguments
         payload = {"grant": "one-test", "capability": "project.test"}
         if deadline:
             accept_by, = deadline
             payload["accept_by"] = int(accept_by)
         try:
-            task, code = submit(workspace, peer, request_id, payload, membership_deadline=membership_deadline)
+            task, code = submit(workspace, peer, request_id, payload, membership_deadline=membership_deadline,
+                                confirmation_deadline_ns=confirmation_deadline_ns)
+        except ConfirmationExpired:
+            print("awaiting_authority")
         except InvalidAcceptanceDeadline:
             print("invalid_deadline")
         except CancelledBeforeAcceptance:

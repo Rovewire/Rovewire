@@ -1,6 +1,8 @@
 import { randomBytes, verify } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
+export const MAX_CONFIRMATION_MS = 5000;
+
 // Each exchange covers a single pending project.test on the fixed single-use grant.
 export function confirmationBytes(request, outcome) {
   const { workspace, peer, requestId, inputDigest, nonce } = request;
@@ -15,7 +17,7 @@ export function confirmationBytes(request, outcome) {
 }
 
 export async function confirmPendingRequest(binding, issuer, exchange, maxAgeMs) {
-  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0 || maxAgeMs > 2147483647) {
+  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0 || maxAgeMs > MAX_CONFIRMATION_MS) {
     throw new Error("Invalid confirmation window");
   }
   const request = Object.freeze({ ...binding, nonce: randomBytes(32).toString("hex") });

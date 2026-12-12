@@ -23,6 +23,10 @@ class InvalidAcceptanceDeadline(ValueError):
     pass
 
 
+class ConfirmationExpired(Exception):
+    """A fresh authority exchange can still admit this unspent request."""
+
+
 class SubmissionConflict(Exception):
     pass
 
@@ -75,7 +79,8 @@ def ensure_attempt_epoch_column(db):
         db.execute("ALTER TABLE attempts ADD COLUMN epoch TEXT")
 
 
-def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline=None):
+def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership_deadline=None,
+                         confirmation_deadline_ns=None):
     trace_launch = os.environ.get("ROVEWIRE_MEASURE_LAUNCH") == "1"
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -89,12 +94,15 @@ def launch_if_authorized(db, workspace, peer, payload, task, attempt, membership
                                WHERE r.peer = grants.peer AND r.id = grants.id)""",
             (peer, payload["grant"], payload["capability"], now, now),
         ).fetchone()
-        if not valid or (membership_deadline is not None and now >= membership_deadline):
+        if (not valid or (membership_deadline is not None and now >= membership_deadline)
+                or (confirmation_deadline_ns is not None and sampled_ns >= confirmation_deadline_ns)):
             db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
             return None
         # Serialize local revocation with process creation, then unlock before waiting.
         expiry = valid[0] if membership_deadline is None else min(valid[0], membership_deadline)
         deadline_ns = sampled_ns + int((expiry - wall_time) * 1_000_000_000)
+        if confirmation_deadline_ns is not None:
+            deadline_ns = min(deadline_ns, confirmation_deadline_ns)
         if trace_launch:
             authorized_ns = time.monotonic_ns()
         command = [sys.executable, str(Path(__file__).with_name("project_test_child.py").resolve()),
@@ -197,7 +205,8 @@ REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS reports(task TEXT PRIMARY KEY, nam
                                  size INTEGER NOT NULL, sha256 TEXT NOT NULL);"""
 
 
-def submit(workspace, authenticated_peer, request_id, payload, *, membership_deadline=None):
+def submit(workspace, authenticated_peer, request_id, payload, *, membership_deadline=None,
+           confirmation_deadline_ns=None):
     """Exercise one fixed capability within this fixture's temporary workspace."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(encoded).hexdigest()
@@ -242,6 +251,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
                 raise CancelledBeforeAcceptance(request_id)
             if "accept_by" in payload:
                 validate_acceptance_deadline(payload["accept_by"], now)
+            if confirmation_deadline_ns is not None and time.monotonic_ns() >= confirmation_deadline_ns:
+                raise ConfirmationExpired(request_id)
             granted = db.execute(
                 """UPDATE grants SET consumed = 1
                    WHERE consumed = 0 AND id = ? AND peer = ? AND capability = ? AND ? >= issued_at AND expires_at > ?
@@ -270,7 +281,8 @@ def submit(workspace, authenticated_peer, request_id, payload, *, membership_dea
         if granted.rowcount != 1:
             raise PermissionError(request_id)
 
-        child = launch_if_authorized(db, workspace, authenticated_peer, payload, task, attempt, membership_deadline)
+        child = launch_if_authorized(db, workspace, authenticated_peer, payload, task, attempt,
+                                     membership_deadline, confirmation_deadline_ns)
         if child is None:
             return task, "dispatch_denied"
         with child:
