@@ -33,6 +33,14 @@ impl Default for HelloOffer {
 }
 
 impl HelloOffer {
+    pub fn with_r2() -> Self {
+        let mut offer = Self::with_host_session();
+        offer
+            .optional
+            .push(rovewire_protocol::exchange::CAPABILITY.into());
+        offer
+    }
+
     /// Today's offer plus the optional host-session capability. Used only by a
     /// Gateway that has an enabled `pi_host` configuration.
     pub fn with_host_session() -> Self {
@@ -45,6 +53,7 @@ impl HelloOffer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApiRequest {
+    HostExchange(Box<rovewire_protocol::exchange::Exchange>),
     DshSession {
         request: crate::DshSessionRequest,
     },
@@ -155,6 +164,16 @@ pub enum ApiRequest {
 impl ApiRequest {
     pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
         require(selected, NATIVE_API)?;
+        if let Self::HostExchange(x) = self {
+            require(selected, HOST_SESSION_V1)?;
+            require(selected, rovewire_protocol::exchange::CAPABILITY)?;
+            if x.revision != 2 {
+                return Err(GatewayError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid revision",
+                ));
+            }
+        }
         if matches!(
             self,
             Self::HostAttachmentChunk { .. } | Self::HostSubmitAttached { .. }
@@ -200,6 +219,7 @@ fn require(selected: &[String], name: &str) -> Result<(), GatewayError> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "data", rename_all = "snake_case")]
 pub enum ApiResponse {
+    HostExchange(Value),
     DshSession(serde_json::Value),
     CreateSession(SessionRecord),
     SubmitTurn(TurnOutcome),

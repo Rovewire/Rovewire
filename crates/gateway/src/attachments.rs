@@ -98,7 +98,7 @@ mod store {
         Ok(data)
     }
 
-    fn validate_image(media_type: &str, data: &[u8]) -> Result<(), GatewayError> {
+    pub(crate) fn validate_image(media_type: &str, data: &[u8]) -> Result<(), GatewayError> {
         let format = match media_type {
             "image/png" => ImageFormat::Png,
             "image/jpeg" => ImageFormat::Jpeg,
@@ -258,7 +258,7 @@ mod store {
 }
 
 #[cfg(feature = "node-core")]
-pub(crate) use store::{put, resolve};
+pub(crate) use store::{put, resolve, validate_image};
 
 #[cfg(all(feature = "node-core", test))]
 mod tests {

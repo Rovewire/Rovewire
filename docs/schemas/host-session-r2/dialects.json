@@ -1,0 +1,150 @@
+{
+  "dsh": {
+    "text": {
+      "sessionId": "d",
+      "mode": "queue",
+      "content": [
+        {
+          "type": "text",
+          "text": "a \n世界"
+        }
+      ]
+    },
+    "tokens": {
+      "inputTokens": 11,
+      "outputTokens": 0,
+      "totalTokens": 11,
+      "cacheReadTokens": 1,
+      "cacheWriteTokens": 0,
+      "reasoningTokens": 0
+    },
+    "input_cache": "unknown",
+    "image": {
+      "sessionId": "d",
+      "mode": "queue",
+      "content": [
+        {
+          "type": "text",
+          "text": "repeat"
+        },
+        {
+          "type": "image",
+          "mediaType": "image/png",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqLgEAAJWAXtCQbGjAAAAAElFTkSuQmCC"
+        }
+      ]
+    }
+  },
+  "pi": {
+    "text": {
+      "type": "prompt",
+      "message": "a \n世界"
+    },
+    "tokens": {
+      "input": 11,
+      "output": 0,
+      "totalTokens": 12,
+      "cacheRead": 1,
+      "cacheWrite": 0
+    },
+    "input_cache": "excluded",
+    "image": {
+      "type": "prompt",
+      "message": "repeat",
+      "images": [
+        {
+          "type": "image",
+          "mimeType": "image/png",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqLgEAAJWAXtCQbGjAAAAAElFTkSuQmCC"
+        }
+      ]
+    }
+  },
+  "codex": {
+    "text": {
+      "method": "turn/start",
+      "id": 1,
+      "params": {
+        "threadId": "c",
+        "input": [
+          {
+            "type": "text",
+            "text": "a \n世界",
+            "text_elements": []
+          }
+        ]
+      }
+    },
+    "tokens": {
+      "inputTokens": 11,
+      "outputTokens": 0,
+      "totalTokens": 11,
+      "cachedInputTokens": 1,
+      "reasoningOutputTokens": 0
+    },
+    "input_cache": "included",
+    "image": {
+      "method": "turn/start",
+      "id": 1,
+      "params": {
+        "threadId": "c",
+        "input": [
+          {
+            "type": "text",
+            "text": "repeat",
+            "text_elements": []
+          },
+          {
+            "type": "image",
+            "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqLgEAAJWAXtCQbGjAAAAAElFTkSuQmCC"
+          }
+        ]
+      }
+    }
+  },
+  "claude": {
+    "text": {
+      "type": "user",
+      "session_id": "a",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "a \n世界"
+          }
+        ]
+      },
+      "parent_tool_use_id": null
+    },
+    "tokens": {
+      "input_tokens": 11,
+      "output_tokens": 0,
+      "cache_read_input_tokens": 1,
+      "cache_creation_input_tokens": 0
+    },
+    "input_cache": "excluded",
+    "image": {
+      "type": "user",
+      "session_id": "a",
+      "parent_tool_use_id": null,
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "repeat"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwqLgEAAJWAXtCQbGjAAAAAElFTkSuQmCC"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

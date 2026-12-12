@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "revision": {
+      "const": 2
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "op": {
+      "enum": [
+        "host.describe",
+        "catalog.list",
+        "catalog.search",
+        "session.create",
+        "session.bind",
+        "session.resume",
+        "session.rename",
+        "session.archive",
+        "history.page",
+        "sync.snapshot",
+        "sync.pull",
+        "sync.ack",
+        "live.baseline",
+        "live.pull",
+        "state.read",
+        "state.wait",
+        "message.submit",
+        "attempt.retry",
+        "attempt.cancel",
+        "request.lookup",
+        "queue.update",
+        "interaction.respond",
+        "input.candidates",
+        "command.invoke",
+        "model.list",
+        "model.select",
+        "context.compact",
+        "session.fork",
+        "session.clone",
+        "history.revert",
+        "workspace.restore",
+        "agent.list",
+        "agent.start",
+        "agent.send",
+        "agent.interrupt",
+        "job.list",
+        "job.cancel",
+        "plan.update",
+        "resource.begin",
+        "resource.write",
+        "resource.finish",
+        "resource.read",
+        "extension.invoke"
+      ]
+    },
+    "result": {
+      "type": "object"
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "effect": {
+          "type": "string",
+          "enum": [
+            "none",
+            "unknown",
+            "applied",
+            "admitted"
+          ]
+        },
+        "retry_after_ms": {
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "native_code": {
+          "type": "string"
+        },
+        "detail_ref": {
+          "type": "string"
+        },
+        "gaps": {
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "stage",
+        "retryable",
+        "effect"
+      ]
+    },
+    "extensions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "namespace",
+          "version",
+          "kind",
+          "critical",
+          "encoding"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "critical": {
+            "type": "boolean"
+          },
+          "encoding": {
+            "enum": [
+              "json",
+              "resource"
+            ]
+          },
+          "value": {},
+          "resource_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "schema_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "encoding": {
+                "const": "json"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "not": {
+              "required": [
+                "resource_id"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "encoding": {
+                "const": "resource"
+              }
+            },
+            "required": [
+              "resource_id"
+            ],
+            "not": {
+              "required": [
+                "value"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "gaps": {
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "revision",
+    "request_id",
+    "op"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "error"
+      ]
+    },
+    {
+      "required": [
+        "result"
+      ]
+    }
+  ]
+}

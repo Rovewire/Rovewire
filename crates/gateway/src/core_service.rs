@@ -89,6 +89,7 @@ enum Job {
 }
 
 struct ClientJob {
+    immediate_attachment: bool,
     requester: String,
     selected: Vec<String>,
     request: ApiRequest,
@@ -289,6 +290,7 @@ impl CoreService {
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::Client(ClientJob {
+            immediate_attachment: false,
             requester,
             selected,
             request,
@@ -296,6 +298,34 @@ impl CoreService {
             reply,
         }))?;
         response.await.map_err(|_| GatewayError::unavailable())?
+    }
+
+    pub(crate) async fn r2_admit(
+        &self,
+        requester: String,
+        request: ApiRequest,
+    ) -> Result<EncodedReply, GatewayError> {
+        let (reply, response) = oneshot::channel();
+        self.enqueue(Job::Client(ClientJob {
+            requester,
+            request,
+            reply,
+            immediate_attachment: true,
+            selected: vec![HOST_SESSION_V1.into()],
+            windows: Arc::default(),
+        }))?;
+        response.await.map_err(|_| GatewayError::unavailable())?
+    }
+    pub(crate) async fn check_r2(&self, peer: String) -> Result<(), GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(Job::Ingress(Box::new(move |node| {
+            let _ = tx.send(
+                node.authority
+                    .check_member(&peer)
+                    .map_err(GatewayError::from),
+            );
+        })))?;
+        rx.await.map_err(|_| GatewayError::unavailable())?
     }
 
     pub(crate) async fn revoke_member(&self, requester: String) -> Result<u64, GatewayError> {
@@ -355,6 +385,7 @@ struct Node {
 impl Node {
     fn dispatch_job(&self, job: ClientJob) {
         let ClientJob {
+            immediate_attachment,
             requester,
             selected,
             request,
@@ -406,7 +437,7 @@ impl Node {
                     &request_id,
                     &session_id,
                     &prompt,
-                    false,
+                    immediate_attachment,
                     Some(&attachments),
                     reply,
                 );
@@ -1149,7 +1180,13 @@ impl Node {
             .get("agent_settled_aborted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if !data.cancelled || !aborted {
+        if !data.cancelled
+            || !aborted
+            || data
+                .evidence
+                .get("attempt_id")
+                .is_some_and(|v| v != attempt_id)
+        {
             return Err(GatewayError::new(
                 ErrorCode::Conflict,
                 "adapter did not prove the run aborted",
@@ -1223,7 +1260,8 @@ impl Node {
                 attempt_id,
                 request_id,
             } => self.host_cancel(requester, &session_id, &attempt_id, &request_id)?,
-            ApiRequest::DshSession { .. }
+            ApiRequest::HostExchange(_)
+            | ApiRequest::DshSession { .. }
             | ApiRequest::HostRead { .. }
             | ApiRequest::HostAdmit { .. } => {
                 unreachable!("DSH requests are dispatched by the Gateway")

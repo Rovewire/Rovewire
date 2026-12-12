@@ -123,6 +123,13 @@ pub(crate) async fn read_message<T: DeserializeOwned>(
     reader: &mut (impl AsyncRead + Unpin),
     limit: usize,
 ) -> Result<T, GatewayError> {
+    read_checked(reader, limit, |_: &T| false).await
+}
+pub(crate) async fn read_checked<T: DeserializeOwned>(
+    reader: &mut (impl AsyncRead + Unpin),
+    limit: usize,
+    strict: impl FnOnce(&T) -> bool,
+) -> Result<T, GatewayError> {
     let body = read_frame(reader, limit).await?;
     let mut trailing = [0; 1];
     if reader
@@ -136,9 +143,15 @@ pub(crate) async fn read_message<T: DeserializeOwned>(
             "trailing stream data",
         ));
     }
-    decode(&body)
+    let result = decode(&body)?;
+    if strict(&result) && !rovewire_protocol::exchange::strict_json(&body) {
+        return Err(GatewayError::new(
+            ErrorCode::InvalidRequest,
+            "invalid JSON structure",
+        ));
+    }
+    Ok(result)
 }
-
 pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, GatewayError> {
     let first = body.iter().find(|byte| !byte.is_ascii_whitespace());
     if first == Some(&b'{')

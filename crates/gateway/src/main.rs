@@ -542,6 +542,16 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         None => gateway,
     };
 
+    #[cfg(feature = "node-core")]
+    let gateway = match std::env::var("ROVEWIRE_R2_BRIDGES").as_deref() {
+        Ok(s @ ("dsh" | "pi" | "dsh,pi")) => gateway.with_r2(
+            &data_dir.join("sessions-r2.db"),
+            s.contains("dsh"),
+            s.contains("pi"),
+        )?,
+        Ok(_) => return Err("invalid explicit R2 bridge selection".into()),
+        Err(_) => gateway,
+    };
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {
         Some(settings) => Some(PiHostSupervisor::start(settings).await?),

@@ -2,6 +2,7 @@ mod fake;
 mod lifecycle;
 mod outbox;
 mod projection;
+pub mod recovery;
 
 use std::path::Path;
 

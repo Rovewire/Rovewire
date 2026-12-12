@@ -1,0 +1,164 @@
+{
+  "dsh3": {
+    "version": "0.2.2-rc.3",
+    "roots": 313,
+    "edges": 2803,
+    "sha256_lf": "ba10b5fd05936f6f96f20fec6665d9c72b2014880bc5eb575ee2c321c775db83",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "unresolved": 2797
+    },
+    "source_snapshot_digest": "e062d8061bc543a7820b6ee0cdac47984ccefbdf970c3c97a876c22d3f792437"
+  },
+  "dsh5": {
+    "version": "0.2.2-rc.5",
+    "roots": 313,
+    "edges": 2803,
+    "sha256_lf": "3e02b50f077a2d84ddd4eee51c555f1d9e142b34e05195b5726f9a6d4f62f73e",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "unresolved": 2797
+    },
+    "source_snapshot_digest": "01a33214dbbf5304979c5b7c4136205691b9eae508368820497a137dbbb319de"
+  },
+  "pi18": {
+    "version": "1.8.0",
+    "roots": 134,
+    "edges": 1365,
+    "sha256_lf": "5935cbdfb84203e3e6fe11f9795b9c9582710bee671ae1fbc9b51c3f623167d7",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.cache_write_1h": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 1,
+      "unresolved": 1358
+    },
+    "source_snapshot_digest": "e39e136b81f1390fd81a332ba6834a1a443eeee8441d99d3cd67552c358f5d01"
+  },
+  "pi110": {
+    "version": "1.10.0",
+    "roots": 134,
+    "edges": 1368,
+    "sha256_lf": "f222e50379e27b323c5d799cd89360c2b72bf0fc91fef28a9291d2bcb0ca01c4",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.cache_write_1h": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 1,
+      "unresolved": 1361
+    },
+    "source_snapshot_digest": "aa17d11269ee96c405e426d84c6679729d2d5aec8d61e9b04c5dd77d387632f4"
+  },
+  "codex141": {
+    "version": "0.141.0",
+    "roots": 752,
+    "edges": 3124,
+    "sha256_lf": "dad08e8a57247d21774f97c1c1d2b26c0c1076cb33fd746e4f615a60147d0096",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 6,
+      "unresolved": 3113
+    },
+    "source_snapshot_digest": "f2fe27383230689c27fe29e291e173230b5f7f23e2057212ba96623565f007d0"
+  },
+  "codex177": {
+    "version": "0.177.3",
+    "roots": 1037,
+    "edges": 4635,
+    "sha256_lf": "2e1fb75be43d98037e723ee32b8efdb5b455542a5179100fbed96a177a3e2d41",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 14,
+      "unresolved": 4615
+    },
+    "source_snapshot_digest": "ff02b4dcb7937799dea091bf078e91eafb985b273c4af97cd8b2729b30c45b59"
+  },
+  "codex141-exp": {
+    "version": "0.141.0+experimental",
+    "roots": 855,
+    "edges": 3541,
+    "sha256_lf": "3253aa51aa7821023071ab329ec33a589f70757c37ad5951d79b938a6c86fe39",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 6,
+      "unresolved": 3530
+    },
+    "source_snapshot_digest": "2ae3a568fccc247797430d34f562199879342b7fe4d1d0c728615f3e11846303"
+  },
+  "codex177-exp": {
+    "version": "0.177.3+experimental",
+    "roots": 1305,
+    "edges": 5661,
+    "sha256_lf": "7273ae4fe48d9e11d9d5b4de66ecb01e3f2f9d0c28d077a6e3b03c2e36f50cc4",
+    "dispositions": {
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1,
+      "restricted": 15,
+      "unresolved": 5640
+    },
+    "source_snapshot_digest": "fd04d6ad67a7b08c2c0d6bdaf7412d92de723e5ced39fc1c35f4da00482064fd"
+  },
+  "claude304": {
+    "version": "0.3.304",
+    "roots": 307,
+    "edges": 6264,
+    "sha256_lf": "00b5bae6f0ced2ed781f9fdd4b0e406a35d810c3db2c9660c38ce06da2b7639d",
+    "dispositions": {
+      "Usage.tokens.cache_read": 3,
+      "Usage.tokens.cache_write": 3,
+      "Usage.tokens.input": 4,
+      "Usage.tokens.output": 4,
+      "restricted": 9,
+      "unresolved": 6241
+    },
+    "source_snapshot_digest": "df44425f8e158a93f9d79217ed8b07db43fad58436a7cd98ed28fe8cd3598186"
+  },
+  "claude346": {
+    "version": "0.3.346",
+    "roots": 311,
+    "edges": 6614,
+    "sha256_lf": "9ad8b81005764267b6269f9b2201f7d4bf2dd08743c811462c6089dc75fae8d1",
+    "dispositions": {
+      "Usage.tokens.cache_read": 3,
+      "Usage.tokens.cache_write": 3,
+      "Usage.tokens.input": 4,
+      "Usage.tokens.output": 4,
+      "restricted": 9,
+      "unresolved": 6591
+    },
+    "source_snapshot_digest": "5126cb39ce5e37774724d6320439033c7dd8f4f72bde755880d4868775dd1983"
+  }
+}

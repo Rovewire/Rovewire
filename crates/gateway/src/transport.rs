@@ -32,6 +32,9 @@ use crate::{
     GatewayError, HelloOffer, RelayMode, SecretKey,
 };
 
+#[cfg(feature = "node-core")]
+mod exchange;
+use rovewire_protocol::exchange::{CAPABILITY, Exchange};
 const MAX_LINKS: usize = 16;
 const MAX_CALLS_PER_DIRECTION: usize = 8;
 pub(crate) const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
@@ -67,6 +70,8 @@ impl Default for GatewayConfig {
 }
 
 struct State {
+    #[cfg(feature = "node-core")]
+    r2: Option<exchange::Runtime>,
     endpoint: Endpoint,
     allowed_peers: HashSet<EndpointId>,
     deadline: Duration,
@@ -133,6 +138,8 @@ impl Gateway {
         })
         .await?;
         let handle = GatewayHandle(Arc::new(State {
+            #[cfg(feature = "node-core")]
+            r2: None,
             endpoint,
             allowed_peers: config.allowed_peers,
             deadline: config.deadline,
@@ -191,6 +198,25 @@ impl Gateway {
         }
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
         state.host = Some(runtime);
+        Ok(self)
+    }
+
+    /// Enable only for explicitly configured R2 local bridges.
+    #[cfg(feature = "node-core")]
+    pub fn with_r2(
+        mut self,
+        path: &std::path::Path,
+        dsh: bool,
+        pi: bool,
+    ) -> Result<Self, GatewayError> {
+        let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
+        if !dsh && !pi
+            || dsh && state.dsh.is_none()
+            || pi && (state.host.is_none() || state.core.is_none())
+        {
+            return Err(GatewayError::unavailable());
+        }
+        state.r2 = Some(exchange::Runtime::open(path, dsh, pi)?);
         Ok(self)
     }
 
@@ -325,7 +351,18 @@ impl GatewayHandle {
             let host_available = self.0.host.is_some();
             #[cfg(not(feature = "node-core"))]
             let host_available = false;
-            match accept_negotiate(&conn, authenticated, self.0.dsh.is_some(), host_available).await
+            #[cfg(feature = "node-core")]
+            let r2 = self.0.r2.is_some();
+            #[cfg(not(feature = "node-core"))]
+            let r2 = false;
+            match accept_negotiate(
+                &conn,
+                authenticated,
+                self.0.dsh.is_some(),
+                host_available,
+                r2,
+            )
+            .await
             {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
@@ -377,6 +414,27 @@ impl Peer {
         &self.0.selected
     }
 
+    /// Operation errors remain structured and are distinct from transport errors.
+    pub async fn exchange(
+        &self,
+        request: Exchange,
+    ) -> Result<Result<serde_json::Value, serde_json::Value>, GatewayError> {
+        request
+            .validate()
+            .map_err(|code| GatewayError::new(ErrorCode::InvalidRequest, code))?;
+        let ApiResponse::HostExchange(mut v) = self
+            .call(ApiRequest::HostExchange(Box::new(request)))
+            .await?
+        else {
+            return Err(GatewayError::unavailable());
+        };
+        Ok(if v.get("error").is_some() {
+            Err(v["error"].take())
+        } else {
+            Ok(v)
+        })
+    }
+
     pub async fn call(&self, request: ApiRequest) -> Result<ApiResponse, GatewayError> {
         let link = &self.0;
         request.check_capabilities(&link.selected)?;
@@ -392,8 +450,21 @@ impl Peer {
                 .await
                 .map_err(|_| GatewayError::disconnected())?;
             send_message(&mut send, &bytes).await?;
-            let reply: Reply<ApiResponse> = read_message(&mut receive, MAX_RESPONSE_BYTES).await?;
-            reply.into_result()
+            let reply: Reply<ApiResponse> =
+                crate::wire::read_checked(&mut receive, MAX_RESPONSE_BYTES, |_| {
+                    matches!(request, ApiRequest::HostExchange(_))
+                })
+                .await?;
+            let response = reply.into_result()?;
+            if let ApiRequest::HostExchange(x) = &request
+                && !matches!(&response,ApiResponse::HostExchange(v) if x.matches(v))
+            {
+                return Err(GatewayError::new(
+                    ErrorCode::InvalidRequest,
+                    "mismatched exchange reply",
+                ));
+            }
+            Ok(response)
         })
         .await
     }
@@ -418,7 +489,7 @@ async fn dial_negotiate(
     let selected = reply.into_result()?;
     let names: Vec<_> = selected.iter().map(String::as_str).collect();
     let expected = select(decode::<Hello>(&body)?, &names)?;
-    if expected == selected {
+    if expected == selected && (!names.contains(&CAPABILITY) || names.contains(&HOST_SESSION_V1)) {
         Ok(selected)
     } else {
         Err(GatewayError::new(
@@ -433,6 +504,7 @@ async fn accept_negotiate(
     authenticated: bool,
     dsh_available: bool,
     host_available: bool,
+    r2: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
         .accept_bi()
@@ -454,7 +526,11 @@ async fn accept_negotiate(
             if host_available {
                 supported.push(crate::HOST_ATTACHMENTS_V1);
             }
-            if host_available || native_host {
+            let session2 = r2 && hello.offers(HOST_SESSION_V1) && hello.offers(CAPABILITY);
+            if session2 {
+                supported.push(CAPABILITY);
+            }
+            if host_available || native_host || session2 {
                 supported.push(HOST_SESSION_V1);
             }
             select(hello, &supported)
@@ -510,7 +586,9 @@ async fn serve_call(
 ) {
     let request = deadline(
         link.deadline,
-        read_message::<ApiRequest>(&mut receive, MAX_REQUEST_BYTES),
+        crate::wire::read_checked(&mut receive, MAX_REQUEST_BYTES, |r| {
+            matches!(r, ApiRequest::HostExchange(_))
+        }),
     )
     .await;
     let result = match request {
@@ -538,6 +616,22 @@ async fn dispatch(
     request: ApiRequest,
 ) -> Result<EncodedReply, GatewayError> {
     request.check_capabilities(&link.selected)?;
+    if let ApiRequest::HostExchange(x) = request {
+        #[cfg(feature = "node-core")]
+        if let Some(rt) = &state.r2 {
+            let reply = rt.exchange(state, link, &x).await;
+            return encode(
+                &Reply::Ok(ApiResponse::HostExchange(reply)),
+                MAX_RESPONSE_BYTES,
+            )
+            .map(EncodedReply::plain);
+        }
+        let _ = x;
+        return Err(GatewayError::new(
+            ErrorCode::UnsupportedCapability,
+            CAPABILITY,
+        ));
+    }
     if link
         .selected
         .iter()
@@ -570,13 +664,13 @@ async fn dispatch(
                     && state.host.is_some()
                     && let Some(core) = &state.core
                     && let Ok(published) = core
-                    .call(
-                        link.requester.clone(),
-                        link.selected.clone(),
-                        ApiRequest::HostDescribe,
-                        link.windows.clone(),
-                    )
-                    .await
+                        .call(
+                            link.requester.clone(),
+                            link.selected.clone(),
+                            ApiRequest::HostDescribe,
+                            link.windows.clone(),
+                        )
+                        .await
                     && let Reply::Ok(ApiResponse::HostDescribe(other)) =
                         decode::<Reply<ApiResponse>>(&published.bytes)?
                 {
