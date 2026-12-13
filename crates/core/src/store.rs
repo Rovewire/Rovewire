@@ -191,6 +191,16 @@ pub struct TurnOutcome {
     pub state: AgentTaskState,
 }
 
+// Keep the old response shape readable by older Cores. Only the persisted
+// record carries the submitting service's correlation, never the wire receipt.
+#[derive(Serialize, Deserialize)]
+struct StoredTurn {
+    #[serde(flatten)]
+    outcome: TurnOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_digest: Option<String>,
+}
+
 /// A receipt and the one-shot dispatch context, if this call admitted an Attempt.
 pub struct TurnAdmission {
     pub outcome: TurnOutcome,
@@ -1066,6 +1076,7 @@ impl NodeCore {
             dispatch_available,
             AdmissionPolicy::QueueBusy,
             None,
+            None,
         )
     }
 
@@ -1088,6 +1099,7 @@ impl NodeCore {
             authority,
             dispatch_available,
             AdmissionPolicy::HostContinue,
+            None,
             None,
         )
     }
@@ -1112,7 +1124,68 @@ impl NodeCore {
             dispatch_available,
             AdmissionPolicy::HostContinue,
             Some(attachment_fingerprint),
+            None,
         )
+    }
+
+    /// Persist an outer service's immutable request correlation in the same
+    /// transaction as host admission, without replacing the Core fingerprint.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_correlated_host_turn(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        prompt: &str,
+        attachment_fingerprint: Option<&str>,
+        origin_digest: &str,
+        authority: &Authority,
+        dispatch_available: bool,
+    ) -> Result<Option<TurnAdmission>, CoreError> {
+        self.admit_turn_inner(
+            requester,
+            request_id,
+            session_id,
+            prompt,
+            authority,
+            dispatch_available,
+            AdmissionPolicy::HostContinue,
+            attachment_fingerprint,
+            Some(origin_digest),
+        )
+    }
+
+    /// Read the original admission, not a new dispatch or a guessed terminal
+    /// state. A matching request ID alone is not evidence of the same mutation.
+    pub fn correlated_host_receipt(
+        &self,
+        requester: &str,
+        request_id: &str,
+        session_id: &str,
+        origin_digest: &str,
+        authority: &Authority,
+    ) -> Result<Option<TurnOutcome>, CoreError> {
+        authority.check_member(requester)?;
+        self.read(|| {
+            let Some(row) = self.one(
+                "SELECT r.response_json FROM requests r
+                 JOIN tasks t ON t.task_id = json_extract(r.response_json, '$.task_id')
+                 WHERE r.peer = ? AND r.request_id = ? AND r.kind = 'task'
+                   AND t.requester = r.peer AND t.request_id = r.request_id AND t.session_id = ?",
+                &[
+                    SqlValue::text(requester),
+                    SqlValue::text(request_id),
+                    SqlValue::text(session_id),
+                ],
+            )?
+            else {
+                return Ok(None);
+            };
+            self.authorize_read(requester, session_id, authority)?;
+            let record: StoredTurn = serde_json::from_str(row[0].as_text().unwrap_or_default())
+                .map_err(|_| CoreError::Integrity)?;
+            Ok((record.origin_digest.as_deref() == Some(origin_digest)).then_some(record.outcome))
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1126,6 +1199,7 @@ impl NodeCore {
         dispatch_available: bool,
         policy: AdmissionPolicy,
         attachment_fingerprint: Option<&str>,
+        origin_digest: Option<&str>,
     ) -> Result<Option<TurnAdmission>, CoreError> {
         let (fingerprint, legacy) = match attachment_fingerprint {
             Some(attachments) => (
@@ -1153,9 +1227,13 @@ impl NodeCore {
                     return Err(CoreError::Forbidden);
                 }
             }
-            if let Some(outcome) =
-                self.idempotent::<TurnOutcome>(requester, request_id, &fingerprint, &legacy)?
+            if let Some(record) =
+                self.idempotent::<StoredTurn>(requester, request_id, &fingerprint, &legacy)?
             {
+                if origin_digest.is_some() && record.origin_digest.as_deref() != origin_digest {
+                    return Err(CoreError::Conflict);
+                }
+                let outcome = record.outcome;
                 let state = self.task_state(&outcome.task_id)?;
                 return Ok(Some(TurnAdmission {
                     outcome: TurnOutcome { state, ..outcome },
@@ -1235,7 +1313,11 @@ impl NodeCore {
                     json!({"state": "queued"}),
                 )?;
             }
-            self.record_request(requester, request_id, &fingerprint, "task", &outcome)?;
+            let record = StoredTurn {
+                outcome: outcome.clone(),
+                origin_digest: origin_digest.map(str::to_owned),
+            };
+            self.record_request(requester, request_id, &fingerprint, "task", &record)?;
             let dispatch = attempt_id.map(|attempt_id| AttemptContext {
                 session_id: session_id.into(),
                 task_id,
@@ -2084,6 +2166,33 @@ mod tests {
             kind: "agent_output".into(),
             payload: json!({"text": text}),
         }
+    }
+
+    #[test]
+    fn uncorrelated_admission_cannot_be_claimed_by_a_new_exchange() {
+        let (dir, core, authority) = host_rig("uncorrelated");
+        let id = bind(&core, &authority, "bind", "native").session_id;
+        let first = core
+            .admit_host_turn_with_capacity("alice", "same", &id, "hello", &authority, true)
+            .unwrap()
+            .unwrap();
+        assert!(first.dispatch.is_some());
+        // Even an identical peer, ID, Session and prompt do not prove that
+        // a pre-existing Native API task came from the interrupted exchange.
+        let origin = sha256_hex(b"unrelated exchange");
+        assert_eq!(
+            core.correlated_host_receipt("alice", "same", &id, &origin, &authority,)
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            core.admit_correlated_host_turn(
+                "alice", "same", &id, "hello", None, &origin, &authority, true,
+            ),
+            Err(CoreError::Conflict)
+        ));
+        drop(core);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
