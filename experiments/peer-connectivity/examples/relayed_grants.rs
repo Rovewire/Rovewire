@@ -1,3 +1,5 @@
+#[path = "cancellation/mod.rs"]
+mod cancellation;
 #[path = "rotation/mod.rs"]
 mod rotation;
 
@@ -2184,7 +2186,10 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
     let (conn, negotiated) = admitted;
     // Timings go to standard error so the receipt contract on standard output stays fixed.
     eprintln!("negotiated_us={}", negotiated.as_micros());
-    if mode != "submit-peer" {
+    if mode == "race-stop" {
+        cancellation::observe(&conn, id).await?;
+        conn.close(0u8.into(), b"stop verified");
+    } else if mode != "submit-peer" {
         let started = Instant::now();
         let receipt = send_request(&conn, 1, id).await?;
         validate_lookup_receipt(&receipt, checkpoint)?;
@@ -2532,14 +2537,20 @@ async fn main() -> Result<()> {
             return tokio::time::timeout(Duration::from_secs(300),
                 requester_step(url.parse()?, peer.parse()?, id, mode, None, Some(Path::new(dir)))).await?;
         }
-        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "submit-conflict" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
+        [mode, dir, order] if mode == "serve-stop-race" => {
+            return tokio::time::timeout(
+                Duration::from_secs(60),
+                cancellation::serve(Path::new(dir), order),
+            ).await?;
+        }
+        [mode, url, peer, id, tail @ ..] if matches!(mode.as_str(), "submit-peer" | "submit-conflict" | "race-stop" | "lookup-peer" | "lookup-task-record" | "lookup-events" | "lookup-attempt-events") => {
             let checkpoint = match (mode.as_str(), tail) {
                 ("lookup-events" | "lookup-attempt-events", [value]) => {
                     let cursor: i64 = value.parse()?;
                     ensure!(cursor >= 0, "negative event cursor");
                     Some(cursor)
                 }
-                ("submit-peer" | "submit-conflict" | "lookup-peer" | "lookup-task-record", []) => None,
+                ("submit-peer" | "submit-conflict" | "race-stop" | "lookup-peer" | "lookup-task-record", []) => None,
                 _ => anyhow::bail!("unexpected lookup arguments"),
             };
             ensure!(
