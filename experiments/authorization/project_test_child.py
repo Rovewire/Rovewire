@@ -9,18 +9,29 @@ import sys
 import time
 
 
+def record_start(task, deadline_ns):
+    """Check again after the potentially blocking open, just before writing."""
+    record = (task + "\n").encode("utf-8")
+    if time.monotonic_ns() >= deadline_ns:
+        return False
+    with Path("starts").open("ab", buffering=0) as starts:
+        if time.monotonic_ns() >= deadline_ns:
+            return False
+        if starts.write(record) != len(record):
+            raise OSError("Incomplete workload start record")
+    return True
+
+
 if __name__ == "__main__":
     task, attempt, deadline_ns = sys.argv[1:]
     if os.environ.get("ROVEWIRE_MEASURE_LAUNCH") == "1":
         entered_ns = time.monotonic_ns()
         with suppress(OSError):
             Path(f"{attempt}.entry").write_text(str(entered_ns))
-    if time.monotonic_ns() >= int(deadline_ns):
+    if not record_start(task, int(deadline_ns)):
         with closing(sqlite3.connect("worker.sqlite")) as db, db:
             db.execute("INSERT INTO events VALUES (?, 2, 'dispatch_denied')", (attempt,))
         raise SystemExit(0)
-    with Path("starts").open("a", encoding="utf-8") as starts:
-        print(task, file=starts)
     with closing(sqlite3.connect("worker.sqlite")) as db, db:
         db.execute("INSERT INTO events VALUES (?, 2, 'started')", (attempt,))
     with closing(sqlite3.connect("worker.sqlite")) as db, db:

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes, sign } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,8 +80,21 @@ for (const outcome of ["current", "revoked"]) {
     assert.equal(await invoke("lookup", [requestId]), "not_found");
     assert.equal(existsSync(join(dir, "starts")), false);
     signatureSuffix = "";
+    if (outcome === "current") {
+      // Simulate six elapsed seconds at local handoff with no wall-clock advance.
+      // This uses a real signature and affects only the worker receiving it.
+      writeFileSync(join(dir, "sitecustomize.py"), [
+        "import sys, time",
+        "if 'submit-confirmed' in sys.argv:",
+        "    clock = time.monotonic_ns",
+        "    time.monotonic_ns = lambda: clock() + 6_000_000_000",
+      ].join("\n"));
+      assert.equal(await invoke("submit", [requestId], { ...process.env, PYTHONPATH: dir }), "awaiting_authority");
+      assert.equal(await invoke("lookup", [requestId]), "not_found");
+      assert.equal(existsSync(join(dir, "starts")), false);
+    }
     const receipt = await invoke("submit", [requestId]);
-    assert.equal(challenges.length, 3);
+    assert.equal(challenges.length, outcome === "current" ? 4 : 3);
     assert.equal(challenges[0].requestId, requestId);
     assert.equal(new Set(challenges.map(request => request.nonce)).size, challenges.length);
     for (const request of challenges.slice(1)) {

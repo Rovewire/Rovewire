@@ -4,7 +4,7 @@ import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "n
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
-import { confirmPendingRequest } from "../authorization/online-confirmation.mjs";
+import { confirmPendingRequest, MAX_CONFIRMATION_MS } from "../authorization/online-confirmation.mjs";
 import { applyDecision, decisionBytes } from "../authorization/worker-decision.mjs";
 import { restoreBindings } from "./restore.mjs";
 import { bindingBytes, InvalidRemovalSignature, OwnerBindings, removalBytes } from "./bindings.mjs";
@@ -27,7 +27,7 @@ const python = process.env.PYTHON || (process.platform === "win32" ? "python" : 
 const worker = (action, node, ...args) => {
   // Stream submissions hold the child until the observer reconnects.
   const heldSubmission = process.env.ROVEWIRE_STREAM_FIXTURE === "1"
-    && (action === "submit" || action === "submit-leased");
+    && ["submit", "submit-leased", "submit-confirmed"].includes(action);
   return execFileSync(python, ["-B", adapter, dir, action, node, ...args],
     { encoding: "utf8", timeout: heldSubmission ? 70000 : 15000 }).trim();
 };
@@ -116,8 +116,8 @@ async function dispatchPeer() {
   const url = operation === "submit" && authorityUrl();
   if (url) {
     confirmedNode = store.dispatchSync(peerKey, node => node);
-    const prior = worker("lookup", confirmedNode, arg);
-    if (prior === "not_found") {
+    const { receipt, sampledNs } = JSON.parse(worker("lookup-for-confirmation", confirmedNode, arg));
+    if (receipt === null) {
       const payload = { capability: "project.test", grant: "one-test" };
       if (process.argv[6] !== undefined) {
         const deadline = Number(process.argv[6]);
@@ -127,7 +127,12 @@ async function dispatchPeer() {
       const inputDigest = createHash("sha256").update(JSON.stringify(payload, Object.keys(payload).sort())).digest("hex");
       const binding = { workspace: readFileSync(file("workspace-id"), "utf8"), peer: confirmedNode,
         requestId: arg, inputDigest };
-      confirmationDeadline = Math.floor(Date.now() / 1000) + 5;
+      // Sample and enforce the monotonic deadline in the same local clock domain.
+      // Waiting for the signature and launching the worker spend the same budget.
+      confirmationDeadline = {
+        wallSeconds: Math.floor((Date.now() + MAX_CONFIRMATION_MS) / 1000),
+        monotonicNs: BigInt(sampledNs) + BigInt(MAX_CONFIRMATION_MS) * 1_000_000n,
+      };
       const exchange = async (request, signal) => {
         const response = await fetch(url, {
           method: "POST", redirect: "error", body: JSON.stringify(request), signal,
@@ -146,7 +151,7 @@ async function dispatchPeer() {
       let outcome;
       try {
         outcome = await confirmPendingRequest(binding,
-          createPublicKey(readFileSync(file("grant-issuer.pub"))), exchange, 5000);
+          createPublicKey(readFileSync(file("grant-issuer.pub"))), exchange, MAX_CONFIRMATION_MS);
       } catch (error) {
         if (error instanceof AuthorityUnavailable || ["ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"].includes(error.cause?.code) ||
             error.name === "TimeoutError") return "awaiting_authority";
@@ -160,9 +165,13 @@ async function dispatchPeer() {
     if ((operation === "cancel" || operation === "cancel-attempt") && expiresAt !== null) {
       return worker(`${operation}-leased`, node, String(expiresAt), ...process.argv.slice(5));
     }
-    if (operation === "submit" && (expiresAt !== null || confirmationDeadline !== undefined)) {
-      const deadline = Math.min(expiresAt ?? Infinity, confirmationDeadline ?? Infinity);
-      return worker("submit-leased", node, String(deadline), ...process.argv.slice(5));
+    if (confirmationDeadline) {
+      const deadline = Math.min(expiresAt ?? Infinity, confirmationDeadline.wallSeconds);
+      return worker("submit-confirmed", node, String(deadline), String(confirmationDeadline.monotonicNs),
+        ...process.argv.slice(5));
+    }
+    if (operation === "submit" && expiresAt !== null) {
+      return worker("submit-leased", node, String(expiresAt), ...process.argv.slice(5));
     }
     return worker(operation, node, ...process.argv.slice(5));
   });
