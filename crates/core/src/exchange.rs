@@ -341,14 +341,25 @@ impl Journal {
         if reverse {
             items.reverse()
         }
-        let mut result = match op {
-            "sync.pull" => json!({"events":items,"latest_cursor":tail.to_string(),"has_more":more}),
-            "sync.snapshot" => {
-                json!({"snapshot_id":format!("{view}.{cut}"),"snapshot_cursor":cut.to_string(),"view_id":view,"records":items,"has_more":more})
-            }
-            "history.page" => json!({"records":items,"cut":cut.to_string(),"has_more":more}),
+        let (field, mut result) = match op {
+            "sync.pull" => (
+                "events",
+                json!({"latest_cursor": tail.to_string(), "has_more": more}),
+            ),
+            "sync.snapshot" => (
+                "records",
+                json!({
+                    "snapshot_id": format!("{view}.{cut}"),
+                    "snapshot_cursor": cut.to_string(),
+                    "view_id": view,
+                    "has_more": more,
+                }),
+            ),
+            "history.page" => ("records", json!({"cut": cut.to_string(), "has_more": more})),
             _ => return Err("unsupported_capability"),
         };
+        // Move the decoded rows into the reply. Passing them through json! rebuilds every record.
+        result[field] = Value::Array(items);
         if more && op != "sync.pull" {
             result["next"] = json!(if reverse {
                 last.to_string()

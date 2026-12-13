@@ -125,6 +125,67 @@ fn immutable_resources_check_integrity_and_peer() {
 }
 
 #[test]
+fn page_byte_limits_preserve_order_and_continuation() {
+    let mut store = Journal::open(Path::new(":memory:")).unwrap();
+    let binding = binding();
+    let mut rows = [row(1), row(2), row(3)];
+    for record in &mut rows {
+        record["payload"]["content"][0]["text"] = json!("Δ\n\"quoted\"");
+    }
+    store
+        .ingest(&binding, &Value::Null, &json!("end"), &rows)
+        .unwrap();
+    let read = |op: &str, mut body: Value| {
+        if op == "sync.pull" {
+            body["view_id"] = json!(binding.view);
+        }
+        store.page(&binding, op, &body)
+    };
+    let snapshot = read("sync.snapshot", json!({})).unwrap();
+    let records = snapshot["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    for (index, record) in records.iter().enumerate() {
+        assert_eq!(record["payload"], rows[index]["payload"]);
+    }
+
+    for (op, field, first, range) in [
+        ("history.page", "records", 2, 1..3),
+        ("sync.snapshot", "records", 0, 0..2),
+        ("sync.pull", "events", 0, 0..2),
+    ] {
+        // The byte budget covers the encoded array, including its brackets and commas.
+        let pair = &records[range];
+        let bytes = serde_json::to_vec(pair).unwrap().len();
+        let page = read(op, json!({"max_bytes": bytes})).unwrap();
+        assert_eq!(page[field], json!(pair));
+        assert_eq!(page["has_more"], true);
+
+        let smaller = read(op, json!({"max_bytes": bytes - 1})).unwrap();
+        assert_eq!(smaller[field], json!([records[first]]));
+        let one = serde_json::to_vec(&smaller[field]).unwrap().len();
+        assert_eq!(
+            read(op, json!({"max_bytes": one - 1})),
+            Err("payload_too_large")
+        );
+
+        let next = match op {
+            "history.page" => json!({"before": page["next"], "through": page["cut"]}),
+            "sync.snapshot" => json!({"page": page["next"]}),
+            "sync.pull" => {
+                assert!(page.get("next").is_none());
+                json!({"after": page[field][1]["cursor"]})
+            }
+            _ => unreachable!(),
+        };
+        let last = read(op, next).unwrap();
+        let remaining = if op == "history.page" { 0 } else { 2 };
+        assert_eq!(last[field], json!([records[remaining]]));
+        assert_eq!(last["has_more"], false);
+        assert!(last.get("next").is_none());
+    }
+}
+
+#[test]
 fn indexed_history_samples() {
     for size in [100, 1000, 10000] {
         let mut j = Journal::open(Path::new(":memory:")).unwrap();
