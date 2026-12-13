@@ -2189,7 +2189,21 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
     if mode == "race-stop" {
         cancellation::observe(&conn, id).await?;
         conn.close(0u8.into(), b"stop verified");
-    } else if mode != "submit-peer" {
+    } else if mode == "submit-peer" {
+        let started = Instant::now();
+        ensure!(request(&conn, id).await.is_err(), "expected lost reply");
+        eprintln!("submit_us={}", started.elapsed().as_micros());
+        println!("submission_reply_lost=true");
+    } else if mode == "submit-conflict" {
+        // A deadline changes the submission fingerprint, so the recorded acceptance
+        // must answer with a conflict instead of starting a second attempt.
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64 + 120;
+        let frame = serde_json::to_string(&(id, deadline))?;
+        let reply = send_request(&conn, 6, &frame).await?;
+        println!("submission_reply={reply}");
+        ensure!(reply == "conflict", "conflicting retry was not refused");
+    } else {
         let started = Instant::now();
         let receipt = send_request(&conn, 1, id).await?;
         validate_lookup_receipt(&receipt, checkpoint)?;
@@ -2241,20 +2255,6 @@ async fn requester_step(route: RecoveryRoute, peer: EndpointId, id: &str, mode: 
             }
         }
         conn.close(0u8.into(), b"receipt received");
-    } else if mode == "submit-conflict" {
-        // A deadline changes the submission fingerprint, so the recorded acceptance
-        // must answer with a conflict instead of starting a second attempt.
-        let deadline = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64 + 120;
-        let frame = serde_json::to_string(&(id, deadline))?;
-        let reply = send_request(&conn, 6, &frame).await?;
-        println!("submission_reply={reply}");
-        ensure!(reply == "conflict", "conflicting retry was not refused");
-    } else {
-        let started = Instant::now();
-        ensure!(request(&conn, id).await.is_err(), "expected lost reply");
-        eprintln!("submit_us={}", started.elapsed().as_micros());
-        println!("submission_reply_lost=true");
     }
     endpoint.close().await;
     Ok(())

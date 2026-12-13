@@ -12,6 +12,30 @@ import tempfile
 import uuid
 
 
+def verify_conflict_after_restart(probe, route, directory, key, request_id, original):
+    """Retry with a changed deadline, then recover the original record from the reopened store."""
+    identity, receipt, record = original
+    with subprocess.Popen(
+        [probe, "serve-restart", route, directory],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as worker:
+        try:
+            command = [route, read_identity(worker, "restarted worker"), request_id]
+            worker.stdin.write(endpoint_id(identity) + "\n")
+            worker.stdin.flush()
+            conflict = subprocess.check_output([probe, "submit-conflict", *command], input=key, timeout=65)
+            if conflict.decode().splitlines() != [identity, "submission_reply=conflict"]:
+                raise RuntimeError("changed deadline did not produce an explicit conflict")
+            lookup = subprocess.check_output([probe, "lookup-task-record", *command], input=key, timeout=65)
+            owner, recovered, current = lookup.decode().splitlines()
+            if (owner, recovered) != (identity, receipt) or not current.startswith("record="):
+                raise RuntimeError("conflicting retry changed the original receipt")
+            if json.loads(current.removeprefix("record=")) != json.loads(record.removeprefix("record=")):
+                raise RuntimeError("conflicting retry changed the original task record")
+        finally:
+            worker.kill()
+
+
 def verify(probe, relay, fail_task=False, task_record=False, check_unpaired=False):
     key = os.urandom(32)
     request_id = uuid.uuid4().hex
@@ -58,14 +82,16 @@ def verify(probe, relay, fail_task=False, task_record=False, check_unpaired=Fals
             summary, _ = worker.communicate(timeout=65)
             if worker.returncode or summary.strip() != "receipt_matched=true starts=1":
                 raise RuntimeError("worker did not confirm exactly one start and the same receipt")
+            if task_record:
+                verify_conflict_after_restart(probe, relay, directory, key, request_id, lines)
             with closing(sqlite3.connect(Path(directory) / "worker.sqlite")) as db:
                 tasks = db.execute("SELECT request, task, exit_code FROM tasks").fetchall()
                 if task_record:
                     node_id = (Path(directory) / "node-id").read_text().strip()
-                    task, digest, attempt, code = db.execute(
+                    [(task, digest, attempt, code)] = db.execute(
                         "SELECT task, digest, attempt, exit_code FROM tasks JOIN attempts USING (task) "
                         "WHERE peer = ? AND request = ?", (node_id, request_id),
-                    ).fetchone()
+                    )
                     decoder = Path(__file__).with_name("decode-relayed-record.mjs")
                     decoded = json.loads(subprocess.check_output(
                         ["node", decoder, requester_id, request_id], input=output, timeout=10,
@@ -75,6 +101,8 @@ def verify(probe, relay, fail_task=False, task_record=False, check_unpaired=Fals
                                 "state": "exited", "exit_code": code}
                     if decoded != expected:
                         raise RuntimeError("adapter record differs from the persisted execution")
+                    if (Path(directory) / "starts").read_text().splitlines() != [task]:
+                        raise RuntimeError("conflicting retry changed the workload start count")
             expected_code = 17 if fail_task else 0
             if len(tasks) != 1 or tasks[0][0] != request_id or tasks[0][2] != expected_code:
                 raise RuntimeError("unexpected persisted task outcome")
