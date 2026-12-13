@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub type Result<T> = std::result::Result<T, &'static str>;
-fn db(_: rusqlite::Error) -> &'static str {
+fn db(_: impl std::error::Error) -> &'static str {
     "gateway_unavailable"
 }
 fn uid() -> String {
@@ -23,8 +23,8 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_millis() as i64
 }
-fn parse(s: String) -> Result<Value> {
-    serde_json::from_str(&s).map_err(|_| "integrity_failure")
+fn parse(s: impl AsRef<str>) -> Result<Value> {
+    serde_json::from_str(s.as_ref()).map_err(|_| "integrity_failure")
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -167,7 +167,7 @@ impl Journal {
     pub fn checkpoint(&self, b: &Binding) -> Result<Value> {
         self.0
             .query_row("SELECT token FROM progress WHERE view=?", [&b.view], |r| {
-                r.get(0)
+                r.get::<_, String>(0)
             })
             .optional()
             .map_err(db)?
@@ -326,15 +326,16 @@ impl Journal {
         let mut used = 2;
         let mut last = if reverse { ceiling } else { after };
         while let Some(row) = rows.next().map_err(db)? {
-            let s: String = row.get(1).map_err(db)?;
-            used += s.len() + usize::from(!items.is_empty());
+            // Borrow the text until the next SQLite step, including rows outside the budget.
+            let encoded = row.get_ref(1).map_err(db)?.as_str().map_err(db)?;
+            used += encoded.len() + usize::from(!items.is_empty());
             if used > bytes {
                 if items.is_empty() {
                     return Err("payload_too_large");
                 }
                 break;
             }
-            items.push(parse(s)?);
+            items.push(parse(encoded)?);
             last = row.get(0).map_err(db)?;
         }
         let more = if reverse { last > 1 } else { last < cut };
