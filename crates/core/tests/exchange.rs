@@ -186,6 +186,46 @@ fn page_byte_limits_preserve_order_and_continuation() {
 }
 
 #[test]
+fn oversized_event_stays_at_the_continuation_until_the_budget_allows_it() {
+    let mut store = Journal::open(Path::new(":memory:")).unwrap();
+    let binding = binding();
+    let mut rows = [row(1), row(2), row(3)];
+    rows[1]["payload"]["content"][0]["text"] = json!("x".repeat(128 * 1024));
+    store
+        .ingest(&binding, &Value::Null, &json!("end"), &rows)
+        .unwrap();
+
+    for (op, field, first) in [
+        ("history.page", "records", "3"),
+        ("sync.snapshot", "records", "1"),
+        ("sync.pull", "events", "1"),
+    ] {
+        let mut request = json!({"max_bytes":1024});
+        if op == "sync.pull" {
+            request["view_id"] = json!(binding.view);
+        }
+        let prefix = store.page(&binding, op, &request).unwrap();
+        assert_eq!(prefix[field].as_array().unwrap().len(), 1);
+        assert_eq!(prefix[field][0]["cursor"], first);
+        assert_eq!(prefix["has_more"], true);
+        match op {
+            "history.page" => request["before"] = prefix["next"].clone(),
+            "sync.snapshot" => request["page"] = prefix["next"].clone(),
+            "sync.pull" => request["after"] = prefix[field][0]["cursor"].clone(),
+            _ => unreachable!(),
+        }
+        request["limit"] = json!(1);
+        assert_eq!(store.page(&binding, op, &request), Err("payload_too_large"));
+        request["max_bytes"] = json!(256 * 1024);
+        let resumed = store.page(&binding, op, &request).unwrap();
+        assert_eq!(resumed[field].as_array().unwrap().len(), 1);
+        assert_eq!(resumed[field][0]["cursor"], "2");
+        assert_eq!(resumed[field][0]["payload"], rows[1]["payload"]);
+        assert_eq!(resumed["has_more"], true);
+    }
+}
+
+#[test]
 fn indexed_history_samples() {
     for size in [100, 1000, 10000] {
         let mut j = Journal::open(Path::new(":memory:")).unwrap();
