@@ -24,7 +24,7 @@ jobs:
         run: |
           cargo build --locked --package peer-connectivity
           sudo timeout 60s python3 -B experiments/peer-connectivity/tests/connection_handover.py --direct target/debug/peer-connectivity
-      - name: Check grant contention from the listening peer
+      - name: Check grant contention and racing stops over direct connections
         run: |
           cargo build --locked --example relayed_grants
           deployment=$(mktemp -d)
@@ -34,6 +34,7 @@ jobs:
           trap 'mv "$deployment/original.mjs" "$adapter"' EXIT
           export ROVEWIRE_WORKER_ADAPTER="$deployment/identity-rotation/relay-fixture.mjs"
           timeout 90s python3 -B experiments/peer-connectivity/tests/direct_contention.py target/debug/examples/relayed_grants
+          timeout 90s python3 -B experiments/peer-connectivity/tests/racing_cancellation.py target/debug/examples/relayed_grants
       - name: Check grant recovery through an isolated private relay
         run: |
           cargo install --locked --debug --version 1.5.0 --features server iroh-relay --root "$RUNNER_TEMP/relay"
