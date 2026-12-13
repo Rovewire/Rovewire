@@ -1167,3 +1167,261 @@ async fn grant_classes_are_independent_and_rechecked_per_call() {
     process.dispose().await.unwrap();
     stop_adapter(adapter).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_start_recovers_core_receipt_after_interrupted_journal_finish() {
+    interrupted_start(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_attached_start_recovers_without_reupload_or_redispatch() {
+    interrupted_start(true).await;
+}
+
+async fn interrupted_start(attached: bool) {
+    use rovewire_core::{
+        canonical::sha256_hex,
+        exchange::Journal,
+        sqlite::{Connection, SqlValue},
+    };
+    use rovewire_gateway::Lookup;
+    use rovewire_protocol::{exchange::Exchange, session::AgentTaskState};
+
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let (adapter, address) = spawn_fake(&dir, "host");
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let peer_id = key.public();
+    let peer_name = peer_id.to_string();
+    let server_key = SecretKey::generate();
+    let journal_path = dir.path().join("r2.sqlite");
+    let start = async || {
+        let grants = [peer_id];
+        let config = gateway_value(&dir, peer_id, Some(address), (&grants, &grants, &[]), true);
+        let pi: PiHostConfiguration = serde_json::from_value(config["pi_host"].clone()).unwrap();
+        let runtime =
+            HostRuntime::new(Arc::new(pi.activate(dir.path()).unwrap().unwrap())).unwrap();
+        let mut authority = Authority::default();
+        authority.add_member(&peer_name);
+        authority.add_workspace("ws", dir.path().join("workspace"));
+        authority.grant_workspace(&peer_name, "ws");
+        let server = Gateway::bind_with_core(
+            client_config(server_key.clone(), peer_id),
+            CoreConfig {
+                database: path(&dir, "core.sqlite"),
+                authority,
+                executor: Some(runtime.executor()),
+            },
+        )
+        .await
+        .unwrap()
+        .with_host_session(runtime)
+        .await
+        .unwrap()
+        .with_r2(&journal_path, false, true)
+        .unwrap();
+        let client = Gateway::bind(client_config(key.clone(), server_key.public()))
+            .await
+            .unwrap();
+        let (cli, srv) = (client.attach(), server.attach());
+        let (p, q) = tokio::join!(
+            cli.dial_with_offer(srv.addr(), HelloOffer::with_r2()),
+            srv.accept()
+        );
+        (server, client, p.unwrap(), q.unwrap())
+    };
+    let (server, client, peer, remote) = start().await;
+    let exchange = |n: u32, op: &str, target: Value, body: Value| -> Exchange {
+        serde_json::from_value(json!({"revision":2,"request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),"op":op,"target":target,"body":body})).unwrap()
+    };
+    let host = json!({"host_ref":"pi-default:fake-stable"});
+    let catalog = peer
+        .exchange(exchange(1, "catalog.list", host.clone(), json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    let handle = &catalog["result"]["sessions"][0]["native_handle"];
+    let opened = peer
+        .exchange(exchange(
+            2,
+            "session.bind",
+            host,
+            json!({"mode":"continue","native_handle":handle}),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let b = &opened["result"]["binding"];
+    let target = json!({"session_id":b["session_id"],"binding_id":b["binding_id"]});
+    let mut content = vec![json!({"type":"text","id":"p","text":"hello"})];
+    if attached {
+        let upload = async |n, op: &str, body| {
+            peer.exchange(exchange(n, op, target.clone(), body))
+                .await
+                .unwrap()
+                .unwrap()["result"]
+                .clone()
+        };
+        let hash = sha256_hex(b"abc");
+        let resource = upload(
+            6,
+            "resource.begin",
+            json!({
+                "kind":"file", "media_type":"application/octet-stream", "bytes":"3",
+                "name":"test.bin", "sha256":hash
+            }),
+        )
+        .await;
+        let id = &resource["upload_id"];
+        upload(
+            7,
+            "resource.write",
+            json!({
+                "upload_id":id,"offset":"0","data":"YWJj","chunk_sha256":hash
+            }),
+        )
+        .await;
+        upload(8, "resource.finish", json!({"upload_id":id})).await;
+        content.push(json!({"type":"file","id":"file","resource_id":id}));
+    }
+    let count = || fake_op_count(&dir, "submit") + fake_op_count(&dir, "submit_attached");
+    let submit = |n| {
+        exchange(
+            n,
+            "message.submit",
+            target.clone(),
+            json!({"mode":"start","client_message_id":"original","content":content}),
+        )
+    };
+    let request = submit(3);
+    // Fail only the final journal write. Core must still admit and execute.
+    let sql = Connection::open(journal_path.to_str().unwrap()).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_finish BEFORE UPDATE OF reply ON ledger
+        BEGIN SELECT RAISE(ABORT, 'interrupted finish'); END;",
+    )
+    .unwrap();
+    let err = peer.exchange(request.clone()).await.unwrap().unwrap_err();
+    assert_eq!(err["code"], "outcome_unknown");
+    sql.execute_batch("DROP TRIGGER fail_finish").unwrap();
+    let task = timeout(DEADLINE, async {
+        loop {
+            let ApiResponse::Lookup(Lookup::Task(t)) = peer
+                .call(ApiRequest::Lookup {
+                    request_id: request.request_id.clone(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("missing Core admission")
+            };
+            if t.state == AgentTaskState::Completed {
+                break t;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop((peer, remote));
+    client.dispose().await.unwrap();
+    server.dispose().await.unwrap();
+    assert_eq!(count(), 1);
+
+    // Same durable state as a crash just after begin, before Core saw it.
+    let j = Journal::open(&journal_path).unwrap();
+    let (original_digest, route, reply) =
+        j.lookup(&peer_name, &request.request_id).unwrap().unwrap();
+    assert!(reply.is_none());
+    let pending = submit(4);
+    let digest = sha256_hex(&serde_json::to_vec(&serde_json::to_value(&pending).unwrap()).unwrap());
+    j.begin(&peer_name, &pending.request_id, &digest, &route)
+        .unwrap();
+    drop(j);
+    // Recovery must use the durable receipt, not resolve old attachments.
+    sql.execute_batch("DELETE FROM payloads; DELETE FROM blobs;")
+        .unwrap();
+
+    let (server, client, peer, _remote) = start().await;
+    let lookup = |id: &str| {
+        exchange(
+            5,
+            "request.lookup",
+            json!({}),
+            json!({"original_request_id":id}),
+        )
+    };
+    let recovered = peer
+        .exchange(lookup(&request.request_id))
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt = &recovered["result"]["receipt"];
+    assert_eq!(receipt["task_id"], task.task_id);
+    assert!(receipt["attempt_id"].is_string());
+    assert_eq!(receipt["state"], "running");
+    assert_eq!(receipt["client_message_id"], "original");
+    assert_eq!(receipt["receipt_id"], request.request_id);
+    assert_eq!(recovered["result"]["outcome"]["state"], "completed");
+    assert_eq!(
+        peer.exchange(request.clone()).await.unwrap().unwrap()["result"],
+        *receipt
+    );
+    let mut changed = request.clone();
+    changed.body["client_message_id"] = json!("other");
+    assert_eq!(
+        peer.exchange(changed).await.unwrap().unwrap_err()["code"],
+        "conflict"
+    );
+
+    let unknown = json!({"found":true,"outcome":{"state":"outcome_unknown"}});
+    assert_eq!(
+        peer.exchange(lookup(&pending.request_id))
+            .await
+            .unwrap()
+            .unwrap()["result"],
+        unknown
+    );
+    assert_eq!(
+        peer.exchange(pending).await.unwrap().unwrap_err()["code"],
+        "outcome_unknown"
+    );
+    // Neither a different digest nor missing legacy provenance may
+    // claim the task, even with its exact key and binding.
+    for edit in [
+        "UPDATE ledger SET digest=lower(hex(zeroblob(32))) WHERE reply IS NULL",
+        "UPDATE ledger SET route=json_remove(route, '$.start_client_message_id') WHERE reply IS NULL",
+    ] {
+        sql.execute_batch(edit).unwrap();
+        assert_eq!(
+            peer.exchange(lookup(&request.request_id))
+                .await
+                .unwrap()
+                .unwrap()["result"],
+            unknown
+        );
+        sql.run(
+            "UPDATE ledger SET digest=?, route=? WHERE peer=? AND id=?",
+            &[
+                SqlValue::text(&original_digest),
+                SqlValue::text(route.to_string()),
+                SqlValue::text(&peer_name),
+                SqlValue::text(&request.request_id),
+            ],
+        )
+        .unwrap();
+    }
+    server.revoke_member(peer_id).await.unwrap();
+    assert_eq!(
+        peer.exchange(lookup(&request.request_id))
+            .await
+            .unwrap()
+            .unwrap_err()["code"],
+        "revoked"
+    );
+    client.dispose().await.unwrap();
+    server.dispose().await.unwrap();
+    assert_eq!(count(), 1);
+    stop_adapter(adapter).await;
+}

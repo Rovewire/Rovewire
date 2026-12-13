@@ -87,6 +87,36 @@ fn handle(peer: &str, host: &str, workspace: &str, native: &str) -> String {
             .as_bytes(),
     )
 }
+// Only ordinary Core-backed starts get this correlation. The original R2
+// digest covers the full envelope; also bind the private routing decision
+// and the client ID used to rebuild the receipt. No prompt or blob is copied.
+fn start_origin(digest: &str, client: &str, b: &Binding) -> String {
+    sha256_hex(
+        json!([
+            "r2.message.submit.start",
+            digest,
+            client,
+            b.session,
+            b.binding,
+            b.local,
+            b.adapter,
+            b.host,
+            b.workspace
+        ])
+        .to_string()
+        .as_bytes(),
+    )
+}
+
+fn start_receipt(id: &str, client: &str, r: crate::TurnOutcome) -> Value {
+    let mut receipt =
+        json!({"receipt_id":id,"client_message_id":client,"state":r.state,"task_id":r.task_id});
+    if let Some(attempt) = r.attempt_id {
+        receipt["attempt_id"] = json!(attempt);
+    }
+    receipt
+}
+
 fn features(dsh: bool, write: bool) -> Vec<&'static str> {
     let mut names = vec![
         "host.describe",
@@ -401,6 +431,42 @@ impl Route<'_> {
         }
         Ok(())
     }
+    // A concurrent submit may still be finishing the journal. Read the
+    // immutable admission without racing its writer or retrying the host.
+    async fn recover_start(&self, id: &str, digest: &str, route: &Value) -> R<Option<Value>> {
+        let Some(client) = route["start_client_message_id"].as_str() else {
+            return Ok(None); // Legacy, non-start or non-Core intent.
+        };
+        if route["host"] == DSH_HOST_REF {
+            return Ok(None);
+        }
+        let peer = self.link.requester.clone();
+        let sid = s(&route["target"], "session_id");
+        let b = self.rt.db(move |j| j.binding(&peer, &sid)).await?;
+        if b.binding != route["target"]["binding_id"]
+            || b.host != route["host"]
+            || b.workspace != route["workspace"]
+            || b.mode != "continue"
+        {
+            return Err("stale_binding");
+        }
+        let origin = start_origin(digest, client, &b);
+        let receipt = self
+            .state
+            .core
+            .as_ref()
+            .ok_or("gateway_unavailable")?
+            .r2_receipt(self.link.requester.clone(), id.into(), b.local, origin)
+            .await
+            .map_err(code)?;
+        Ok(receipt.map(|r| {
+            json!({
+                "revision":2,"request_id":id,"op":"message.submit",
+                "result":start_receipt(id, client, r)
+            })
+        }))
+    }
+
     async fn run(&self, x: &Exchange) -> R<Value> {
         self.check().await?;
         x.validate()?;
@@ -512,6 +578,14 @@ impl Route<'_> {
                     {
                         return Err("stale_binding");
                     }
+                } else if old != digest {
+                    return Err("conflict");
+                }
+                let reply = match reply {
+                    Some(v) => Some(v),
+                    None => self.recover_start(&id, &old, &route).await?,
+                };
+                if lookup {
                     if let Some(v) = &reply
                         && matches!(v["op"].as_str(), Some("message.submit" | "command.invoke"))
                         && v["result"].is_object()
@@ -542,9 +616,6 @@ impl Route<'_> {
                         Some(v) => json!({"found":true,"outcome":v}),
                         None => json!({"found":true,"outcome":{"state":"outcome_unknown"}}),
                     })));
-                }
-                if old != digest {
-                    return Err("conflict");
                 }
                 return reply.ok_or("outcome_unknown");
             }
@@ -868,14 +939,17 @@ impl Route<'_> {
             return Err("unsupported_semantics");
         }
         if write {
-            let route = json!({"host":host,"workspace":workspace,"target":t});
-            let (p, key) = (peer.clone(), id.clone());
+            let mut route = json!({"host":host,"workspace":workspace,"target":t});
+            if !dsh && op == "message.submit" && b["mode"] == "start" {
+                route["start_client_message_id"] = b["client_message_id"].clone();
+            }
+            let (p, key, digest) = (peer.clone(), id.clone(), digest.clone());
             self.rt
                 .db(move |j| j.begin(&p, &key, &digest, &route))
                 .await?;
         }
         let result = if let Some(item) = binding {
-            self.bound(x, item).await
+            self.bound(x, item, &digest).await
         } else {
             self.open(x, &host, &workspace, native).await
         };
@@ -1092,7 +1166,7 @@ impl Route<'_> {
         Ok(proof)
     }
 
-    async fn bound(&self, x: &Exchange, b: Binding) -> R<Value> {
+    async fn bound(&self, x: &Exchange, b: Binding, digest: &str) -> R<Value> {
         let dsh = b.host == DSH_HOST_REF;
         let body = &x.body;
         let op = x.op.as_str();
@@ -1154,55 +1228,47 @@ impl Route<'_> {
                 Ok(receipt)
             }
             "message.submit" => {
+                let client = body["client_message_id"]
+                    .as_str()
+                    .ok_or("invalid_request")?;
+                let origin = start_origin(digest, client, &b);
                 let prompt = s(&body["content"][0], "text");
-                let req = {
-                    let content = body["content"].as_array().ok_or("invalid_request")?;
-                    if content.len() > 1 {
-                        let attachments = self.attachments(&b, &content[1..]).await?;
-                        let req = ApiRequest::HostSubmitAttached {
-                            session_id: b.local,
-                            request_id,
-                            prompt,
-                            attachments,
-                        };
-                        let data = self
-                            .state
-                            .core
-                            .as_ref()
-                            .ok_or("gateway_unavailable")?
-                            .r2_admit(self.link.requester.clone(), req)
-                            .await
-                            .map_err(code)?;
-                        let response = decode::<Reply<ApiResponse>>(&data.bytes)
-                            .and_then(Reply::into_result)
-                            .map_err(code)?;
-                        let ApiResponse::HostSubmit(r) = response else {
-                            return Err("outcome_unknown");
-                        };
-                        let mut v = json!({"receipt_id":x.request_id,"client_message_id":body["client_message_id"],"state":r.state,"task_id":r.task_id});
-                        if let Some(id) = r.attempt_id {
-                            v["attempt_id"] = json!(id)
-                        }
-                        return Ok(v);
+                let content = body["content"].as_array().ok_or("invalid_request")?;
+                let req = if content.len() > 1 {
+                    let attachments = self.attachments(&b, &content[1..]).await?;
+                    ApiRequest::HostSubmitAttached {
+                        session_id: b.local,
+                        request_id,
+                        prompt,
+                        attachments,
                     }
+                } else {
                     ApiRequest::HostSubmit {
                         session_id: b.local,
                         request_id,
                         prompt,
                     }
                 };
-                let mut v = json!({"receipt_id":x.request_id,"client_message_id":body["client_message_id"],"state":"accepted"});
-                match self.api(false, req).await? {
-                    ApiResponse::HostSubmit(r) => {
-                        v["task_id"] = json!(r.task_id);
-                        v["state"] = json!(r.state);
-                        if let Some(id) = r.attempt_id {
-                            v["attempt_id"] = json!(id)
-                        }
-                    }
-                    _ => return Err("outcome_unknown"),
-                }
-                Ok(v)
+                let data = self
+                    .state
+                    .core
+                    .as_ref()
+                    .ok_or("gateway_unavailable")?
+                    .r2_admit(
+                        self.link.requester.clone(),
+                        self.link.selected.clone(),
+                        req,
+                        origin,
+                    )
+                    .await
+                    .map_err(code)?;
+                let response = decode::<Reply<ApiResponse>>(&data.bytes)
+                    .and_then(Reply::into_result)
+                    .map_err(code)?;
+                let ApiResponse::HostSubmit(r) = response else {
+                    return Err("outcome_unknown");
+                };
+                Ok(start_receipt(&x.request_id, client, r))
             }
             "attempt.cancel" if dsh => {
                 let result = self.bridge(&b, x, op, body.clone()).await?;

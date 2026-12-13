@@ -89,7 +89,7 @@ enum Job {
 }
 
 struct ClientJob {
-    immediate_attachment: bool,
+    r2_origin: Option<String>,
     requester: String,
     selected: Vec<String>,
     request: ApiRequest,
@@ -290,7 +290,7 @@ impl CoreService {
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::Client(ClientJob {
-            immediate_attachment: false,
+            r2_origin: None,
             requester,
             selected,
             request,
@@ -300,18 +300,41 @@ impl CoreService {
         response.await.map_err(|_| GatewayError::unavailable())?
     }
 
+    pub(crate) async fn r2_receipt(
+        &self,
+        requester: String,
+        request_id: String,
+        session_id: String,
+        origin: String,
+    ) -> Result<Option<crate::TurnOutcome>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(Job::Ingress(Box::new(move |node| {
+            let result = node.core.correlated_host_receipt(
+                &requester,
+                &request_id,
+                &session_id,
+                &origin,
+                &node.authority,
+            );
+            let _ = tx.send(result.map(|receipt| receipt.map(Into::into)));
+        })))?;
+        Ok(rx.await.map_err(|_| GatewayError::unavailable())??)
+    }
+
     pub(crate) async fn r2_admit(
         &self,
         requester: String,
+        selected: Vec<String>,
         request: ApiRequest,
+        origin: String,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::Client(ClientJob {
             requester,
             request,
             reply,
-            immediate_attachment: true,
-            selected: vec![HOST_SESSION_V1.into()],
+            r2_origin: Some(origin),
+            selected,
             windows: Arc::default(),
         }))?;
         response.await.map_err(|_| GatewayError::unavailable())?
@@ -385,7 +408,7 @@ struct Node {
 impl Node {
     fn dispatch_job(&self, job: ClientJob) {
         let ClientJob {
-            immediate_attachment,
+            r2_origin,
             requester,
             selected,
             request,
@@ -406,6 +429,7 @@ impl Node {
                     &prompt,
                     false,
                     None,
+                    None,
                     reply,
                 );
             }
@@ -422,6 +446,7 @@ impl Node {
                     &prompt,
                     true,
                     None,
+                    r2_origin.as_deref(),
                     reply,
                 );
             }
@@ -437,8 +462,9 @@ impl Node {
                     &request_id,
                     &session_id,
                     &prompt,
-                    immediate_attachment,
+                    r2_origin.is_some(),
                     Some(&attachments),
+                    r2_origin.as_deref(),
                     reply,
                 );
             }
@@ -458,6 +484,7 @@ impl Node {
         prompt: &str,
         admit_only: bool,
         attachments: Option<&[crate::AttachmentRef]>,
+        r2_origin: Option<&str>,
         reply: JobReply,
     ) {
         let admission = (|| {
@@ -520,14 +547,28 @@ impl Node {
                     return Err(GatewayError::unavailable());
                 }
             };
-            let admission = if let Some(items) = attachments {
-                let manifest = serde_json::to_vec(items).map_err(|_| CoreError::Integrity)?;
+            let manifest = attachments
+                .map(|items| serde_json::to_vec(items).map(|data| sha256_hex(&data)))
+                .transpose()
+                .map_err(|_| CoreError::Integrity)?;
+            let admission = if let Some(origin) = r2_origin {
+                self.core.admit_correlated_host_turn(
+                    &requester,
+                    request_id,
+                    session_id,
+                    prompt,
+                    manifest.as_deref(),
+                    origin,
+                    &self.authority,
+                    permit.is_some(),
+                )?
+            } else if let Some(manifest) = manifest {
                 self.core.admit_attached_host_turn(
                     &requester,
                     request_id,
                     session_id,
                     prompt,
-                    &sha256_hex(&manifest),
+                    &manifest,
                     &self.authority,
                     permit.is_some(),
                 )?
