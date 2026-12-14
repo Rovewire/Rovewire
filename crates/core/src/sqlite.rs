@@ -6,7 +6,7 @@
 //! a thin value/statement surface; transactions are explicit so callers can
 //! commit a log append together with the state change it describes.
 
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, ValueRef};
 use rusqlite::{Connection as RusqliteConnection, ToSql, params_from_iter};
 use std::time::Duration;
 
@@ -43,12 +43,12 @@ impl SqlValue {
 }
 
 impl ToSql for SqlValue {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self {
-            SqlValue::Null => ToSqlOutput::Borrowed(ValueRef::Null),
-            SqlValue::Int(value) => ToSqlOutput::Borrowed(ValueRef::Integer(*value)),
-            SqlValue::Text(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
-        })
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            SqlValue::Null => ValueRef::Null.to_sql(target),
+            SqlValue::Int(value) => value.to_sql(target),
+            SqlValue::Text(text) => text.to_sql(target),
+        }
     }
 }
 
@@ -217,6 +217,20 @@ mod tests {
         );
         assert!(conn.run("INSERT INTO missing VALUES (1)", &[]).is_err());
         let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
+    }
+
+    #[test]
+    fn bindings_preserve_utf8_nuls_and_integer_limits() {
+        let conn = Connection::open(":memory:").unwrap();
+        let values = vec![
+            SqlValue::text("猫\0🦀"),
+            SqlValue::text(""),
+            SqlValue::Int(i64::MIN),
+            SqlValue::Int(i64::MAX),
+            SqlValue::Null,
+        ];
+        let rows = conn.run("SELECT ?, ?, ?, ?, ?", &values).unwrap();
+        assert_eq!(rows, vec![values]);
     }
 
     #[test]
