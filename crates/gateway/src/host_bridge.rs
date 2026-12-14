@@ -29,6 +29,9 @@ pub(crate) const MAX_LOCAL_REQUEST_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_LOCAL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+// Match the Pi client's 90 s budget for opening a session, settling a turn (60 s)
+// and persisting its native entries before the first response byte.
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +159,31 @@ enum LocalRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         expected_digest: Option<&'a str>,
     },
+}
+
+impl LocalRequest<'_> {
+    fn response_start_timeout(&self) -> Duration {
+        match self {
+            Self::Submit { .. } | Self::SubmitAttached { .. } => SUBMIT_TIMEOUT,
+            _ => RPC_TIMEOUT,
+        }
+    }
+
+    fn read_response_size(&self, stream: &mut TcpStream) -> std::io::Result<usize> {
+        let mut header = [0; 4];
+        let mut pending = &mut header[..];
+        let timeout = self.response_start_timeout();
+        if timeout != RPC_TIMEOUT {
+            // Only the wait for settlement may be longer. A partial frame is ordinary I/O.
+            stream.set_read_timeout(Some(timeout))?;
+            let (first, rest) = pending.split_at_mut(1);
+            stream.read_exact(first)?;
+            pending = rest;
+        }
+        stream.set_read_timeout(Some(RPC_TIMEOUT))?;
+        stream.read_exact(pending)?;
+        Ok(u32::from_be_bytes(header) as usize)
+    }
 }
 
 #[derive(Serialize)]
@@ -351,7 +379,6 @@ impl PiBridge {
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter is unreachable"))?;
         stream
             .set_write_timeout(Some(RPC_TIMEOUT))
-            .and_then(|_| stream.set_read_timeout(Some(RPC_TIMEOUT)))
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter timeout setup"))?;
         let length = u32::try_from(frame.len())
             .map_err(|_| BridgeError::invalid("local request is too large"))?;
@@ -361,11 +388,9 @@ impl PiBridge {
             .and_then(|_| stream.flush())
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter write failed"))?;
 
-        let mut header = [0; 4];
-        stream
-            .read_exact(&mut header)
+        let size = request
+            .read_response_size(&mut stream)
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter read failed"))?;
-        let size = u32::from_be_bytes(header) as usize;
         if size == 0 || size > MAX_LOCAL_RESPONSE_BYTES {
             return Err(BridgeError::new(
                 "payload_too_large",
@@ -904,4 +929,55 @@ pub(crate) fn import_page_within_bounds(entries: &[AdapterEntry]) -> Result<usiz
         }
     }
     Ok(entries.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn only_turn_submissions_wait_for_pi_settlement() {
+        let submit = LocalRequest::Submit {
+            session_id: "session",
+            request_id: "request",
+            prompt: "prompt",
+            profile_json: None,
+        };
+        let attached = LocalRequest::SubmitAttached {
+            session_id: "session",
+            request_id: "request",
+            prompt: "prompt",
+            attachments: &[],
+        };
+        let live = LocalRequest::Live {
+            session_id: "session",
+            after_live_checkpoint: None,
+            max_frames: None,
+        };
+        assert_eq!(submit.response_start_timeout(), Duration::from_secs(90));
+        assert_eq!(
+            attached.response_start_timeout(),
+            submit.response_start_timeout()
+        );
+        assert_eq!(live.response_start_timeout(), Duration::from_secs(10));
+        assert_eq!(LocalRequest::Catalog.response_start_timeout(), RPC_TIMEOUT);
+    }
+
+    #[test]
+    fn reply_framing_restores_the_ordinary_read_timeout() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut adapter, _) = listener.accept().unwrap();
+        let submit = LocalRequest::Submit {
+            session_id: "session",
+            request_id: "request",
+            prompt: "prompt",
+            profile_json: None,
+        };
+        adapter.write_all(&0x010203_u32.to_be_bytes()).unwrap();
+        assert_eq!(submit.read_response_size(&mut client).unwrap(), 0x010203);
+        assert_eq!(client.read_timeout().unwrap(), Some(RPC_TIMEOUT));
+    }
 }
