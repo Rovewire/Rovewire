@@ -1,6 +1,8 @@
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rovewire_gateway::{
@@ -35,9 +37,38 @@ fn token(dir: &TempDir) {
     std::fs::write(dir.path().join("token"), "a".repeat(64)).unwrap();
 }
 
+fn adapter_listener() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap()
+}
+
+fn unique_address(used: &mut BTreeSet<SocketAddr>, mut candidate: TcpListener) -> SocketAddr {
+    // Keep rejected sockets bound until the OS supplies a different port.
+    let mut rejected = Vec::new();
+    loop {
+        let address = candidate.local_addr().unwrap();
+        if used.insert(address) {
+            return address;
+        }
+        rejected.push(candidate);
+        candidate = adapter_listener();
+    }
+}
+
 fn free_address() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap()
+    // The absence checks must never probe an adapter started by another test.
+    static USED: Mutex<BTreeSet<SocketAddr>> = Mutex::new(BTreeSet::new());
+    unique_address(&mut USED.lock().unwrap(), adapter_listener())
+}
+
+#[test]
+fn adapter_address_skips_a_port_already_assigned_to_another_scenario() {
+    let recycled = adapter_listener();
+    let previous = recycled.local_addr().unwrap();
+    let mut used = BTreeSet::from([previous]);
+    let assigned = unique_address(&mut used, recycled);
+
+    assert_ne!(assigned, previous);
+    assert_eq!(used, BTreeSet::from([previous, assigned]));
 }
 
 fn fake_adapter_executable() -> PathBuf {
