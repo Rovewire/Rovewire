@@ -88,6 +88,13 @@ enum Job {
     Stop,
 }
 
+/// Only the in-process exchange route can supply a catalog selection.
+/// Native-ID requests must resolve their own workspace on the Core worker.
+enum BindTarget<'a> {
+    NativeId(&'a str),
+    Catalog(&'a HostCatalogSession),
+}
+
 struct ClientJob {
     r2_origin: Option<String>,
     requester: String,
@@ -298,6 +305,34 @@ impl CoreService {
             reply,
         }))?;
         response.await.map_err(|_| GatewayError::unavailable())?
+    }
+
+    pub(crate) async fn bind_catalog_session(
+        &self,
+        requester: String,
+        request_id: String,
+        session: HostCatalogSession,
+        mode: HostAccessMode,
+        max_entries: Option<u32>,
+    ) -> Result<EncodedReply, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(Job::Ingress(Box::new(move |node| {
+            let result = (|| {
+                node.authority.check_member(&requester)?;
+                let response = node.host_bind(
+                    &requester,
+                    &request_id,
+                    &session.host_ref,
+                    BindTarget::Catalog(&session),
+                    mode,
+                    None,
+                    max_entries,
+                )?;
+                encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)
+            })();
+            let _ = tx.send(result);
+        })))?;
+        rx.await.map_err(|_| GatewayError::unavailable())?
     }
 
     pub(crate) async fn r2_receipt(
@@ -760,7 +795,9 @@ impl Node {
         }
         let mut sessions = Vec::new();
         for session in catalog.sessions {
-            if !readable.contains(&session.workspace_id) {
+            if !readable.contains(&session.workspace_id)
+                || session.host_ref.as_deref().is_some_and(|h| h != host_ref)
+            {
                 continue;
             }
             let binding = self
@@ -802,7 +839,7 @@ impl Node {
         requester: &str,
         request_id: &str,
         host_ref: &str,
-        native_session_id: &str,
+        target: BindTarget<'_>,
         mode: HostAccessMode,
         import_after: Option<&str>,
         max_entries: Option<u32>,
@@ -817,24 +854,37 @@ impl Node {
             ));
         }
         let settings = host.settings();
-        let catalog = host
-            .bridge()
-            .catalog(requester)
-            .map_err(|error| error.gateway())?;
-        let native = catalog
-            .sessions
-            .into_iter()
-            .find(|session| {
-                session.native_session_id == native_session_id
-                    && session
-                        .host_ref
-                        .as_deref()
-                        .is_none_or(|session_host| session_host == host_ref)
-            })
-            .ok_or_else(|| {
-                GatewayError::new(ErrorCode::NotFound, "native session is not registered")
-            })?;
-        let workspace_id = native.workspace_id;
+        let (native_session_id, workspace_id) = match target {
+            BindTarget::NativeId(id) => {
+                let catalog = host
+                    .bridge()
+                    .catalog(requester)
+                    .map_err(|error| error.gateway())?;
+                let native = catalog
+                    .sessions
+                    .into_iter()
+                    .find(|session| {
+                        session.native_session_id == id
+                            && session.host_ref.as_deref().is_none_or(|h| h == host_ref)
+                    })
+                    .ok_or_else(|| {
+                        GatewayError::new(ErrorCode::NotFound, "native session is not registered")
+                    })?;
+                (id, native.workspace_id)
+            }
+            BindTarget::Catalog(session) => {
+                if !settings.can_read(&session.workspace_id, peer) {
+                    return Err(GatewayError::new(
+                        ErrorCode::GrantDenied,
+                        "workspace no longer allows catalog access",
+                    ));
+                }
+                (
+                    session.native_session_id.as_str(),
+                    session.workspace_id.clone(),
+                )
+            }
+        };
         if settings.workspace_root(&workspace_id).is_none() {
             return Err(GatewayError::new(
                 ErrorCode::GrantDenied,
@@ -891,10 +941,10 @@ impl Node {
                 Some(if import_allowed { page } else { 0 }),
             )
             .map_err(|error| error.gateway())?;
-        if open.workspace_id != workspace_id {
+        if open.workspace_id != workspace_id || open.native_session_id != native_session_id {
             return Err(GatewayError::new(
                 ErrorCode::GrantDenied,
-                "native workspace changed during bind",
+                "native session or workspace changed during bind",
             ));
         }
         // Recheck after the adapter resolved the workspace.
@@ -1264,7 +1314,7 @@ impl Node {
                 requester,
                 &request_id,
                 &host_ref,
-                &native_session_id,
+                BindTarget::NativeId(&native_session_id),
                 mode,
                 import_after.as_deref(),
                 max_entries,

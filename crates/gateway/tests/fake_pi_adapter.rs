@@ -300,7 +300,11 @@ impl State {
     }
 
     fn catalog(&self) -> Value {
-        let host_ref = self.host_ref();
+        let host_ref = if self.scenario == "foreign-catalog" && self.ops["catalog"] > 1 {
+            "other:fake-stable".to_owned()
+        } else {
+            self.host_ref()
+        };
         let sessions: Vec<Value> = self
             .sessions
             .iter()
@@ -441,8 +445,8 @@ impl State {
         let entries: Vec<Value> = entries.iter().map(entry_json).collect();
         Ok(json!({
             "binding_id": binding_id,
-            "workspace_id": workspace_id,
-            "native_session_id": native,
+            "workspace_id": if self.scenario == "moved-workspace" { "elsewhere" } else { workspace_id.as_str() },
+            "native_session_id": if self.scenario == "moved-session" { "native-b" } else { native },
             "native_head": cut,
             "imported_through": imported_through,
             "has_more": has_more,

@@ -1,6 +1,6 @@
 //! Opt-in session service. Never probe a legacy local endpoint with an R2 request.
 use super::*;
-use crate::{HostAccessMode, HostCatalog};
+use crate::{HostAccessMode, HostCatalog, HostCatalogSession};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rovewire_core::{
     canonical::sha256_hex,
@@ -723,7 +723,7 @@ impl Route<'_> {
         }) {
             return Err("unsupported_semantics");
         }
-        let mut native = String::new();
+        let mut selection = None;
         if matches!(op, "catalog.list" | "catalog.search" | "session.bind") {
             let catalog = self.catalog(&host).await?;
             if op != "session.bind" {
@@ -777,8 +777,8 @@ impl Route<'_> {
             if !workspace.is_empty() && workspace != entry.workspace_id {
                 return Err("grant_denied");
             }
-            workspace = entry.workspace_id;
-            native = entry.native_session_id;
+            workspace = entry.workspace_id.clone();
+            selection = Some(entry);
             if b.get("import_after").is_some() {
                 return Err("unsupported_semantics");
             }
@@ -990,7 +990,7 @@ impl Route<'_> {
             parent => {
                 let opened = match &parent {
                     Some(source) => self.open_child(x, source).await,
-                    None => self.open(x, &host, &workspace, native).await,
+                    None => self.open(x, &host, &workspace, selection).await,
                 };
                 match opened {
                     Ok(candidate) => {
@@ -1016,7 +1016,13 @@ impl Route<'_> {
         }
         Ok(reply)
     }
-    async fn open(&self, x: &Exchange, h: &str, w: &str, native: String) -> R<Binding> {
+    async fn open(
+        &self,
+        x: &Exchange,
+        h: &str,
+        w: &str,
+        selection: Option<HostCatalogSession>,
+    ) -> R<Binding> {
         let dsh = h == DSH_HOST_REF;
         let request_id = x.request_id.clone();
         let mode = if x.body["mode"] == "read" {
@@ -1024,33 +1030,69 @@ impl Route<'_> {
         } else {
             HostAccessMode::Continue
         };
-        let req = if x.op == "session.create" {
+        let (local, adapter, native) = if x.op == "session.create" {
             let mut profile = json!({"schema":"rovewire.agent-profile.v1","workspace_id":w});
             for key in ["tools", "approval_policy", "streaming"] {
                 if let Some(value) = x.body["profile"].get(key) {
                     profile[key] = value.clone();
                 }
             }
-            ApiRequest::HostCreateSession {
+            let req = ApiRequest::HostCreateSession {
                 request_id,
                 host_ref: h.into(),
                 workspace_id: w.into(),
                 profile_json: profile.to_string(),
-            }
+            };
+            let ApiResponse::HostCreateSession(created) = self.api(dsh, req).await? else {
+                return Err("outcome_unknown");
+            };
+            (
+                created.session_id,
+                created.binding_id,
+                created.native_session_id,
+            )
         } else {
-            ApiRequest::HostBind {
-                request_id,
-                host_ref: h.into(),
-                native_session_id: native.clone(),
-                mode,
-                import_after: None,
-                max_entries: x.body["max_entries"].as_u64().map(|n| n.min(64) as u32),
-            }
-        };
-        let (local, adapter, native) = match self.api(dsh, req).await? {
-            ApiResponse::HostBind(r) => (r.session_id, r.binding_id, native),
-            ApiResponse::HostCreateSession(r) => (r.session_id, r.binding_id, r.native_session_id),
-            _ => return Err("outcome_unknown"),
+            let entry = selection.ok_or("not_found")?;
+            let native = entry.native_session_id.clone();
+            let max_entries = x.body["max_entries"].as_u64().map(|n| n.min(64) as u32);
+            let response = if dsh {
+                self.api(
+                    true,
+                    ApiRequest::HostBind {
+                        request_id,
+                        host_ref: h.into(),
+                        native_session_id: entry.native_session_id,
+                        mode,
+                        import_after: None,
+                        max_entries,
+                    },
+                )
+                .await?
+            } else {
+                // The handle was resolved against this requester's catalog in this exchange.
+                // Pass that selection to Core without exposing a workspace override on the wire.
+                let data = self
+                    .state
+                    .core
+                    .as_ref()
+                    .ok_or("gateway_unavailable")?
+                    .bind_catalog_session(
+                        self.link.requester.clone(),
+                        request_id,
+                        entry,
+                        mode,
+                        max_entries,
+                    )
+                    .await
+                    .map_err(code)?;
+                decode::<Reply<ApiResponse>>(&data.bytes)
+                    .and_then(Reply::into_result)
+                    .map_err(code)?
+            };
+            let ApiResponse::HostBind(opened) = response else {
+                return Err("outcome_unknown");
+            };
+            (opened.session_id, opened.binding_id, native)
         };
         Ok(Binding::new(h, w, &native, &local, &adapter, mode.as_str()))
     }
@@ -1065,14 +1107,14 @@ impl Route<'_> {
             .catalog(&parent.host)
             .await
             .map_err(|_| "outcome_unknown")?;
-        if !catalog
+        let selection = catalog
             .sessions
-            .iter()
-            .any(|entry| entry.workspace_id == parent.workspace && entry.native_session_id == child)
-        {
-            return Err("outcome_unknown");
-        }
-        self.open(x, &parent.host, &parent.workspace, child)
+            .into_iter()
+            .find(|entry| {
+                entry.workspace_id == parent.workspace && entry.native_session_id == child
+            })
+            .ok_or("outcome_unknown")?;
+        self.open(x, &parent.host, &parent.workspace, Some(selection))
             .await
             .map_err(|_| "outcome_unknown")
     }
