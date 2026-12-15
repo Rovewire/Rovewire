@@ -1,6 +1,6 @@
 # A2A and MCP interoperability mapping
 
-Status — draft for R1 qualification. These mappings and rejection rules are design requirements, not observed behavior. No A2A or MCP peer has been exercised yet. R1 implements the vectors in this document and records the observation that qualifies each one.
+Status — draft for R1 qualification. The [MCP receipt lookup](#read-only-receipt-interoperability) has a local client check. The remaining mappings describe requirements until their vectors have recorded observations.
 
 ## Scope
 
@@ -109,6 +109,23 @@ MCP models a call on a server primitive: a host invokes a tool or reads a resour
 | Long-running task lifecycle | `io.modelcontextprotocol/tasks` extension (`tasks/get`, `tasks/update`, `tasks/cancel`) | constrained | The nearest analogue to a Rovewire task: handle-based, pollable, cancellable. It carries no attempt identity, no digest contract and no required-feature negotiation, and its status notifications are optional, so the receipt tool remains the durable read path whether or not the extension exists. |
 | Required features | `server/discover` capability and extension lists | unmapped | MCP extensions are optional by construction, so no MCP client can express a requirement. The adapter carries the Rovewire required set itself and refuses an operation whose needed semantic the host cannot carry. |
 | Protocol revision | per-request `protocolVersion` and `server/discover` | constrained | A version outside the published set is rejected with the protocol's own version error before any tool runs. The adapter does not fall back to an older revision. |
+
+### Read-only receipt interoperability
+
+The [lookup adapter](../adapters/receipt-lookup/src/mcp.rs) implements one stateless tool, `rovewire.lookup`, against the [2026-07-28 version rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and [tool protocol](https://modelcontextprotocol.io/specification/2026-07-28/server/tools). The host authenticates the caller, completes native feature negotiation and supplies a requester-scoped read handle. A tool argument or client metadata cannot select an identity. Each hit must match the saved submission digest, the worker's task record and the canonical lookup receipt. Read failures return `lookup_unavailable`. An inconsistent response returns `receipt_malformed`. Neither failure discloses a Task ID.
+
+The [stdio example](../adapters/receipt-lookup/examples/mcp_worker.rs) binds one requester and one saved submission to the local authorization fixture. Its command-line arguments are trusted fixture inputs. It has no listener or enrollment flow. The [independent SDK check](../adapters/receipt-lookup/tests/stdio-client.mjs) discards the native submission response, reconnects with a fresh client and compares concurrent reads with the worker's record. It also counts workload starts and checks the report digest and length directly at the worker. Run from the workspace root on Linux with Python 3 and Node.js 22 or later.
+
+```sh
+cargo test --locked -p rovewire-receipt-adapter --all-targets
+cargo build --locked --example mcp_worker
+client=$(mktemp -d)
+npm install --prefix "$client" --ignore-scripts --no-audit --no-fund @modelcontextprotocol/client@2.5.0
+cp adapters/receipt-lookup/tests/stdio-client.mjs "$client/"
+node --test "$client/stdio-client.mjs"
+```
+
+Both exit codes (0 and 17) returned the original task and attempt, with one start each. A different requester received `request_missing`. The two checks cover the read path of MCP-05 and MCP-09. MCP-12 rejects an unsupported revision before reading the worker in the Rust suite. Tool admission, native enrollment, cancellation and resource delivery require separate qualification.
 
 ### Where the MCP model diverges
 

@@ -2757,6 +2757,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rovewire-receipt-adapter"
+version = "0.1.0"
+dependencies = [
+ "rovewire-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "rovewire-replica"
 version = "0.1.0"
 dependencies = [
