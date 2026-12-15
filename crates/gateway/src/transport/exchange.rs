@@ -117,6 +117,42 @@ fn start_receipt(id: &str, client: &str, r: crate::TurnOutcome) -> Value {
     receipt
 }
 
+fn open_reply(x: &Exchange, binding: &Binding, profile: &Value, source: Option<&str>) -> Value {
+    let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
+    let mut result = json!({
+        "binding": {
+            "session_id": binding.session,
+            "binding_id": binding.binding,
+            "mode": binding.mode,
+            "profile": profile,
+            "import": checkpoint,
+        },
+        "session": {
+            "session_id": binding.session,
+            "workspace_id": binding.workspace,
+            "host_ref": binding.host,
+            "revision": "1",
+            "state": "unknown",
+            "profile_id": profile["profile_id"],
+        },
+        "import": checkpoint,
+    });
+    if let Some(source) = source {
+        result["receipt"] = json!({
+            "receipt_id": x.request_id,
+            "state": "completed",
+            "entity_id": binding.session,
+        });
+        result["session"]["branch"] = json!({
+            "branch_id": binding.session,
+            "source_session_id": source,
+            "anchor": x.body["anchor"],
+            "inherited": true,
+        });
+    }
+    x.reply(Ok(result))
+}
+
 fn features(dsh: bool, write: bool) -> Vec<&'static str> {
     let mut names = vec![
         "host.describe",
@@ -948,10 +984,22 @@ impl Route<'_> {
                 .db(move |j| j.begin(&p, &key, &digest, &route))
                 .await?;
         }
-        let result = if let Some(item) = binding {
-            self.bound(x, item, &digest).await
-        } else {
-            self.open(x, &host, &workspace, native).await
+        let opens_child = dsh && matches!(op, "session.fork" | "session.clone");
+        let result = match binding {
+            Some(item) if !opens_child => self.bound(x, item, &digest).await,
+            parent => {
+                let opened = match &parent {
+                    Some(source) => self.open_child(x, source).await,
+                    None => self.open(x, &host, &workspace, native).await,
+                };
+                match opened {
+                    Ok(candidate) => {
+                        let source = parent.map(|b| b.session);
+                        return self.finish_open(x, candidate, source).await;
+                    }
+                    Err(error) => Err(error),
+                }
+            }
         };
         let reply = x.reply(match result {
             Err("gateway_unavailable" | "execution_failed" | "adaptation_incomplete") if write => {
@@ -968,7 +1016,7 @@ impl Route<'_> {
         }
         Ok(reply)
     }
-    async fn open(&self, x: &Exchange, h: &str, w: &str, native: String) -> R<Value> {
+    async fn open(&self, x: &Exchange, h: &str, w: &str, native: String) -> R<Binding> {
         let dsh = h == DSH_HOST_REF;
         let request_id = x.request_id.clone();
         let mode = if x.body["mode"] == "read" {
@@ -1004,20 +1052,54 @@ impl Route<'_> {
             ApiResponse::HostCreateSession(r) => (r.session_id, r.binding_id, r.native_session_id),
             _ => return Err("outcome_unknown"),
         };
-        let b = Binding::new(h, w, &native, &local, &adapter, mode.as_str());
-        let peer = self.link.requester.clone();
-        let b = self
-            .rt
-            .db(move |j| j.bind(&peer, &b))
+        Ok(Binding::new(h, w, &native, &local, &adapter, mode.as_str()))
+    }
+
+    async fn open_child(&self, x: &Exchange, parent: &Binding) -> R<Binding> {
+        let native = self.bridge(parent, x, &x.op, x.body.clone()).await?;
+        let child = s(&native, "native_session_id");
+        if child == parent.native || child.is_empty() {
+            return Err("outcome_unknown");
+        }
+        let catalog = self
+            .catalog(&parent.host)
             .await
             .map_err(|_| "outcome_unknown")?;
-        let p = profile(h, b.mode == "continue", &self.grants(h, w));
-        let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
-        Ok(
-            json!({"binding":{"session_id":b.session,"binding_id":b.binding,"mode":b.mode,"profile":p,"import":checkpoint},
-    "session":{"session_id":b.session,"workspace_id":w,"host_ref":h,"revision":"1","state":"unknown","profile_id":p["profile_id"]},"import":checkpoint}),
-        )
+        if !catalog
+            .sessions
+            .iter()
+            .any(|entry| entry.workspace_id == parent.workspace && entry.native_session_id == child)
+        {
+            return Err("outcome_unknown");
+        }
+        self.open(x, &parent.host, &parent.workspace, child)
+            .await
+            .map_err(|_| "outcome_unknown")
     }
+
+    async fn finish_open(
+        &self,
+        x: &Exchange,
+        candidate: Binding,
+        source: Option<String>,
+    ) -> R<Value> {
+        let peer = self.link.requester.clone();
+        let x = x.clone();
+        let profile = profile(
+            &candidate.host,
+            candidate.mode == "continue",
+            &self.grants(&candidate.host, &candidate.workspace),
+        );
+        self.rt
+            .db(move |journal| {
+                journal.finish_binding(&peer, &x.request_id, &candidate, |binding| {
+                    open_reply(&x, binding, &profile, source.as_deref())
+                })
+            })
+            .await
+            .map_err(|_| "outcome_unknown")
+    }
+
     async fn bridge(&self, b: &Binding, x: &Exchange, op: &str, body: Value) -> R<Value> {
         let dsh = b.host == DSH_HOST_REF;
         let local = Exchange {
@@ -1422,28 +1504,6 @@ impl Route<'_> {
                 }
                 self.allowed(&b.host, &b.workspace, false).await?;
                 self.rt.db(move |j| j.page(&b, &op, &body)).await
-            }
-            "session.fork" | "session.clone" if dsh => {
-                let native = self.bridge(&b, x, op, body.clone()).await?;
-                let child = s(&native, "native_session_id");
-                if child == b.native || child.is_empty() {
-                    return Err("outcome_unknown");
-                }
-                let catalog = self.catalog(&b.host).await.map_err(|_| "outcome_unknown")?;
-                if !catalog
-                    .sessions
-                    .iter()
-                    .any(|r| r.workspace_id == b.workspace && r.native_session_id == child)
-                {
-                    return Err("outcome_unknown");
-                }
-                let mut result = self
-                    .open(x, &b.host, &b.workspace, child)
-                    .await
-                    .map_err(|_| "outcome_unknown")?;
-                result["receipt"] = json!({"receipt_id":x.request_id,"state":"completed","entity_id":result["session"]["session_id"]});
-                result["session"]["branch"] = json!({"branch_id":result["session"]["session_id"],"source_session_id":b.session,"anchor":body["anchor"],"inherited":true});
-                Ok(result)
             }
             "session.resume" | "session.rename" | "model.select" | "session.archive" => {
                 let mut v = self.bridge(&b, x, op, body.clone()).await?;
