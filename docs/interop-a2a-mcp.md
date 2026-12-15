@@ -65,7 +65,7 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | Rovewire concept | A2A primitive | Class | Rule |
 | --- | --- | --- | --- |
 | Request ID idempotency, scoped to the authenticated requester ([ADR 004](decisions/004-task-receipts.md)) | message correlation fields; the adapter's admission record for idempotency | constrained | A2A defines correlation, not idempotent admission. The adapter records the submission fingerprint and admits at most one execution per authenticated peer and Request ID. |
-| Lookup by Request ID after a lost reply | Proposed request lookup extension, then `GetTask` | constrained | Resolve the original Request ID within the authenticated peer's scope. Return the persisted A2A Task ID on a hit. A miss returns `request_missing` and creates nothing. |
+| Lookup by Request ID after a lost reply | [Request lookup v1](#request-lookup-v1), then `GetTask` | constrained | Resolve the original Request ID within the authenticated peer's scope. Return the persisted A2A Task ID on a hit. A miss returns `request_missing` and creates nothing. |
 | Task identity | `Task.id` | constrained | The A2A server assigns the task identifier. Persist its mapping to the peer and Request ID before acknowledging acceptance or dispatching work. Enforce peer scope on later task reads and cancellation. |
 | Requester grouping | `Task.contextId` | constrained | The adapter derives the context from the authenticated peer, not from client input. Client-supplied contexts are ignored. |
 | Attempt identity ([ADR 004](decisions/004-task-receipts.md)) | `Task.metadata` field `rovewire.attemptId` | constrained | A2A has no attempt. The value is read from `Attempt.attempt_id` in the v1 record set (`x-record-version: 1`, the Task, Attempt, Receipt and Event records at `docs/schemas/task-attempt-event-v1.json`). Attempts stay read-only metadata; a client cannot select, fork or resume one. |
@@ -103,7 +103,34 @@ cp adapters/receipt-lookup/tests/a2a-client.mjs "$client/"
 node --test "$client/a2a-client.mjs"
 ```
 
-The harness starts with an existing assignment and separate requester scopes. This exercises the read path of A2A-06, A2A-07 and A2A-14. Admission, authentication over a remote transport, the request lookup extension and cancellation remain open.
+The client recovers an existing assignment from a discarded native reply before calling `GetTask`. The harness checks A2A-04 and A2A-05, plus the read path of A2A-06, A2A-07 and A2A-14. A2A admission, remote authentication and cancellation remain separate qualifications.
+
+### Request lookup v1
+
+A host with a requester-scoped reverse index can advertise this optional [A2A extension](https://a2a-protocol.org/v1.0.0/specification/#46-extensions) in `capabilities.extensions`. Set `required` to `false` and use the following URI verbatim. Clients send it in the comma-separated list on each recovery request.
+
+```http
+A2A-Version: 1.0
+A2A-Extensions: https://github.com/Rovewire/Rovewire/blob/main/docs/interop-a2a-mcp.md#request-lookup-v1
+
+{"jsonrpc":"2.0","id":"recover","method":"rovewire.LookupRequest","params":{"requestId":"lookup.9"}}
+```
+
+`rovewire.LookupRequest` is specific to this JSON-RPC extension. The RPC correlation ID is independent of the original Request ID. The sole parameter is a string of 1–128 ASCII letters, digits or `._:-`. The host supplies the peer scope. A hit returns only the existing A2A Task ID.
+
+```json
+{"jsonrpc":"2.0","id":"recover","result":{"taskId":"server-task"}}
+```
+
+The host persists the assignment at admission. Recovery checks both directions of the mapping, then verifies the native receipt and submission fingerprint. Only a subsequent standard `GetTask` can publish a verified report. The adapter never resubmits on a miss.
+
+| Condition | JSON-RPC error |
+|---|---|
+| Host support or per-request activation absent | `-32601` |
+| Missing, invalid or extra parameters | `-32602` |
+| Unknown request or a different requester's assignment | `-32001 request_missing` |
+| Storage or worker unavailable | `-32603 lookup_unavailable` |
+| Inconsistent binding or receipt | `-32006 receipt_malformed` |
 
 ## Rovewire to MCP
 
@@ -266,7 +293,7 @@ The negotiation rows extend the existing shared vectors rather than restating th
 
 ### Open
 
-4. **Request lookup and early cancellation.** A2A 1.0 assigns new task identifiers on the server. Standard lookup and cancellation accept that task identifier. Specify the request-scoped extension URI and wire operations, then run A2A-04, A2A-05 and A2A-11 with an independent client before advertising support. [A2A 1.0 protocol definitions](https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto)
+4. **Early cancellation.** A2A 1.0 cancels by server-assigned Task ID. Define a separate request-scoped cancellation operation and run A2A-11 with an independent client before advertising it. The read-only lookup extension cannot cancel a task. [A2A 1.0 protocol definitions](https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto)
 5. **Indeterminate state in A2A.** Reporting `failed` for `outcome_unknown` terminates polling but conflates an unknown outcome with a failed one for a client that ignores metadata. Decide whether the adapter may instead hold the task non-terminal, and what that does to client timeouts.
 6. **Attempt visibility.** The v1 receipt does not carry an Attempt ID. The versioned record set at `docs/schemas/task-attempt-event-v1.json` (`x-record-version: 1`) defines `Task`, `Attempt`, `Receipt` and `Event`, and `attempt_id` appears on all four. Decide whether `rovewire.attemptId` stays absent for a peer that exchanges only v1 receipts, or whether the record set becomes the precondition for populating it.
 7. **Error binding.** The adapter codes need a numeric or status binding per transport, and the A2A `v1.0` error taxonomy differs from `v0.3`. Confirm the binding before R1 fixtures encode it.

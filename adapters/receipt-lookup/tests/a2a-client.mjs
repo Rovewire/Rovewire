@@ -14,10 +14,24 @@ import { ClientFactory } from '@a2a-js/sdk/client'
 const binary = resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug/examples/a2a_worker')
 const worker = 'experiments/authorization/relay_worker.py'
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const extension = 'https://github.com/Rovewire/Rovewire/blob/main/docs/interop-a2a-mcp.md#request-lookup-v1'
 const requestId = 'lookup.9'
 const fingerprint = sha256('{"capability":"project.test","grant":"one-test"}')
 
-async function serve(binding, peer) {
+async function lookup(origin, key, extensions = extension) {
+  const response = await fetch(origin + '/rpc', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0', 'A2A-Extensions': extensions },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 'recover', method: 'rovewire.LookupRequest', params: { requestId: key },
+    }),
+  })
+  assert.equal(response.status, 200)
+  return response.json()
+}
+
+async function serve(directory, peer, workerTask) {
+  const binding = JSON.parse(readFileSync(join(directory, 'assignment.json'), 'utf8'))
   // Each listener has one fixed requester. Only a verified reply can populate
   // this peer's content store, and the URL includes no host filesystem path.
   const published = new Map()
@@ -31,12 +45,13 @@ async function serve(binding, peer) {
     for await (const chunk of req) body += chunk
     const message = JSON.parse(body)
     const version = req.headers['a2a-version']
+    const extensions = req.headers['a2a-extensions']
     const reply = JSON.parse(execFileSync(binary, [
-      binding.directory, peer, requestId, fingerprint, binding.id, binding.context,
-      binding.workerTask, origin + '/artifacts',
-    ], { input: JSON.stringify({ version, message }) + '\n', encoding: 'utf8' }))
+      directory, peer, binding.requestId, binding.fingerprint, binding.id, binding.context,
+      workerTask, origin + '/artifacts',
+    ], { input: JSON.stringify({ version, extensions, message }) + '\n', encoding: 'utf8' }))
     if (reply.result?.artifacts?.length) {
-      const snapshot = readFileSync(binding.report)
+      const snapshot = readFileSync(join(directory, workerTask + '.json'))
       const digest = sha256(snapshot)
       assert.equal(digest, reply.result.artifacts[0].artifactId)
       published.set('/artifacts/sha256/' + digest, snapshot)
@@ -50,33 +65,47 @@ async function serve(binding, peer) {
   const connect = () => new ClientFactory().createFromAgentCard({
     name: 'receipt-check', description: 'Local task recovery', version: '1.0.0',
     supportedInterfaces: [{ url: origin + '/rpc', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
-    capabilities: {}, defaultInputModes: ['text/plain'], defaultOutputModes: ['application/json'], skills: [],
+    capabilities: { extensions: [{ uri: extension, required: false }] },
+    defaultInputModes: ['text/plain'], defaultOutputModes: ['application/json'], skills: [],
   })
   return { connect, origin, close: () => server.close() }
 }
 
 for (const exit of [0, 17]) {
-  test(`A2A GetTask recovers exit ${exit} and verifies the report before publishing`, async t => {
+  test(`A2A recovers a lost reply by request ID for exit ${exit} and verifies the report before publishing`, async t => {
     const directory = mkdtempSync(join(tmpdir(), 'a2a-task-'))
     t.after(() => rmSync(directory, { recursive: true, force: true }))
     const native = (method, ...args) => execFileSync('python3', [
       '-B', worker, directory, method, 'owner', ...args,
     ], {
+      stdio: ['ignore', method === 'submit' ? 'ignore' : 'pipe', 'pipe'],
       encoding: 'utf8',
       env: { PATH: process.env.PATH, ROVEWIRE_FAIL_PROJECT_TEST: exit ? '1' : '0' },
-    }).trim()
+    })?.trim()
     native('init')
     native('grant')
+    // Only the host has the assignment. Discard the native reply at the pipe.
+    const binding = { id: randomUUID(), context: randomUUID(), requestId, fingerprint }
+    writeFileSync(join(directory, 'assignment.json'), JSON.stringify(binding), { flag: 'wx', flush: true })
     native('submit', requestId)
     const record = JSON.parse(native('task-record', requestId))
     const report = join(directory, record.task + '.json')
     const original = readFileSync(report)
-    const binding = { directory, id: randomUUID(), context: randomUUID(), workerTask: record.task, report }
-    const owner = await serve(binding, 'owner')
+    const owner = await serve(directory, 'owner', record.task)
     t.after(owner.close)
-    const other = await serve(binding, 'other')
+    const other = await serve(directory, 'other', record.task)
     t.after(other.close)
-    const get = (client, id = binding.id) => client.getTask({ tenant: '', id, historyLength: 0 })
+    const missing = {
+      jsonrpc: '2.0', id: 'recover', error: { code: -32001, message: 'request_missing' },
+    }
+    assert.deepEqual(await lookup(owner.origin, 'absent'), missing)
+    assert.deepEqual(await lookup(other.origin, requestId), missing)
+    assert.equal((await lookup(owner.origin, requestId, '')).error.code, -32601)
+    const saved = await lookup(owner.origin, requestId)
+    assert.deepEqual(saved, { jsonrpc: '2.0', id: 'recover', result: { taskId: binding.id } })
+    const path = '/artifacts/sha256/' + sha256(original)
+    assert.equal((await fetch(owner.origin + path)).status, 404)
+    const get = (client, id = saved.result.taskId) => client.getTask({ tenant: '', id, historyLength: 0 })
     const task = await get(await owner.connect())
     assert.equal(task.id, binding.id)
     assert.equal(task.contextId, binding.context)
@@ -89,7 +118,6 @@ for (const exit of [0, 17]) {
       'rovewire.digestSha256': sha256(original), 'rovewire.byteLength': original.length, 'rovewire.name': 'report.json',
     })
     assert.equal(artifact.parts[0].content.$case, 'url')
-    const path = '/artifacts/sha256/' + sha256(original)
     const url = artifact.parts[0].content.value
     assert.equal(url, owner.origin + path)
     const download = async () => {
@@ -99,6 +127,7 @@ for (const exit of [0, 17]) {
     }
     await download()
     const restarted = await owner.connect()
+    assert.deepEqual(await lookup(owner.origin, requestId), saved)
     assert.deepEqual(await get(restarted), task)
     await assert.rejects(get(restarted, randomUUID()), { envelopeCode: -32001 })
     await assert.rejects(get(await other.connect()), { envelopeCode: -32001 })

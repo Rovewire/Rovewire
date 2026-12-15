@@ -22,6 +22,12 @@ impl ScopedLookup for AssignedTask {
     }
 }
 
+impl a2a::RequestLookup for AssignedTask {
+    fn task_id_for_request(&self, request_id: &str) -> io::Result<Option<String>> {
+        Ok((request_id == self.worker.request).then(|| self.task_id.clone()))
+    }
+}
+
 impl TaskLookup for AssignedTask {
     fn binding(&self, task_id: &str) -> io::Result<Option<TaskBinding>> {
         Ok((self.task_id == task_id).then(|| TaskBinding {
@@ -72,6 +78,7 @@ fn main() -> io::Result<()> {
     };
     worker::serve(|frame| {
         let version = frame["version"].as_str().unwrap_or_default();
-        a2a::reply(&source, version, &frame["message"], base)
+        let extensions = frame["extensions"].as_str().unwrap_or_default();
+        a2a::reply_with_request_lookup(&source, version, extensions, &frame["message"], base)
     })
 }
