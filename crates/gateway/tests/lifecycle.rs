@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rovewire_gateway::SecretKey;
-use rovewire_gateway::lifecycle::{InstanceLockRecord, read_instance_lock};
+use rovewire_gateway::lifecycle::{InstanceLockRecord, LOCK_FILE, read_instance_lock};
+use rovewire_gateway::{GatewayError, InstanceLock, LockAcquisition, SecretKey};
 use rovewire_host_adapter::{AdapterLifecycleAck, AdapterLifecycleFrame};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -326,6 +326,86 @@ fn write_frame(stream: &mut TcpStream, value: &Value) -> std::io::Result<()> {
 
 fn lock_record(dir: &TempDir) -> InstanceLockRecord {
     read_instance_lock(dir.path()).expect("instance lock")
+}
+
+fn try_start(dir: &TempDir, address: SocketAddr) -> Result<LockAcquisition, GatewayError> {
+    InstanceLock::acquire(
+        dir.path(),
+        "test".into(),
+        "gateway.json".into(),
+        address,
+        None,
+    )
+}
+
+fn hold_instance(dir: &TempDir, address: SocketAddr) -> InstanceLock {
+    match try_start(dir, address).unwrap() {
+        LockAcquisition::Acquired(lock) => lock,
+        LockAcquisition::AlreadyRunning(_) => panic!("unexpected existing owner"),
+    }
+}
+
+#[test]
+fn instance_lock_survives_an_unanswered_control_probe() {
+    let dir = TempDir::new().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let owner = hold_instance(&dir, address);
+
+    // The socket is listening but nobody reads or answers the status request.
+    assert!(try_start(&dir, address).is_err());
+    assert_eq!(&lock_record(&dir), owner.record());
+    drop(owner);
+    assert!(read_instance_lock(dir.path()).is_none());
+    drop(hold_instance(&dir, address));
+}
+
+#[test]
+fn instance_lock_does_not_replace_an_unresponsive_legacy_owner() {
+    let dir = TempDir::new().unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let existing = hold_instance(&dir, address).record().clone();
+    std::fs::write(
+        dir.path().join(LOCK_FILE),
+        serde_json::to_vec(&existing).unwrap(),
+    )
+    .unwrap();
+    assert!(try_start(&dir, address).is_err());
+    assert_eq!(lock_record(&dir), existing);
+}
+
+#[test]
+fn instance_lock_outlives_missing_metadata_and_preserves_a_replaced_record() {
+    let dir = TempDir::new().unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let owner = hold_instance(&dir, address);
+    let path = dir.path().join(LOCK_FILE);
+    std::fs::remove_file(&path).unwrap();
+    assert!(try_start(&dir, address).is_err());
+    let mut replacement = owner.record().clone();
+    replacement.config_fingerprint = "other".into();
+    std::fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+    drop(owner);
+    assert_eq!(lock_record(&dir), replacement);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn instance_lock_recovers_after_the_gateway_exits_without_cleanup() {
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let mut first = RunningGateway::start(&config).await;
+    let original = lock_record(&dir);
+    first.child.kill().await.unwrap();
+    assert_eq!(lock_record(&dir), original);
+    std::fs::write(dir.path().join("gateway.lock.pending"), b"{").unwrap();
+
+    let mut next = RunningGateway::start(&config).await;
+    assert_eq!(Some(lock_record(&dir).pid), next.pid());
+    assert!(!dir.path().join("gateway.lock.pending").exists());
+    assert_eq!(next.endpoint["id"], first.endpoint["id"]);
+    next.stop().await;
+    assert!(next.wait_exit().await.success());
+    assert!(read_instance_lock(dir.path()).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
