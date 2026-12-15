@@ -30,10 +30,8 @@ pub const REGISTRY_VERSION: u32 = 1;
 pub const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_millis(700);
 pub const NOTIFY_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// One persisted single-instance record. It is written with an atomic
-/// create-new so two concurrent `start` calls cannot both own it. Liveness is
-/// decided from the recorded process id and loopback control address, never
-/// from an installation path.
+/// Published Gateway status metadata. An independent file lock owns the
+/// data directory even when the control endpoint is unavailable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceLockRecord {
@@ -56,11 +54,13 @@ pub enum LockAcquisition {
 pub struct InstanceLock {
     path: PathBuf,
     record: InstanceLockRecord,
+    // Never unlink the guard: another process may already have its file open.
+    _guard: fs::File,
 }
 
 impl InstanceLock {
-    /// Try to take the per-data-directory lock. A lock is reclaimed only when
-    /// its process is gone or its control endpoint does not answer.
+    /// Hold the OS lock for the full lifetime of the Gateway. Keep its file
+    /// separate from the replaceable status record so readers never need the lock.
     pub fn acquire(
         data_dir: &Path,
         config_fingerprint: String,
@@ -70,58 +70,76 @@ impl InstanceLock {
     ) -> Result<LockAcquisition, GatewayError> {
         fs::create_dir_all(data_dir).map_err(|_| GatewayError::unavailable())?;
         let path = data_dir.join(LOCK_FILE);
-        for _ in 0..16 {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    // Write the body before the lock becomes observable: the
-                    // temporary name is renamed over the lock path in one step.
-                    let record = InstanceLockRecord {
-                        version: LOCK_VERSION,
-                        pid: std::process::id(),
-                        control_address,
-                        config_fingerprint,
-                        config_path,
-                        pi_address,
-                        started_at_unix_ms: unix_ms(),
-                    };
-                    let bytes =
-                        serde_json::to_vec(&record).map_err(|_| GatewayError::unavailable())?;
-                    file.write_all(&bytes)
-                        .and_then(|_| file.sync_all())
-                        .map_err(|_| GatewayError::unavailable())?;
-                    drop(file);
-                    return Ok(LockAcquisition::Acquired(Self { path, record }));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let Some(record) = read_lock_record(&path) else {
-                        // A lock file that never becomes parseable has no live
-                        // owner. Move it aside and retry the atomic create.
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    };
-                    if pid_is_alive(record.pid) && probe_control(record.control_address).is_some() {
-                        return Ok(LockAcquisition::AlreadyRunning(record));
-                    }
-                    // Dead process or unanswered control endpoint: take over.
-                    let stale = path.with_extension(format!("stale-{}", std::process::id()));
-                    let _ = fs::rename(&path, &stale);
-                    let _ = fs::remove_file(&stale);
-                }
-                Err(error) => {
-                    return Err(GatewayError::new(
-                        ErrorCode::GatewayUnavailable,
-                        format!("could not create the instance lock: {error}"),
-                    ));
-                }
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data_dir.join("gateway.lock.guard"))
+            .map_err(|_| GatewayError::unavailable())?;
+        match guard.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                // Another owner may still be publishing its control address.
+                let record = wait_for_lock_record(&path).ok_or_else(GatewayError::unavailable)?;
+                return Self::reuse(record);
             }
+            Err(fs::TryLockError::Error(_)) => return Err(GatewayError::unavailable()),
+        }
+
+        // A Gateway started before the guard was introduced can still be live.
+        if path.try_exists().map_err(|_| GatewayError::unavailable())? {
+            let record = wait_for_lock_record(&path).ok_or_else(GatewayError::unavailable)?;
+            if record.version != LOCK_VERSION {
+                return Err(GatewayError::unavailable());
+            }
+            if pid_is_alive(record.pid) {
+                return Self::reuse(record);
+            }
+        }
+
+        let record = InstanceLockRecord {
+            version: LOCK_VERSION,
+            pid: std::process::id(),
+            control_address,
+            config_fingerprint,
+            config_path,
+            pi_address,
+            started_at_unix_ms: unix_ms(),
+        };
+        let pending = data_dir.join("gateway.lock.pending");
+        // A previous owner may have exited between writing and publishing.
+        match fs::remove_file(&pending) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(GatewayError::unavailable()),
+        }
+        let bytes = serde_json::to_vec(&record).map_err(|_| GatewayError::unavailable())?;
+        let mut file = fs::File::create_new(&pending).map_err(|_| GatewayError::unavailable())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| GatewayError::unavailable())?;
+        drop(file);
+        fs::rename(pending, &path).map_err(|_| GatewayError::unavailable())?;
+        Ok(LockAcquisition::Acquired(Self {
+            path,
+            record,
+            _guard: guard,
+        }))
+    }
+
+    fn reuse(record: InstanceLockRecord) -> Result<LockAcquisition, GatewayError> {
+        if record.version == LOCK_VERSION
+            && record.control_address.ip().is_loopback()
+            && probe_control(record.control_address).is_some_and(|status| {
+                status.pid == record.pid && status.config == record.config_path
+            })
+        {
+            return Ok(LockAcquisition::AlreadyRunning(record));
         }
         Err(GatewayError::new(
             ErrorCode::GatewayUnavailable,
-            "could not acquire the instance lock",
+            "could not confirm the running Gateway at its control address",
         ))
     }
 
@@ -132,7 +150,10 @@ impl InstanceLock {
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        // The guard is still held until after this cleanup.
+        if read_lock_record(&self.path).as_ref() == Some(&self.record) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -172,14 +193,15 @@ fn unix_ms() -> u64 {
 }
 
 fn read_lock_record(path: &Path) -> Option<InstanceLockRecord> {
-    // The creator writes the record immediately after the atomic create. A
-    // concurrent reader retries briefly instead of mistaking a half-written
-    // record for a stale lock.
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn wait_for_lock_record(path: &Path) -> Option<InstanceLockRecord> {
+    // Give a concurrent starter time to publish its record, including
+    // older Gateways that write the metadata in place.
     for _ in 0..20 {
-        if let Ok(bytes) = fs::read(path) {
-            if let Ok(record) = serde_json::from_slice::<InstanceLockRecord>(&bytes) {
-                return Some(record);
-            }
+        if let Some(record) = read_lock_record(path) {
+            return Some(record);
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -187,12 +209,10 @@ fn read_lock_record(path: &Path) -> Option<InstanceLockRecord> {
 }
 
 pub fn read_instance_lock(data_dir: &Path) -> Option<InstanceLockRecord> {
-    let bytes = fs::read(data_dir.join(LOCK_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    read_lock_record(&data_dir.join(LOCK_FILE))
 }
 
-/// Probe the loopback control endpoint. `None` means no live Gateway owns the
-/// lock: either nobody listens or the endpoint did not answer in time.
+/// Probe the loopback control endpoint. A timeout leaves ownership unknown.
 pub fn probe_control(address: SocketAddr) -> Option<ControlStatus> {
     let mut stream = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT));
