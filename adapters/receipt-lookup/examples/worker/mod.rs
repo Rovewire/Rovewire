@@ -1,6 +1,6 @@
 use rovewire_receipt_adapter::{ScopedLookup, WorkerReply};
 use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub struct Worker {
@@ -21,24 +21,34 @@ impl Worker {
     }
 
     pub fn read(&self, operation: &str) -> io::Result<String> {
-        let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../experiments/authorization/relay_worker.py");
-        let output = Command::new("python3")
-            .arg("-B")
-            .arg(worker)
-            .arg(&self.workspace)
-            .args([operation, &self.peer, &self.request])
-            .stdin(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other("worker lookup failed"));
-        }
-        let mut line = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-        if line.pop() != Some('\n') {
-            return Err(io::Error::other("incomplete worker response"));
-        }
-        Ok(line)
+        invoke(&self.workspace, operation, &self.peer, &[&self.request])
     }
+}
+
+pub fn invoke(
+    workspace: &Path,
+    operation: &str,
+    peer: &str,
+    arguments: &[&str],
+) -> io::Result<String> {
+    let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../experiments/authorization/relay_worker.py");
+    let output = Command::new("python3")
+        .arg("-B")
+        .arg(worker)
+        .arg(workspace)
+        .args([operation, peer])
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("worker operation failed"));
+    }
+    let mut line = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    if line.pop() != Some('\n') {
+        return Err(io::Error::other("incomplete worker response"));
+    }
+    Ok(line)
 }
 
 impl ScopedLookup for Worker {

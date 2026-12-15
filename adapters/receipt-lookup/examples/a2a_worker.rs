@@ -1,13 +1,48 @@
-//! Stdio bridge for a local A2A test host with one saved task binding.
+//! Local fixture. Read mode binds a single task. Early cancellation requires a
+//! separate host-selected mode and an authenticated membership deadline.
 
 mod worker;
 
+use rovewire_protocol::receipt::LookupReceipt;
 use rovewire_protocol::report::ReportManifest;
+use rovewire_receipt_adapter::a2a::early_cancel::{self, Decision, ScopedCancellation};
 use rovewire_receipt_adapter::a2a::{self, PublishedReport, TaskBinding, TaskLookup};
 use rovewire_receipt_adapter::{ScopedLookup, WorkerReply};
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use worker::Worker;
+
+struct CancelScope<'a> {
+    workspace: &'a Path,
+    peer: &'a str,
+    membership_end: u64,
+}
+
+impl ScopedCancellation for CancelScope<'_> {
+    fn cancel_before_acceptance(&self, request_id: &str, deadline: u64) -> io::Result<Decision> {
+        let line = worker::invoke(
+            self.workspace,
+            "cancel-leased",
+            self.peer,
+            &[
+                &self.membership_end.to_string(),
+                request_id,
+                &deadline.to_string(),
+            ],
+        )?;
+        match line.as_str() {
+            "cancelled_before_acceptance" => Ok(Decision::Recorded),
+            "denied" => Ok(Decision::MembershipDenied),
+            "invalid_deadline" => Ok(Decision::InvalidDeadline),
+            "conflict" => Ok(Decision::Conflict),
+            wire => match LookupReceipt::decode(wire)? {
+                LookupReceipt::Task { .. } => Ok(Decision::AlreadyAccepted),
+                LookupReceipt::NotFound => Err(io::Error::other("missing cancellation decision")),
+            },
+        }
+    }
+}
 
 struct AssignedTask {
     worker: Worker,
@@ -55,6 +90,23 @@ impl TaskLookup for AssignedTask {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, workspace, peer, membership_end] = args.as_slice()
+        && mode == "cancel"
+    {
+        let source = CancelScope {
+            workspace: Path::new(workspace),
+            peer,
+            membership_end: membership_end.parse().map_err(io::Error::other)?,
+        };
+        return worker::serve(|frame| {
+            early_cancel::reply(
+                &source,
+                frame["version"].as_str().unwrap_or_default(),
+                frame["extensions"].as_str().unwrap_or_default(),
+                &frame["message"],
+            )
+        });
+    }
     let [
         workspace,
         peer,
