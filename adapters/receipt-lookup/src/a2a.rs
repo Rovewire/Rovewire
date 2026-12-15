@@ -1,4 +1,4 @@
-//! A2A 1.0 GetTask for existing requester-scoped bindings.
+//! A2A 1.0 task recovery for existing requester-scoped bindings.
 
 use crate::{Receipt, ScopedLookup, TaskOutcome, valid_request_id};
 use rovewire_protocol::report::ReportManifest;
@@ -30,6 +30,16 @@ pub trait TaskLookup: ScopedLookup {
     /// None means this task has no report. An expected but unreadable report
     /// must return an error, so a partial result cannot pass for a complete one.
     fn report(&self, task: &TaskBinding) -> io::Result<Option<PublishedReport>>;
+}
+
+/// An optional, versioned JSON-RPC extension advertised in capabilities.extensions.
+pub const REQUEST_LOOKUP_URI: &str =
+    "https://github.com/Rovewire/Rovewire/blob/main/docs/interop-a2a-mcp.md#request-lookup-v1";
+
+/// Resolve the original assignment in this requester's scope. A read must
+/// never allocate a task or submit work, including after an ambiguous miss.
+pub trait RequestLookup: TaskLookup {
+    fn task_id_for_request(&self, request_id: &str) -> io::Result<Option<String>>;
 }
 
 // The byte length crosses a JSON number boundary in SDK clients.
@@ -118,10 +128,23 @@ enum ReadError {
     UnverifiedReport,
 }
 
+enum View<'a> {
+    Task { artifact_base: &'a str },
+    Assignment { request_id: &'a str },
+}
+
+fn lookup_request(source: &dyn RequestLookup, request_id: &str) -> Result<Value, ReadError> {
+    let task_id = source
+        .task_id_for_request(request_id)
+        .map_err(|_| ReadError::Unavailable)?
+        .ok_or(ReadError::Missing)?;
+    read_task(source, &task_id, View::Assignment { request_id })
+}
+
 fn read_task(
-    source: &impl TaskLookup,
+    source: &(impl TaskLookup + ?Sized),
     task_id: &str,
-    artifact_base: &str,
+    view: View<'_>,
 ) -> Result<Value, ReadError> {
     use ReadError::*;
 
@@ -129,9 +152,16 @@ fn read_task(
         .binding(task_id)
         .map_err(|_| Unavailable)?
         .ok_or(Missing)?;
-    if binding.task_id != task_id
+    if task_id.is_empty()
+        || binding.task_id != task_id
         || binding.context_id.is_empty()
         || !valid_request_id(&binding.request_id)
+    {
+        return Err(InvalidReceipt);
+    }
+    // A stale reverse index must not select a different valid assignment.
+    if let View::Assignment { request_id } = view
+        && binding.request_id != request_id
     {
         return Err(InvalidReceipt);
     }
@@ -143,6 +173,9 @@ fn read_task(
     if receipt.task != binding.worker_task {
         return Err(InvalidReceipt);
     }
+    let View::Task { artifact_base } = view else {
+        return Ok(json!({ "taskId": binding.task_id }));
+    };
     let mut task = project(&binding, &receipt);
     if matches!(receipt.outcome, TaskOutcome::Exited(_))
         && let Some(report) = source.report(&binding).map_err(|_| UnverifiedReport)?
@@ -157,6 +190,32 @@ fn read_task(
 /// service parameter and the host's authenticated artifact URL prefix.
 pub fn reply(
     source: &impl TaskLookup,
+    version: &str,
+    message: &Value,
+    artifact_base: &str,
+) -> Option<Value> {
+    dispatch(source, None, version, message, artifact_base)
+}
+
+/// Opt into recovery by Request ID. The host supplies the A2A-Extensions
+/// service parameter independently for each request.
+pub fn reply_with_request_lookup(
+    source: &impl RequestLookup,
+    version: &str,
+    extensions: &str,
+    message: &Value,
+    artifact_base: &str,
+) -> Option<Value> {
+    let active = extensions
+        .split(',')
+        .any(|uri| uri.trim_matches([' ', '\t']) == REQUEST_LOOKUP_URI);
+    let requests = active.then_some(source as &dyn RequestLookup);
+    dispatch(source, requests, version, message, artifact_base)
+}
+
+fn dispatch(
+    source: &impl TaskLookup,
+    requests: Option<&dyn RequestLookup>,
     version: &str,
     message: &Value,
     artifact_base: &str,
@@ -179,23 +238,39 @@ pub fn reply(
     if version != "1.0" || message["method"] == "tasks/get" {
         return error(-32009, "unsupported_revision");
     }
-    if message["method"] != "GetTask" {
-        return error(-32601, "Method not found");
-    }
     let params = &message["params"];
-    let Some(task_id) = params["id"].as_str().filter(|s| !s.is_empty()) else {
-        return error(-32602, "Invalid task ID");
+    let (result, missing) = match (message["method"].as_str(), requests) {
+        (Some("GetTask"), _) => {
+            let Some(task_id) = params["id"].as_str().filter(|s| !s.is_empty()) else {
+                return error(-32602, "Invalid task ID");
+            };
+            if params
+                .get("historyLength")
+                .is_some_and(|n| n.as_u64().is_none_or(|length| length > i32::MAX as u64))
+                || params.get("tenant").is_some_and(|s| s != "")
+            {
+                return error(-32602, "Invalid GetTask parameters");
+            }
+            (
+                read_task(source, task_id, View::Task { artifact_base }),
+                "Task not found",
+            )
+        }
+        (Some("rovewire.LookupRequest"), Some(lookup)) => {
+            let Some(request_id) = params["requestId"].as_str().filter(|s| valid_request_id(s))
+            else {
+                return error(-32602, "Invalid request ID");
+            };
+            if params.as_object().is_none_or(|obj| obj.len() != 1) {
+                return error(-32602, "Invalid LookupRequest parameters");
+            }
+            (lookup_request(lookup, request_id), "request_missing")
+        }
+        _ => return error(-32601, "Method not found"),
     };
-    if params
-        .get("historyLength")
-        .is_some_and(|n| n.as_u64().is_none_or(|length| length > i32::MAX as u64))
-        || params.get("tenant").is_some_and(|s| s != "")
-    {
-        return error(-32602, "Invalid GetTask parameters");
-    }
-    match read_task(source, task_id, artifact_base) {
-        Ok(task) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": task })),
-        Err(ReadError::Missing) => error(-32001, "Task not found"),
+    match result {
+        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Err(ReadError::Missing) => error(-32001, missing),
         Err(ReadError::Unavailable) => error(-32603, "lookup_unavailable"),
         Err(ReadError::InvalidReceipt) => error(-32006, "receipt_malformed"),
         Err(ReadError::UnverifiedReport) => error(-32006, "artifact_unverified"),
