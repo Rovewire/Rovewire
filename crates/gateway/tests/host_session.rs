@@ -1178,6 +1178,152 @@ async fn r2_attached_start_recovers_without_reupload_or_redispatch() {
     interrupted_start(true).await;
 }
 
+async fn start_r2_pair(
+    dir: &TempDir,
+    address: SocketAddr,
+    key: &SecretKey,
+    server_key: &SecretKey,
+) -> (
+    Gateway,
+    Gateway,
+    rovewire_gateway::Peer,
+    rovewire_gateway::Peer,
+) {
+    let peer_id = key.public();
+    let peer_name = peer_id.to_string();
+    let journal_path = dir.path().join("r2.sqlite");
+    let grants = [peer_id];
+    let config = gateway_value(dir, peer_id, Some(address), (&grants, &grants, &[]), true);
+    let pi: PiHostConfiguration = serde_json::from_value(config["pi_host"].clone()).unwrap();
+    let runtime = HostRuntime::new(Arc::new(pi.activate(dir.path()).unwrap().unwrap())).unwrap();
+    let mut authority = Authority::default();
+    authority.add_member(&peer_name);
+    authority.add_workspace("ws", dir.path().join("workspace"));
+    authority.grant_workspace(&peer_name, "ws");
+    let server = Gateway::bind_with_core(
+        client_config(server_key.clone(), peer_id),
+        CoreConfig {
+            database: path(dir, "core.sqlite"),
+            authority,
+            executor: Some(runtime.executor()),
+        },
+    )
+    .await
+    .unwrap()
+    .with_host_session(runtime)
+    .await
+    .unwrap()
+    .with_r2(&journal_path, false, true)
+    .unwrap();
+    let client = Gateway::bind(client_config(key.clone(), server_key.public()))
+        .await
+        .unwrap();
+    let (cli, srv) = (client.attach(), server.attach());
+    let (p, q) = tokio::join!(
+        cli.dial_with_offer(srv.addr(), HelloOffer::with_r2()),
+        srv.accept()
+    );
+    (server, client, p.unwrap(), q.unwrap())
+}
+
+fn r2_exchange(
+    n: u32,
+    op: &str,
+    target: Value,
+    body: Value,
+) -> rovewire_protocol::exchange::Exchange {
+    serde_json::from_value(json!({
+        "revision":2, "request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),
+        "op":op, "target":target, "body":body
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_pi_bind_resolves_each_handle_once_and_replays_without_opening_again() {
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let (adapter, address) = spawn_fake(&dir, "host");
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let (server, client, peer, _remote) =
+        start_r2_pair(&dir, address, &key, &SecretKey::generate()).await;
+    let host = json!({"host_ref":"pi-default:fake-stable"});
+    let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
+    let catalog = peer.exchange(list).await.unwrap().unwrap();
+    let handle = &catalog["result"]["sessions"][0]["native_handle"];
+    let bind = |n| {
+        r2_exchange(
+            n,
+            "session.bind",
+            host.clone(),
+            json!({"mode":"continue","native_handle":handle}),
+        )
+    };
+    let first = peer.exchange(bind(2)).await.unwrap().unwrap();
+    assert!(first["result"]["binding"]["session_id"].is_string());
+    assert_eq!(peer.exchange(bind(2)).await.unwrap().unwrap(), first);
+    let second = peer.exchange(bind(3)).await.unwrap().unwrap();
+    assert_eq!(first["result"]["binding"], second["result"]["binding"]);
+    assert_eq!(fake_op_count(&dir, "open"), 2);
+    assert_eq!(
+        fake_op_count(&dir, "catalog"),
+        3,
+        "one list and one fresh lookup per bind"
+    );
+
+    server.revoke_member(key.public()).await.unwrap();
+    assert_eq!(
+        peer.exchange(bind(4)).await.unwrap().unwrap_err()["code"],
+        "revoked"
+    );
+    assert_eq!(fake_op_count(&dir, "open"), 2);
+    assert_eq!(fake_op_count(&dir, "catalog"), 3);
+    client.dispose().await.unwrap();
+    server.dispose().await.unwrap();
+    stop_adapter(adapter).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
+    for (scenario, error, opens) in [
+        ("foreign-catalog", "not_found", 0),
+        ("moved-workspace", "grant_denied", 1),
+        ("moved-session", "grant_denied", 1),
+    ] {
+        let dir = TempDir::new().unwrap();
+        prepare_dir(&dir);
+        let (adapter, address) = spawn_fake(&dir, scenario);
+        assert!(wait_reachable(address, Duration::from_secs(5)).await);
+        let (server, client, peer, _remote) = start_r2_pair(
+            &dir,
+            address,
+            &SecretKey::generate(),
+            &SecretKey::generate(),
+        )
+        .await;
+        let host = json!({"host_ref":"pi-default:fake-stable"});
+        let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
+        let catalog = peer.exchange(list).await.unwrap().unwrap();
+        let handle = &catalog["result"]["sessions"][0]["native_handle"];
+        let bind = r2_exchange(
+            2,
+            "session.bind",
+            host,
+            json!({"mode":"read","native_handle":handle}),
+        );
+        assert_eq!(
+            peer.exchange(bind).await.unwrap().unwrap_err()["code"],
+            error,
+            "{scenario}"
+        );
+        assert_eq!(fake_op_count(&dir, "open"), opens, "{scenario}");
+        client.dispose().await.unwrap();
+        server.dispose().await.unwrap();
+        stop_adapter(adapter).await;
+    }
+}
+
 async fn interrupted_start(attached: bool) {
     use rovewire_core::{
         canonical::sha256_hex,
@@ -1185,7 +1331,7 @@ async fn interrupted_start(attached: bool) {
         sqlite::{Connection, SqlValue},
     };
     use rovewire_gateway::Lookup;
-    use rovewire_protocol::{exchange::Exchange, session::AgentTaskState};
+    use rovewire_protocol::session::AgentTaskState;
 
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
@@ -1196,45 +1342,9 @@ async fn interrupted_start(attached: bool) {
     let peer_name = peer_id.to_string();
     let server_key = SecretKey::generate();
     let journal_path = dir.path().join("r2.sqlite");
-    let start = async || {
-        let grants = [peer_id];
-        let config = gateway_value(&dir, peer_id, Some(address), (&grants, &grants, &[]), true);
-        let pi: PiHostConfiguration = serde_json::from_value(config["pi_host"].clone()).unwrap();
-        let runtime =
-            HostRuntime::new(Arc::new(pi.activate(dir.path()).unwrap().unwrap())).unwrap();
-        let mut authority = Authority::default();
-        authority.add_member(&peer_name);
-        authority.add_workspace("ws", dir.path().join("workspace"));
-        authority.grant_workspace(&peer_name, "ws");
-        let server = Gateway::bind_with_core(
-            client_config(server_key.clone(), peer_id),
-            CoreConfig {
-                database: path(&dir, "core.sqlite"),
-                authority,
-                executor: Some(runtime.executor()),
-            },
-        )
-        .await
-        .unwrap()
-        .with_host_session(runtime)
-        .await
-        .unwrap()
-        .with_r2(&journal_path, false, true)
-        .unwrap();
-        let client = Gateway::bind(client_config(key.clone(), server_key.public()))
-            .await
-            .unwrap();
-        let (cli, srv) = (client.attach(), server.attach());
-        let (p, q) = tokio::join!(
-            cli.dial_with_offer(srv.addr(), HelloOffer::with_r2()),
-            srv.accept()
-        );
-        (server, client, p.unwrap(), q.unwrap())
-    };
+    let start = || start_r2_pair(&dir, address, &key, &server_key);
     let (server, client, peer, remote) = start().await;
-    let exchange = |n: u32, op: &str, target: Value, body: Value| -> Exchange {
-        serde_json::from_value(json!({"revision":2,"request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),"op":op,"target":target,"body":body})).unwrap()
-    };
+    let exchange = r2_exchange;
     let host = json!({"host_ref":"pi-default:fake-stable"});
     let catalog = peer
         .exchange(exchange(1, "catalog.list", host.clone(), json!({})))
