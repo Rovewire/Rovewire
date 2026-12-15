@@ -29,7 +29,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use crate::lifecycle::{probe_control, request_stop, read_instance_lock};
+use crate::lifecycle::active_instance;
 use crate::{ALPN, EndpointAddr, GatewayError, RelayMode, SecretKey};
 
 const HELLO_LIMIT: usize = 16 * 1024;
@@ -92,8 +92,8 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
         return Ok(());
     }
 
-    let mut owned: Option<tokio::process::Child> = None;
-    let endpoint_addr = match running_endpoint(&options.data_dir) {
+    let mut owned = None;
+    let endpoint_addr = match running_endpoint(&options.data_dir)? {
         Some(addr) => addr,
         None if options.attach_only => {
             return Err("no running Gateway to attach to; start it with `rovewire-gateway start`".into());
@@ -107,10 +107,12 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
                     return Err(error);
                 }
             };
-            // The lock is published after readiness; wait for the control
-            // endpoint so a following `status` call sees the same instance.
-            await_control(&options.data_dir).await;
-            owned = Some(child);
+            // The child publishes its lock before it writes readiness. Retain that
+            // exact owner so a later replacement never inherits our shutdown.
+            let record = active_instance(&options.data_dir)?
+                .filter(|record| Some(record.pid) == child.id())
+                .ok_or("Gateway readiness does not match the published owner")?;
+            owned = Some((child, record));
             addr
         }
     };
@@ -143,10 +145,16 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
     // endpoint. Only an instance this bridge created is stopped here.
     connection.close(0u32.into(), b"bridge exit");
     endpoint.close().await;
-    if let Some(mut child) = owned {
-        let _ = request_stop(control_address(&options.data_dir));
-        let _ = timeout(SHUTDOWN, child.wait()).await;
-        let _ = child.start_kill();
+    if let Some((mut child, record)) = owned
+        && child.try_wait()?.is_none()
+    {
+        let _ = record.request_stop();
+        match timeout(SHUTDOWN, child.wait()).await {
+            Ok(exit) => {
+                exit?;
+            }
+            Err(_) => child.kill().await?,
+        }
     }
     relay_result
 }
@@ -197,28 +205,14 @@ async fn await_readiness(
     Ok(serde_json::from_slice(&line)?)
 }
 
-async fn await_control(data_dir: &Path) {
-    for _ in 0..200 {
-        if let Some(record) = read_instance_lock(data_dir) {
-            if probe_control(record.control_address).is_some() {
-                return;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-fn control_address(data_dir: &Path) -> std::net::SocketAddr {
-    read_instance_lock(data_dir)
-        .map(|record| record.control_address)
-        .unwrap_or_else(|| "127.0.0.1:1".parse().expect("valid fallback address"))
-}
-
-fn running_endpoint(data_dir: &Path) -> Option<EndpointAddr> {
-    let record = read_instance_lock(data_dir)?;
-    let status = probe_control(record.control_address)?;
-    let text = status.endpoint?;
-    serde_json::from_str::<EndpointAddr>(&text).ok()
+fn running_endpoint(
+    data_dir: &Path,
+) -> Result<Option<EndpointAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    let Some(record) = active_instance(data_dir)? else {
+        return Ok(None);
+    };
+    let endpoint = record.status()?.endpoint.ok_or("Gateway is still starting")?;
+    Ok(Some(serde_json::from_str(&endpoint)?))
 }
 
 fn stdin_frames() -> (mpsc::Receiver<Vec<u8>>, oneshot::Receiver<Result<(), Box<dyn std::error::Error + Send + Sync>>>) {

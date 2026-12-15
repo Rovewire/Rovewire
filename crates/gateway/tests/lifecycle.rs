@@ -345,6 +345,207 @@ fn hold_instance(dir: &TempDir, address: SocketAddr) -> InstanceLock {
     }
 }
 
+fn control_command(config: &Path, op: &str) -> Command {
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_rovewire-gateway"));
+    cli.arg(op)
+        .arg("--config")
+        .arg(config)
+        .env_remove("ROVEWIRE_GATEWAY_DATA_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cli
+}
+
+async fn assert_unconfirmed(config: &Path) {
+    for op in ["status", "stop"] {
+        let output =
+            tokio::time::timeout(Duration::from_secs(8), control_command(config, op).output())
+                .await
+                .expect("control probe exceeded its deadline")
+                .unwrap();
+        assert!(!output.status.success(), "{op}: {output:?}");
+        assert!(output.stdout.is_empty(), "{op}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{op}: missing diagnosis");
+    }
+}
+
+#[tokio::test]
+async fn control_does_not_report_an_unresponsive_owner_as_stopped() {
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let owner = hold_instance(&dir, listener.local_addr().unwrap());
+    assert_unconfirmed(&config).await;
+    assert_eq!(owner.record(), &lock_record(&dir));
+}
+
+#[tokio::test]
+async fn control_distinguishes_missing_or_invalid_metadata_from_a_free_directory() {
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let owner = hold_instance(&dir, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    let path = dir.path().join(LOCK_FILE);
+    std::fs::remove_file(&path).unwrap();
+    assert_unconfirmed(&config).await;
+    drop(owner);
+    std::fs::write(&path, b"{").unwrap();
+    assert_unconfirmed(&config).await;
+}
+
+#[tokio::test]
+async fn control_rejects_a_recycled_address_without_stopping_the_other_gateway() {
+    let live = TempDir::new().unwrap();
+    let mut other = RunningGateway::start(&plain_config(&live)).await;
+    let stale = TempDir::new().unwrap();
+    let config = plain_config(&stale);
+    let current = lock_record(&live);
+    let mut wrong_pid = current.clone();
+    wrong_pid.pid = std::process::id();
+    let mut wrong_config = current.clone();
+    wrong_config.config_path = config.display().to_string();
+    let mut wrong_version = current.clone();
+    wrong_version.version += 1;
+    for record in [wrong_pid, wrong_config, wrong_version] {
+        std::fs::write(
+            stale.path().join(LOCK_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert_unconfirmed(&config).await;
+        let output = control_command(&config, "bridge")
+            .arg("--attach-only")
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(other.status().await.contains("gateway: running"));
+    other.stop().await;
+    assert!(other.wait_exit().await.success());
+}
+
+#[tokio::test]
+async fn bridge_exit_keeps_the_original_owner_when_metadata_changes() {
+    use tokio::io::AsyncReadExt;
+    let live = TempDir::new().unwrap();
+    let mut other = RunningGateway::start(&plain_config(&live)).await;
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let identity = control_command(&config, "bridge")
+        .arg("--print-identity")
+        .output()
+        .await
+        .unwrap();
+    assert!(identity.status.success(), "{identity:?}");
+    let key = String::from_utf8(identity.stdout).unwrap();
+    let settings = json!({
+        "allowed_peers": [key.trim()],
+        "bind_addr": "127.0.0.1:0",
+        "relay": false
+    });
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let mut bridge = control_command(&config, "bridge")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = bridge.stdout.take().unwrap();
+    let ready = tokio::time::timeout(Duration::from_secs(20), async {
+        let size = stdout.read_u32().await.unwrap();
+        assert!(size <= 16 * 1024);
+        let mut bytes = vec![0; size as usize];
+        stdout.read_exact(&mut bytes).await.unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    })
+    .await
+    .expect("bridge readiness expired");
+    assert_eq!(ready["identity"], key.trim());
+    let owned = lock_record(&dir);
+    assert_ne!(Some(owned.pid), other.pid());
+
+    // A stale reader could otherwise stop the unrelated process on stdin EOF.
+    let replacement = lock_record(&live);
+    std::fs::write(
+        dir.path().join(LOCK_FILE),
+        serde_json::to_vec(&replacement).unwrap(),
+    )
+    .unwrap();
+    drop(bridge.stdin.take());
+    let output = tokio::time::timeout(Duration::from_secs(12), bridge.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(rovewire_gateway::probe_control(owned.control_address).is_none());
+    assert_eq!(lock_record(&dir), replacement);
+    assert!(other.status().await.contains("gateway: running"));
+    other.stop().await;
+    assert!(other.wait_exit().await.success());
+}
+
+#[tokio::test]
+async fn control_stops_only_on_the_verified_connection_and_waits_for_release() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let owner = hold_instance(&dir, listener.local_addr().unwrap());
+    let mut child = control_command(&config, "stop").spawn().unwrap();
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let request = lines.next_line().await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&request).unwrap()["op"],
+        "status"
+    );
+    let reply = json!({"ok": true, "status": {
+        "gateway": "running", "pid": owner.record().pid, "instance": "endpoint",
+        "config": owner.record().config_path, "pi": "disabled",
+        "started_at_unix_ms": owner.record().started_at_unix_ms
+    }});
+    writer
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("stop must stay on the verified connection");
+    assert_eq!(
+        serde_json::from_str::<Value>(&request).unwrap()["op"],
+        "stop"
+    );
+    writer.write_all(b"{\"ok\":true}\n").await.unwrap();
+    drop(writer);
+    drop(lines);
+    drop(listener);
+    // Shutdown has begun but the owner is still disposing of its adapters.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(350), child.wait())
+            .await
+            .is_err()
+    );
+    drop(owner);
+    let output = tokio::time::timeout(Duration::from_secs(4), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "gateway: stopped"
+    );
+}
+
 #[test]
 fn instance_lock_survives_an_unanswered_control_probe() {
     let dir = TempDir::new().unwrap();
