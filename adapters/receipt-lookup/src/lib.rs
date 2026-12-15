@@ -6,6 +6,7 @@ use rovewire_protocol::task_record;
 use serde_json::Value;
 use std::io;
 
+pub mod a2a;
 pub mod mcp;
 
 /// An authenticated requester's read handle. A miss includes requests owned
