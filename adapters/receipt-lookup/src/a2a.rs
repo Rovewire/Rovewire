@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::io::{self, Read};
 
+pub mod early_cancel;
+
 /// The server persists these associations at admission. Message metadata and
 /// client-supplied context IDs cannot create or replace a binding.
 pub struct TaskBinding {
@@ -42,8 +44,8 @@ pub trait RequestLookup: TaskLookup {
     fn task_id_for_request(&self, request_id: &str) -> io::Result<Option<String>>;
 }
 
-// The byte length crosses a JSON number boundary in SDK clients.
-const MAX_SAFE_LENGTH: u64 = (1 << 53) - 1;
+// Sizes and epoch seconds must round-trip through JavaScript clients.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 fn artifact(report: PublishedReport, receipt: &Receipt<'_>, base: &str) -> Option<Value> {
     let manifest = report.manifest;
@@ -52,7 +54,7 @@ fn artifact(report: PublishedReport, receipt: &Receipt<'_>, base: &str) -> Optio
         || Some(manifest.attempt.as_str()) != receipt.attempt
         || receipt.outcome != TaskOutcome::Exited(manifest.exit_code)
         || output.name.is_empty()
-        || output.size > MAX_SAFE_LENGTH
+        || output.size > MAX_SAFE_INTEGER
     {
         return None;
     }
@@ -206,11 +208,46 @@ pub fn reply_with_request_lookup(
     message: &Value,
     artifact_base: &str,
 ) -> Option<Value> {
-    let active = extensions
-        .split(',')
-        .any(|uri| uri.trim_matches([' ', '\t']) == REQUEST_LOOKUP_URI);
+    let active = selected(extensions, REQUEST_LOOKUP_URI);
     let requests = active.then_some(source as &dyn RequestLookup);
     dispatch(source, requests, version, message, artifact_base)
+}
+
+fn selected(extensions: &str, uri: &str) -> bool {
+    extensions
+        .split(',')
+        .any(|item| item.trim_matches([' ', '\t']) == uri)
+}
+
+type RpcResult = Result<Value, (i32, &'static str)>;
+
+// Reject notifications and invalid envelopes before invoking any host operation.
+fn respond(
+    version: &str,
+    message: &Value,
+    handle: impl FnOnce(&str, &Value) -> RpcResult,
+) -> Option<Value> {
+    let id = message.get("id")?;
+    let error = |code, message: &str| {
+        Some(json!({
+            "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message },
+        }))
+    };
+    let valid_id = id.is_string() || id.is_i64() || id.is_u64();
+    let method = message["method"].as_str();
+    let (Some("2.0"), Some(method), true) = (message["jsonrpc"].as_str(), method, valid_id) else {
+        return Some(json!({
+            "jsonrpc": "2.0", "id": null,
+            "error": { "code": -32600, "message": "Invalid Request" },
+        }));
+    };
+    if version != "1.0" || method == "tasks/get" {
+        return error(-32009, "unsupported_revision");
+    }
+    match handle(method, &message["params"]) {
+        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Err((code, reason)) => error(code, reason),
+    }
 }
 
 fn dispatch(
@@ -220,59 +257,41 @@ fn dispatch(
     message: &Value,
     artifact_base: &str,
 ) -> Option<Value> {
-    let id = message.get("id")?;
-    let error = |code, message: &str| {
-        Some(json!({
-            "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message },
-        }))
-    };
-    if message["jsonrpc"] != "2.0"
-        || !message["method"].is_string()
-        || !(id.is_string() || id.is_i64() || id.is_u64())
-    {
-        return Some(json!({
-            "jsonrpc": "2.0", "id": null,
-            "error": { "code": -32600, "message": "Invalid Request" },
-        }));
-    }
-    if version != "1.0" || message["method"] == "tasks/get" {
-        return error(-32009, "unsupported_revision");
-    }
-    let params = &message["params"];
-    let (result, missing) = match (message["method"].as_str(), requests) {
-        (Some("GetTask"), _) => {
-            let Some(task_id) = params["id"].as_str().filter(|s| !s.is_empty()) else {
-                return error(-32602, "Invalid task ID");
-            };
-            if params
-                .get("historyLength")
-                .is_some_and(|n| n.as_u64().is_none_or(|length| length > i32::MAX as u64))
-                || params.get("tenant").is_some_and(|s| s != "")
-            {
-                return error(-32602, "Invalid GetTask parameters");
+    respond(version, message, |method, params| {
+        let (result, missing) = match (method, requests) {
+            ("GetTask", _) => {
+                let Some(task_id) = params["id"].as_str().filter(|s| !s.is_empty()) else {
+                    return Err((-32602, "Invalid task ID"));
+                };
+                if params
+                    .get("historyLength")
+                    .is_some_and(|n| n.as_u64().is_none_or(|length| length > i32::MAX as u64))
+                    || params.get("tenant").is_some_and(|s| s != "")
+                {
+                    return Err((-32602, "Invalid GetTask parameters"));
+                }
+                (
+                    read_task(source, task_id, View::Task { artifact_base }),
+                    "Task not found",
+                )
             }
-            (
-                read_task(source, task_id, View::Task { artifact_base }),
-                "Task not found",
-            )
-        }
-        (Some("rovewire.LookupRequest"), Some(lookup)) => {
-            let Some(request_id) = params["requestId"].as_str().filter(|s| valid_request_id(s))
-            else {
-                return error(-32602, "Invalid request ID");
-            };
-            if params.as_object().is_none_or(|obj| obj.len() != 1) {
-                return error(-32602, "Invalid LookupRequest parameters");
+            ("rovewire.LookupRequest", Some(lookup)) => {
+                let Some(request_id) = params["requestId"].as_str().filter(|s| valid_request_id(s))
+                else {
+                    return Err((-32602, "Invalid request ID"));
+                };
+                if params.as_object().is_none_or(|obj| obj.len() != 1) {
+                    return Err((-32602, "Invalid LookupRequest parameters"));
+                }
+                (lookup_request(lookup, request_id), "request_missing")
             }
-            (lookup_request(lookup, request_id), "request_missing")
-        }
-        _ => return error(-32601, "Method not found"),
-    };
-    match result {
-        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
-        Err(ReadError::Missing) => error(-32001, missing),
-        Err(ReadError::Unavailable) => error(-32603, "lookup_unavailable"),
-        Err(ReadError::InvalidReceipt) => error(-32006, "receipt_malformed"),
-        Err(ReadError::UnverifiedReport) => error(-32006, "artifact_unverified"),
-    }
+            _ => return Err((-32601, "Method not found")),
+        };
+        result.map_err(|error| match error {
+            ReadError::Missing => (-32001, missing),
+            ReadError::Unavailable => (-32603, "lookup_unavailable"),
+            ReadError::InvalidReceipt => (-32006, "receipt_malformed"),
+            ReadError::UnverifiedReport => (-32006, "artifact_unverified"),
+        })
+    })
 }

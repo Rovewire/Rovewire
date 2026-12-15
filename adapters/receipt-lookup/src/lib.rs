@@ -1,5 +1,5 @@
-//! Read-only receipt views for external clients. Enrollment and peer selection
-//! belong to the host, before it exposes a lookup handle to an adapter.
+//! Scoped receipt views and an opt-in A2A cancellation handler. The host
+//! authenticates peers and supplies separate read and cancellation handles.
 
 use rovewire_protocol::receipt::{LookupReceipt, TaskOutcome};
 use rovewire_protocol::task_record;

@@ -76,7 +76,7 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | `dispatch_denied` — deterministic local refusal, zero starts | state `rejected` at creation | 1:1 | `rejected` is terminal at creation, which matches the refusal. The adapter must not use `auth_required`, which promises a resumable authentication path that Rovewire does not provide. |
 | `not_found` — no record for the authenticated peer | `request_missing` | constrained | [ADR 004](decisions/004-task-receipts.md) does not treat a miss as evidence that a task will never arrive. The adapter creates no state and makes no admission decision. |
 | Cursor-based event streaming | `SendStreamingMessage` and `SubscribeToTask` event streams | constrained | A2A events carry no cursor and cannot replay from an arbitrary position. The adapter attaches `rovewire.cursor` to each event and refuses a resume request whose cursor is outside the retained window instead of sending a partial history. |
-| Early cancellation before a Rovewire Task exists | Proposed cancellation extension keyed by Request ID | constrained | Persist the authenticated requester's cancellation and its acceptance deadline before acknowledging it. A delayed matching submission starts nothing. Standard `CancelTask` applies once the client knows the server-issued Task ID. |
+| Early cancellation before a Rovewire Task exists | [Early cancellation v1](#early-cancellation-v1) keyed by Request ID | constrained | Persist the authenticated requester's cancellation and its acceptance deadline before acknowledging it. A delayed matching submission starts nothing. Standard `CancelTask` applies once the client knows the server-issued Task ID. |
 | Cancellation delivered versus execution stopped | `CancelTask` returning a `Task` | constrained | Rovewire records delivery of a cancellation separately from confirmation that execution stopped. `canceled` is published only after the executor confirms the stop; until then the state stays `working` with `rovewire.cancelPending = true`. A completion that wins the race keeps the original receipt and artifacts. |
 | Acceptance deadline bound into the submission | `rovewire.acceptanceDeadline` in message metadata, checked before forwarding | constrained | A2A has no deadline. An expired submission returns `deadline_expired` and starts nothing. A resubmission cannot extend a deadline already bound to a cancellation record. |
 | Artifact manifest with length and SHA-256 | `Artifact` with URL parts and metadata `rovewire.digestSha256`, `rovewire.byteLength`, `rovewire.name` | constrained | A2A artifacts have no digest or length. The adapter publishes an artifact only after verifying both against the executor receipt and serves it from a content-addressed URL. An unverified artifact is `artifact_unverified` and absent from `Task.artifacts`. |
@@ -103,7 +103,7 @@ cp adapters/receipt-lookup/tests/a2a-client.mjs "$client/"
 node --test "$client/a2a-client.mjs"
 ```
 
-The client recovers an existing assignment from a discarded native reply before calling `GetTask`. The harness checks A2A-04 and A2A-05, plus the read path of A2A-06, A2A-07 and A2A-14. A2A admission, remote authentication and cancellation remain separate qualifications.
+The client recovers an existing assignment from a discarded native reply before calling `GetTask`. The harness checks A2A-04 and A2A-05, plus the read path of A2A-06, A2A-07 and A2A-14. A2A admission, remote authentication and cancellation after admission remain separate qualifications.
 
 ### Request lookup v1
 
@@ -131,6 +131,44 @@ The host persists the assignment at admission. Recovery checks both directions o
 | Unknown request or a different requester's assignment | `-32001 request_missing` |
 | Storage or worker unavailable | `-32603 lookup_unavailable` |
 | Inconsistent binding or receipt | `-32006 receipt_malformed` |
+
+### Early cancellation v1
+
+An acceptance reply can be missing because the task has not arrived yet. A host may opt into [early cancellation](../adapters/receipt-lookup/src/a2a/early_cancel.rs) separately from read access. Advertise the following URI with `required: false`. Route only this method to a cancellation handle for the authenticated peer. A read handle cannot record cancellations.
+
+```http
+A2A-Version: 1.0
+A2A-Extensions: https://github.com/Rovewire/Rovewire/blob/main/docs/interop-a2a-mcp.md#early-cancellation-v1
+
+{"jsonrpc":"2.0","id":"cancel","method":"rovewire.CancelBeforeAcceptance","params":{"requestId":"lookup.9","acceptanceDeadline":1900000000}}
+```
+
+Use the original Request ID and the exact acceptance deadline from the submission. The deadline is a positive integer in Unix seconds within the JSON safe integer range. The executor checks membership, prior admission, its clock and the bound deadline in the admission transaction under [ADR 004](decisions/004-task-receipts.md). A new cancellation must be within the next 300 seconds. A matching retry before expiry returns the saved decision.
+
+```json
+{"jsonrpc":"2.0","id":"cancel","result":{"requestId":"lookup.9","acceptanceDeadline":1900000000,"receiptState":"cancelled_before_acceptance"}}
+```
+
+This result records a refusal before a Task exists. It creates no Task ID and cannot report that a running process stopped. A late cancellation leaves an existing receipt unchanged. Use [request lookup](#request-lookup-v1) to recover the assignment.
+
+| Condition | JSON-RPC error |
+|---|---|
+| Method unavailable or extension inactive | `-32601` |
+| Extra or invalid fields, including a caller-supplied peer | `-32602` |
+| Deadline invalid at the executor | `-32602 invalid_deadline` |
+| Deadline conflict or admission in progress | `-32002 request_conflict` |
+| Accepted task with an existing outcome | `-32002 task_already_accepted` |
+| Membership denied | `-32010 membership_denied` |
+| Missing executor confirmation | `-32603 cancellation_unconfirmed` |
+
+The [independent client](../adapters/receipt-lookup/tests/a2a-cancel-client.mjs) exercises A2A-11 through the local JSON-RPC bridge. After a worker restart, the delayed matching submission is refused before any cancellation retry. A separate submission can still use the grant. Additional cases cover peer scope, membership expiry, invalid deadlines and prior completion.
+
+```sh
+cargo build --locked --example a2a_worker
+node --test adapters/receipt-lookup/tests/a2a-cancel-client.mjs
+```
+
+The fixture supplies the peer and membership deadline locally. Remote authentication and standard `CancelTask` for accepted work remain separate qualifications.
 
 ## Rovewire to MCP
 
@@ -293,7 +331,7 @@ The negotiation rows extend the existing shared vectors rather than restating th
 
 ### Open
 
-4. **Early cancellation.** A2A 1.0 cancels by server-assigned Task ID. Define a separate request-scoped cancellation operation and run A2A-11 with an independent client before advertising it. The read-only lookup extension cannot cancel a task. [A2A 1.0 protocol definitions](https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto)
+4. **Cancellation after acceptance.** A2A 1.0 cancels by server-assigned Task ID. Qualify the A2A-12 completion race and confirmation of a stopped attempt before advertising `CancelTask`. Early cancellation applies only before admission. [A2A 1.0 protocol definitions](https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto)
 5. **Indeterminate state in A2A.** Reporting `failed` for `outcome_unknown` terminates polling but conflates an unknown outcome with a failed one for a client that ignores metadata. Decide whether the adapter may instead hold the task non-terminal, and what that does to client timeouts.
 6. **Attempt visibility.** The v1 receipt does not carry an Attempt ID. The versioned record set at `docs/schemas/task-attempt-event-v1.json` (`x-record-version: 1`) defines `Task`, `Attempt`, `Receipt` and `Event`, and `attempt_id` appears on all four. Decide whether `rovewire.attemptId` stays absent for a peer that exchanges only v1 receipts, or whether the record set becomes the precondition for populating it.
 7. **Error binding.** The adapter codes need a numeric or status binding per transport, and the A2A `v1.0` error taxonomy differs from `v0.3`. Confirm the binding before R1 fixtures encode it.

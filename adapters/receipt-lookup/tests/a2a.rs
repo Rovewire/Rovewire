@@ -112,6 +112,21 @@ fn recover(source: &Store, request: &Value) -> Value {
 }
 
 #[test]
+fn read_handles_cannot_process_an_early_cancellation() {
+    let source = Store {
+        target: "never-read",
+        ..Store::with_report()
+    };
+    let mut request = lookup("saved-request");
+    request["method"] = json!(a2a::early_cancel::METHOD);
+    request["params"]["acceptanceDeadline"] = json!(1_900_000_000);
+    let extensions = format!("{},{}", a2a::REQUEST_LOOKUP_URI, a2a::early_cancel::URI);
+    let response =
+        a2a::reply_with_request_lookup(&source, "1.0", &extensions, &request, BASE).unwrap();
+    assert_eq!(response["error"]["code"], -32601);
+}
+
+#[test]
 fn recovery_returns_only_the_verified_assignment() {
     let source = Store {
         content: b"bad",
