@@ -1,6 +1,6 @@
 # A2A and MCP interoperability mapping
 
-Status — draft for R1 qualification. The [MCP receipt lookup](#read-only-receipt-interoperability) has a local client check. The remaining mappings describe requirements until their vectors have recorded observations.
+Status — draft for R1 qualification. The [A2A task read](#reading-an-assigned-task) and [MCP receipt lookup](#read-only-receipt-interoperability) have local client checks. The remaining mappings describe requirements until their vectors have recorded observations.
 
 ## Scope
 
@@ -85,6 +85,25 @@ A2A models an agent call: a client sends a message, a server materializes a task
 | Capability grant and membership ([ADR 003](decisions/003-execution-authority.md)) | Agent Card skills and authentication schemes | unmapped | A card advertises what a node offers, not whom it authorizes. The adapter still resolves the peer and evaluates the local grant at dispatch. No card entry confers execution rights. |
 | Resumable mid-attempt input | `input_required` and `auth_required` interruption states | unmapped | Rovewire has no resumable input mid-attempt. The adapter must not emit either state for a Rovewire task, and must not convert one into a new submission. |
 | Required and optional feature negotiation | Agent Card capability flags and `capabilities.extensions[]` | constrained | Advertise each extension URI and set `required` for extensions that clients must implement. At request time, verify the activation of required extensions before dispatch. |
+
+### Reading an assigned task
+
+The [GetTask adapter](../adapters/receipt-lookup/src/a2a.rs) accepts the [A2A 1.0 JSON-RPC operation](https://a2a-protocol.org/v1.0.0/specification/#943-gettask). The host resolves a server-assigned Task ID to its context, the original Request ID and the native Task ID inside one authenticated scope. A miss at either lookup returns `-32001`. A stale binding or an inconsistent receipt returns `-32006` without a Task. Missing or incompatible versions fail with `-32009` before lookup.
+
+For a published report, the adapter matches the Task, Attempt and exit code to the receipt, then reads the entire snapshot to check length and SHA-256. The host must serve those verified bytes from the digest URL and enforce access on every download. The display name is metadata only.
+
+The [independent client](../adapters/receipt-lookup/tests/a2a-client.mjs) uses the A2A SDK over loopback HTTP and the local authorization worker. Both exit 0 and exit 17 retained the original attempt and produced a single workload start. The retrieved report matched the worker's bytes. Changing its final byte rejected a later lookup while the previously published snapshot remained readable. Run from the workspace root on Linux with Python 3 and Node.js 22 or later.
+
+```sh
+cargo test --locked -p rovewire-receipt-adapter --all-targets
+cargo build --locked --example a2a_worker
+client=$(mktemp -d)
+npm install --prefix "$client" --ignore-scripts --no-audit --no-fund @a2a-js/sdk@1.3.0
+cp adapters/receipt-lookup/tests/a2a-client.mjs "$client/"
+node --test "$client/a2a-client.mjs"
+```
+
+The harness starts with an existing assignment and separate requester scopes. This exercises the read path of A2A-06, A2A-07 and A2A-14. Admission, authentication over a remote transport, the request lookup extension and cancellation remain open.
 
 ## Rovewire to MCP
 

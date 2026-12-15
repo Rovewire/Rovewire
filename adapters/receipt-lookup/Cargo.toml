@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 rovewire-protocol = { path = "../../crates/protocol" }
 serde_json = "1"
+sha2 = "0.11"
