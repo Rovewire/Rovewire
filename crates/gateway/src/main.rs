@@ -12,7 +12,7 @@ use rovewire_gateway::CoreConfig;
 use rovewire_gateway::HostRuntime;
 use rovewire_gateway::lifecycle::{
     AdapterRecord, AdapterRegistry, ControlServer, ControlStatus, InstanceLock, LifecycleNotifier,
-    LockAcquisition, NOTIFY_TIMEOUT, NotifyOutcome,
+    LockAcquisition, NOTIFY_TIMEOUT, NotifyOutcome, active_instance,
 };
 use rovewire_gateway::{
     DirectMode, DshHost, EndpointId, Gateway, GatewayConfig, PiHostConfiguration, PiHostSupervisor,
@@ -296,32 +296,21 @@ async fn run_bridge(
 }
 
 async fn run_status(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let config_path = match resolve_config_path(config) {
-        Ok(path) => path,
-        Err(message) => {
-            println!("gateway: stopped");
-            eprintln!("rovewire-gateway: {message}");
-            return Ok(());
-        }
-    };
+    let config_path = resolve_config_path(config)?;
     let dir = data_dir(&config_path);
-    let Some(record) = rovewire_gateway::read_instance_lock(&dir) else {
+    let Some(record) = active_instance(&dir)? else {
         println!("gateway: stopped");
         println!("config: {}", config_path.display());
         return Ok(());
     };
-    let Some(status) = rovewire_gateway::probe_control(record.control_address) else {
-        println!("gateway: stopped");
-        println!("config: {}", config_path.display());
-        return Ok(());
-    };
+    let status = record.status()?;
     println!("gateway: running");
     println!("pid: {}", status.pid);
     println!("instance: {}", status.instance);
     if let Some(endpoint) = &status.endpoint {
         println!("endpoint: {endpoint}");
     }
-    println!("config: {}", config_path.display());
+    println!("config: {}", status.config);
     println!("control: {}", record.control_address);
     println!("pi: {}", status.pi);
     Ok(())
@@ -330,20 +319,14 @@ async fn run_status(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::E
 async fn run_stop(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = resolve_config_path(config)?;
     let dir = data_dir(&config_path);
-    let Some(record) = rovewire_gateway::read_instance_lock(&dir) else {
+    let Some(record) = active_instance(&dir)? else {
         println!("gateway: not running");
         return Ok(());
     };
-    if rovewire_gateway::probe_control(record.control_address).is_none() {
-        println!("gateway: not running");
-        return Ok(());
-    }
-    if !rovewire_gateway::request_stop(record.control_address) {
-        return Err("the running Gateway did not acknowledge the stop request".into());
-    }
+    record.request_stop()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     while std::time::Instant::now() < deadline {
-        if rovewire_gateway::probe_control(record.control_address).is_none() {
+        if matches!(active_instance(&dir), Ok(None)) {
             println!("gateway: stopped");
             return Ok(());
         }
@@ -412,7 +395,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     })
     .await
     .map_err(|_| "instance lock task failed")??;
-    let mut lock = match acquisition {
+    let lock = match acquisition {
         LockAcquisition::Acquired(lock) => lock,
         LockAcquisition::AlreadyRunning(record) => {
             control.stop();

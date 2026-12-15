@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 use crate::{ErrorCode, GatewayError};
 
 pub const LOCK_FILE: &str = "gateway.lock";
+const GUARD_FILE: &str = "gateway.lock.guard";
 pub const REGISTRY_FILE: &str = "adapters.json";
 pub const LOCK_VERSION: u32 = 1;
 pub const REGISTRY_VERSION: u32 = 1;
@@ -75,7 +76,7 @@ impl InstanceLock {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(data_dir.join("gateway.lock.guard"))
+            .open(data_dir.join(GUARD_FILE))
             .map_err(|_| GatewayError::unavailable())?;
         match guard.try_lock() {
             Ok(()) => {}
@@ -129,18 +130,8 @@ impl InstanceLock {
     }
 
     fn reuse(record: InstanceLockRecord) -> Result<LockAcquisition, GatewayError> {
-        if record.version == LOCK_VERSION
-            && record.control_address.ip().is_loopback()
-            && probe_control(record.control_address).is_some_and(|status| {
-                status.pid == record.pid && status.config == record.config_path
-            })
-        {
-            return Ok(LockAcquisition::AlreadyRunning(record));
-        }
-        Err(GatewayError::new(
-            ErrorCode::GatewayUnavailable,
-            "could not confirm the running Gateway at its control address",
-        ))
+        record.status()?;
+        Ok(LockAcquisition::AlreadyRunning(record))
     }
 
     pub fn record(&self) -> &InstanceLockRecord {
@@ -212,38 +203,119 @@ pub fn read_instance_lock(data_dir: &Path) -> Option<InstanceLockRecord> {
     read_lock_record(&data_dir.join(LOCK_FILE))
 }
 
-/// Probe the loopback control endpoint. A timeout leaves ownership unknown.
-pub fn probe_control(address: SocketAddr) -> Option<ControlStatus> {
-    let mut stream = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT).ok()?;
-    let _ = stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CONTROL_PROBE_TIMEOUT));
-    stream
-        .write_all(b"{\"op\":\"status\"}\n")
-        .and_then(|_| stream.flush())
-        .ok()?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
-    serde_json::from_str::<ControlReply>(line.trim())
-        .ok()
-        .and_then(|reply| reply.status)
+fn unconfirmed_owner() -> GatewayError {
+    GatewayError::new(
+        ErrorCode::GatewayUnavailable,
+        "could not confirm the running Gateway at its control address",
+    )
 }
 
-/// Ask a running Gateway to shut down. Returns true when it acknowledged.
-pub fn request_stop(address: SocketAddr) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT) else {
-        return false;
+/// Report absence only when no live process or held directory guard remains.
+/// Missing metadata can be transient during startup and shutdown.
+pub fn active_instance(data_dir: &Path) -> Result<Option<InstanceLockRecord>, GatewayError> {
+    let record = match fs::read(data_dir.join(LOCK_FILE)) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<InstanceLockRecord>(&bytes)
+                .map_err(|_| unconfirmed_owner())?,
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(unconfirmed_owner()),
     };
-    let _ = stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CONTROL_PROBE_TIMEOUT));
-    if stream
-        .write_all(b"{\"op\":\"stop\"}\n")
-        .and_then(|_| stream.flush())
-        .is_err()
-    {
-        return false;
+    if let Some(record) = record {
+        if record.version != LOCK_VERSION
+            || record.pid == 0
+            || !record.control_address.ip().is_loopback()
+        {
+            return Err(unconfirmed_owner());
+        }
+        if pid_is_alive(record.pid) {
+            return Ok(Some(record));
+        }
     }
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).is_ok() && line.contains("\"ok\":true")
+    match fs::File::open(data_dir.join(GUARD_FILE)) {
+        Ok(guard) => guard.try_lock_shared().map_err(|_| unconfirmed_owner())?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unconfirmed_owner()),
+    }
+    Ok(None)
+}
+
+impl InstanceLockRecord {
+    fn verified_control(&self) -> Result<(ControlConnection, ControlStatus), GatewayError> {
+        if self.version != LOCK_VERSION || self.pid == 0 {
+            return Err(unconfirmed_owner());
+        }
+        let mut connection =
+            ControlConnection::open(self.control_address).ok_or_else(unconfirmed_owner)?;
+        let status = connection
+            .status()
+            .filter(|s| s.gateway == "running" && s.pid == self.pid && s.config == self.config_path)
+            .ok_or_else(unconfirmed_owner)?;
+        Ok((connection, status))
+    }
+
+    pub fn status(&self) -> Result<ControlStatus, GatewayError> {
+        self.verified_control().map(|(_, status)| status)
+    }
+
+    /// A second connection could reach a replacement listener on the same port.
+    pub fn request_stop(&self) -> Result<(), GatewayError> {
+        let (mut connection, _) = self.verified_control()?;
+        if !connection.stop() {
+            return Err(GatewayError::new(
+                ErrorCode::GatewayUnavailable,
+                "the verified Gateway did not acknowledge the stop request",
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct ControlConnection(BufReader<TcpStream>);
+
+impl ControlConnection {
+    fn open(address: SocketAddr) -> Option<Self> {
+        if !address.ip().is_loopback() {
+            return None;
+        }
+        let stream = TcpStream::connect_timeout(&address, CONTROL_PROBE_TIMEOUT).ok()?;
+        stream.set_read_timeout(Some(CONTROL_PROBE_TIMEOUT)).ok()?;
+        stream.set_write_timeout(Some(CONTROL_PROBE_TIMEOUT)).ok()?;
+        Some(Self(BufReader::new(stream)))
+    }
+
+    fn exchange(&mut self, request: &[u8]) -> Option<ControlReply> {
+        self.0.get_mut().write_all(request).ok()?;
+        let mut line = String::new();
+        std::io::Read::take(&mut self.0, 64 * 1024)
+            .read_line(&mut line)
+            .ok()?;
+        if !line.ends_with('\n') {
+            return None;
+        }
+        serde_json::from_str::<ControlReply>(&line)
+            .ok()
+            .filter(|reply| reply.ok)
+    }
+
+    fn status(&mut self) -> Option<ControlStatus> {
+        self.exchange(b"{\"op\":\"status\"}\n")?.status
+    }
+
+    fn stop(&mut self) -> bool {
+        self.exchange(b"{\"op\":\"stop\"}\n")
+            .is_some_and(|reply| reply.status.is_none())
+    }
+}
+
+/// Probe an explicit loopback endpoint. For discovery use the instance record.
+pub fn probe_control(address: SocketAddr) -> Option<ControlStatus> {
+    ControlConnection::open(address)?.status()
+}
+
+/// Stop an explicitly addressed endpoint, without consulting a data directory.
+pub fn request_stop(address: SocketAddr) -> bool {
+    ControlConnection::open(address).is_some_and(|mut connection| connection.stop())
 }
 
 /// Whether `pi_host` is enabled, and where to probe it. A disabled host is
@@ -340,33 +412,48 @@ async fn handle_control(
 ) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (read_half, mut write_half) = stream.into_split();
-    let mut lines = BufReader::new(read_half).lines();
-    let Ok(Some(line)) = lines.next_line().await else {
-        return;
-    };
-    let Ok(request) = serde_json::from_str::<ControlRequest>(&line) else {
-        return;
-    };
-    match request.op.as_str() {
-        "status" => {
-            let mut status = status.lock().expect("control status lock").clone();
-            status.pi = pi.current().await;
-            let reply = ControlReply {
-                ok: true,
-                status: Some(status),
-            };
-            if let Ok(bytes) = serde_json::to_vec(&reply) {
-                let _ = write_half.write_all(&bytes).await;
-                let _ = write_half.write_all(b"\n").await;
-                let _ = write_half.flush().await;
+    let mut reader = BufReader::new(read_half);
+    // A verified stop follows status on this same socket. A legacy one-shot
+    // request still completes as soon as its peer closes the stream.
+    for index in 0..2 {
+        let mut line = String::new();
+        let Ok(Ok(_)) = tokio::time::timeout(
+            CONTROL_PROBE_TIMEOUT,
+            tokio::io::AsyncReadExt::take(&mut reader, 1024).read_line(&mut line),
+        )
+        .await
+        else {
+            return;
+        };
+        if !line.ends_with('\n') {
+            return;
+        }
+        let Ok(request) = serde_json::from_str::<ControlRequest>(&line) else {
+            return;
+        };
+        match request.op.as_str() {
+            "status" if index == 0 => {
+                let mut status = status.lock().expect("control status lock").clone();
+                status.pi = pi.current().await;
+                let reply = ControlReply {
+                    ok: true,
+                    status: Some(status),
+                };
+                let Ok(mut bytes) = serde_json::to_vec(&reply) else {
+                    return;
+                };
+                bytes.push(b'\n');
+                if write_half.write_all(&bytes).await.is_err() {
+                    return;
+                }
             }
+            "stop" => {
+                let _ = write_half.write_all(b"{\"ok\":true}\n").await;
+                let _ = stop.send(true);
+                return;
+            }
+            _ => return,
         }
-        "stop" => {
-            let _ = write_half.write_all(b"{\"ok\":true}\n").await;
-            let _ = write_half.flush().await;
-            let _ = stop.send(true);
-        }
-        _ => {}
     }
 }
 
