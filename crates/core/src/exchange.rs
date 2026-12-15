@@ -101,10 +101,46 @@ impl Journal {
         Ok(rev.to_string())
     }
     pub fn bind(&self, peer: &str, b: &Binding) -> Result<Binding> {
+        Self::bind_on(&self.0, peer, b)
+    }
+
+    /// Publish the winning alias and its reply together. The earlier intent must
+    /// survive rollback because the native host has already handled the request.
+    pub fn finish_binding(
+        &mut self,
+        peer: &str,
+        id: &str,
+        candidate: &Binding,
+        make_reply: impl FnOnce(&Binding) -> Value,
+    ) -> Result<Value> {
+        let tx = self.0.transaction().map_err(db)?;
+        let binding = Self::bind_on(&tx, peer, candidate)?;
+        let reply = make_reply(&binding);
+        Self::finish_on(&tx, peer, id, &reply)?;
+        tx.commit().map_err(db)?;
+        Ok(reply)
+    }
+
+    fn bind_on(conn: &Connection, peer: &str, b: &Binding) -> Result<Binding> {
         let encoded = serde_json::to_string(b).map_err(|_| "invalid_request")?;
-        let s:String=self.0.query_row("INSERT INTO bindings VALUES(?,?,?,?,?,?,?) ON CONFLICT(peer,host,workspace,native,mode) DO UPDATE SET mode=excluded.mode RETURNING data",
-       params![peer,b.session,b.host,b.workspace,b.native,b.mode,encoded],|r|r.get(0)).map_err(db)?;
-        let prior: Binding = serde_json::from_str(&s).map_err(|_| "integrity_failure")?;
+        let stored: String = conn
+            .query_row(
+                "INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
+                 ON CONFLICT(peer,host,workspace,native,mode) DO UPDATE SET mode=excluded.mode
+                 RETURNING data",
+                params![
+                    peer,
+                    b.session,
+                    b.host,
+                    b.workspace,
+                    b.native,
+                    b.mode,
+                    encoded
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let prior: Binding = serde_json::from_str(&stored).map_err(|_| "integrity_failure")?;
         if prior.local != b.local || prior.adapter != b.adapter {
             return Err("stale_binding");
         }
@@ -151,8 +187,11 @@ impl Journal {
         Ok(())
     }
     pub fn finish(&self, peer: &str, id: &str, reply: &Value) -> Result<()> {
-        if self
-            .0
+        Self::finish_on(&self.0, peer, id, reply)
+    }
+
+    fn finish_on(conn: &Connection, peer: &str, id: &str, reply: &Value) -> Result<()> {
+        if conn
             .execute(
                 "UPDATE ledger SET reply=? WHERE peer=? AND id=? AND reply IS NULL",
                 params![reply.to_string(), peer, id],

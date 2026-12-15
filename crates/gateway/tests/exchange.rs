@@ -124,6 +124,26 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     .await
     .unwrap()
     .unwrap();
+    let lookup = request(
+        100,
+        "request.lookup",
+        json!({}),
+        json!({"original_request_id":open["request_id"]}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(lookup["result"]["outcome"], open);
+    let again = request(
+        9,
+        "session.bind",
+        json!({"host_ref":"dsh:local"}),
+        json!({"mode":"continue","native_handle":handle}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(again["result"]["binding"], open["result"]["binding"]);
     let binding = &open["result"]["binding"];
     let t = json!({"binding_id":binding["binding_id"],"session_id":binding["session_id"]});
     let body = json!({"mode":"queue","client_message_id":"e1","content":[{"id":"1","type":"text","text":"hello"}]});

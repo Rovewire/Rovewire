@@ -20,6 +20,73 @@ fn row(n: usize) -> Value {
 }
 
 #[test]
+fn a_failed_reply_preserves_only_the_intent_after_reopen() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let candidate = binding();
+    let mut journal = Journal::open(&path).unwrap();
+    journal.begin("p", "key", "digest", &json!({})).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_reply BEFORE UPDATE OF reply ON ledger
+             BEGIN SELECT RAISE(ABORT, 'reply unavailable'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        journal.finish_binding("p", "key", &candidate, |_| json!({"result":true})),
+        Err("gateway_unavailable")
+    );
+    drop(journal);
+
+    let reopened = Journal::open(&path).unwrap();
+    assert!(matches!(
+        reopened.binding("p", &candidate.session),
+        Err("stale_binding")
+    ));
+    assert_eq!(
+        reopened.lookup("p", "key").unwrap(),
+        Some(("digest".into(), json!({}), None))
+    );
+    assert_eq!(
+        reopened.begin("p", "key", "digest", &json!({})),
+        Err("conflict")
+    );
+    drop(reopened);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_rebind_replies_with_the_original_alias_and_rejects_adapter_drift() {
+    let mut journal = Journal::open(Path::new(":memory:")).unwrap();
+    let original = journal.bind("p", &binding()).unwrap();
+    journal.begin("p", "new", "digest", &json!({})).unwrap();
+    let fresh = binding();
+    let reply = journal
+        .finish_binding("p", "new", &fresh, |b| {
+            json!([b.session, b.binding, b.view])
+        })
+        .unwrap();
+    assert_eq!(
+        reply,
+        json!([original.session, original.binding, original.view])
+    );
+    assert_eq!(journal.lookup("p", "new").unwrap().unwrap().2, Some(reply));
+    assert!(journal.binding("p", &fresh.session).is_err());
+
+    journal.begin("p", "stale", "digest", &json!({})).unwrap();
+    let mut stale = binding();
+    stale.adapter = "different".into();
+    assert_eq!(
+        journal.finish_binding("p", "stale", &stale, |_| panic!("stale binding")),
+        Err("stale_binding")
+    );
+    assert!(journal.lookup("p", "stale").unwrap().unwrap().2.is_none());
+    let saved = journal.binding("p", &original.session).unwrap();
+    assert_eq!(saved.adapter, original.adapter);
+    assert_eq!(saved.view, original.view);
+}
+
+#[test]
 fn immutable_cuts_conflicts_and_recovery() {
     let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
     let mut store = Journal::open(&path).unwrap();
