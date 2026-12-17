@@ -103,12 +103,26 @@ def paired(routes, logs):
     seen = set()
     for path in logs:
         log = path.read_text(encoding="utf-8-sig")
-        if not re.search(r"fail 0\b", log) or not re.search(r"cancelled 0\b", log):
+        # One uncoloured Node spec or TAP run per file. A clean footer from
+        # another run cannot vouch for a failed or skipped paired test.
+        summary = {}
+        for field in ("tests", "pass", "fail", "cancelled", "skipped", "todo"):
+            counts = re.findall(rf"^(?:ℹ|#) {field} (\d+)$", log, re.M)
+            if len(counts) != 1:
+                raise ValueError(f"Expected one Node summary in {path.name} ({field})")
+            summary[field] = int(counts[0])
+        rows = re.findall(r"^(?:# )?R2 paths (pi|dsh) (\S+) (\S+)$", log, re.M)
+        if not rows or len({host for host, _, _ in rows}) != len(rows):
+            raise ValueError(f"Missing or duplicate paired coverage in {path.name}")
+        if (summary["fail"] or summary["cancelled"] or summary["todo"]
+                or summary["pass"] < len(rows)
+                or summary["tests"] != summary["pass"] + summary["skipped"]):
             raise ValueError(f"Missing clean test summary in {path.name}")
-        rows = re.findall(r"R2 paths (pi|dsh) (\S+) (\S+)", log)
-        if not rows:
-            raise ValueError(f"No executable coverage in {path.name}")
         for host, version, paths in rows:
+            target = "Pi" if host == "pi" else "DSH controller"
+            title = f"R2 paired DSH requester to {target} through real Gateway"
+            if not re.search(rf"^(?:✔ |ok \d+ - ){title}(?: \([^)]+\))?$", log, re.M):
+                raise ValueError(f"No passing {host} paired test in {path.name}")
             want = {op for op, item in routes.items() if item[host]}
             got = set(paths.split(","))
             if want != got:
