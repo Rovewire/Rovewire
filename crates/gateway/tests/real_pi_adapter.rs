@@ -32,7 +32,7 @@ fn adapter_dir() -> PathBuf {
     );
     let candidate = std::env::var("PI_ROVEWIRE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../pi-Rovewire"));
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../Rovewire-Adapter/packages/pi"));
     let cli = candidate.join("dist/cli.js");
     let pi_cli = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
     let pi_pkg = candidate.join("node_modules/@earendil-works/pi-coding-agent/dist/index.js");

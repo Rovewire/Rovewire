@@ -5,6 +5,11 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android-handover.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'experiments/peer-connectivity/**'
+      - 'crates/**'
+      - 'adapters/**'
 
 permissions:
   contents: read

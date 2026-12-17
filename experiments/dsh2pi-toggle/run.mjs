@@ -1,15 +1,8 @@
 #!/usr/bin/env node
 // dsh2pi config-toggle harness.
 //
-// Proves that the existing Gateway `pi_host` configuration switch actually
-// controls the local Pi adapter lifecycle: the Gateway is the only thing that
-// spawns/stops the adapter, and the adapter drives real Pi 1.8.0 against an
-// isolated mock OpenAI provider. This exercises the local config + adapter
-// lifecycle only; it does NOT implement or exercise the unapproved host-session
-// wire or any DSH Pi access.
-//
-// Run inside WSL via ./run.sh. All state lives under a fresh /tmp directory and
-// isolated agent/session/home dirs; the user's real Pi/DSH state is never read.
+// The harness owns Pi. The Gateway attaches to it and must leave it alive.
+// Exercise the adapter directly with a loopback provider and isolated state.
 
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -28,7 +21,7 @@ import { join, basename, dirname } from 'node:path';
 import { createServer, connect } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
-const ADAPTER = process.env.PI_ROVEWIRE_DIR || '/mnt/d/coding/Rovewire/.worktrees/pi-Rovewire';
+const ADAPTER = process.env.PI_ROVEWIRE_DIR || join(import.meta.dirname, '../../../Rovewire-Adapter/packages/pi');
 const GATEWAY_BIN = process.env.ROVEWIRE_GATEWAY_BIN;
 const PEER_BIN = process.env.DSH_STDIO_PEER_BIN;
 const SUMMARY_OUT = process.env.SUMMARY_OUT;
@@ -116,12 +109,7 @@ async function waitPortClosed(port, timeoutMs = 10000) {
 }
 
 function psArgs() {
-  let out = '';
-  try {
-    out = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' });
-  } catch {
-    return [];
-  }
+  const out = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' });
   const rows = [];
   for (const line of out.split('\n')) {
     if (!line.includes('dist/cli.js serve')) continue;
@@ -137,16 +125,6 @@ function argvOf(pid) {
     return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
   } catch {
     return [];
-  }
-}
-
-function killAdapters() {
-  for (const { pid } of psArgs()) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      /* already gone */
-    }
   }
 }
 
@@ -382,30 +360,12 @@ async function main() {
       pi_host: {
         enabled,
         instance_id: INSTANCE_ID,
-        mode: 'spawn',
+        mode: 'attach',
         address: `127.0.0.1:${adapterPort}`,
         token_file: join(root, 'token'),
         data_dir: DIRS.state,
         agent_dir: DIRS.agent,
         session_dir: DIRS.sessions,
-        spawn: {
-          command: process.execPath,
-          args: [
-            ADAPTER_CLI,
-            'serve',
-            '--pi-cli',
-            PI_CLI,
-            '--pi-package',
-            PI_PKG,
-            '--provider',
-            PROVIDER_ID,
-            '--model',
-            MODEL_ID,
-            '--tools',
-            'bash'
-          ],
-          env: isolatedEnv
-        },
         workspaces: {
           [WS_ID]: {
             root: WORKSPACE,
@@ -420,11 +380,37 @@ async function main() {
     writeFileSync(path, JSON.stringify(cfg, null, 2));
   }
 
+  let adapter;
+  async function startAdapter(config) {
+    const host = JSON.parse(readFileSync(config, 'utf8')).pi_host;
+    const { root: path, ...grants } = host.workspaces[WS_ID];
+    adapter = spawn(process.execPath, [
+      ADAPTER_CLI, 'serve', '--address', host.address, '--token-file', host.token_file,
+      '--instance-id', host.instance_id, '--data-dir', host.data_dir, '--agent-dir', host.agent_dir,
+      '--session-dir', host.session_dir, '--workspaces-json', JSON.stringify([{ id: WS_ID, path, ...grants }]),
+      '--pi-cli', PI_CLI, '--pi-package', PI_PKG, '--provider', PROVIDER_ID, '--model', MODEL_ID, '--tools', 'bash'
+    ], { env: { ...process.env, ...isolatedEnv }, stdio: ['ignore', 'ignore', 'inherit'] });
+    await waitPort(Number(host.address.split(':')[1]));
+  }
+
+  async function stopAdapter(port) {
+    if (!adapter) return;
+    const child = adapter;
+    adapter = undefined;
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
+      child.kill('SIGTERM');
+      await exited;
+      clearTimeout(timer);
+    }
+    if (child.exitCode !== 0 || !(await waitPortClosed(port))) fail('external adapter did not stop cleanly');
+  }
+
   const summary = {
     harness: 'dsh2pi-toggle',
     generated_at: new Date().toISOString(),
-    scope:
-      'Local Gateway pi_host config + adapter lifecycle only; no host-session wire, no DSH Pi access.',
+    scope: 'External Pi adapter, Gateway attach lifecycle and disabled Native API probe.',
     result: 'failed',
     phases: {},
     counters: {},
@@ -435,10 +421,9 @@ async function main() {
   let adapterPort;
   let nativeSessionId;
   let firstJsonl;
-  let openedSessionId;
 
   try {
-    // ---------- Phase 1: enabled + spawn ----------
+    // ---------- Phase 1: enabled + attach ----------
     adapterPort = await freePort();
     const gwPort1 = await freePort();
     const cfg1 = join(root, 'gateway-enabled.json');
@@ -451,13 +436,12 @@ async function main() {
       create: [keys.primary.id]
     });
 
+    await startAdapter(cfg1);
     gateway = startGateway(cfg1);
-    const addr1 = await gateway.ready;
-    await waitPort(adapterPort);
-    await sleep(300);
+    await gateway.ready;
 
     const adapters = psArgs();
-    if (adapters.length !== 1) fail(`expected exactly one adapter, found ${adapters.length}`);
+    if (adapters.length !== 1 || adapters[0].pid !== adapter.pid) fail(`expected exactly one adapter, found ${adapters.length}`);
     const adapterArgv = argvOf(adapters[0].pid);
     const adapterArgvText = adapterArgv.join('\u0000');
     const requiredFlags = [
@@ -470,33 +454,35 @@ async function main() {
       '--workspaces-json'
     ];
     for (const flag of requiredFlags) {
-      if (!adapterArgv.includes(flag)) fail(`appended argv missing ${flag}`);
+      if (!adapterArgv.includes(flag)) fail(`adapter argv missing ${flag}`);
     }
     if (adapterArgvText.includes(TOKEN)) fail('token value leaked into adapter argv');
     if (!adapterArgvText.includes(`"id":"${WS_ID}"`)) fail('workspaces-json missing workspace id');
     if (!adapterArgv.includes(INSTANCE_ID)) fail('instance id not present in argv');
 
     const client1 = new PiHostClient({ port: adapterPort, token: TOKEN, peer: keys.primary.id, timeoutMs: 120000 });
+    const firstDescription = await client1.describe();
+    if (firstDescription.instance_id !== INSTANCE_ID) fail('unexpected Pi instance');
     const created = await client1.create({ op: 'create', workspace_id: WS_ID, request_id: 'p1-create' });
     nativeSessionId = created.native_session_id;
     const first = await client1.submit({
       op: 'submit',
-      session_id: created.session_id,
+      session_id: created.binding_id,
       request_id: 'p1-first',
       prompt: `${HISTORY_MARKER} answer the toggle first prompt`
     });
     if (first.outcome !== 'completed') fail(`first submit outcome ${first.outcome}`);
     const requestsAfterFirst = mock.requestCount;
-    if (requestsAfterFirst < 1) fail('mock provider saw no request for the first turn');
+    if (requestsAfterFirst !== 1) fail('mock provider expected one request for the first turn');
     const [jsonl] = jsonlWith(DIRS.sessions, HISTORY_MARKER);
     if (!jsonl) fail('no JSONL containing the history marker');
     firstJsonl = jsonl;
 
-    summary.phases.enabled_spawn = {
+    summary.phases.enabled_attach = {
       gateway_started: true,
       adapter_processes: adapters.length,
       adapter_reachable: true,
-      appended_args: requiredFlags,
+      adapter_args: requiredFlags,
       token_value_in_argv: adapterArgvText.includes(TOKEN),
       instance_id: INSTANCE_ID,
       native_session_id: nativeSessionId,
@@ -504,16 +490,14 @@ async function main() {
       history_marker_count: (readFileSync(firstJsonl, 'utf8').match(new RegExp(HISTORY_MARKER, 'g')) || []).length,
       provider_requests_first_turn: requestsAfterFirst
     };
-    console.log('[phase1] enabled+spawn ok; native session created and one real turn executed');
+    console.log('[phase1] enabled+attach ok; native session created and one real turn executed');
 
     await stopGateway(gateway);
     gateway = undefined;
-    const closed = await waitPortClosed(adapterPort);
-    const leftovers = psArgs().length;
-    summary.phases.enabled_spawn.adapter_gone_after_stop = closed;
-    summary.phases.enabled_spawn.adapter_processes_after_stop = leftovers;
-    if (!closed) fail('adapter port still open after Gateway stop');
-    if (leftovers !== 0) fail(`adapter processes remain after stop: ${leftovers}`);
+    if (!(await tcpOpen(adapterPort)) || psArgs()[0]?.pid !== adapter.pid) fail('Gateway stopped the external Pi adapter');
+    if ((await client1.status()).gateway.state !== 'offline') fail('Pi did not observe the Gateway stop');
+    summary.phases.enabled_attach.external_adapter_survived = true;
+    await stopAdapter(adapterPort);
 
     // ---------- Phase 2: restart + re-enable ----------
     const adapterPort2 = await freePort();
@@ -529,13 +513,16 @@ async function main() {
     });
 
     const beforeRestart = mock.requestCount;
+    await startAdapter(cfg2);
     gateway = startGateway(cfg2);
-    const addr2 = await gateway.ready;
-    await waitPort(adapterPort2);
-    await sleep(300);
+    await gateway.ready;
+    const restarted = psArgs();
+    if (restarted.length !== 1 || restarted[0].pid !== adapter.pid) fail('restart must run exactly one adapter');
     if (mock.requestCount !== beforeRestart) fail('restart itself triggered a provider request');
 
     const client2 = new PiHostClient({ port: adapterPort2, token: TOKEN, peer: keys.primary.id, timeoutMs: 120000 });
+    const secondDescription = await client2.describe();
+    if (secondDescription.instance_id !== firstDescription.instance_id) fail('Pi instance changed on restart');
     const catalog = await client2.catalog();
     const listed = catalog.sessions.find((s) => s.native_session_id === nativeSessionId);
     if (!listed) fail('restarted adapter did not recover the native session');
@@ -547,11 +534,9 @@ async function main() {
       op: 'open',
       workspace_id: WS_ID,
       native_session_id: nativeSessionId,
-      mode: 'write',
-      attestation: 'operator_closed'
+      mode: 'continue'
     });
-    openedSessionId = opened.session_id;
-    const readBack = await client2.read(opened.session_id, 0, 256);
+    const readBack = await client2.read(opened.binding_id, 0, 256);
     const markerCount = readBack.events.filter(
       (e) => e.event.type === 'user_input' && e.event.text.includes(HISTORY_MARKER)
     ).length;
@@ -560,7 +545,7 @@ async function main() {
     const jsonlCountBefore = walkJsonl(DIRS.sessions).length;
     const second = await client2.submit({
       op: 'submit',
-      session_id: opened.session_id,
+      session_id: opened.binding_id,
       request_id: 'p2-second',
       prompt: `${SECOND_MARKER} answer the toggle second prompt`
     });
@@ -581,6 +566,8 @@ async function main() {
 
     const catalogAfter = await client2.catalog();
     const inventoryDelta = catalogAfter.sessions.length - catalog.sessions.length;
+    if (inventoryDelta !== 0) fail('denied creation changed the session inventory');
+    if (mock.requestCount !== beforeRestart + 1) fail('second turn must call the provider exactly once');
 
     summary.phases.restart_re_enable = {
       same_instance_id: true,
@@ -609,7 +596,7 @@ async function main() {
     try {
       await unknownClient.submit({
         op: 'submit',
-        session_id: opened.session_id,
+        session_id: opened.binding_id,
         request_id: 'p4-unknown',
         prompt: 'DSH2PI_TOGGLE_UNKNOWN_PEER_ATTEMPT'
       });
@@ -627,8 +614,7 @@ async function main() {
         op: 'open',
         workspace_id: WS_ID,
         native_session_id: nativeSessionId,
-        mode: 'write',
-        attestation: 'operator_closed'
+        mode: 'continue'
       });
     } catch (e) {
       readOnlyOpenCode = e.code;
@@ -637,7 +623,7 @@ async function main() {
 
     const replay = await client2.submit({
       op: 'submit',
-      session_id: opened.session_id,
+      session_id: opened.binding_id,
       request_id: 'p2-second',
       prompt: `${SECOND_MARKER} answer the toggle second prompt`
     });
@@ -656,7 +642,9 @@ async function main() {
 
     await stopGateway(gateway);
     gateway = undefined;
-    if (!(await waitPortClosed(adapterPort2))) fail('adapter port still open after second stop');
+    if (!(await tcpOpen(adapterPort2))) fail('external Pi adapter lost on second stop');
+    if ((await client2.status()).gateway.state !== 'offline') fail('Pi missed the second Gateway stop');
+    await stopAdapter(adapterPort2);
 
     // ---------- Phase 3: disabled ----------
     const adapterPort3 = adapterPort2; // nothing should bind it
@@ -674,7 +662,12 @@ async function main() {
     const beforeDisabled = mock.requestCount;
     gateway = startGateway(cfg3);
     const addr3 = await gateway.ready;
-    await sleep(1200);
+    // Complete an authenticated request before observing the disabled adapter.
+    const { hello, lookup } = await nativeLookup({
+      gatewayId: addr3.id,
+      udp: gatewayUdp(addr3),
+      keyFile: keys.primary.path
+    });
     const disabledAdapters = psArgs().length;
     const disabledPortOpen = await tcpOpen(adapterPort3);
     let directConnectFailed = true;
@@ -690,11 +683,6 @@ async function main() {
     if (!directConnectFailed) fail('direct adapter client connected while disabled');
     if (mock.requestCount !== beforeDisabled) fail('disabled config triggered provider requests');
 
-    const { hello, lookup } = await nativeLookup({
-      gatewayId: addr3.id,
-      udp: gatewayUdp(addr3),
-      keyFile: keys.primary.path
-    });
     if (hello.status !== 'ok') fail('Native API hello was rejected');
     const capabilities = hello.body;
     if (!Array.isArray(capabilities) || capabilities.length !== 2) {
@@ -724,9 +712,8 @@ async function main() {
 
     summary.counters = {
       provider_requests_total: mock.requestCount,
-      pi_prompt_turns_executed: 2,
-      prompt_attempts_denied: 3,
-      adapters_spawned_by_gateway_phases: 2
+      denied_operations: [createDeniedCode, unknownCode, readOnlyOpenCode].filter(code => code === 'grant_denied').length,
+      adapters_observed_in_enabled_phases: adapters.length + restarted.length
     };
     summary.result = 'passed';
   } catch (e) {
@@ -734,7 +721,10 @@ async function main() {
     summary.result = 'failed';
   } finally {
     if (gateway) await stopGateway(gateway);
-    killAdapters();
+    if (adapter) {
+      adapter.kill('SIGKILL');
+      if (adapter.exitCode === null && adapter.signalCode === null) await new Promise(resolve => adapter.once('exit', resolve));
+    }
     try {
       await mock.close();
     } catch {
