@@ -1,6 +1,10 @@
 name: Protocol interoperability
 
-on: [pull_request, workflow_dispatch]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +20,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Audit pinned R2 field graphs and declared routes
+        run: python3 -B docs/schemas/host-session-r2/verify.py
       - name: Build the negotiation CLI
         run: cargo build --locked --package protocol-negotiation
       - name: Check peer connectivity and protocol recovery
@@ -45,12 +51,19 @@ jobs:
         env:
           ROVEWIRE_NEGOTIATOR: ./target/debug/protocol-negotiation
         run: node --test --test-concurrency=1 experiments/*/*.test.mjs
-      - name: Check authorization and dispatch
-        working-directory: experiments/authorization
-        run: python3 -B -m unittest discover
-      - name: Check artifact transfer and recovery
-        working-directory: experiments/artifacts
-        run: python3 -B -m unittest discover
+
+  python-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [authorization, artifacts, fault-gateway, peer-connectivity/tests]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run all Linux contracts without skips
+        working-directory: experiments/${{ matrix.suite }}
+        run: python3 -B "$GITHUB_WORKSPACE/.github/linux-contracts.py"
 
   windows-wire:
     runs-on: windows-2022
