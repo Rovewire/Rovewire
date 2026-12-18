@@ -32,3 +32,38 @@ test('UDP collision leaves diagnostics available without reporting ready or miss
     assert.equal(invoke('stop').status, 0);
   }
 });
+
+test('a draining owner can release the lock without publishing another status', async () => {
+  const invoke = action => spawnSync('../../start.sh', [action], { cwd: here, encoding: 'utf8', timeout: 30000 });
+  assert.equal(invoke('status').status, 3);
+  const port = createSocket('udp4');
+  port.bind(17864, ip);
+  await once(port, 'listening');
+  try {
+    // Force only the first serve attempt to return flock's contention code.
+    // The retry must reach the real diagnostic endpoint, without a live host.
+    const script = `
+      import child from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const spawn = child.spawn;
+      let attempts = 0;
+      child.spawn = (...args) => {
+        console.log('serve attempt', ++attempts);
+        if (attempts === 1) return spawn('/bin/bash', ['-c', 'exit 75']);
+        return spawn(...args);
+      };
+      syncBuiltinESMExports();
+      process.argv[2] = 'start';
+      await import('./service.mjs');
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+      { cwd: here, encoding: 'utf8', timeout: 30000 });
+    console.log(result.stdout, result.stderr);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /serve attempt 2/);
+    assert.match(result.stderr, /port_busy_17864/);
+  } finally {
+    port.close();
+    assert.equal(invoke('stop').status, 0);
+  }
+});

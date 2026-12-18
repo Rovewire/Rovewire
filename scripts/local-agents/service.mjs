@@ -409,19 +409,21 @@ function readStatus() {
 }
 
 async function ensureStarted() {
-  let worker;
-  if (!await readStatus()) {
-    // Concurrent launchers can race here. flock admits just one owner.
-    worker = spawn('/bin/bash', [here + 'run.sh', 'serve'], {
-      detached: true, stdio: 'ignore',
-    });
-    worker.unref();
-  }
-  let current;
+  let worker, current;
   await waitFor(async () => {
     current = await readStatus();
-    // Exit 75 means a different launcher won the lock and is still starting.
-    return current?.startupFailed || current?.ready || (!current && worker && worker.exitCode !== null && worker.exitCode !== 75);
+    if (current) return current.startupFailed || current.ready;
+    // A stopping owner can close its socket before releasing the lock.
+    // Re-contend only after flock reports contention. A concurrent winner
+    // still holds the same lock for its entire lifetime.
+    if (!worker || worker.exitCode === 75) {
+      worker = spawn('/bin/bash', [here + 'run.sh', 'serve'], {
+        detached: true, stdio: 'ignore',
+      });
+      worker.unref();
+      return false;
+    }
+    return worker.exitCode !== null || worker.signalCode !== null;
   }, 95000);
   if (!current?.ready) {
     console.error('Rovewire startup failed', current?.gateway ?? 'check port 17860', './start.sh status');
