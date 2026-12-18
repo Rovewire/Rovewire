@@ -6,8 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rovewire_gateway::{
-    ApiRequest, DirectMode, ErrorCode, Gateway, GatewayConfig, OwnedGatewayProcess, RelayMode,
-    SecretKey,
+    DirectMode, ErrorCode, Gateway, GatewayConfig, OwnedGatewayProcess, RelayMode, SecretKey,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -322,20 +321,19 @@ async fn enabled_attach_survives_an_unreachable_adapter() {
         "Pi was unexpectedly started"
     );
 
-    // The remote link still works and still advertises the unchanged required
-    // capability list; only the optional host-session capability is offered.
+    // Lifecycle-only startup does not advertise a legacy session route.
     let client = Gateway::bind(client_config(key, process.addr().id))
         .await
         .unwrap();
     let attached = client.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(attached.capabilities(), ["native_api", "session_pull"]);
+    assert_eq!(attached.capabilities(), ["host_session_v1_r2"]);
     drop(attached);
     client.dispose().await.unwrap();
     process.dispose().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_peers_see_no_new_capability_and_cannot_mutate_the_config() {
+async fn remote_peers_negotiate_only_r2_and_cannot_mutate_the_config() {
     let dir = TempDir::new().unwrap();
     let client_key = SecretKey::generate();
     let address = free_address();
@@ -357,19 +355,9 @@ async fn remote_peers_see_no_new_capability_and_cannot_mutate_the_config() {
     let client = Gateway::bind(client_config(client_key, process.addr().id))
         .await
         .unwrap();
-    let peer = client.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(peer.capabilities(), ["native_api", "session_pull"]);
-    assert_eq!(
-        peer.call(ApiRequest::Lookup {
-            request_id: "remote-request".into()
-        })
-        .await
-        .unwrap_err()
-        .code,
-        ErrorCode::GatewayUnavailable
-    );
-    drop(peer);
-
+    let link = client.attach().dial(process.addr().clone()).await.unwrap();
+    assert_eq!(link.capabilities(), ["host_session_v1_r2"]);
+    drop(link);
     client.dispose().await.unwrap();
     process.dispose().await.unwrap();
     assert_eq!(std::fs::read(&file.0).unwrap(), original);

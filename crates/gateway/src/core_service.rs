@@ -1,3 +1,5 @@
+use crate::api::{Command, Output};
+use crate::{CoreAction, CoreResult};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -21,10 +23,9 @@ use crate::host_bridge::{AdapterEntry, HostRuntime, OpenData, import_page_within
 use crate::ingress::DeliveryIngress;
 use crate::wire::{EncodedReply, MAX_RESPONSE_BYTES, Reply, encode};
 use crate::{
-    ApiRequest, ApiResponse, EndpointId, ErrorCode, GatewayError, HOST_SESSION_V1, HostAccessMode,
-    HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding, HostCatalogSession,
-    HostCreated, HostDescription, HostDescriptionList, HostImportWindow, HostLiveFrame,
-    HostLiveResponse, HostWorkspaceAccess,
+    EndpointId, ErrorCode, GatewayError, HostAccessMode, HostBindResponse, HostCancelResponse,
+    HostCatalog, HostCatalogBinding, HostCatalogSession, HostCreated, HostDescription,
+    HostDescriptionList, HostImportWindow, HostWorkspaceAccess,
 };
 
 const CORE_QUEUE_DEPTH: usize = 8;
@@ -99,7 +100,7 @@ struct ClientJob {
     r2_origin: Option<String>,
     requester: String,
     selected: Vec<String>,
-    request: ApiRequest,
+    request: Command,
     windows: Arc<Windows>,
     reply: JobReply,
 }
@@ -108,7 +109,7 @@ struct Execution {
     requester: String,
     context: AttemptContext,
     outcome: TurnOutcome,
-    attached: bool,
+
     reply: Option<JobReply>,
 }
 
@@ -130,12 +131,8 @@ impl IngressClient {
     }
 }
 
-fn submit_reply(outcome: TurnOutcome, attached: bool) -> Result<EncodedReply, GatewayError> {
-    let response = Reply::Ok(if attached {
-        ApiResponse::HostSubmitAttached(outcome.into())
-    } else {
-        ApiResponse::SubmitTurn(outcome.into())
-    });
+fn submit_reply(outcome: TurnOutcome) -> Result<EncodedReply, GatewayError> {
+    let response = Reply::Ok(Output::Local(CoreResult::SubmitTurn(outcome.into())));
     encode(&response, MAX_RESPONSE_BYTES).map(EncodedReply::plain)
 }
 
@@ -144,7 +141,7 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
         requester,
         context,
         mut outcome,
-        attached,
+
         reply,
     } = execution;
     let execution_context = context.clone();
@@ -189,7 +186,7 @@ fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, executio
             }
             result?;
         }
-        submit_reply(outcome, attached)
+        submit_reply(outcome)
     })();
     if result.is_err() {
         // If finalization already committed, abandonment keeps that outcome.
@@ -292,7 +289,7 @@ impl CoreService {
         &self,
         requester: String,
         selected: Vec<String>,
-        request: ApiRequest,
+        request: Command,
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
@@ -360,7 +357,7 @@ impl CoreService {
         &self,
         requester: String,
         selected: Vec<String>,
-        request: ApiRequest,
+        request: Command,
         origin: String,
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
@@ -451,24 +448,23 @@ impl Node {
             reply,
         } = job;
         match request {
-            ApiRequest::SubmitTurn {
+            Command::Local(CoreAction::SubmitTurn {
                 request_id,
                 session_id,
                 prompt,
-            } => {
-                self.submit(
-                    requester,
-                    &selected,
-                    &request_id,
-                    &session_id,
-                    &prompt,
-                    false,
-                    None,
-                    None,
-                    reply,
-                );
-            }
-            ApiRequest::HostSubmit {
+            }) => self.submit(
+                requester,
+                &[],
+                &request_id,
+                &session_id,
+                &prompt,
+                false,
+                None,
+                None,
+                reply,
+            ),
+            Command::Submit {
+                files,
                 request_id,
                 session_id,
                 prompt,
@@ -480,25 +476,7 @@ impl Node {
                     &session_id,
                     &prompt,
                     true,
-                    None,
-                    r2_origin.as_deref(),
-                    reply,
-                );
-            }
-            ApiRequest::HostSubmitAttached {
-                request_id,
-                session_id,
-                prompt,
-                attachments,
-            } => {
-                self.submit(
-                    requester,
-                    &selected,
-                    &request_id,
-                    &session_id,
-                    &prompt,
-                    r2_origin.is_some(),
-                    Some(&attachments),
+                    Some(&files),
                     r2_origin.as_deref(),
                     reply,
                 );
@@ -518,7 +496,7 @@ impl Node {
         session_id: &str,
         prompt: &str,
         admit_only: bool,
-        attachments: Option<&[crate::AttachmentRef]>,
+        attachments: Option<&[rovewire_core::host::AttemptAttachment]>,
         r2_origin: Option<&str>,
         reply: JobReply,
     ) {
@@ -534,15 +512,18 @@ impl Node {
             if let Some(binding) = &host_binding {
                 if !selected
                     .iter()
-                    .any(|capability| capability == HOST_SESSION_V1)
+                    .any(|capability| capability == rovewire_protocol::exchange::CAPABILITY)
                 {
                     return Err(GatewayError::new(
                         ErrorCode::UnsupportedCapability,
-                        HOST_SESSION_V1,
+                        rovewire_protocol::exchange::CAPABILITY,
                     ));
                 }
                 let host = self.host.as_ref().ok_or_else(|| {
-                    GatewayError::new(ErrorCode::UnsupportedCapability, HOST_SESSION_V1)
+                    GatewayError::new(
+                        ErrorCode::UnsupportedCapability,
+                        rovewire_protocol::exchange::CAPABILITY,
+                    )
                 })?;
                 if binding.mode != rovewire_core::store::HostBindMode::Continue {
                     return Err(GatewayError::new(
@@ -565,12 +546,7 @@ impl Node {
                     host.remember_binding(session_id, &requester, &binding.binding_id);
                 }
             }
-            let ready = if let Some(items) = attachments {
-                let root = self.attachment_root(&requester, session_id)?;
-                crate::attachments::resolve(root, &requester, session_id, items)?
-            } else {
-                Vec::new()
-            };
+            let ready = attachments.unwrap_or_default().to_vec();
             let executor = self
                 .executor
                 .as_ref()
@@ -583,6 +559,7 @@ impl Node {
                 }
             };
             let manifest = attachments
+                .filter(|items| !items.is_empty())
                 .map(|items| serde_json::to_vec(items).map(|data| sha256_hex(&data)))
                 .transpose()
                 .map_err(|_| CoreError::Integrity)?;
@@ -633,8 +610,7 @@ impl Node {
         match admission {
             Ok((admission, permit, ready)) => {
                 let (reply, admission_reply) = if admit_only {
-                    let response =
-                        Reply::Ok(ApiResponse::HostSubmit(admission.outcome.clone().into()));
+                    let response = Reply::Ok(Output::Submit(admission.outcome.clone().into()));
                     (
                         None,
                         Some((
@@ -651,11 +627,11 @@ impl Node {
                         requester,
                         context,
                         outcome: admission.outcome,
-                        attached: attachments.is_some(),
+
                         reply,
                     });
                 } else if let Some(reply) = reply {
-                    let _ = reply.send(submit_reply(admission.outcome, attachments.is_some()));
+                    let _ = reply.send(submit_reply(admission.outcome));
                 }
                 if let Some((reply, receipt)) = admission_reply {
                     let _ = reply.send(receipt);
@@ -667,32 +643,13 @@ impl Node {
         }
     }
 
-    fn attachment_root(
-        &self,
-        requester: &str,
-        session_id: &str,
-    ) -> Result<&std::path::Path, GatewayError> {
-        let host = self.host()?;
-        let binding = self
-            .core
-            .host_binding_checked(requester, session_id, &self.authority)?;
-        if binding.mode != HostBindMode::Continue
-            || !host
-                .settings()
-                .can_continue(&binding.workspace_id, Self::host_peer(requester)?)
-        {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "session does not grant attachment uploads",
-            ));
-        }
-        Ok(host.settings().data_dir())
-    }
-
     fn host(&self) -> Result<&HostRuntime, GatewayError> {
-        self.host
-            .as_ref()
-            .ok_or_else(|| GatewayError::new(ErrorCode::UnsupportedCapability, HOST_SESSION_V1))
+        self.host.as_ref().ok_or_else(|| {
+            GatewayError::new(
+                ErrorCode::UnsupportedCapability,
+                rovewire_protocol::exchange::CAPABILITY,
+            )
+        })
     }
 
     fn host_peer(requester: &str) -> Result<EndpointId, GatewayError> {
@@ -701,42 +658,22 @@ impl Node {
             .map_err(|_| GatewayError::new(ErrorCode::Authentication, "invalid requester identity"))
     }
 
-    fn host_describe(&self, requester: &str) -> Result<ApiResponse, GatewayError> {
+    fn host_describe(&self, requester: &str) -> Result<Output, GatewayError> {
         let host = self.host()?;
         let describe = host
             .bridge()
             .describe(requester)
             .map_err(|error| error.gateway())?;
-        let mut operations = describe.operations;
-        operations.push("submit_admission".into());
-        let mut constraints = describe.constraints;
         if describe.instance_id != host.settings().instance_id() {
             return Err(GatewayError::new(
                 ErrorCode::GatewayUnavailable,
                 "adapter instance identity does not match the configured instance",
             ));
         }
-        if !constraints.is_object() {
-            constraints = json!({});
-        }
-        // The Pi host never lets the frozen `create_session` route to it.
-        let slot = constraints
-            .as_object_mut()
-            .expect("constraints object")
-            .entry("create_session")
-            .or_insert_with(|| json!({}));
-        if !slot.is_object() {
-            *slot = json!({});
-        }
-        if let Some(slot) = slot.as_object_mut() {
-            slot.insert("routing".into(), Value::String("explicit_required".into()));
-        }
-        Ok(ApiResponse::HostDescribe(HostDescriptionList {
+        Ok(Output::Describe(HostDescriptionList {
             hosts: vec![HostDescription {
                 host_ref: describe.host_ref,
                 display_name: describe.display_name,
-                operations,
-                constraints,
             }],
         }))
     }
@@ -746,7 +683,7 @@ impl Node {
         requester: &str,
         host_refs: &[String],
         workspace_ids: &[String],
-    ) -> Result<ApiResponse, GatewayError> {
+    ) -> Result<Output, GatewayError> {
         let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let host_ref = host.host_ref(requester).map_err(|error| error.gateway())?;
@@ -827,7 +764,7 @@ impl Node {
                 binding,
             });
         }
-        Ok(ApiResponse::HostCatalog(HostCatalog {
+        Ok(Output::Catalog(HostCatalog {
             workspaces,
             sessions,
         }))
@@ -843,7 +780,7 @@ impl Node {
         mode: HostAccessMode,
         import_after: Option<&str>,
         max_entries: Option<u32>,
-    ) -> Result<ApiResponse, GatewayError> {
+    ) -> Result<Output, GatewayError> {
         let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
@@ -984,7 +921,7 @@ impl Node {
             &open,
             import_allowed,
         )?;
-        Ok(ApiResponse::HostBind(HostBindResponse {
+        Ok(Output::Bind(HostBindResponse {
             session_id: binding.session_id,
             binding_id: binding.binding_id,
             mode,
@@ -1002,7 +939,7 @@ impl Node {
         host_ref: &str,
         workspace_id: &str,
         profile_json: &str,
-    ) -> Result<ApiResponse, GatewayError> {
+    ) -> Result<Output, GatewayError> {
         let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
@@ -1070,7 +1007,7 @@ impl Node {
             &open,
             import_allowed,
         )?;
-        Ok(ApiResponse::HostCreateSession(HostCreated {
+        Ok(Output::Create(HostCreated {
             session_id: binding.session_id,
             native_session_id: open.native_session_id,
             binding_id: binding.binding_id,
@@ -1150,7 +1087,7 @@ impl Node {
         session_id: &str,
         kind: crate::HostInputKind,
         query: &str,
-    ) -> Result<ApiResponse, GatewayError> {
+    ) -> Result<Output, GatewayError> {
         if query.len() > 512 || query.chars().any(char::is_control) {
             return Err(GatewayError::new(
                 ErrorCode::InvalidRequest,
@@ -1178,58 +1115,7 @@ impl Node {
             .bridge()
             .input_candidates(requester, &adapter_session, kind, query)
             .map_err(|error| error.gateway())?;
-        Ok(ApiResponse::HostInputCandidates(candidates))
-    }
-
-    fn host_live(
-        &self,
-        requester: &str,
-        session_id: &str,
-        after_live_checkpoint: Option<&str>,
-        max_frames: Option<u32>,
-    ) -> Result<ApiResponse, GatewayError> {
-        let host = self.host()?;
-        let peer = Self::host_peer(requester)?;
-        let binding = self
-            .core
-            .host_binding_checked(requester, session_id, &self.authority)?;
-        if !host.settings().can_read(&binding.workspace_id, peer) {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow reads",
-            ));
-        }
-        let adapter_session = host
-            .adapter_binding(session_id)
-            .map(|binding| binding.adapter_session)
-            .unwrap_or_else(|| binding.binding_id.clone());
-        let frames = max_frames.unwrap_or(64).clamp(1, 64);
-        let data = host
-            .bridge()
-            .live(
-                requester,
-                &adapter_session,
-                after_live_checkpoint,
-                Some(frames),
-            )
-            .map_err(|error| error.gateway())?;
-        let mut parsed = Vec::with_capacity(data.frames.len());
-        for frame in data.frames {
-            let mut frame: HostLiveFrame = serde_json::from_value(frame).map_err(|_| {
-                GatewayError::new(
-                    ErrorCode::ExecutionFailed,
-                    "adapter returned an unusable live frame",
-                )
-            })?;
-            // Ephemeral by contract: never a durable or replayable record.
-            frame.transient = true;
-            parsed.push(frame);
-        }
-        Ok(ApiResponse::HostLive(HostLiveResponse {
-            frames: parsed,
-            next_live_checkpoint: data.next_live_checkpoint,
-            has_more: data.has_more,
-        }))
+        Ok(Output::Candidates(candidates))
     }
 
     fn host_cancel(
@@ -1238,7 +1124,7 @@ impl Node {
         session_id: &str,
         attempt_id: &str,
         request_id: &str,
-    ) -> Result<ApiResponse, GatewayError> {
+    ) -> Result<Output, GatewayError> {
         let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let binding = self
@@ -1283,7 +1169,7 @@ impl Node {
                 "adapter did not prove the run aborted",
             ));
         }
-        Ok(ApiResponse::HostCancel(HostCancelResponse {
+        Ok(Output::Cancel(HostCancelResponse {
             cancelled: true,
             evidence: data.evidence,
         }))
@@ -1293,17 +1179,164 @@ impl Node {
         &self,
         requester: &str,
         selected: &[String],
-        request: ApiRequest,
+        request: Command,
         windows: Arc<Windows>,
     ) -> Result<EncodedReply, GatewayError> {
         self.authority.check_member(requester)?;
         let response = match request {
-            ApiRequest::HostDescribe => self.host_describe(requester)?,
-            ApiRequest::HostCatalog {
+            Command::Local(action) => Output::Local(match action {
+                CoreAction::SubmitTurn { .. } => unreachable!(),
+                CoreAction::CreateSession {
+                    request_id,
+                    workspace_id,
+                    profile_json,
+                } => CoreResult::CreateSession(
+                    self.core
+                        .create_session(
+                            requester,
+                            &request_id,
+                            &workspace_id,
+                            &profile_json,
+                            &self.authority,
+                        )?
+                        .into(),
+                ),
+                CoreAction::EventsAfter {
+                    session_id,
+                    saved_cursor,
+                    max_entries,
+                } => {
+                    if windows
+                        .0
+                        .lock()
+                        .expect("subscription window lock")
+                        .contains_key(&session_id)
+                    {
+                        return Err(GatewayError::overloaded(
+                            "session batch awaiting acknowledgement",
+                        ));
+                    }
+                    // SQLite stores cursors as signed integers in this Core revision.
+                    if i64::try_from(saved_cursor).is_err() {
+                        return Err(CoreError::InvalidCursor.into());
+                    }
+                    let batch = self.core.events_after(
+                        requester,
+                        &session_id,
+                        saved_cursor,
+                        max_entries.clamp(1, MAX_BATCH_ENTRIES as u32) as usize,
+                        &self.authority,
+                    )?;
+                    if saved_cursor > batch.latest_cursor {
+                        return Err(CoreError::InvalidCursor.into());
+                    }
+                    let last = batch.entries.last().map(|entry| entry.session_cursor);
+                    let response = CoreResult::EventsAfter(batch.into());
+                    let batch = if let Some(cursor) = last {
+                        let mut held = windows.0.lock().expect("subscription window lock");
+                        if held.len() >= MAX_UNACKNOWLEDGED_SESSIONS {
+                            return Err(GatewayError::overloaded("subscription window full"));
+                        }
+                        held.insert(
+                            session_id.clone(),
+                            Window {
+                                cursor,
+                                sent: false,
+                            },
+                        );
+                        drop(held);
+                        Some(BatchTicket {
+                            windows,
+                            session_id,
+                            sent: false,
+                        })
+                    } else {
+                        None
+                    };
+                    let bytes = encode(&Reply::Ok(Output::Local(response)), MAX_RESPONSE_BYTES)?;
+                    return Ok(EncodedReply { bytes, batch });
+                }
+                CoreAction::AckCursor { session_id, cursor } => {
+                    let mut held = windows.0.lock().expect("subscription window lock");
+                    let covers_batch = held
+                        .get(&session_id)
+                        .filter(|window| cursor >= window.cursor);
+                    if covers_batch.is_some_and(|window| !window.sent) {
+                        return Err(GatewayError::overloaded(
+                            "session batch still being written",
+                        ));
+                    }
+                    let release = covers_batch.is_some();
+                    self.core
+                        .ack_cursor(requester, &session_id, cursor, &self.authority)?;
+                    if release {
+                        held.remove(&session_id);
+                    }
+                    CoreResult::AckCursor
+                }
+                CoreAction::GetSessionSnapshot {
+                    session_id,
+                    after_cursor,
+                    max_entries,
+                } => {
+                    if i64::try_from(after_cursor).is_err() {
+                        return Err(CoreError::InvalidCursor.into());
+                    }
+                    // Page size is bounded by the Core page limit, never by the
+                    // client's request, so one reply stays bounded.
+                    let page = self.core.get_snapshot_page(
+                        requester,
+                        &session_id,
+                        after_cursor,
+                        max_entries.clamp(1, SNAPSHOT_PAGE_ENTRIES as u32) as usize,
+                        &self.authority,
+                    )?;
+                    // Fail closed instead of emitting a page that violates the
+                    // frozen paging contract.
+                    validate_snapshot_page(
+                        &page.log,
+                        &session_id,
+                        after_cursor,
+                        page.next_cursor,
+                        page.snapshot_cursor,
+                        page.has_more,
+                    )
+                    .map_err(|_| CoreError::Integrity)?;
+                    CoreResult::GetSessionSnapshot(page.into())
+                }
+                CoreAction::GetDetail {
+                    session_id,
+                    detail_ref,
+                } => {
+                    if self.core.host_binding(&session_id)?.is_some()
+                        && !selected
+                            .iter()
+                            .any(|capability| capability == rovewire_protocol::exchange::CAPABILITY)
+                    {
+                        return Err(GatewayError::new(
+                            ErrorCode::UnsupportedCapability,
+                            rovewire_protocol::exchange::CAPABILITY,
+                        ));
+                    }
+                    CoreResult::GetDetail(self.core.get_detail(
+                        requester,
+                        &session_id,
+                        &detail_ref,
+                        &self.authority,
+                    )?)
+                }
+                CoreAction::Lookup { request_id } => CoreResult::Lookup(
+                    self.core
+                        .lookup(requester, &request_id, &self.authority)?
+                        .into(),
+                ),
+            }),
+            Command::Describe => self.host_describe(requester)?,
+            Command::Catalog {
                 host_refs,
                 workspace_ids,
             } => self.host_catalog(requester, &host_refs, &workspace_ids)?,
-            ApiRequest::HostBind {
+            Command::Bind {
                 request_id,
                 host_ref,
                 native_session_id,
@@ -1319,7 +1352,7 @@ impl Node {
                 import_after.as_deref(),
                 max_entries,
             )?,
-            ApiRequest::HostCreateSession {
+            Command::Create {
                 request_id,
                 host_ref,
                 workspace_id,
@@ -1331,193 +1364,18 @@ impl Node {
                 &workspace_id,
                 &profile_json,
             )?,
-            ApiRequest::HostInputCandidates {
+            Command::Candidates {
                 session_id,
                 kind,
                 query,
             } => self.host_input_candidates(requester, &session_id, kind, &query)?,
-            ApiRequest::HostLive {
-                session_id,
-                after_live_checkpoint,
-                max_frames,
-            } => self.host_live(
-                requester,
-                &session_id,
-                after_live_checkpoint.as_deref(),
-                max_frames,
-            )?,
-            ApiRequest::HostCancel {
+            Command::Cancel {
                 session_id,
                 attempt_id,
                 request_id,
             } => self.host_cancel(requester, &session_id, &attempt_id, &request_id)?,
-            ApiRequest::HostExchange(_)
-            | ApiRequest::DshSession { .. }
-            | ApiRequest::HostRead { .. }
-            | ApiRequest::HostAdmit { .. } => {
-                unreachable!("DSH requests are dispatched by the Gateway")
-            }
-            ApiRequest::CreateSession {
-                request_id,
-                workspace_id,
-                profile_json,
-            } => ApiResponse::CreateSession(
-                self.core
-                    .create_session(
-                        requester,
-                        &request_id,
-                        &workspace_id,
-                        &profile_json,
-                        &self.authority,
-                    )?
-                    .into(),
-            ),
-            ApiRequest::SubmitTurn { .. }
-            | ApiRequest::HostSubmit { .. }
-            | ApiRequest::HostSubmitAttached { .. } => {
-                unreachable!("submission is dispatched separately")
-            }
-            ApiRequest::HostAttachmentChunk {
-                session_id,
-                attachment,
-                offset,
-                data,
-            } => {
-                let root = self.attachment_root(requester, &session_id)?;
-                ApiResponse::HostAttachmentChunk(crate::attachments::put(
-                    root,
-                    requester,
-                    &session_id,
-                    &attachment,
-                    offset,
-                    &data,
-                )?)
-            }
-            ApiRequest::EventsAfter {
-                session_id,
-                saved_cursor,
-                max_entries,
-            } => {
-                if windows
-                    .0
-                    .lock()
-                    .expect("subscription window lock")
-                    .contains_key(&session_id)
-                {
-                    return Err(GatewayError::overloaded(
-                        "session batch awaiting acknowledgement",
-                    ));
-                }
-                // SQLite stores cursors as signed integers in this Core revision.
-                if i64::try_from(saved_cursor).is_err() {
-                    return Err(CoreError::InvalidCursor.into());
-                }
-                let batch = self.core.events_after(
-                    requester,
-                    &session_id,
-                    saved_cursor,
-                    max_entries.clamp(1, MAX_BATCH_ENTRIES as u32) as usize,
-                    &self.authority,
-                )?;
-                if saved_cursor > batch.latest_cursor {
-                    return Err(CoreError::InvalidCursor.into());
-                }
-                let last = batch.entries.last().map(|entry| entry.session_cursor);
-                let response = ApiResponse::EventsAfter(batch.into());
-                let batch = if let Some(cursor) = last {
-                    let mut held = windows.0.lock().expect("subscription window lock");
-                    if held.len() >= MAX_UNACKNOWLEDGED_SESSIONS {
-                        return Err(GatewayError::overloaded("subscription window full"));
-                    }
-                    held.insert(
-                        session_id.clone(),
-                        Window {
-                            cursor,
-                            sent: false,
-                        },
-                    );
-                    drop(held);
-                    Some(BatchTicket {
-                        windows,
-                        session_id,
-                        sent: false,
-                    })
-                } else {
-                    None
-                };
-                let bytes = encode(&Reply::Ok(response), MAX_RESPONSE_BYTES)?;
-                return Ok(EncodedReply { bytes, batch });
-            }
-            ApiRequest::AckCursor { session_id, cursor } => {
-                let mut held = windows.0.lock().expect("subscription window lock");
-                let covers_batch = held
-                    .get(&session_id)
-                    .filter(|window| cursor >= window.cursor);
-                if covers_batch.is_some_and(|window| !window.sent) {
-                    return Err(GatewayError::overloaded(
-                        "session batch still being written",
-                    ));
-                }
-                let release = covers_batch.is_some();
-                self.core
-                    .ack_cursor(requester, &session_id, cursor, &self.authority)?;
-                if release {
-                    held.remove(&session_id);
-                }
-                ApiResponse::AckCursor
-            }
-            ApiRequest::GetSessionSnapshot {
-                session_id,
-                after_cursor,
-                max_entries,
-            } => {
-                if i64::try_from(after_cursor).is_err() {
-                    return Err(CoreError::InvalidCursor.into());
-                }
-                // Page size is bounded by the Core page limit, never by the
-                // client's request, so one reply stays bounded.
-                let page = self.core.get_snapshot_page(
-                    requester,
-                    &session_id,
-                    after_cursor,
-                    max_entries.clamp(1, SNAPSHOT_PAGE_ENTRIES as u32) as usize,
-                    &self.authority,
-                )?;
-                // Fail closed instead of emitting a page that violates the
-                // frozen paging contract.
-                validate_snapshot_page(
-                    &page.log,
-                    &session_id,
-                    after_cursor,
-                    page.next_cursor,
-                    page.snapshot_cursor,
-                    page.has_more,
-                )
-                .map_err(|_| CoreError::Integrity)?;
-                ApiResponse::GetSessionSnapshot(page.into())
-            }
-            ApiRequest::GetDetail {
-                session_id,
-                detail_ref,
-            } => {
-                if self.core.host_binding(&session_id)?.is_some()
-                    && !selected
-                        .iter()
-                        .any(|capability| capability == HOST_SESSION_V1)
-                {
-                    return Err(GatewayError::new(
-                        ErrorCode::UnsupportedCapability,
-                        HOST_SESSION_V1,
-                    ));
-                }
-                ApiResponse::GetDetail(self.core.get_detail(
-                    requester,
-                    &session_id,
-                    &detail_ref,
-                    &self.authority,
-                )?)
-            }
-            ApiRequest::Lookup { request_id } => ApiResponse::Lookup(
+            Command::Submit { .. } => unreachable!(),
+            Command::Lookup { request_id } => Output::Lookup(
                 self.core
                     .lookup(requester, &request_id, &self.authority)?
                     .into(),

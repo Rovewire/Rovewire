@@ -2,7 +2,7 @@
 
 mod api;
 mod attachments;
-pub use attachments::{AttachmentRef, HOST_ATTACHMENTS_V1};
+
 pub mod bridge;
 #[cfg(feature = "node-core")]
 mod core_service;
@@ -18,17 +18,17 @@ mod transport;
 mod wire;
 
 pub use api::{
-    AgentTaskReceipt, ApiRequest, ApiResponse, AttemptView, ErrorCode, GatewayError,
-    HOST_NATIVE_SESSION_V1, HOST_SESSION_V1, HelloOffer, HostAccessMode, HostAdmission,
-    HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding, HostCatalogSession,
-    HostCreated, HostDescription, HostDescriptionList, HostImportWindow, HostInputCandidate,
-    HostInputKind, HostLiveFrame, HostLiveResponse, HostPresentationSegment, HostReadResponse,
-    HostWorkspaceAccess, Lookup, NATIVE_API, PullBatch, SESSION_PULL, SessionRecord, Snapshot,
-    TaskView, TurnOutcome,
+    AgentTaskReceipt, ApiRequest, ApiResponse, AttemptView, CoreAction, CoreResult, ErrorCode,
+    GatewayError, HelloOffer, Lookup, PullBatch, SessionRecord, Snapshot, TaskView, TurnOutcome,
+};
+pub(crate) use api::{
+    HostAccessMode, HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding,
+    HostCatalogSession, HostCreated, HostDescription, HostDescriptionList, HostImportWindow,
+    HostInputCandidate, HostInputKind, HostWorkspaceAccess,
 };
 #[cfg(feature = "node-core")]
 pub use core_service::CoreConfig;
-pub use dsh::{DSH_SESSION_V1, DshHost, DshSessionRequest};
+pub use dsh::DshHost;
 #[cfg(feature = "node-core")]
 pub use host_bridge::HostRuntime;
 #[cfg(feature = "node-core")]
@@ -40,5 +40,7 @@ pub use lifecycle::{
 };
 pub use pi_host::{PiHostConfiguration, PiHostSettings, PiHostSupervisor};
 pub use process::OwnedGatewayProcess;
+#[cfg(feature = "node-core")]
+pub use transport::CoreClient;
 pub use transport::{DirectMode, Gateway, GatewayConfig, GatewayHandle, Peer};
 pub use wire::ALPN;

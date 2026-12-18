@@ -361,6 +361,8 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
     let pi_settings = pi_host.map(Arc::new);
     #[cfg(feature = "node-core")]
+    let pi_enabled = pi_settings.is_some() && configuration.database.is_some();
+    #[cfg(feature = "node-core")]
     let host_runtime = match &pi_settings {
         Some(settings) => Some(HostRuntime::new(settings.clone())?),
         None => None,
@@ -508,6 +510,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
+    let dsh_enabled = configuration.dsh_host.is_some();
     let gateway = if let Some(dsh) = configuration.dsh_host {
         let token = std::fs::read_to_string(dsh.token_file)?;
         gateway.with_dsh_host(DshHost::new(
@@ -526,14 +529,10 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
 
     #[cfg(feature = "node-core")]
-    let gateway = match std::env::var("ROVEWIRE_R2_BRIDGES").as_deref() {
-        Ok(s @ ("dsh" | "pi" | "dsh,pi")) => gateway.with_r2(
-            &data_dir.join("sessions-r2.db"),
-            s.contains("dsh"),
-            s.contains("pi"),
-        )?,
-        Ok(_) => return Err("invalid explicit R2 bridge selection".into()),
-        Err(_) => gateway,
+    let gateway = if dsh_enabled || pi_enabled {
+        gateway.with_r2(&data_dir.join("sessions-r2.db"), dsh_enabled, pi_enabled)?
+    } else {
+        gateway
     };
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {

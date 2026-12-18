@@ -44,8 +44,9 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
             socket.read_exact(&mut buf).await.unwrap();
             let frame: Value = serde_json::from_slice(&buf).unwrap();
             assert_eq!(frame["peer"], id);
-            let req = &frame["request"];
+            let req = &frame["command"];
             let response = match req["op"].as_str().unwrap() {
+                "hello" => json!({"revision":2,"capability":"host_session_v1_r2"}),
                 "catalog" => {
                     json!({"workspaces":[{"id":"w","path":"private"}],"sessions":[{"id":"native-private","workspace_id":"w","title":"test"}]})
                 }

@@ -260,7 +260,10 @@ impl State {
     }
 
     fn dispatch(&mut self, frame: &Value) -> Result<Value, (&'static str, &'static str)> {
-        let request = &frame["request"];
+        let request = &frame["command"];
+        if request["op"] == "hello" {
+            return Ok(json!({"revision":2,"capability":"host_session_v1_r2"}));
+        }
         let op = request["op"].as_str().unwrap_or("");
         self.count(op);
         match op {
@@ -281,7 +284,7 @@ impl State {
             "open" => self.open(request),
             "create" => self.create(request),
             "read" => self.read(request),
-            "submit" | "submit_attached" => self.submit(request),
+            "submit" => self.submit(request),
             "live" => self.live(request),
             "cancel" => self.cancel(request),
             _ => Err(("invalid_request", "unknown operation")),

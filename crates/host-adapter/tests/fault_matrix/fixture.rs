@@ -7,9 +7,9 @@ use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
 use rovewire_core::host::AttemptContext;
 use rovewire_gateway::{
-    AgentTaskReceipt, ApiRequest, ApiResponse, CoreConfig, DirectMode, EndpointId, ErrorCode,
-    Executor, Gateway, GatewayConfig, GatewayError, Lookup, Peer, PullBatch, RelayMode, SecretKey,
-    SessionRecord, Snapshot, TurnOutcome,
+    AgentTaskReceipt, CoreAction, CoreClient, CoreConfig, CoreResult, DirectMode, EndpointId,
+    ErrorCode, Executor, Gateway, GatewayConfig, GatewayError, Lookup, PullBatch, RelayMode,
+    SecretKey, SessionRecord, Snapshot, TurnOutcome,
 };
 use rovewire_host_adapter::{
     FakeHost, HostAdapter, NativeEntry, NativeEvent, NativeHost, NativeOutcome, NativeToolCall,
@@ -148,7 +148,7 @@ pub async fn requester(relay: &str, key: &SecretKey, server: EndpointId) -> Gate
     requester
 }
 
-pub async fn link(requester: &Gateway, server: &Gateway) -> Peer {
+pub async fn link(requester: &Gateway, server: &Gateway) -> CoreClient {
     let acceptor = server.attach();
     let dialer = requester.attach();
     let addr = acceptor.addr();
@@ -162,54 +162,54 @@ pub async fn link(requester: &Gateway, server: &Gateway) -> Peer {
     })
     .await
     .unwrap();
-    incoming.unwrap();
-    outgoing.unwrap()
+    outgoing.unwrap();
+    incoming.unwrap().local_core()
 }
 
-pub fn create_request(id: &str) -> ApiRequest {
-    ApiRequest::CreateSession {
+pub fn create_request(id: &str) -> CoreAction {
+    CoreAction::CreateSession {
         request_id: id.into(),
         workspace_id: "fixture".into(),
         profile_json: PROFILE.into(),
     }
 }
 
-pub async fn create(peer: &Peer, id: &str) -> SessionRecord {
-    let ApiResponse::CreateSession(session) = peer.call(create_request(id)).await.unwrap() else {
+pub async fn create(peer: &CoreClient, id: &str) -> SessionRecord {
+    let CoreResult::CreateSession(session) = peer.call(create_request(id)).await.unwrap() else {
         panic!("expected a Session");
     };
     session
 }
 
-pub fn turn_request(session: &str, id: &str) -> ApiRequest {
-    ApiRequest::SubmitTurn {
+pub fn turn_request(session: &str, id: &str) -> CoreAction {
+    CoreAction::SubmitTurn {
         request_id: id.into(),
         session_id: session.into(),
         prompt: format!("prompt {id}"),
     }
 }
 
-pub async fn submit(peer: &Peer, session: &str, id: &str) -> TurnOutcome {
-    let ApiResponse::SubmitTurn(turn) = peer.call(turn_request(session, id)).await.unwrap() else {
+pub async fn submit(peer: &CoreClient, session: &str, id: &str) -> TurnOutcome {
+    let CoreResult::SubmitTurn(turn) = peer.call(turn_request(session, id)).await.unwrap() else {
         panic!("expected a Turn");
     };
     turn
 }
 
-pub fn lookup_request(id: &str) -> ApiRequest {
-    ApiRequest::Lookup {
+pub fn lookup_request(id: &str) -> CoreAction {
+    CoreAction::Lookup {
         request_id: id.into(),
     }
 }
 
-pub async fn lookup(peer: &Peer, id: &str) -> Lookup {
-    let ApiResponse::Lookup(result) = peer.call(lookup_request(id)).await.unwrap() else {
+pub async fn lookup(peer: &CoreClient, id: &str) -> Lookup {
+    let CoreResult::Lookup(result) = peer.call(lookup_request(id)).await.unwrap() else {
         panic!("expected a Lookup");
     };
     result
 }
 
-pub async fn wait_for_task(peer: &Peer, id: &str, state: AgentTaskState) -> AgentTaskReceipt {
+pub async fn wait_for_task(peer: &CoreClient, id: &str, state: AgentTaskState) -> AgentTaskReceipt {
     timeout(DEADLINE, async {
         loop {
             if let Lookup::Task(task) = lookup(peer, id).await
@@ -224,38 +224,38 @@ pub async fn wait_for_task(peer: &Peer, id: &str, state: AgentTaskState) -> Agen
     .unwrap_or_else(|_| panic!("{id} did not reach {state:?}"))
 }
 
-pub fn pull_request(session: &str, cursor: u64, max: u32) -> ApiRequest {
-    ApiRequest::EventsAfter {
+pub fn pull_request(session: &str, cursor: u64, max: u32) -> CoreAction {
+    CoreAction::EventsAfter {
         session_id: session.into(),
         saved_cursor: cursor,
         max_entries: max,
     }
 }
 
-pub fn ack_request(session: &str, cursor: u64) -> ApiRequest {
-    ApiRequest::AckCursor {
+pub fn ack_request(session: &str, cursor: u64) -> CoreAction {
+    CoreAction::AckCursor {
         session_id: session.into(),
         cursor,
     }
 }
 
-pub fn snapshot_request(session: &str, cursor: u64, max: u32) -> ApiRequest {
-    ApiRequest::GetSessionSnapshot {
+pub fn snapshot_request(session: &str, cursor: u64, max: u32) -> CoreAction {
+    CoreAction::GetSessionSnapshot {
         session_id: session.into(),
         after_cursor: cursor,
         max_entries: max,
     }
 }
 
-pub fn detail_request(session: &str, reference: &DetailRef) -> ApiRequest {
-    ApiRequest::GetDetail {
+pub fn detail_request(session: &str, reference: &DetailRef) -> CoreAction {
+    CoreAction::GetDetail {
         session_id: session.into(),
         detail_ref: reference.id.clone(),
     }
 }
 
-pub async fn pull(peer: &Peer, session: &str, cursor: u64, max: u32) -> PullBatch {
-    let ApiResponse::EventsAfter(batch) =
+pub async fn pull(peer: &CoreClient, session: &str, cursor: u64, max: u32) -> PullBatch {
+    let CoreResult::EventsAfter(batch) =
         peer.call(pull_request(session, cursor, max)).await.unwrap()
     else {
         panic!("expected a PullBatch");
@@ -263,8 +263,8 @@ pub async fn pull(peer: &Peer, session: &str, cursor: u64, max: u32) -> PullBatc
     batch
 }
 
-pub async fn snapshot(peer: &Peer, session: &str) -> Snapshot {
-    let ApiResponse::GetSessionSnapshot(page) =
+pub async fn snapshot(peer: &CoreClient, session: &str) -> Snapshot {
+    let CoreResult::GetSessionSnapshot(page) =
         peer.call(snapshot_request(session, 0, 256)).await.unwrap()
     else {
         panic!("expected a Snapshot");
@@ -272,7 +272,7 @@ pub async fn snapshot(peer: &Peer, session: &str) -> Snapshot {
     page
 }
 
-pub async fn denied(peer: &Peer, request: ApiRequest, code: ErrorCode) {
+pub async fn denied(peer: &CoreClient, request: CoreAction, code: ErrorCode) {
     assert_eq!(
         peer.call(request.clone())
             .await
@@ -376,21 +376,21 @@ impl NativeHost for GatedHost {
 
 /// Bridge Replica's synchronous source onto real Gateway calls from a blocking worker.
 pub struct WireSource {
-    peer: Peer,
+    peer: Option<CoreClient>,
     runtime: Handle,
     pub pull_override: Option<u64>,
     pub pulls: Vec<u64>,
     pub acks: Vec<u64>,
     pub pages: Vec<(u64, u64, bool)>,
-    pub after_snapshot: Option<ApiRequest>,
+    pub after_snapshot: Option<CoreAction>,
     pub tail_turn: Option<TurnOutcome>,
-    pub crash_before_apply: bool,
+    crash_batch: Option<PullBatch>,
 }
 
 impl WireSource {
-    pub fn new(peer: &Peer) -> Self {
+    pub fn new(peer: &CoreClient) -> Self {
         Self {
-            peer: peer.clone(),
+            peer: Some(peer.clone()),
             runtime: Handle::current(),
             pull_override: None,
             pulls: vec![],
@@ -398,13 +398,26 @@ impl WireSource {
             pages: vec![],
             after_snapshot: None,
             tail_turn: None,
-            crash_before_apply: false,
+            crash_batch: None,
         }
     }
 
-    fn call(&self, request: ApiRequest) -> Result<ApiResponse, SourceError> {
+    pub fn crash_source(batch: PullBatch) -> Self {
+        Self {
+            peer: None,
+            runtime: Handle::current(),
+            pull_override: None,
+            pulls: vec![],
+            acks: vec![],
+            pages: vec![],
+            after_snapshot: None,
+            tail_turn: None,
+            crash_batch: Some(batch),
+        }
+    }
+    fn call(&self, request: CoreAction) -> Result<CoreResult, SourceError> {
         self.runtime
-            .block_on(self.peer.call(request))
+            .block_on(self.peer.as_ref().unwrap().call(request))
             .map_err(|error| match error {
                 GatewayError {
                     code: ErrorCode::StaleCursor,
@@ -432,17 +445,18 @@ impl SyncSource for WireSource {
         saved: u64,
         max: usize,
     ) -> Result<EventBatch, SourceError> {
+        if let Some(batch) = self.crash_batch.take() {
+            assert!(!batch.entries.is_empty());
+            std::process::exit(CRASH_EXIT);
+        }
         let cursor = self.pull_override.take().unwrap_or(saved);
         self.pulls.push(cursor);
-        let ApiResponse::EventsAfter(batch) =
+        let CoreResult::EventsAfter(batch) =
             self.call(pull_request(session, cursor, max.try_into().unwrap()))?
         else {
             panic!("expected an EventsAfter reply");
         };
-        if self.crash_before_apply {
-            assert!(!batch.entries.is_empty());
-            std::process::exit(CRASH_EXIT);
-        }
+
         Ok(EventBatch {
             entries: batch.entries,
             latest_cursor: batch.latest_cursor,
@@ -452,7 +466,7 @@ impl SyncSource for WireSource {
     fn ack_cursor(&mut self, session: &str, cursor: u64) -> Result<(), SourceError> {
         assert_eq!(
             self.call(ack_request(session, cursor))?,
-            ApiResponse::AckCursor
+            CoreResult::AckCursor
         );
         self.acks.push(cursor);
         Ok(())
@@ -464,7 +478,7 @@ impl SyncSource for WireSource {
         cursor: u64,
         max: usize,
     ) -> Result<SnapshotPage, SourceError> {
-        let ApiResponse::GetSessionSnapshot(page) =
+        let CoreResult::GetSessionSnapshot(page) =
             self.call(snapshot_request(session, cursor, max.try_into().unwrap()))?
         else {
             panic!("expected a Snapshot reply");
@@ -473,7 +487,7 @@ impl SyncSource for WireSource {
         if !page.has_more
             && let Some(request) = self.after_snapshot.take()
         {
-            let ApiResponse::SubmitTurn(turn) = self.call(request)? else {
+            let CoreResult::SubmitTurn(turn) = self.call(request)? else {
                 panic!("expected a suffix Turn");
             };
             self.tail_turn = Some(turn);
@@ -482,7 +496,7 @@ impl SyncSource for WireSource {
     }
 
     fn get_detail(&mut self, session: &str, id: &str) -> Result<DetailPayload, SourceError> {
-        let ApiResponse::GetDetail(content) = self.call(ApiRequest::GetDetail {
+        let CoreResult::GetDetail(content) = self.call(CoreAction::GetDetail {
             session_id: session.into(),
             detail_ref: id.into(),
         })?
@@ -496,7 +510,7 @@ impl SyncSource for WireSource {
     }
 }
 
-pub async fn sync(path: &Path, peer: &Peer, session: &str) -> rovewire_replica::PullReport {
+pub async fn sync(path: &Path, peer: &CoreClient, session: &str) -> rovewire_replica::PullReport {
     let mut source = WireSource::new(peer);
     let path = path.to_owned();
     let session = session.to_owned();

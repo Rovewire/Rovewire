@@ -16,7 +16,7 @@ use tokio::time::timeout;
 
 #[cfg(feature = "node-core")]
 use crate::CoreConfig;
-use crate::api::{HOST_NATIVE_SESSION_V1, HOST_SESSION_V1, SUPPORTED};
+
 #[cfg(feature = "node-core")]
 use crate::core_service::{CoreService, Windows};
 #[cfg(feature = "node-core")]
@@ -28,8 +28,8 @@ use crate::wire::{
     encode, read_message, write_frame,
 };
 use crate::{
-    ApiRequest, ApiResponse, DSH_SESSION_V1, DshHost, EndpointAddr, EndpointId, ErrorCode,
-    GatewayError, HelloOffer, RelayMode, SecretKey,
+    ApiRequest, ApiResponse, DshHost, EndpointAddr, EndpointId, ErrorCode, GatewayError,
+    HelloOffer, RelayMode, SecretKey,
 };
 
 #[cfg(feature = "node-core")]
@@ -195,7 +195,7 @@ impl Gateway {
 
     /// Install the local Pi host runtime before sharing the Gateway's first
     /// attachment. With a runtime installed the Gateway accepts and offers the
-    /// optional `host_session_v1` capability.
+    /// R2 capability.
     #[cfg(feature = "node-core")]
     pub async fn with_host_session(mut self, runtime: HostRuntime) -> Result<Self, GatewayError> {
         if let Some(core) = &self.handle.0.core {
@@ -295,13 +295,6 @@ impl GatewayHandle {
     pub fn detach(self) {}
 
     pub async fn dial(&self, remote: EndpointAddr) -> Result<Peer, GatewayError> {
-        #[cfg(feature = "node-core")]
-        let offer = if self.0.host.is_some() {
-            HelloOffer::with_host_session()
-        } else {
-            HelloOffer::default()
-        };
-        #[cfg(not(feature = "node-core"))]
         let offer = HelloOffer::default();
         self.dial_with_offer(remote, offer).await
     }
@@ -353,22 +346,22 @@ impl GatewayHandle {
             let conn = incoming.await.map_err(|_| GatewayError::disconnected())?;
             let authenticated = self.0.allowed_peers.contains(&conn.remote_id());
             #[cfg(feature = "node-core")]
-            let host_available = self.0.host.is_some();
+            let r2 = authenticated
+                && (self.0.r2.is_none() || {
+                    let peer = conn.remote_id();
+                    if let Some(dsh) = &self.0.dsh {
+                        dsh.probe(peer).await?;
+                    }
+                    if let Some(pi) = self.0.host.clone() {
+                        tokio::task::spawn_blocking(move || pi.bridge().probe(&peer.to_string()))
+                            .await
+                            .map_err(|_| GatewayError::unavailable())??;
+                    }
+                    true
+                });
             #[cfg(not(feature = "node-core"))]
-            let host_available = false;
-            #[cfg(feature = "node-core")]
-            let r2 = self.0.r2.is_some();
-            #[cfg(not(feature = "node-core"))]
-            let r2 = false;
-            match accept_negotiate(
-                &conn,
-                authenticated,
-                self.0.dsh.is_some(),
-                host_available,
-                r2,
-            )
-            .await
-            {
+            let r2 = authenticated;
+            match accept_negotiate(&conn, authenticated, r2).await {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
                     close(&conn);
@@ -381,6 +374,8 @@ impl GatewayHandle {
 
     fn serve(&self, conn: Connection, selected: Vec<String>, slot: OwnedSemaphorePermit) -> Peer {
         let link = Arc::new(Link {
+            #[cfg(feature = "node-core")]
+            owner: Arc::downgrade(&self.0),
             #[cfg(feature = "node-core")]
             requester: conn.remote_id().to_string(),
             conn,
@@ -396,6 +391,8 @@ impl GatewayHandle {
 }
 
 struct Link {
+    #[cfg(feature = "node-core")]
+    owner: std::sync::Weak<State>,
     conn: Connection,
     #[cfg(feature = "node-core")]
     requester: String,
@@ -494,7 +491,7 @@ async fn dial_negotiate(
     let selected = reply.into_result()?;
     let names: Vec<_> = selected.iter().map(String::as_str).collect();
     let expected = select(decode::<Hello>(&body)?, &names)?;
-    if expected == selected && (!names.contains(&CAPABILITY) || names.contains(&HOST_SESSION_V1)) {
+    if expected == selected && names.contains(&CAPABILITY) {
         Ok(selected)
     } else {
         Err(GatewayError::new(
@@ -507,8 +504,7 @@ async fn dial_negotiate(
 async fn accept_negotiate(
     conn: &Connection,
     authenticated: bool,
-    dsh_available: bool,
-    host_available: bool,
+
     r2: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
@@ -518,27 +514,13 @@ async fn accept_negotiate(
     let hello = read_message::<Hello>(&mut receive, MAX_HELLO_BYTES).await;
     let result = if authenticated {
         hello.and_then(|hello| {
-            let mut supported = SUPPORTED.to_vec();
-            let native_host = dsh_available
-                && hello.offers(HOST_SESSION_V1)
-                && hello.offers(HOST_NATIVE_SESSION_V1);
-            if dsh_available {
-                supported.push(DSH_SESSION_V1);
+            if !hello.offers(CAPABILITY) || !r2 {
+                return Err(GatewayError::new(
+                    ErrorCode::UnsupportedCapability,
+                    CAPABILITY,
+                ));
             }
-            if native_host {
-                supported.push(HOST_NATIVE_SESSION_V1);
-            }
-            if host_available {
-                supported.push(crate::HOST_ATTACHMENTS_V1);
-            }
-            let session2 = r2 && hello.offers(HOST_SESSION_V1) && hello.offers(CAPABILITY);
-            if session2 {
-                supported.push(CAPABILITY);
-            }
-            if host_available || native_host || session2 {
-                supported.push(HOST_SESSION_V1);
-            }
-            select(hello, &supported)
+            select(hello, &[CAPABILITY])
         })
     } else {
         Err(GatewayError::authentication())
@@ -621,106 +603,27 @@ async fn dispatch(
     request: ApiRequest,
 ) -> Result<EncodedReply, GatewayError> {
     request.check_capabilities(&link.selected)?;
-    if let ApiRequest::HostExchange(x) = request {
+    {
         #[cfg(feature = "node-core")]
         if let Some(rt) = &state.r2 {
-            let reply = rt.exchange(state, link, &x).await;
-            return encode(
-                &Reply::Ok(ApiResponse::HostExchange(reply)),
-                MAX_RESPONSE_BYTES,
-            )
-            .map(EncodedReply::plain);
+            let response = match request {
+                ApiRequest::HostExchange(x) => {
+                    ApiResponse::HostExchange(rt.exchange(state, link, &x).await)
+                }
+                ApiRequest::FileTransfer { op, body } => ApiResponse::FileTransfer(
+                    rt.file(state, link, op, body)
+                        .await
+                        .map_err(|e| GatewayError::new(ErrorCode::InvalidRequest, e))?,
+                ),
+            };
+            return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
         }
-        let _ = x;
+
         return Err(GatewayError::new(
             ErrorCode::UnsupportedCapability,
             CAPABILITY,
         ));
     }
-    if link
-        .selected
-        .iter()
-        .any(|capability| capability == HOST_NATIVE_SESSION_V1)
-    {
-        let peer = link.conn.remote_id();
-        if !state.allowed_peers.contains(&peer) {
-            return Err(GatewayError::authentication());
-        }
-        let host = state.dsh.as_ref().ok_or_else(GatewayError::unavailable)?;
-        #[cfg(feature = "node-core")]
-        if state.host.is_some() {
-            if let ApiRequest::HostCatalog { host_refs, .. } = &request {
-                if host_refs.is_empty()
-                    || (host_refs.iter().any(|id| id == DSH_HOST_REF)
-                        && host_refs.iter().any(|id| id != DSH_HOST_REF))
-                {
-                    return Err(GatewayError::new(
-                        ErrorCode::InvalidRequest,
-                        "Select one host for its workspace catalog",
-                    ));
-                }
-            }
-        }
-        if let Some(response) = host.host_request(peer, &request).await? {
-            #[cfg(feature = "node-core")]
-            let response = {
-                let mut response = response;
-                if let ApiResponse::HostDescribe(described) = &mut response
-                    && state.host.is_some()
-                    && let Some(core) = &state.core
-                    && let Ok(published) = core
-                        .call(
-                            link.requester.clone(),
-                            link.selected.clone(),
-                            ApiRequest::HostDescribe,
-                            link.windows.clone(),
-                        )
-                        .await
-                    && let Reply::Ok(ApiResponse::HostDescribe(other)) =
-                        decode::<Reply<ApiResponse>>(&published.bytes)?
-                {
-                    described.hosts.extend(other.hosts);
-                }
-                response
-            };
-            return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
-        }
-    }
-    if matches!(
-        request,
-        ApiRequest::HostRead { .. } | ApiRequest::HostAdmit { .. }
-    ) {
-        return Err(GatewayError::new(
-            ErrorCode::UnsupportedCapability,
-            "Host does not provide native presentation and admission",
-        ));
-    }
-    if let ApiRequest::DshSession { request } = request {
-        let peer = link.conn.remote_id();
-        if !state.allowed_peers.contains(&peer) {
-            return Err(GatewayError::authentication());
-        }
-        let host = state.dsh.as_ref().ok_or_else(GatewayError::unavailable)?;
-        let body = host.request(peer, request).await?;
-        return encode(
-            &Reply::Ok(ApiResponse::DshSession(body)),
-            MAX_RESPONSE_BYTES,
-        )
-        .map(EncodedReply::plain);
-    }
-    #[cfg(feature = "node-core")]
-    if let Some(core) = &state.core {
-        return core
-            .call(
-                link.requester.clone(),
-                link.selected.clone(),
-                request,
-                link.windows.clone(),
-            )
-            .await;
-    }
-    let _ = state;
-    Err(GatewayError::unavailable())
 }
 
 async fn send_message(send: &mut SendStream, body: &[u8]) -> Result<(), GatewayError> {
@@ -739,4 +642,49 @@ pub(crate) async fn deadline<T>(
     timeout(duration, operation)
         .await
         .map_err(|_| GatewayError::timeout())?
+}
+
+/// In-process Core access for an authenticated endpoint. Never sent over Iroh.
+/// A configured host must go through binding and admission via R2.
+#[cfg(feature = "node-core")]
+#[derive(Clone)]
+pub struct CoreClient(Peer);
+#[cfg(feature = "node-core")]
+impl Peer {
+    pub fn local_core(self) -> CoreClient {
+        CoreClient(self)
+    }
+}
+#[cfg(feature = "node-core")]
+impl CoreClient {
+    pub fn detach(self) {
+        self.0.detach()
+    }
+    pub async fn call(&self, action: crate::CoreAction) -> Result<crate::CoreResult, GatewayError> {
+        use crate::api::{Command, Output};
+        let link = &self.0.0;
+        let state = link
+            .owner
+            .upgrade()
+            .ok_or_else(GatewayError::disconnected)?;
+        if state.r2.is_some()
+            || state.dsh.is_some()
+            || state.host.is_some()
+            || !state.allowed_peers.contains(&self.0.id())
+        {
+            return Err(GatewayError::authentication());
+        }
+        let core = state.core.as_ref().ok_or_else(GatewayError::unavailable)?;
+        let data = tokio::select! {
+            biased;
+            _=link.conn.closed()=>return Err(GatewayError::disconnected()),
+            reply=core.call(link.requester.clone(),vec![],Command::Local(action),link.windows.clone())=>reply?,
+        };
+        let result = decode::<Reply<Output>>(&data.bytes)?.into_result()?;
+        data.finish(|| Ok(()))?;
+        match result {
+            Output::Local(value) => Ok(value),
+            _ => Err(GatewayError::unavailable()),
+        }
+    }
 }

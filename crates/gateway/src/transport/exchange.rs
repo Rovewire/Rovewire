@@ -1,5 +1,6 @@
-//! Opt-in session service. Never probe a legacy local endpoint with an R2 request.
+//! Authenticated R2 session service.
 use super::*;
+use crate::api::{Command, Output};
 use crate::{HostAccessMode, HostCatalog, HostCatalogSession};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rovewire_core::{
@@ -351,6 +352,55 @@ impl Runtime {
         .await
         .map_err(|_| "gateway_unavailable")?
     }
+    pub(super) async fn file(
+        &self,
+        state: &State,
+        link: &Link,
+        op: String,
+        body: Value,
+    ) -> R<Value> {
+        let route = Route {
+            rt: self,
+            state,
+            link,
+        };
+        route.check().await?;
+        let peer = link.requester.clone();
+        if op == "grant" {
+            let owner = peer.clone();
+            let sid = s(&body, "session_id");
+            let b = self.db(move |j| j.binding(&owner, &sid)).await?;
+            if b.binding != body["binding_id"] || b.mode != "continue" {
+                return Err("grant_denied");
+            }
+            route.allowed(&b.host, &b.workspace, true).await?;
+            return self
+                .db(move |j| j.grant_file(&peer, &b, &s(&body, "resource_id")))
+                .await;
+        }
+        let action = match op.as_str() {
+            "begin" => "resource.begin",
+            "write" => "resource.write",
+            "finish" => "resource.finish",
+            "read" => "resource.read",
+            _ => return Err("invalid_request"),
+        };
+        let bytes = if op == "write" {
+            STANDARD
+                .decode(s(&body, "data"))
+                .map_err(|_| "invalid_request")?
+        } else {
+            vec![]
+        };
+        self.db(move |j| {
+            let (mut answer, chunk) = j.transfer(&peer, "", action, &body, &bytes)?;
+            if op == "read" {
+                answer["data"] = json!(STANDARD.encode(chunk))
+            }
+            Ok(answer)
+        })
+        .await
+    }
     pub(super) async fn exchange(&self, state: &State, link: &Link, x: &Exchange) -> Value {
         let route = Route {
             rt: self,
@@ -389,7 +439,7 @@ impl Route<'_> {
         }
         Ok(())
     }
-    async fn api(&self, dsh: bool, req: ApiRequest) -> R<ApiResponse> {
+    async fn api(&self, dsh: bool, req: Command) -> R<Output> {
         if dsh {
             if !self.rt.dsh {
                 return Err("unsupported_capability");
@@ -399,7 +449,7 @@ impl Route<'_> {
                 .dsh
                 .as_ref()
                 .ok_or("gateway_unavailable")?
-                .host_request(self.link.conn.remote_id(), &req)
+                .execute(self.link.conn.remote_id(), &req)
                 .await
                 .map_err(code)?
                 .ok_or("unsupported_capability");
@@ -420,7 +470,7 @@ impl Route<'_> {
             )
             .await
             .map_err(code)?;
-        decode::<Reply<ApiResponse>>(&data.bytes)
+        decode::<Reply<Output>>(&data.bytes)
             .and_then(Reply::into_result)
             .map_err(code)
     }
@@ -428,14 +478,14 @@ impl Route<'_> {
         match self
             .api(
                 h == DSH_HOST_REF,
-                ApiRequest::HostCatalog {
+                Command::Catalog {
                     host_refs: vec![h.into()],
                     workspace_ids: vec![],
                 },
             )
             .await?
         {
-            ApiResponse::HostCatalog(c) => Ok(c),
+            Output::Catalog(c) => Ok(c),
             _ => Err("gateway_unavailable"),
         }
     }
@@ -523,9 +573,7 @@ impl Route<'_> {
                 if !(if dsh { self.rt.dsh } else { self.rt.pi }) {
                     continue;
                 }
-                let ApiResponse::HostDescribe(list) =
-                    self.api(dsh, ApiRequest::HostDescribe).await?
-                else {
+                let Output::Describe(list) = self.api(dsh, Command::Describe).await? else {
                     return Err("gateway_unavailable");
                 };
                 for h in list.hosts {
@@ -631,12 +679,12 @@ impl Route<'_> {
                             let result = self
                                 .api(
                                     false,
-                                    ApiRequest::Lookup {
+                                    Command::Lookup {
                                         request_id: id.clone(),
                                     },
                                 )
                                 .await?;
-                            let ApiResponse::Lookup(crate::Lookup::Task(task)) = result else {
+                            let Output::Lookup(crate::Lookup::Task(task)) = result else {
                                 return Err("outcome_unknown");
                             };
                             if outcome["task_id"] != task.task_id {
@@ -1037,13 +1085,13 @@ impl Route<'_> {
                     profile[key] = value.clone();
                 }
             }
-            let req = ApiRequest::HostCreateSession {
+            let req = Command::Create {
                 request_id,
                 host_ref: h.into(),
                 workspace_id: w.into(),
                 profile_json: profile.to_string(),
             };
-            let ApiResponse::HostCreateSession(created) = self.api(dsh, req).await? else {
+            let Output::Create(created) = self.api(dsh, req).await? else {
                 return Err("outcome_unknown");
             };
             (
@@ -1058,7 +1106,7 @@ impl Route<'_> {
             let response = if dsh {
                 self.api(
                     true,
-                    ApiRequest::HostBind {
+                    Command::Bind {
                         request_id,
                         host_ref: h.into(),
                         native_session_id: entry.native_session_id,
@@ -1085,11 +1133,11 @@ impl Route<'_> {
                     )
                     .await
                     .map_err(code)?;
-                decode::<Reply<ApiResponse>>(&data.bytes)
+                decode::<Reply<Output>>(&data.bytes)
                     .and_then(Reply::into_result)
                     .map_err(code)?
             };
-            let ApiResponse::HostBind(opened) = response else {
+            let Output::Bind(opened) = response else {
                 return Err("outcome_unknown");
             };
             (opened.session_id, opened.binding_id, native)
@@ -1194,7 +1242,11 @@ impl Route<'_> {
         }
         Ok(v["result"].take())
     }
-    async fn attachments(&self, b: &Binding, items: &[Value]) -> R<Vec<crate::AttachmentRef>> {
+    async fn attachments(
+        &self,
+        b: &Binding,
+        items: &[Value],
+    ) -> R<Vec<rovewire_core::host::AttemptAttachment>> {
         let mut refs = Vec::new();
         let mut total = 0;
         let mut files = false;
@@ -1206,7 +1258,7 @@ impl Route<'_> {
             );
             let (meta, bytes) = self.rt.db(move |j| j.blob(&peer, &binding, &id)).await?;
             total += bytes.len();
-            if total > 16777216 || bytes.is_empty() {
+            if total > 16777216 {
                 return Err("payload_too_large");
             }
             let media_type = s(&meta, "media_type");
@@ -1228,26 +1280,27 @@ impl Route<'_> {
             {
                 return Err("unsupported_semantics");
             }
-            let attachment = crate::AttachmentRef {
+            crate::attachments::validate_image(&media_type, &bytes).map_err(code)?;
+            let root = self
+                .state
+                .host
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .settings()
+                .data_dir()
+                .to_owned();
+            let size = bytes.len() as u64;
+            let path =
+                tokio::task::spawn_blocking(move || crate::attachments::materialize(&root, &bytes))
+                    .await
+                    .map_err(|_| "gateway_unavailable")??;
+            let attachment = rovewire_core::host::AttemptAttachment {
+                path,
                 sha256: s(&meta, "sha256"),
-                bytes: bytes.len() as u64,
+                bytes: size,
                 media_type,
                 name: meta["name"].as_str().unwrap_or("attachment").into(),
             };
-            for (i, chunk) in bytes.chunks(16384).enumerate() {
-                let request = ApiRequest::HostAttachmentChunk {
-                    session_id: b.local.clone(),
-                    attachment: attachment.clone(),
-                    offset: (i * 16384) as u64,
-                    data: STANDARD.encode(chunk),
-                };
-                let ApiResponse::HostAttachmentChunk(next) = self.api(false, request).await? else {
-                    return Err("integrity_failure");
-                };
-                if next < ((i * 16384) + chunk.len()) as u64 {
-                    return Err("integrity_failure");
-                }
-            }
             refs.push(attachment);
         }
         Ok(refs)
@@ -1358,20 +1411,11 @@ impl Route<'_> {
                 let origin = start_origin(digest, client, &b);
                 let prompt = s(&body["content"][0], "text");
                 let content = body["content"].as_array().ok_or("invalid_request")?;
-                let req = if content.len() > 1 {
-                    let attachments = self.attachments(&b, &content[1..]).await?;
-                    ApiRequest::HostSubmitAttached {
-                        session_id: b.local,
-                        request_id,
-                        prompt,
-                        attachments,
-                    }
-                } else {
-                    ApiRequest::HostSubmit {
-                        session_id: b.local,
-                        request_id,
-                        prompt,
-                    }
+                let req = Command::Submit {
+                    request_id: request_id.clone(),
+                    session_id: b.local.clone(),
+                    prompt,
+                    files: self.attachments(&b, &content[1..]).await?,
                 };
                 let data = self
                     .state
@@ -1386,10 +1430,10 @@ impl Route<'_> {
                     )
                     .await
                     .map_err(code)?;
-                let response = decode::<Reply<ApiResponse>>(&data.bytes)
+                let response = decode::<Reply<Output>>(&data.bytes)
                     .and_then(Reply::into_result)
                     .map_err(code)?;
-                let ApiResponse::HostSubmit(r) = response else {
+                let Output::Submit(r) = response else {
                     return Err("outcome_unknown");
                 };
                 Ok(start_receipt(&x.request_id, client, r))
@@ -1410,13 +1454,13 @@ impl Route<'_> {
                 let attempt_id = s(body, "attempt_id");
                 // HostBridge submits the Core attempt ID as Pi's native journal key.
                 let request_id = attempt_id.clone();
-                let req = ApiRequest::HostCancel {
+                let req = Command::Cancel {
                     session_id: b.local,
                     attempt_id: attempt_id.clone(),
                     request_id,
                 };
                 match self.api(false, req).await? {
-                    ApiResponse::HostCancel(r)
+                    Output::Cancel(r)
                         if r.cancelled
                             && r.evidence["attempt_id"] == attempt_id
                             && r.evidence["agent_settled_aborted"] == true =>
@@ -1430,12 +1474,12 @@ impl Route<'_> {
             }
             "command.invoke" if !dsh => {
                 let name = s(body, "command_id");
-                let query = ApiRequest::HostInputCandidates {
+                let query = Command::Candidates {
                     session_id: b.local.clone(),
                     kind: crate::HostInputKind::Command,
                     query: name.clone(),
                 };
-                let ApiResponse::HostInputCandidates(items) = self.api(false, query).await? else {
+                let Output::Candidates(items) = self.api(false, query).await? else {
                     return Err("gateway_unavailable");
                 };
                 if items
@@ -1453,12 +1497,13 @@ impl Route<'_> {
                 } else {
                     format!("/{name} {args}")
                 };
-                let req = ApiRequest::HostSubmit {
+                let req = Command::Submit {
+                    files: vec![],
                     session_id: b.local,
                     request_id,
                     prompt,
                 };
-                let ApiResponse::HostSubmit(r) = self.api(false, req).await? else {
+                let Output::Submit(r) = self.api(false, req).await? else {
                     return Err("outcome_unknown");
                 };
                 let mut receipt = json!({"receipt_id":x.request_id,"command_id":name,"task_id":r.task_id,"state":r.state});
@@ -1473,12 +1518,12 @@ impl Route<'_> {
                 }
                 let kind = serde_json::from_value(body["kind"].clone())
                     .map_err(|_| "unsupported_semantics")?;
-                let req = ApiRequest::HostInputCandidates {
+                let req = Command::Candidates {
                     session_id: b.local,
                     kind,
                     query: s(body, "query"),
                 };
-                let ApiResponse::HostInputCandidates(items) = self.api(false, req).await? else {
+                let Output::Candidates(items) = self.api(false, req).await? else {
                     return Err("gateway_unavailable");
                 };
                 let mut v = json!({"candidates":items});

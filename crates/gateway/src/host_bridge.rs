@@ -98,6 +98,7 @@ impl BridgeError {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum LocalRequest<'a> {
+    Hello,
     HostExchange {
         exchange: &'a Value,
     },
@@ -135,19 +136,8 @@ enum LocalRequest<'a> {
         prompt: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
-    },
-    SubmitAttached {
-        session_id: &'a str,
-        request_id: &'a str,
-        prompt: &'a str,
+        #[serde(skip_serializing_if = "<[rovewire_core::host::AttemptAttachment]>::is_empty")]
         attachments: &'a [rovewire_core::host::AttemptAttachment],
-    },
-    Live {
-        session_id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        after_live_checkpoint: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max_frames: Option<u32>,
     },
     Cancel {
         session_id: &'a str,
@@ -164,7 +154,7 @@ enum LocalRequest<'a> {
 impl LocalRequest<'_> {
     fn response_start_timeout(&self) -> Duration {
         match self {
-            Self::Submit { .. } | Self::SubmitAttached { .. } => SUBMIT_TIMEOUT,
+            Self::Submit { .. } => SUBMIT_TIMEOUT,
             _ => RPC_TIMEOUT,
         }
     }
@@ -190,7 +180,8 @@ impl LocalRequest<'_> {
 struct LocalFrame<'a> {
     token: &'a str,
     peer: &'a str,
-    request: &'a LocalRequest<'a>,
+    revision: u8,
+    command: &'a LocalRequest<'a>,
 }
 
 #[derive(Deserialize)]
@@ -231,9 +222,6 @@ pub(crate) struct DescribeData {
     pub(crate) instance_id: String,
     pub(crate) host_ref: String,
     pub(crate) display_name: String,
-    pub(crate) operations: Vec<String>,
-    #[serde(default)]
-    pub(crate) constraints: Value,
 }
 
 #[derive(Deserialize)]
@@ -319,16 +307,6 @@ pub(crate) struct DetailData {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct LiveData {
-    #[serde(default)]
-    pub(crate) frames: Vec<Value>,
-    #[serde(default)]
-    pub(crate) next_live_checkpoint: Option<String>,
-    #[serde(default)]
-    pub(crate) has_more: bool,
-}
-
-#[derive(Deserialize)]
 pub(crate) struct CancelData {
     #[serde(default)]
     pub(crate) cancelled: bool,
@@ -366,7 +344,8 @@ impl PiBridge {
         let frame = serde_json::to_vec(&LocalFrame {
             token: &self.token,
             peer,
-            request,
+            revision: 2,
+            command: request,
         })
         .map_err(|_| BridgeError::invalid("request could not be encoded"))?;
         if frame.len() > MAX_LOCAL_REQUEST_BYTES {
@@ -413,6 +392,16 @@ impl PiBridge {
         Err(BridgeError::new(error.code, error.message))
     }
 
+    pub(crate) fn probe(&self, peer: &str) -> Result<(), GatewayError> {
+        if self
+            .request(peer, &LocalRequest::Hello)
+            .map_err(|_| GatewayError::unavailable())?
+            != serde_json::json!({"capability":"host_session_v1_r2","revision":2})
+        {
+            return Err(GatewayError::unavailable());
+        }
+        Ok(())
+    }
     pub(crate) fn exchange(&self, peer: &str, exchange: &Value) -> Result<Value, GatewayError> {
         self.request(peer, &LocalRequest::HostExchange { exchange })
             .map_err(|e| e.gateway())
@@ -507,39 +496,14 @@ impl PiBridge {
         prompt: &str,
         attachments: &[rovewire_core::host::AttemptAttachment],
     ) -> Result<SubmitData, BridgeError> {
-        let request = if attachments.is_empty() {
-            LocalRequest::Submit {
-                session_id,
-                request_id,
-                prompt,
-                profile_json: None,
-            }
-        } else {
-            LocalRequest::SubmitAttached {
-                session_id,
-                request_id,
-                prompt,
-                attachments,
-            }
+        let request = LocalRequest::Submit {
+            session_id,
+            request_id,
+            prompt,
+            profile_json: None,
+            attachments,
         };
         decode(self.request(peer, &request)?)
-    }
-
-    pub(crate) fn live(
-        &self,
-        peer: &str,
-        session_id: &str,
-        after_live_checkpoint: Option<&str>,
-        max_frames: Option<u32>,
-    ) -> Result<LiveData, BridgeError> {
-        decode(self.request(
-            peer,
-            &LocalRequest::Live {
-                session_id,
-                after_live_checkpoint,
-                max_frames,
-            },
-        )?)
     }
 
     pub(crate) fn cancel(
@@ -943,25 +907,10 @@ mod tests {
             session_id: "session",
             request_id: "request",
             prompt: "prompt",
+            attachments: &[],
             profile_json: None,
         };
-        let attached = LocalRequest::SubmitAttached {
-            session_id: "session",
-            request_id: "request",
-            prompt: "prompt",
-            attachments: &[],
-        };
-        let live = LocalRequest::Live {
-            session_id: "session",
-            after_live_checkpoint: None,
-            max_frames: None,
-        };
         assert_eq!(submit.response_start_timeout(), Duration::from_secs(90));
-        assert_eq!(
-            attached.response_start_timeout(),
-            submit.response_start_timeout()
-        );
-        assert_eq!(live.response_start_timeout(), Duration::from_secs(10));
         assert_eq!(LocalRequest::Catalog.response_start_timeout(), RPC_TIMEOUT);
     }
 
@@ -974,6 +923,7 @@ mod tests {
             session_id: "session",
             request_id: "request",
             prompt: "prompt",
+            attachments: &[],
             profile_json: None,
         };
         adapter.write_all(&0x010203_u32.to_be_bytes()).unwrap();

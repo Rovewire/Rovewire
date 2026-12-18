@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rovewire_core::CoreError;
 use rovewire_core::host::AttemptContext;
-use rovewire_gateway::{ApiRequest, ApiResponse, EndpointAddr, ErrorCode, Lookup, SecretKey};
+use rovewire_gateway::{CoreAction, CoreResult, ErrorCode, Lookup};
 use rovewire_host_adapter::{NativeEntry, NativeEvent, NativeHost, NativeOutcome};
 use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState};
 use rovewire_replica::{DetailView, Replica, ReplicaError, SourceError};
@@ -179,19 +179,14 @@ const CRASH_TEST: &str = "requester_crash_before_cursor_commit_reconnects_withou
 
 #[derive(Deserialize, Serialize)]
 struct CrashConfig {
-    key: SecretKey,
-    server: EndpointAddr,
-    relay_url: String,
+    batch: rovewire_gateway::PullBatch,
     replica: PathBuf,
     session: String,
 }
 
 async fn crash_requester() {
     let config: CrashConfig = serde_json::from_reader(std::io::stdin().lock()).unwrap();
-    let client = requester(&config.relay_url, &config.key, config.server.id).await;
-    let peer = client.attach().dial(config.server).await.unwrap();
-    let mut source = WireSource::new(&peer);
-    source.crash_before_apply = true;
+    let mut source = WireSource::crash_source(config.batch);
     tokio::task::spawn_blocking(move || {
         Replica::open(config.replica)
             .unwrap()
@@ -221,11 +216,8 @@ async fn requester_crash_before_cursor_commit_reconnects_without_duplicates() {
     Replica::open(&path).unwrap();
     requester.dispose().await.unwrap();
 
-    let acceptor = server.attach();
     let config = CrashConfig {
-        key: lab.owner.clone(),
-        server: acceptor.addr(),
-        relay_url: lab.relay_url.clone(),
+        batch: expected.clone(),
         replica: path.clone(),
         session: id.clone(),
     };
@@ -242,12 +234,7 @@ async fn requester_crash_before_cursor_commit_reconnects_without_duplicates() {
         .await
         .unwrap();
     drop(stdin);
-    let (incoming, status) = timeout(DEADLINE, async {
-        tokio::join!(acceptor.accept(), child.wait())
-    })
-    .await
-    .unwrap();
-    incoming.unwrap();
+    let status = timeout(DEADLINE, child.wait()).await.unwrap();
     assert_eq!(status.unwrap().code(), Some(CRASH_EXIT));
 
     let replica = Replica::open(&path).unwrap();
@@ -370,13 +357,13 @@ async fn unacked_window_and_full_executor_queue_reject_then_recover() {
     denied(&peer, pull_request(&id, 1, 1), ErrorCode::Backpressure).await;
     assert_eq!(
         peer.call(ack_request(&id, 1)).await.unwrap(),
-        ApiResponse::AckCursor
+        CoreResult::AckCursor
     );
     let next = pull(&peer, &id, 1, 1).await;
     assert_eq!(next.entries[0].session_cursor, 2);
     assert_eq!(
         peer.call(ack_request(&id, 2)).await.unwrap(),
-        ApiResponse::AckCursor
+        CoreResult::AckCursor
     );
 
     let mut admitted = Vec::new();
@@ -468,12 +455,12 @@ async fn authenticated_requesters_are_isolated_and_workspace_profile_detail_are_
         snapshot_request(id, 0, 1),
         ack_request(id, 1),
         detail_request(id, &reference),
-        ApiRequest::CreateSession {
+        CoreAction::CreateSession {
             request_id: "workspace-escalation".into(),
             workspace_id: "ungranted".into(),
             profile_json: PROFILE.into(),
         },
-        ApiRequest::CreateSession {
+        CoreAction::CreateSession {
             request_id: "profile-escalation".into(),
             workspace_id: "fixture".into(),
             profile_json: PROFILE.replace("\"network\":false", "\"network\":true"),
@@ -575,7 +562,7 @@ async fn corrupted_detail_digest_is_withheld_by_core_and_replica() {
     let reference = tool_detail(&log(&replica, &id));
     assert!(matches!(
         peer.call(detail_request(&id, &reference)).await.unwrap(),
-        ApiResponse::GetDetail(_)
+        CoreResult::GetDetail(_)
     ));
 
     let mut wrong_pin = reference.clone();
