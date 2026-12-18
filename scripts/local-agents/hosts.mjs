@@ -82,7 +82,7 @@ export function hostSpec(host, identity) {
       '--instance-id',instance,'--data-dir',data,'--agent-dir',agent,'--session-dir',root + '/sessions',
       '--workspaces-json', JSON.stringify([{ id: 'local-pi', title: 'Rovewire', path: workspace, ...grants(identity) }]),
       '--pi-cli',dist + '/cli.js','--pi-package',dist + '/index.js','--provider',provider,'--model',model,
-      '--tools','read,bash,grep,find,ls','--extensions-json', JSON.stringify([piExtension])]
+      '--tools','read,bash,grep,find,ls,write,edit','--extensions-json', JSON.stringify([piExtension])]
   };
 }
 function grants(peer) { return { read_peers: [peer], continue_peers: [peer], create_peers: [peer] }; }

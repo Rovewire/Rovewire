@@ -21,7 +21,7 @@ In Windows Explorer, double-click `Rovewire.lnk` in the same folder (`\\wsl.loca
 - `127.0.0.1:17860` — Same-origin acceptance page + `/api/*` + `/api/events` SSE + `/status`
 - `127.0.0.1:17861` — Native DSH home page (preserved with its own authentication)
 - `127.0.0.1:17862` — DSH host adapter
-- `127.0.0.1:17863` — Pi host adapter (with `--tools read,bash,grep,find,ls` and operator-approved local extension `pi-local-ext.js`)
+- `127.0.0.1:17863` — Pi host adapter (with `--tools read,bash,grep,find,ls,write,edit` and operator-approved local extension `pi-local-ext.js`)
 - `127.0.0.1:17864` (UDP) — Rovewire Gateway bridge (authenticated R2 connector handshake and `ROVEWIRE_R2_CONTROL_GRANTS`)
 
 All requests require `Host: 127.0.0.1:17860`; POST requests also enforce `Origin: http://127.0.0.1:17860`. Provider credentials remain under the isolated runtime root (dsh.key and pi.key, mode 600).
