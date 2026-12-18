@@ -407,6 +407,7 @@ function activateSession(session) {
     host: session.host,
     workspaceId: session.workspaceId,
     nativeHandle: session.nativeHandle,
+    mode: session.mode,
     title: session.title,
   });
 
@@ -609,6 +610,11 @@ function renderLiveSlot(session) {
 function renderQueuePanel(session) {
   const panel = $('#queue-panel');
   const queue = Array.isArray(session.queue) ? session.queue : [];
+  if (!queue.length && session.expiredQueue?.length) {
+    panel.className = 'queue-panel';
+    panel.textContent = '原运行实例已结束，' + session.expiredQueue.length + ' 条旧队列记录已失效，不会自动执行。';
+    return;
+  }
   if (!queue.length) {
     panel.className = 'queue-panel hidden';
     panel.replaceChildren();
@@ -1057,6 +1063,8 @@ async function handleSend() {
     return;
   }
 
+  if (session.host !== 'dsh' && !session.running && session.queue?.length &&
+      !confirm('当前仍有待处理指令，新消息后可能继续执行。确认保留以上队列并发送？')) return;
   // Case 3: Normal message submit
   const reqId = crypto.randomUUID();
   const mode = $('#submit-mode').value;
@@ -1068,6 +1076,7 @@ async function handleSend() {
     const res = await apiPost(`/api/sessions/${encodeURIComponent(session.key)}/submit`, {
       requestId: reqId,
       text: raw, files,
+      acknowledgedQueueRevision: session.queueRevision,
       mode,
       attemptId: session.activeAttemptId,
     });
@@ -1423,6 +1432,7 @@ function connectSse() {
       if (ses) {
         const prevSig = `${ses.running}|${ses.pending?.length || 0}|${ses.pendingKinds?.length || 0}|${ses.queue?.length || 0}`;
         ses.running = msg.running;
+        ses.expiredQueue = msg.expiredQueue ?? [];
         ses.activeAttemptId = msg.activeAttemptId;
         ses.source = msg.source;
         ses.queue = msg.queue ?? ses.queue;
@@ -1599,6 +1609,7 @@ async function restorePreviousSession() {
         host: saved.host,
         workspaceId: saved.workspaceId,
         nativeHandle: saved.nativeHandle,
+        mode: saved.mode,
         title: saved.title,
       });
       activateSession(res.session);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { root, packages } from './paths.mjs';
 
 const { SessionPreview } = await import(packages + '/dsh/dist/session-preview.js');
@@ -161,6 +161,14 @@ export class SessionHub {
     this.getTargets = getTargets;
     this.log = log;
     this.sessions = new Map();
+    this.indexPath = root + '/session-index.json';
+    try {
+      this.index = new Map(JSON.parse(readFileSync(this.indexPath, 'utf8')));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      this.index = new Map();
+    }
+    this.restoring = new Map();
     this.byHandle = new Map();
     this.clients = new Set();
     this.eventSeq = 0;
@@ -421,6 +429,7 @@ export class SessionHub {
     const submitFeature = featuresList.find((f) => f.name === 'message.submit');
     const submitModes = Array.isArray(submitFeature?.modes) ? submitFeature.modes.map(String) : [];
 
+    nativeHandle ??= opened.session?.native_handle;
     const entry = {
       key,
       host,
@@ -439,6 +448,7 @@ export class SessionHub {
       pendingStartRequestId: null,
       lastStateSig: '',
       queue: [],
+      expiredQueue: this.index.get(key)?.expiredQueue ?? [],
       queueRevision: null,
       pending: [],
       pendingKinds: [],
@@ -455,8 +465,38 @@ export class SessionHub {
       timer: null,
       watchUntil: Date.now() + 120000,
     };
+    if (nativeHandle) {
+      this.byHandle.set(host + ':' + workspaceId + ':' + nativeHandle, key);
+      this.persist(entry, this.index.get(key)?.pendingQueue ?? []);
+    }
     this.sessions.set(key, entry);
     return entry;
+  }
+
+  // Persist only routing metadata and volatile queue identities, never prompts.
+  persist(entry, pendingQueue) {
+    const { host, hostRef, workspaceId, nativeHandle, mode, expiredQueue } = entry;
+    const record = { host, hostRef, workspaceId, nativeHandle, mode, expiredQueue, pendingQueue };
+    if (JSON.stringify(this.index.get(entry.key)) === JSON.stringify(record)) return;
+    const next = new Map(this.index).set(entry.key, record);
+    const tmp = this.indexPath + '.' + randomUUID();
+    writeFileSync(tmp, JSON.stringify([...next]), { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, this.indexPath);
+    this.index = next;
+  }
+
+  async restore(key) {
+    if (this.restoring.has(key)) return this.restoring.get(key);
+    if (this.sessions.has(key)) return this.requireSession(key);
+    const saved = this.index.get(key);
+    if (!saved?.nativeHandle || this.refs[saved.host] !== saved.hostRef ||
+        this.getTargets()[saved.host] !== saved.workspaceId) return this.requireSession(key);
+    const opening = this.bindSession(saved).then(session => {
+      if (session.key !== key) throw Object.assign(Error('Session changed'), { code: 'stale_binding' });
+      return this.requireSession(key);
+    }).finally(() => this.restoring.delete(key));
+    this.restoring.set(key, opening);
+    return opening;
   }
 
   requireSession(key) {
@@ -573,7 +613,19 @@ export class SessionHub {
       entry.source = stateRes.controls?.source ?? 'unknown';
       const activeId = stateRes.controls?.active_attempt_id;
       entry.activeAttemptId = typeof activeId === 'string' ? activeId : null;
-    } else if (!busy) {
+    } else {
+      entry.queueStatus = stateRes.queue_status;
+      entry.queueRevision = stateRes.queue_revision ?? null;
+      entry.queue = stateRes.queue ?? [];
+      const saved = this.index.get(entry.key);
+      if (saved && ['current','inactive'].includes(entry.queueStatus)) {
+        const lost = saved.pendingQueue.filter(i => i.epoch !== stateRes.queue_epoch);
+        entry.expiredQueue = [...entry.expiredQueue, ...lost.map(i => ({ ...i, state: 'expired', autoExecute: false }))].slice(-64);
+        this.persist(entry, entry.queue.map(i => ({ epoch: stateRes.queue_epoch, id: i.queue_id,
+          requestId: saved.pendingQueue.find(old => old.id === i.queue_id)?.requestId })));
+      }
+    }
+    if (entry.host !== 'dsh' && !busy) {
       entry.activeAttemptId = null;
       entry.pendingStartRequestId = null;
     }
@@ -594,6 +646,8 @@ export class SessionHub {
       source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
+      queueStatus: entry.queueStatus,
+      expiredQueue: entry.expiredQueue,
       queueRevision: entry.queueRevision,
       pending: entry.pending,
       pendingKinds: entry.pendingKinds,
@@ -843,7 +897,7 @@ export class SessionHub {
     }
   }
 
-  async submitMessage(key, { requestId, text, mode, attemptId, files = [] }) {
+  async submitMessage(key, { requestId, text, mode, attemptId, acknowledgedQueueRevision, files = [] }) {
     const entry = this.requireSession(key);
     if (entry.mode === 'read') {
       throw Object.assign(Error('当前会话为只读绑定，禁止提交'), { code: 'grant_denied' });
@@ -859,7 +913,14 @@ export class SessionHub {
     }
 
     const reqId = typeof requestId === 'string' && requestId ? requestId : randomUUID();
-    await this.ensureLiveBaseline(entry);
+    if (entry.host !== 'dsh' && !entry.running) {
+      await this.refreshState(entry);
+      if (entry.queueStatus === 'unknown' || (entry.queue.length &&
+          acknowledgedQueueRevision !== entry.queueRevision)) {
+        throw Object.assign(Error('Check pending queue before sending'), { code: 'stale_revision' });
+      }
+    }
+    if (!entry.preview.hasBaseline) await this.ensureLiveBaseline(entry);
 
     let effectiveMode;
     let match;
@@ -904,6 +965,11 @@ export class SessionHub {
         reqId,
         match
       );
+      if (receipt.queue_id && receipt.state === 'queued') {
+        const prior = this.index.get(entry.key)?.pendingQueue ?? [];
+        this.persist(entry, [...prior.filter(i => i.id !== receipt.queue_id),
+          { epoch: receipt.queue_epoch, id: receipt.queue_id, requestId: reqId }]);
+      }
       entry.running = true;
       entry.lastStateSig = '';
       entry.lastActivity = Date.now();
@@ -1130,6 +1196,8 @@ export class SessionHub {
       source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
+      queueStatus: entry.queueStatus,
+      expiredQueue: entry.expiredQueue,
       queueRevision: entry.queueRevision,
       pending: entry.pending,
       pendingKinds: entry.pendingKinds,

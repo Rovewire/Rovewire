@@ -306,7 +306,7 @@ const web = http.createServer(async (req, res) => {
       const op = match[2];
 
       if (req.method === 'GET' && op === 'snapshot') {
-        const entry = hub.requireSession(sessionKey);
+        const entry = await hub.restore(sessionKey);
         await hub.syncSession(entry);
         return sendJson(res, 200, { status: 'ok', session: hub.snapshot(entry) });
       }
