@@ -113,6 +113,11 @@ impl Gateway {
         }
         builder = match config.direct {
             DirectMode::Default => builder,
+            // Iroh retains the other address family by default, including wildcard IPv6.
+            DirectMode::Bind(addr) if addr.ip().is_loopback() => builder
+                .clear_ip_transports()
+                .bind_addr(addr)
+                .map_err(|_| GatewayError::unavailable())?,
             DirectMode::Bind(addr) => builder
                 .bind_addr(addr)
                 .map_err(|_| GatewayError::unavailable())?,
