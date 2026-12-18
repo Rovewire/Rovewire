@@ -79,6 +79,8 @@ export function renderHistoryRecords(records) {
         revision: String(p.revision ?? '1'),
         text: textParts.join(''),
         reasoning: reasoningParts.join('\n'),
+        reasoningState: !reasoningParts.length ? 'not_recorded' :
+          parts.some(part => part?.type === 'reasoning' && typeof part.text !== 'string') ? 'restricted' : 'available',
         toolCalls,
         media,
         model: p.model && typeof p.model === 'object' ? p.model : undefined,
@@ -598,6 +600,7 @@ export class SessionHub {
     }
 
     entry.model = stateRes.model ?? (entry.model && entry.host !== 'dsh' ? { ...entry.model, source: 'cached' } : null);
+    entry.thinkingLevel = stateRes.thinking_level ?? null;
     entry.permissions = stateRes.permissions ?? null;
     entry.capabilities = stateRes.capabilities ?? {};
     const projections = Array.isArray(stateRes.projections) ? stateRes.projections : [];
@@ -670,6 +673,7 @@ export class SessionHub {
       queue: entry.queue,
       model: entry.model,
       scopeEffect: entry.host === 'dsh' ? 'session_and_host_default' : 'session',
+      thinkingLevel: entry.thinkingLevel,
       permissions: entry.permissions,
       capabilities: entry.capabilities,
       live: entry.preview.position,
@@ -756,6 +760,7 @@ export class SessionHub {
         this.broadcast('live.reset', {
           sessionKey: entry.key,
           host: entry.host,
+          live: entry.preview.position,
           drafts: entry.preview.drafts(),
         });
       }
@@ -791,7 +796,7 @@ export class SessionHub {
       const sample = {
         seq: active.deltaCount,
         msFromSubmit: now - active.submitAt,
-        deltaLen: frame.payload.text.length,
+        deltaLen: [...frame.payload.text].length,
         totalChars: active.totalChars,
         snippet: frame.payload.text.slice(0, 40),
       };
@@ -834,6 +839,10 @@ export class SessionHub {
       const changed = rows.length !== entry.rows.length || String(data.cut) !== entry.cut ||
         rows.at(-1)?.text !== entry.rows.at(-1)?.text;
       entry.rows = rows;
+      if (!entry.thinkingLevel && entry.host !== 'dsh') {
+        entry.thinkingLevel = records.findLast(r => r.kind === 'projection.changed' &&
+          r.payload?.key === 'thinking_level')?.payload.value?.effort ?? null;
+      }
       if (!entry.model && entry.host !== 'dsh') {
         const choice = records.findLast(r => r.kind === 'projection.changed' && r.payload?.key === 'model'
           || r.kind === 'message.committed' && r.payload?.model);
@@ -1266,6 +1275,7 @@ export class SessionHub {
       queue: entry.queue,
       model: entry.model,
       scopeEffect: entry.host === 'dsh' ? 'session_and_host_default' : 'session',
+      thinkingLevel: entry.thinkingLevel,
       permissions: entry.permissions,
       capabilities: entry.capabilities,
       live: entry.preview.position,
