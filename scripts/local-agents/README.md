@@ -29,6 +29,9 @@ Run these commands in the prepared worktree in Ubuntu.
 ./start.sh stop
 ```
 
+The commands also accept `-status`, `--status`, `-stop` and `--stop`.
+When the service is already offline, status and stop report this and exit with code 3.
+
 Only `./start.sh verify`, `./start.sh verify-pi` and `./start.sh verify-dsh`
 send a new prompt, one per selected connected host.
 These actions can incur provider charges. A failed verification exits with code 5.

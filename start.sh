@@ -5,12 +5,19 @@ cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 runner=scripts/local-agents/run.sh
 usage() {
   echo "Usage: ./start.sh [--no-open|--shortcut|status|stop|verify|verify-dsh|verify-pi]" >&2
+  echo "Also accepts -status, --status, -stop and --stop." >&2
   exit 64
 }
 (( $# <= 1 )) || usage
 case ${1:-start} in
   --shortcut) exec /bin/bash scripts/local-agents/create-shortcut.sh ;;
-  status|stop|verify|verify-dsh|verify-pi) exec /bin/bash "$runner" "$1" ;;
+  status|-status|--status|stop|-stop|--stop)
+    action=${1#-}
+    /bin/bash "$runner" "${action#-}" && exit 0
+    rc=$?
+    if (( rc == 3 )); then echo "Rovewire is not running." >&2; fi
+    exit "$rc" ;;
+  verify|verify-dsh|verify-pi) exec /bin/bash "$runner" "$1" ;;
   start|--no-open) ;;
   *) usage ;;
 esac
