@@ -519,12 +519,7 @@ impl Node {
                         rovewire_protocol::exchange::CAPABILITY,
                     ));
                 }
-                let host = self.host.as_ref().ok_or_else(|| {
-                    GatewayError::new(
-                        ErrorCode::UnsupportedCapability,
-                        rovewire_protocol::exchange::CAPABILITY,
-                    )
-                })?;
+                let host = self.host()?.select(&binding.host_ref)?;
                 if binding.mode != rovewire_core::store::HostBindMode::Continue {
                     return Err(GatewayError::new(
                         ErrorCode::GrantDenied,
@@ -659,23 +654,29 @@ impl Node {
     }
 
     fn host_describe(&self, requester: &str) -> Result<Output, GatewayError> {
-        let host = self.host()?;
-        let describe = host
-            .bridge()
-            .describe(requester)
-            .map_err(|error| error.gateway())?;
-        if describe.instance_id != host.settings().instance_id() {
-            return Err(GatewayError::new(
-                ErrorCode::GatewayUnavailable,
-                "adapter instance identity does not match the configured instance",
-            ));
+        let mut hosts = Vec::new();
+        for host in self.host()?.instances() {
+            if !host
+                .settings()
+                .authorized_peers()
+                .iter()
+                .any(|p| p == requester)
+            {
+                continue;
+            }
+            let Ok(info) = host.bridge().describe(requester) else {
+                continue;
+            };
+            if info.instance_id == host.settings().instance_id()
+                && info.host_ref == host.expected_ref()
+            {
+                hosts.push(HostDescription {
+                    host_ref: info.host_ref,
+                    display_name: info.display_name,
+                });
+            }
         }
-        Ok(Output::Describe(HostDescriptionList {
-            hosts: vec![HostDescription {
-                host_ref: describe.host_ref,
-                display_name: describe.display_name,
-            }],
-        }))
+        Ok(Output::Describe(HostDescriptionList { hosts }))
     }
 
     fn host_catalog(
@@ -684,7 +685,9 @@ impl Node {
         host_refs: &[String],
         workspace_ids: &[String],
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?;
+        let host = self
+            .host()?
+            .select(host_refs.first().ok_or_else(GatewayError::unavailable)?)?;
         let peer = Self::host_peer(requester)?;
         let host_ref = host.host_ref(requester).map_err(|error| error.gateway())?;
         if !host_refs.is_empty() && !host_refs.iter().any(|requested| requested == &host_ref) {
@@ -781,7 +784,7 @@ impl Node {
         import_after: Option<&str>,
         max_entries: Option<u32>,
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?;
+        let host = self.host()?.select(host_ref)?;
         let peer = Self::host_peer(requester)?;
         let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
         if host_ref != expected {
@@ -940,7 +943,7 @@ impl Node {
         workspace_id: &str,
         profile_json: &str,
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?;
+        let host = self.host()?.select(host_ref)?;
         let peer = Self::host_peer(requester)?;
         let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
         if host_ref != expected {
@@ -1094,11 +1097,11 @@ impl Node {
                 "invalid input query",
             ));
         }
-        let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let binding = self
             .core
             .host_binding_checked(requester, session_id, &self.authority)?;
+        let host = self.host()?.select(&binding.host_ref)?;
         if !host.settings().can_read(&binding.workspace_id, peer)
             || !host.settings().can_continue(&binding.workspace_id, peer)
         {
@@ -1125,11 +1128,11 @@ impl Node {
         attempt_id: &str,
         request_id: &str,
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?;
         let peer = Self::host_peer(requester)?;
         let binding = self
             .core
             .host_binding_checked(requester, session_id, &self.authority)?;
+        let host = self.host()?.select(&binding.host_ref)?;
         if binding.mode != HostBindMode::Continue {
             return Err(GatewayError::new(
                 ErrorCode::GrantDenied,

@@ -501,7 +501,13 @@ impl Route<'_> {
         if !self.rt.pi {
             return Err("unsupported_capability");
         }
-        let rt = self.state.host.as_ref().ok_or("gateway_unavailable")?;
+        let rt = self
+            .state
+            .host
+            .as_ref()
+            .ok_or("gateway_unavailable")?
+            .select(h)
+            .map_err(code)?;
         let p = self.link.conn.remote_id();
         if !rt.settings().can_read(w, p) || write && !rt.settings().can_continue(w, p) {
             return Err("grant_denied");
@@ -833,7 +839,7 @@ impl Route<'_> {
                     })
                     .collect::<Vec<_>>();
                 let mut sessions=catalog.sessions.iter().filter(|a|selected(&a.workspace_id)&&a.title.to_lowercase().contains(&query)).skip(offset).take(limit+1).map(|a|json!({
-           "workspace_id":a.workspace_id,"host_ref":host,"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
+           "workspace_id":a.workspace_id,"host_ref":host,"read_only":!dsh && !a.binding.as_ref().is_some_and(|b| b.mode==HostAccessMode::Continue),"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
         })).collect::<Vec<_>>();
                 let more = sessions.len() > limit;
                 sessions.truncate(limit);
@@ -851,6 +857,17 @@ impl Route<'_> {
                 })
                 .ok_or("not_found")?;
             if !workspace.is_empty() && workspace != entry.workspace_id {
+                return Err("grant_denied");
+            }
+            // Pi cannot attest occupancy of a terminal or a sibling installation.
+            // Only a previously created continuation on this route is writable.
+            if !dsh
+                && b["mode"] == "continue"
+                && !entry
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.mode == HostAccessMode::Continue)
+            {
                 return Err("grant_denied");
             }
             workspace = entry.workspace_id.clone();
@@ -1242,7 +1259,14 @@ impl Route<'_> {
                 .await
                 .map_err(code)?
         } else {
-            let rt = self.state.host.clone().ok_or("gateway_unavailable")?;
+            let rt = self
+                .state
+                .host
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .select(&b.host)
+                .map_err(code)?
+                .clone();
             let peer = self.link.requester.clone();
             tokio::task::spawn_blocking(move || rt.bridge().exchange(&peer, &data))
                 .await
@@ -1316,6 +1340,8 @@ impl Route<'_> {
                 .host
                 .as_ref()
                 .ok_or("gateway_unavailable")?
+                .select(&b.host)
+                .map_err(code)?
                 .settings()
                 .data_dir()
                 .to_owned();

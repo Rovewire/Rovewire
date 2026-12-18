@@ -349,13 +349,22 @@ impl GatewayHandle {
             let r2 = authenticated
                 && (self.0.r2.is_none() || {
                     let peer = conn.remote_id();
+                    let mut reachable = false;
                     if let Some(dsh) = &self.0.dsh {
-                        dsh.probe(peer).await?;
+                        reachable = dsh.probe(peer).await.is_ok();
                     }
                     if let Some(pi) = self.0.host.clone() {
-                        tokio::task::spawn_blocking(move || pi.bridge().probe(&peer.to_string()))
-                            .await
-                            .map_err(|_| GatewayError::unavailable())??;
+                        reachable |= tokio::task::spawn_blocking(move || {
+                            pi.instances().any(|rt| {
+                                rt.settings().authorized_peers().contains(&peer.to_string())
+                                    && rt.bridge().probe(&peer.to_string()).is_ok()
+                            })
+                        })
+                        .await
+                        .map_err(|_| GatewayError::unavailable())?;
+                    }
+                    if !reachable {
+                        return Err(GatewayError::unavailable());
                     }
                     true
                 });

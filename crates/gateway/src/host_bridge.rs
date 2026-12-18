@@ -546,7 +546,7 @@ fn decode<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, BridgeError> 
 }
 
 #[derive(Clone)]
-pub struct HostRuntime(Arc<Inner>);
+pub struct HostRuntime(Arc<Inner>, Vec<HostRuntime>);
 
 struct Inner {
     settings: Arc<PiHostSettings>,
@@ -571,13 +571,46 @@ impl HostRuntime {
         let token = token.trim().to_owned();
         let bridge = PiBridge::new(settings.address(), token)?;
         let outbox = settings.data_dir().join("rovewire-outbox.sqlite");
-        Ok(Self(Arc::new(Inner {
-            settings,
-            bridge,
-            sessions: Mutex::new(HashMap::new()),
-            host_ref: Mutex::new(None),
-            outbox,
-        })))
+        Ok(Self(
+            Arc::new(Inner {
+                settings,
+                bridge,
+                sessions: Mutex::new(HashMap::new()),
+                host_ref: Mutex::new(None),
+                outbox,
+            }),
+            Vec::new(),
+        ))
+    }
+
+    pub fn group(settings: &[Arc<PiHostSettings>]) -> Result<Option<Self>, GatewayError> {
+        let Some((first, rest)) = settings.split_first() else {
+            return Ok(None);
+        };
+        let mut root = Self::new(first.clone())?;
+        root.1 = rest
+            .iter()
+            .cloned()
+            .map(Self::new)
+            .collect::<Result<_, _>>()?;
+        Ok(Some(root))
+    }
+
+    pub(crate) fn instances(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(self.1.iter())
+    }
+
+    pub(crate) fn select(&self, reference: &str) -> Result<&Self, GatewayError> {
+        self.instances()
+            .find(|h| h.expected_ref() == reference)
+            .ok_or_else(|| GatewayError::new(ErrorCode::NotFound, "unknown Pi installation"))
+    }
+
+    pub(crate) fn expected_ref(&self) -> String {
+        format!(
+            "pi-rovewire:{}",
+            &sha256_hex(self.settings().instance_id().as_bytes())[..24]
+        )
     }
 
     pub fn settings(&self) -> &PiHostSettings {
@@ -594,7 +627,10 @@ impl HostRuntime {
             return Ok(host_ref);
         }
         let describe = self.0.bridge.describe(peer)?;
-        if !valid_host_ref(&describe.host_ref) {
+        if !valid_host_ref(&describe.host_ref)
+            || describe.instance_id != self.settings().instance_id()
+            || describe.host_ref != self.expected_ref()
+        {
             return Err(BridgeError::invalid(
                 "adapter returned an unusable host_ref",
             ));
@@ -645,9 +681,10 @@ impl Executor for HostSessionExecutor {
         context: &AttemptContext,
         delivery: &mut rovewire_core::executor::DeliveryIngress<'_, '_>,
     ) -> Result<(), CoreError> {
-        let binding = self
+        let (runtime, binding) = self
             .runtime
-            .adapter_binding(&context.session_id)
+            .instances()
+            .find_map(|rt| rt.adapter_binding(&context.session_id).map(|b| (rt, b)))
             .ok_or_else(|| CoreError::HostFailed("host session has no adapter binding".into()))?;
         if binding.requester.is_empty() {
             return Err(CoreError::HostFailed(
@@ -655,13 +692,13 @@ impl Executor for HostSessionExecutor {
             ));
         }
         let host = PiNativeHost::new(
-            self.runtime.0.bridge.clone(),
+            runtime.0.bridge.clone(),
             binding.requester,
             binding.adapter_session,
         );
         let mut adapter = HostAdapter::open(
-            &self.runtime.0.outbox,
-            &namespace(self.runtime.0.settings.instance_id()),
+            &runtime.0.outbox,
+            &namespace(runtime.0.settings.instance_id()),
             host,
         )?;
         adapter.execute(context, delivery)
