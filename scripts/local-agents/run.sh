@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+umask 077
+cd -- "$(dirname "$0")"
+runtime=/home/17765/Rovewire/.temp/local-agents-135719
+run=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" /usr/bin/node service.mjs)
+case "${1:-status}" in
+  serve) exec flock --nonblock --close "$runtime/service.lock" "${run[@]}" serve ;;
+  status|stop|verify|verify-dsh|verify-pi) exec "${run[@]}" "${1:-status}" ;;
+  *) exit 64 ;;
+esac
