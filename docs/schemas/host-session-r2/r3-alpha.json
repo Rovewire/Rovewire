@@ -5,12 +5,21 @@
   "binding": { "session.native_handle": "peer + host instance + workspace + native session scoped opaque ID" },
   "state.read": {
     "model": { "provider": "string", "model_id": "string", "source": ["effective", "cached"] },
-    "permissions": "DSH only, null if service absent, see rovewire.permissions",
-    "capabilities": ["commands", "files", "changes", "modelSelect"],
+    "thinking_level": "active reasoning effort string or null; DSH reads the live Agent model or the recorded model/selection event, Pi reads get_state.thinkingLevel",
+    "permissions": "DSH only, null if the permissionPresets service is absent; catalog items are { id, label, description, selectable }, custom derived entries are selectable false, live is true only while an Agent exists; see rovewire.permissions",
+    "capabilities": {
+      "keys": ["commands", "files", "changes", "modelSelect"],
+      "note": "Reflects services available at read time. DSH commands and files require a live Agent: an idle binding restored after host restart reports commands=false and files=false until a turn resumes the session, while changes and modelSelect stay true. Pi state.read omits capabilities; session-hub derives them from negotiated features as commands=true, files=true, changes=false, modelSelect=true."
+    },
     "queue": "Pi runtime FIFO within each placement. next_step precedes follow_up. No persistence guarantee.",
     "queue_status": ["current", "unknown", "inactive", "restricted"],
     "queue_item": ["queue_id", "placement", "content"],
-    "queue_revision": "opaque runtime generation and snapshot revision"
+    "queue_revision": "opaque runtime generation and snapshot revision",
+    "expired_queue": {
+      "items": ["epoch", "id", "requestId", "state", "autoExecute"],
+      "rule": "Pi records retained across a runtime generation whose queue no longer holds them are state=expired with autoExecute=false. The hub never persists prompt text, so expired entries do not carry content."
+    },
+    "live_tools": "Pi tool_execution_start/update/end projected as { call_id, name, phase, status, duration_ms? } and correlated with committed tool rows under the same binding"
   },
   "request.lookup": {
     "Pi queued receipt": ["queued", "expired", "outcome_unknown"],
@@ -24,12 +33,13 @@
     "rovewire.permissions": {
       "catalog": { "value": {}, "result.value": ["items", "current", "sandbox", "approval", "live"] },
       "item": ["id", "label", "description", "selectable"],
-      "select": { "value": { "id": "selectable item ID" }, "scope_effect": "session" }
+      "select": { "value": { "id": "selectable item ID" }, "value.current": "read back active preset", "scope_effect": "session" }
     },
     "rovewire.workspace.changes": {
       "summary": { "value": { "seq": "workspace.changes event seq" } },
       "diff": { "value": { "seq": "workspace.changes event seq", "index": "zero-based file index" } },
-      "result.value": { "lifetime": "session", "availability": ["available", "unavailable"], "data": "optional native summary or diff up to 262144 bytes" }
+      "result.value": { "lifetime": "session", "availability": ["available", "unavailable"], "data": "optional native summary or diff up to 262144 bytes" },
+      "unavailable": "Session release or host restart keeps lifetime=session and reports availability=unavailable; no persistent snapshot is fabricated"
     }
   },
   "content": {
@@ -38,6 +48,7 @@
     "tool.result": ["availability", "content", "details", "duration_ms", "error"],
     "detail_states": ["available", "restricted", "not_recorded"],
     "detail_scope": "continue view only, 32768 encoded bytes per arguments or result, no binary, provider metadata or unrestricted plugin details",
+    "pi_tool_details": ["diff", "patch", "firstChangedLine", "truncation", "fullOutputPath", "fullOutputError", "imageUnsupportedByModel", "matchLimitReached", "linesTruncated", "resultLimitReached", "entryLimitReached"],
     "tool.execution": ["call_id", "name", "status", "phase", "duration_ms"]
   },
   "unsupported": ["history.revert", "workspace.restore"]
