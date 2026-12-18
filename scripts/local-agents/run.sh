@@ -2,7 +2,7 @@
 set -eu
 umask 077
 cd -- "$(dirname "$0")"
-runtime=/home/17765/Rovewire/.temp/local-agents-04
+runtime=/home/17765/Rovewire/.temp/local-agents-04-fix
 run=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" /usr/bin/node service.mjs)
 case "${1:-status}" in
   serve) exec flock --nonblock --conflict-exit-code 75 --close "$runtime/service.lock" "${run[@]}" serve ;;

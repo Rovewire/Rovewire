@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 export const here = fileURLToPath(new URL('.', import.meta.url));
 export const packages = resolve(here, '../../../Rovewire-Adapter/packages');
-export const build = resolve(here, '../../../../../.temp/local-agents-04');
+export const build = resolve(here, '../../../../../.temp/local-agents-04-fix');
 export const root = build + '/state';
 export const gateway = build + '/target/debug/rovewire-gateway';
 export const model = 'deepseek-v4.1-flash-1214';
