@@ -35,7 +35,35 @@ const code = (err) => (/^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'faile
 const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 
-async function call(op, target, body = {}, request_id = randomUUID(), if_match = undefined) {
+// Share simultaneous reads across tabs. Never coalesce writes or replay a failed call.
+const catalogs = new Map();
+function call(op, target, body = {}, request_id = randomUUID(), if_match = undefined) {
+  if (op !== 'catalog.list') return exchange(op, target, body, request_id, if_match);
+  const key = JSON.stringify([target, body, if_match]);
+  if (!catalogs.has(key)) {
+    catalogs.set(key, exchange(op, target, body, request_id, if_match).finally(() => catalogs.delete(key)));
+  }
+  return catalogs.get(key);
+}
+
+// The shared link accepts eight calls. Keep a slot available for Pause.
+let activeCalls = 0;
+const waiting = [];
+async function exchange(op, target, body, request_id, if_match) {
+  if (activeCalls >= (op === 'attempt.cancel' ? 8 : 7)) {
+    if (waiting.length >= 64) throw Object.assign(Error('Gateway busy'), { code: 'backpressure' });
+    await new Promise(resolve => waiting.push(resolve));
+  } else activeCalls++;
+  try {
+    if (closing) throw Object.assign(Error('Service stopping'), { code: 'gateway_unavailable' });
+    return await dispatch(op, target, body, request_id, if_match);
+  } finally {
+    if (waiting.length && activeCalls <= 7) waiting.shift()();
+    else activeCalls--;
+  }
+}
+
+async function dispatch(op, target, body, request_id, if_match) {
   if (!transport) throw Object.assign(Error('Gateway not connected'), { code: 'gateway_unavailable' });
   try {
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
