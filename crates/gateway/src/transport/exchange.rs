@@ -989,7 +989,7 @@ impl Route<'_> {
                 || content[0]["text"].as_str().is_none_or(|s| {
                     s.trim().is_empty()
                         || s.contains("[rovewire-ref:")
-                        || s.trim_start().starts_with(['/', '!'])
+                        || s.trim_start().starts_with(['/', '!', '@'])
                 })
             {
                 return Err("unsupported_semantics");

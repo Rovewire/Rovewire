@@ -879,7 +879,7 @@ function renderComposerState(session) {
   if (session.host === 'dsh') {
     hint.textContent = 'DSH 支持 queue/steer、实时增量、原生授权与提问；R2 未暴露 input.candidates/command.invoke';
   } else {
-    hint.textContent = 'Pi 支持 @ 文件/会话候选、/ 扩展命令、实时增量与原生交互；行首 / 或 [rovewire-ref: 不走普通文本';
+    hint.textContent = 'Pi 支持 @ 文件/会话候选、/ 扩展命令、实时增量与原生交互；请选择候选后再发送';
   }
 
   const canCancel = session.running && session.features?.includes('attempt.cancel');
@@ -1372,9 +1372,7 @@ function pickTriggerItem(item) {
   }
 
   // @ file or session pick:
-  // Note: Gateway R2 exchange.rs:943 rejects `[rovewire-ref:` tokens in message.submit,
-  // and Pi host.ts:2065 rejects leading `@path` at start of text. Insert clean path at line start
-  // or `@path` mid-sentence so real workspace file reading succeeds cleanly.
+  // Candidates insert text only. No implicit file or session expansion.
   const text = input.value;
   const before = text.slice(0, store.trigger.start);
   const after = text.slice(store.trigger.end);
@@ -1390,7 +1388,7 @@ function pickTriggerItem(item) {
   closeTriggerMenu();
   input.focus();
   if (session.host === 'pi' && atStart) {
-    setNotice('info', `已插入工作区路径 ${item.id}（说明：Pi R2 协议拒绝 [rovewire-ref: 标记，Pi 适配器拒绝行首 @，正文内 @path 或路径文本可正常送达并由工具读取）`);
+    setNotice('info', `已插入工作区路径 ${item.id}，只插入文本，不自动附加内容`);
   }
 }
 
