@@ -1,0 +1,441 @@
+/**
+ * Decoupled State Store, Dynamic Host Helpers & Path-Safe Workspace Grouping.
+ */
+import { loadStorageJson, saveStorageJson, getThemePreference } from './dom.js';
+
+export const STORAGE_KEYS = {
+  ACTIVE: 'rw_local_active_session_v2',
+  PENDING_REQ: 'rw_local_pending_req_v2',
+  DRAFTS: 'rw_local_drafts_v2',
+  DELIVERIES: 'rw_deliveries',
+  SELECTED_FILES: 'rw_selected',
+};
+
+const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|local-[a-z0-9_-]+)$/i;
+
+/**
+ * Dynamically enumerates host entries from `status.hosts` (with fallback to `catalog.hosts`).
+ * Eliminates hardcoded host arrays across all views.
+ */
+export function getHostEntries(status, catalog = null) {
+  const statusHosts = status?.hosts && typeof status.hosts === 'object' ? status.hosts : null;
+  const catalogHosts = catalog?.hosts && typeof catalog.hosts === 'object' ? catalog.hosts : null;
+
+  const entries = [];
+  const seen = new Set();
+
+  if (statusHosts) {
+    for (const [hostKey, info] of Object.entries(statusHosts)) {
+      if (!hostKey) continue;
+      seen.add(hostKey);
+      entries.push({
+        host: info?.host || hostKey,
+        label: info?.label || hostLabel(hostKey),
+        version: info?.version || '',
+        hostRef: info?.hostRef || '',
+        workspaceId: info?.workspaceId ?? null,
+        connected: Boolean(info?.connected),
+        status: info?.status || 'starting',
+        credentials: Boolean(info?.credentials),
+        catalogModel: info?.catalogModel ?? null,
+        proof: info?.proof ?? null,
+        nativeUrl: info?.nativeUrl ?? null,
+      });
+    }
+  }
+
+  if (catalogHosts) {
+    for (const [hostKey, info] of Object.entries(catalogHosts)) {
+      if (!hostKey || seen.has(hostKey)) continue;
+      seen.add(hostKey);
+      entries.push({
+        host: info?.host || hostKey,
+        label: hostLabel(hostKey),
+        version: '',
+        hostRef: info?.hostRef || '',
+        workspaceId: null,
+        connected: info?.state === 'ready',
+        status: info?.state || 'offline',
+        credentials: false,
+        catalogModel: null,
+        proof: null,
+        nativeUrl: null,
+      });
+    }
+  }
+
+  return entries;
+}
+
+export function hostLabel(host, status = null) {
+  const raw = String(host || '').trim();
+  if (!raw) return 'Agent';
+  const fromStatus = status?.hosts?.[raw]?.label;
+  if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim();
+  const key = raw.toLowerCase();
+  if (key === 'dsh') return 'DSH';
+  if (key === 'pi2') return 'Pi 2';
+  if (key === 'pi') return 'Pi';
+  return raw.toUpperCase();
+}
+
+export function normalizeWorkspacePath(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  let s = rawPath.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (s.length > 1) s = s.replace(/\/+$/, '');
+  return s;
+}
+
+function splitPathParts(normalizedPath) {
+  if (!normalizedPath) return { baseName: '', parentName: '' };
+  const parts = normalizedPath.split('/').filter(Boolean);
+  if (!parts.length) return { baseName: normalizedPath, parentName: '' };
+  return {
+    baseName: parts[parts.length - 1],
+    parentName: parts.length >= 2 ? parts[parts.length - 2] : '',
+  };
+}
+
+/**
+ * Resolves a normalized workspace group key & readable directory descriptor.
+ *
+ * - Prefers normalized full path (`path:` key) whenever path/root metadata is present,
+ *   so different directories sharing the same basename (e.g. `/a/app` vs `/b/app`)
+ *   NEVER falsely merge.
+ * - Falls back to readable workspace name (`name:` key) when the host catalog does not
+ *   expose filesystem paths (e.g. `DSH / Rovewire` & `PI / Rovewire` -> `Rovewire`).
+ * - NEVER returns a raw UUID hash as display name.
+ */
+export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
+  const wsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  if (!wsId) return null;
+
+  const list = Array.isArray(workspaces) ? workspaces : [];
+  const exact = list.find((w) => w.workspaceId === wsId && (!host || w.host === host))
+    || list.find((w) => w.workspaceId === wsId);
+
+  const rawPath =
+    (typeof exact?.path === 'string' && exact.path.trim()) ? exact.path.trim()
+      : (typeof exact?.root === 'string' && exact.root.trim()) ? exact.root.trim()
+      : (wsId.includes('/') || wsId.includes('\\')) ? wsId
+      : '';
+
+  if (rawPath) {
+    const fullPath = normalizeWorkspacePath(rawPath);
+    const { baseName, parentName } = splitPathParts(fullPath);
+    const safeBase = baseName && !UUID_OR_HASH_RE.test(baseName) ? baseName : '本地工作区';
+    return {
+      key: `path:${fullPath}`,
+      baseName: safeBase,
+      parentName: parentName && !UUID_OR_HASH_RE.test(parentName) ? parentName : '',
+      fullPath,
+    };
+  }
+
+  const candidates = [];
+  if (exact) {
+    if (typeof exact.name === 'string' && exact.name.trim()) candidates.push(exact.name.trim());
+    if (typeof exact.title === 'string' && exact.title.trim()) candidates.push(exact.title.trim());
+    if (typeof exact.label === 'string' && exact.label.trim()) {
+      const stripped = exact.label.trim().replace(/^[^/\s]+\s*\/\s*/, '').trim();
+      if (stripped) candidates.push(stripped);
+    }
+  }
+  if (!UUID_OR_HASH_RE.test(wsId)) candidates.push(wsId);
+
+  const readable = candidates.find((c) => c && !UUID_OR_HASH_RE.test(c)) || '本地工作区';
+  return {
+    key: `name:${readable.toLowerCase()}`,
+    baseName: readable,
+    parentName: '',
+    fullPath: '',
+  };
+}
+
+/**
+ * Resolves a human-readable working directory name from catalog workspace metadata.
+ * NEVER returns a raw UUID hash.
+ */
+export function resolveWorkspaceName(workspaceId, host, workspaces = []) {
+  const info = resolveWorkspaceGroupKey(workspaceId, host, workspaces);
+  return info ? info.baseName : null;
+}
+
+export function formatRelativeTime(timestamp, now = Date.now()) {
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+export function getSessionStatus(item, boundSession) {
+  const running = boundSession ? Boolean(boundSession.running) : Boolean(item.running);
+  const pendingCount = boundSession ? (boundSession.pending?.length || 0) : (item.pendingCount || 0);
+  const awaiting = boundSession
+    ? (boundSession.pending?.length > 0 || boundSession.pendingKinds?.length > 0)
+    : Boolean(item.awaiting);
+  const queueCount = boundSession ? (boundSession.queue?.length || 0) : (item.queueCount || 0);
+  const mode = boundSession?.mode || item.mode || 'continue';
+  const isReadOnly = mode === 'read';
+  const externalRunning = isReadOnly && (item.catalogState === 'busy' || item.host !== 'dsh');
+  const lastActivity = boundSession?.lastActivity || item.lastActivity || 0;
+
+  return {
+    running,
+    pendingCount,
+    awaiting,
+    queueCount,
+    mode,
+    isReadOnly,
+    externalLabel: isReadOnly ? (item.catalogState === 'busy' ? '外部运行中' : '只读') : '',
+    externalRunning,
+    lastActivity,
+  };
+}
+
+/**
+ * Groups filtered sessions by normalized workspace full path (`resolveWorkspaceGroupKey`).
+ * Disambiguates colliding basenames by appending parent directory name.
+ * Sessions without a directory go into the bottom `通用会话` group.
+ */
+export function groupSessionsByWorkspace(sessions, workspaces, {
+  boundSessions = new Map(),
+  drafts = {},
+  hostFilter = '',
+  statusFilter = 'all',
+  searchQuery = '',
+} = {}) {
+  const enriched = (Array.isArray(sessions) ? sessions : []).map((item) => {
+    const bound = item.boundKey ? boundSessions.get(item.boundKey) : null;
+    const status = getSessionStatus(item, bound);
+    const groupInfo = resolveWorkspaceGroupKey(item.workspaceId, item.host, workspaces);
+    const draftKey = item.boundKey || `${item.host}:${item.nativeHandle}`;
+    return {
+      ...item,
+      ...status,
+      groupKey: groupInfo?.key || null,
+      dirName: groupInfo?.baseName || null,
+      parentName: groupInfo?.parentName || '',
+      fullPath: groupInfo?.fullPath || '',
+      hasDraft: Boolean(drafts[draftKey]?.trim()),
+    };
+  });
+
+  const counts = {
+    all: enriched.length,
+    awaiting: enriched.filter((s) => s.awaiting).length,
+    running: enriched.filter((s) => s.running).length,
+  };
+
+  let filtered = enriched;
+  if (hostFilter) filtered = filtered.filter((s) => s.host === hostFilter);
+  if (statusFilter === 'awaiting') filtered = filtered.filter((s) => s.awaiting);
+  else if (statusFilter === 'running') filtered = filtered.filter((s) => s.running);
+
+  const q = String(searchQuery || '').trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter((s) =>
+      String(s.title || '').toLowerCase().includes(q) ||
+      String(s.dirName || '').toLowerCase().includes(q) ||
+      String(s.fullPath || '').toLowerCase().includes(q) ||
+      String(s.host || '').toLowerCase().includes(q) ||
+      String(s.sessionId || '').toLowerCase().includes(q)
+    );
+  }
+
+  // Sort within groups: awaiting -> running -> controllable before read-only -> recent
+  filtered.sort((a, b) => {
+    if (a.awaiting !== b.awaiting) return a.awaiting ? -1 : 1;
+    if (a.running !== b.running) return a.running ? -1 : 1;
+    if (a.isReadOnly !== b.isReadOnly) return a.isReadOnly ? 1 : -1;
+    return (b.lastActivity || 0) - (a.lastActivity || 0);
+  });
+
+  const map = new Map();
+  const general = [];
+
+  for (const item of filtered) {
+    if (!item.groupKey) {
+      general.push(item);
+      continue;
+    }
+    let group = map.get(item.groupKey);
+    if (!group) {
+      group = {
+        id: `dir:${item.groupKey}`,
+        groupKey: item.groupKey,
+        baseName: item.dirName,
+        parentName: item.parentName,
+        fullPath: item.fullPath,
+        name: item.dirName,
+        disambiguator: '',
+        isGeneral: false,
+        items: [],
+      };
+      map.set(item.groupKey, group);
+    }
+    group.items.push(item);
+  }
+
+  const groups = [...map.values()];
+
+  // Detect basename collisions across distinct normalized paths and append parent directory
+  const baseCounts = new Map();
+  for (const g of groups) {
+    const k = g.baseName.toLowerCase();
+    baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
+  }
+  for (const g of groups) {
+    if ((baseCounts.get(g.baseName.toLowerCase()) || 0) > 1 && g.parentName) {
+      g.disambiguator = g.parentName;
+      g.name = `${g.baseName} (${g.parentName})`;
+    }
+  }
+
+  if (general.length > 0) {
+    groups.push({
+      id: 'dir:__general__',
+      groupKey: '__general__',
+      baseName: '通用会话',
+      parentName: '',
+      fullPath: '',
+      name: '通用会话',
+      disambiguator: '',
+      isGeneral: true,
+      items: general,
+    });
+  }
+
+  return { groups, counts, totalFiltered: filtered.length };
+}
+
+/**
+ * Resolves the best known model for a session without fabricating or guessing.
+ * Prefers the authoritative R3 `session.model` snapshot field.
+ */
+export function resolveSessionModel(session, modelState, hostStatus) {
+  if (session?.model?.model_id) {
+    return {
+      provider: session.model.provider || '',
+      modelId: session.model.model_id,
+      source: session.model.source || 'effective',
+    };
+  }
+  if (modelState?.currentModel?.model_id) {
+    return {
+      provider: modelState.currentModel.provider || '',
+      modelId: modelState.currentModel.model_id,
+      source: 'selected',
+    };
+  }
+  const rows = Array.isArray(session?.rows) ? session.rows : [];
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const m = rows[i]?.model;
+    if (m && typeof m.model_id === 'string' && m.model_id) {
+      return {
+        provider: m.provider || '',
+        modelId: m.model_id,
+        source: 'history',
+      };
+    }
+  }
+  if (hostStatus?.catalogModel) {
+    return {
+      provider: '',
+      modelId: hostStatus.catalogModel,
+      source: 'catalog',
+    };
+  }
+  return null;
+}
+
+export function createStore() {
+  return {
+    status: null,
+    sseConnected: false,
+    catalog: null,
+    theme: getThemePreference(),
+    // Responsive view mode ('split' on desktop, 'list' / 'conversation' on narrow screens)
+    narrowView: 'list',
+    // Sidebar filters
+    hostFilter: '',
+    statusFilter: 'all', // 'all' | 'running' | 'awaiting'
+    searchQuery: '',
+    collapsedGroups: new Set(),
+    // Sessions & live state
+    sessions: new Map(), // key -> snapshot
+    liveDrafts: new Map(), // key -> { drafts, liveTools, telemetry, frameCount }
+    modelCatalog: new Map(), // key -> { loaded, loading, models, failures, hasMore, next, error }
+    permissionsCatalog: new Map(), // key -> { loaded, loading, data, error }
+    changesCache: new Map(), // `${key}:${seq}` -> { loading, availability, lifetime, data, error, diffs: Map }
+    expandedChanges: new Map(), // `${key}:${seq}` -> boolean
+    expandedChangeFiles: new Map(), // `${key}:${seq}:${index}` -> boolean
+    drafts: loadStorageJson(STORAGE_KEYS.DRAFTS, {}),
+    pendingRequests: loadStorageJson(STORAGE_KEYS.PENDING_REQ, {}),
+    activeKey: null,
+    selectionGen: 0,
+    cancelling: new Set(),
+    answeredInteractions: new Set(),
+    // Process-step manual expansion overrides (groupId/stepId -> boolean)
+    expandedGroups: new Map(),
+    expandedSteps: new Map(),
+    // Composer trigger menu, claimed command & confirmations
+    trigger: { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' },
+    claimedCommand: null,
+    commandCache: new Map(),
+    submitMode: '', // explicit override while running
+    pendingModelConfirm: null, // { sessionKey, model, scopeEffect }
+    queueConfirm: null, // { sessionKey, text, files, queueCount, queueRevision }
+    notice: null, // { kind, text }
+    // Files (Stage 3 local delivery & save copy)
+    inbox: loadStorageJson(STORAGE_KEYS.DELIVERIES, []),
+    selectedFiles: loadStorageJson(STORAGE_KEYS.SELECTED_FILES, {}),
+    deliveryStatus: '',
+    uploading: false,
+    // Drawers & Popovers
+    diagnosticsOpen: false,
+    diagnosticsTab: 'overview', // 'overview' | 'session' | 'files'
+    newSessionPopoverOpen: false,
+    filterPopoverOpen: false,
+    modelPopoverOpen: false,
+    permissionsPopoverOpen: false,
+
+    saveDraft(key, text) {
+      if (!key) return;
+      this.drafts[key] = text;
+      saveStorageJson(STORAGE_KEYS.DRAFTS, this.drafts);
+    },
+
+    savePendingRequests() {
+      saveStorageJson(STORAGE_KEYS.PENDING_REQ, this.pendingRequests);
+    },
+
+    saveFiles() {
+      saveStorageJson(STORAGE_KEYS.DELIVERIES, this.inbox);
+      saveStorageJson(STORAGE_KEYS.SELECTED_FILES, this.selectedFiles);
+    },
+
+    saveActivePointer(session) {
+      if (!session) return;
+      saveStorageJson(STORAGE_KEYS.ACTIVE, {
+        key: session.key,
+        host: session.host,
+        workspaceId: session.workspaceId,
+        nativeHandle: session.nativeHandle,
+        title: session.title,
+      });
+    },
+
+    loadActivePointer() {
+      return loadStorageJson(STORAGE_KEYS.ACTIVE, null);
+    },
+  };
+}

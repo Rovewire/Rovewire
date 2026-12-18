@@ -7,7 +7,8 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { here, root, packages, gateway, model, provider, ip, credential } from './paths.mjs';
+import { resolve } from 'node:path';
+import { here, root, packages, gateway, model, provider, ip, credential, webAppDir, uiPackageDir } from './paths.mjs';
 import { installations, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 
@@ -253,12 +254,27 @@ async function readJsonBody(req, limit = 131072) {
   }
 }
 
-const staticAssets = {
-  '/': { file: 'index.html', type: 'text/html' },
-  '/app.js': { file: 'app.js', type: 'text/javascript' },
-  '/style.css': { file: 'style.css', type: 'text/css' },
-  '/status.js': { file: 'status.js', type: 'text/javascript' },
+const webStaticAssets = {
+  '/': { file: resolve(webAppDir, 'index.html'), type: 'text/html' },
+  '/index.html': { file: resolve(webAppDir, 'index.html'), type: 'text/html' },
+  '/app.js': { file: resolve(webAppDir, 'app.js'), type: 'text/javascript' },
 };
+
+const uiStaticTypes = {
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+};
+
+function resolveUiAsset(pathname) {
+  const match = /^\/packages\/ui\/([a-z0-9._-]+(?:\.js|\.css))$/i.exec(pathname);
+  if (!match) return null;
+  const name = match[1];
+  if (name.includes('..') || name.endsWith('.test.mjs')) return null;
+  const ext = name.endsWith('.css') ? '.css' : '.js';
+  const filePath = resolve(uiPackageDir, name);
+  if (!existsSync(filePath)) return null;
+  return { file: filePath, type: uiStaticTypes[ext] };
+}
 
 const web = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -294,10 +310,17 @@ const web = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'GET' && staticAssets[pathname]) {
-    const asset = staticAssets[pathname];
+  if (req.method === 'GET' && webStaticAssets[pathname]) {
+    const asset = webStaticAssets[pathname];
     res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' });
-    return res.end(readFileSync(here + asset.file));
+    return res.end(readFileSync(asset.file));
+  }
+
+  if (req.method === 'GET' && pathname.startsWith('/packages/ui/')) {
+    const asset = resolveUiAsset(pathname);
+    if (!asset) return sendJson(res, 404, { status: 'error', code: 'not_found', message: 'Not found' });
+    res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' });
+    return res.end(readFileSync(asset.file));
   }
 
   try {

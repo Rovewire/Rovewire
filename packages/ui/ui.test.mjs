@@ -1,0 +1,354 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  formatFileReference,
+  parseInlineTokens,
+  parseMarkdownBlocks,
+} from './markdown.js';
+import {
+  buildTimelineSegments,
+  extractLiveDrafts,
+  formatToolArguments,
+  formatToolError,
+  partitionTimelineRows,
+} from './timeline-model.js';
+import {
+  getHostEntries,
+  groupSessionsByWorkspace,
+  resolveSessionModel,
+  resolveWorkspaceGroupKey,
+  resolveWorkspaceName,
+} from './state.js';
+
+const uiDir = dirname(fileURLToPath(import.meta.url));
+const webDir = resolve(uiDir, '../../apps/web');
+
+test('streaming markdown parses headings, lists, tables, and unclosed code fences safely', () => {
+  const input = [
+    '# 升级摘要',
+    '',
+    '这是包含 **加粗**、`行内代码` 与 [安全链接](https://example.com) 的正文。',
+    '',
+    '| 宿主 | 模型切换 | 状态 |',
+    '|---|---|---|',
+    '| Pi | 会话级 | 就绪 |',
+    '| DSH | 全局默认提示 | 就绪 |',
+    '',
+    '- 列表项 A',
+    '- 列表项 B',
+    '',
+    '```ts',
+    'export function streamingIncomplete() {',
+    '  return 42;',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(input);
+  assert.equal(blocks[0].type, 'heading');
+  assert.equal(blocks[0].level, 1);
+  assert.equal(blocks[1].type, 'paragraph');
+  assert.equal(blocks[2].type, 'table');
+  assert.deepEqual(blocks[2].headers, ['宿主', '模型切换', '状态']);
+  assert.equal(blocks[2].rows.length, 2);
+  assert.equal(blocks[3].type, 'list');
+  assert.equal(blocks[3].items.length, 2);
+  assert.equal(blocks[4].type, 'code');
+  assert.equal(blocks[4].lang, 'ts');
+  assert.equal(blocks[4].closed, false);
+  assert.match(blocks[4].code, /return 42;/);
+});
+
+test('inline markdown rejects javascript: URLs and formats file references cleanly', () => {
+  const ref1 = formatFileReference('[rovewire-ref:/home/17765/Rovewire/apps/web/app.js:42]');
+  assert.equal(ref1.shortName, 'app.js');
+  assert.equal(ref1.lineLabel, '42');
+  assert.equal(ref1.fileKind, 'code');
+
+  const ref2 = formatFileReference('file:///home/17765/Rovewire/.docs/guide/ui-design-guide.md#L10-L25');
+  assert.equal(ref2.shortName, 'ui-design-guide.md');
+  assert.equal(ref2.lineLabel, '10-25');
+  assert.equal(ref2.fileKind, 'doc');
+
+  const tokens = parseInlineTokens(
+    '查看 [rovewire-ref:/home/17765/Rovewire/packages/ui/transport.js:18] 与 [危险](javascript:alert(1)) 以及 @packages/ui/style.css:9'
+  );
+  const fileRefs = tokens.filter((t) => t.type === 'file-ref');
+  assert.equal(fileRefs.length, 2);
+  assert.equal(fileRefs[0].shortName, 'transport.js');
+  assert.equal(fileRefs[0].lineLabel, '18');
+  assert.equal(fileRefs[1].shortName, 'style.css');
+  assert.equal(fileRefs[1].lineLabel, '9');
+  assert.equal(tokens.some((t) => t.type === 'link' && /javascript:/i.test(t.href)), false);
+});
+
+test('extractLiveDrafts eliminates literal null/undefined and carries liveTools cleanly', () => {
+  const waiting = extractLiveDrafts([{ kind: 'agent', text: null }, { kind: 'agent', text: undefined }], true);
+  assert.equal(waiting.visible, true);
+  assert.equal(waiting.waitingForFirstChunk, true);
+  assert.equal(waiting.text, '');
+
+  const streaming = extractLiveDrafts(
+    [{ kind: 'agent', text: '返回值可能为 null，需判空。' }],
+    true,
+    [{ call_id: 'c-live', name: 'edit', phase: 'tool_execution_start', status: 'running' }]
+  );
+  assert.equal(streaming.waitingForFirstChunk, false);
+  assert.equal(streaming.text, '返回值可能为 null，需判空。');
+  assert.equal(streaming.liveTools.length, 1);
+  assert.equal(streaming.liveTools[0].callId, 'c-live');
+
+  const idleEmpty = extractLiveDrafts([], false);
+  assert.equal(idleEmpty.visible, false);
+});
+
+test('partitionTimelineRows isolates adaptation_incomplete gaps out of normal chat flow', () => {
+  const rows = [
+    { kind: 'user', cursor: '1', text: '你好' },
+    { kind: 'gap', cursor: '2', code: 'adaptation_incomplete' },
+    { kind: 'assistant', cursor: '3', text: '你好，我在。' },
+    { kind: 'gap', cursor: '4', code: 'adaptation_incomplete' },
+  ];
+  const { visibleRows, diagnosticsGaps } = partitionTimelineRows(rows);
+  assert.equal(visibleRows.length, 2);
+  assert.equal(diagnosticsGaps.length, 2);
+  assert.equal(diagnosticsGaps[0].code, 'adaptation_incomplete');
+});
+
+test('buildTimelineSegments handles R3 three-state tools, DSH JSON args, Pi diff details, workspace.changes, reasoningState, and liveTools dedup', () => {
+  const rows = [
+    { kind: 'user', cursor: '1', text: '执行命令并修改文件' },
+    {
+      kind: 'tool',
+      cursor: '2',
+      callId: 'call-dsh-1',
+      name: 'bash',
+      status: 'completed',
+      argumentsState: 'available',
+      arguments: '{"command":"printf R3_OK"}',
+      availability: 'available',
+      output: 'R3_OK',
+      durationMs: 42,
+    },
+    {
+      kind: 'tool',
+      cursor: '3',
+      callId: 'call-pi-edit',
+      name: 'edit',
+      status: 'completed',
+      argumentsState: 'available',
+      arguments: { path: 'demo.txt', oldText: 'A', newText: 'B' },
+      availability: 'available',
+      output: 'Edited demo.txt',
+      details: { diff: '-1 A\n+1 B', firstChangedLine: 1 },
+      durationMs: 15,
+    },
+    {
+      kind: 'tool',
+      cursor: '4',
+      callId: 'call-restricted',
+      name: 'read',
+      status: 'completed',
+      argumentsState: 'restricted',
+      availability: 'restricted',
+      output: '',
+      restricted: true,
+    },
+    {
+      kind: 'tool',
+      cursor: '5',
+      callId: 'call-unrecorded',
+      name: 'ls',
+      status: 'completed',
+      argumentsState: 'not_recorded',
+      availability: 'not_recorded',
+      output: '',
+    },
+    {
+      kind: 'tool',
+      cursor: '6',
+      callId: 'call-err',
+      name: 'bash',
+      status: 'failed',
+      argumentsState: 'available',
+      arguments: '{"command":"false"}',
+      availability: 'available',
+      output: '',
+      error: { name: 'ShellError', code: 'E_EXIT', reason: 'exit code 1' },
+    },
+    {
+      kind: 'event',
+      cursor: '7',
+      eventKey: 'workspace.changes',
+      value: { seq: 41, turn: 1, lifetime: 'session' },
+    },
+    {
+      kind: 'assistant',
+      cursor: '8',
+      text: '已完成操作。',
+      reasoning: '',
+      reasoningState: 'restricted',
+    },
+  ];
+
+  const liveTools = [
+    { call_id: 'call-pi-edit', name: 'edit', phase: 'tool_execution_end', status: 'completed', duration_ms: 15 },
+    { call_id: 'call-running-live', name: 'grep', phase: 'tool_execution_start', status: 'running' },
+  ];
+
+  const { segments, unmatchedLiveTools } = buildTimelineSegments(rows, [], { isRunning: true, liveTools });
+
+  assert.equal(segments[0].type, 'user');
+  assert.equal(segments[1].type, 'process-group');
+  const steps = segments[1].steps;
+  assert.equal(steps.length, 5);
+
+  // DSH bash JSON parsed & expandable
+  assert.equal(steps[0].hasDetail, true);
+  assert.equal(steps[0].commandLine, 'printf R3_OK');
+  assert.match(steps[0].argsFormatted, /"command": "printf R3_OK"/);
+  assert.equal(steps[0].output, 'R3_OK');
+
+  // Pi edit object args + diff details
+  assert.equal(steps[1].hasDetail, true);
+  assert.equal(steps[1].piDetails.firstChangedLine, 1);
+  assert.match(steps[1].piDetails.diff, /\+1 B/);
+
+  // Restricted -> static, no fake expand
+  assert.equal(steps[2].hasDetail, false);
+  assert.equal(steps[2].restricted, true);
+  assert.equal(steps[2].restrictedReason, '权限受限');
+
+  // Not recorded -> static, no fake expand
+  assert.equal(steps[3].hasDetail, false);
+  assert.equal(steps[3].restricted, false);
+  assert.equal(steps[3].restrictedReason, '未记录详情');
+
+  // DSH error object formatted
+  assert.equal(steps[4].hasDetail, true);
+  assert.equal(steps[4].errorText, '[E_EXIT] ShellError: exit code 1');
+
+  // workspace.changes promoted to dedicated file-changes segment
+  assert.equal(segments[2].type, 'file-changes');
+  assert.equal(segments[2].seq, 41);
+
+  // Restricted reasoning step -> static, not treated as error, precedes formal prose
+  assert.equal(segments[3].type, 'process-group');
+  assert.equal(segments[3].steps[0].kind, 'thinking');
+  assert.equal(segments[3].steps[0].hasDetail, false);
+  assert.equal(segments[3].steps[0].restricted, true);
+
+  // Formal prose never collapsed or reordered
+  assert.equal(segments[4].type, 'assistant');
+  assert.equal(segments[4].text, '已完成操作。');
+
+  // liveTools deduplicated against persisted rows by call_id
+  assert.equal(unmatchedLiveTools.length, 1);
+  assert.equal(unmatchedLiveTools[0].callId, 'call-running-live');
+
+  // Standalone formatters sanity
+  assert.equal(formatToolArguments({ path: '/tmp/a.txt' }).targetPath, '/tmp/a.txt');
+  assert.equal(formatToolError({ code: 'E1', name: 'Err', reason: 'boom' }), '[E1] Err: boom');
+});
+
+test('workspace grouping keys by normalized full path, disambiguates colliding basenames, and avoids UUIDs', () => {
+  const workspaces = [
+    { host: 'dsh', workspaceId: 'ws-a', path: '/work/frontend/app/' },
+    { host: 'pi', workspaceId: 'ws-a-pi', path: '/work/frontend/app' },
+    { host: 'dsh', workspaceId: 'ws-b', path: '/work/backend/app' },
+    { host: 'pi', workspaceId: 'ws-c', path: '/work/docs/handbook' },
+  ];
+
+  const keyA1 = resolveWorkspaceGroupKey('ws-a', 'dsh', workspaces);
+  const keyA2 = resolveWorkspaceGroupKey('ws-a-pi', 'pi', workspaces);
+  const keyB = resolveWorkspaceGroupKey('ws-b', 'dsh', workspaces);
+  assert.equal(keyA1.key, keyA2.key); // Same normalized full path merges across hosts
+  assert.notEqual(keyA1.key, keyB.key); // Different full paths with same basename NEVER merge
+
+  const sessions = [
+    { host: 'dsh', workspaceId: 'ws-a', nativeHandle: 'h1', title: '前端任务', mode: 'continue', running: false, lastActivity: 3000 },
+    { host: 'pi', workspaceId: 'ws-a-pi', nativeHandle: 'h2', title: '前端 Pi', mode: 'continue', running: false, lastActivity: 2000 },
+    { host: 'dsh', workspaceId: 'ws-b', nativeHandle: 'h3', title: '后端任务', mode: 'continue', running: false, lastActivity: 2500 },
+    { host: 'pi', workspaceId: 'ws-c', nativeHandle: 'h4', title: '文档任务', mode: 'read', catalogState: 'busy', lastActivity: 1500 },
+    { host: 'pi2', workspaceId: '', nativeHandle: 'h5', title: '孤立会话', mode: 'continue', running: true, lastActivity: 4000 },
+  ];
+
+  const { groups, counts } = groupSessionsByWorkspace(sessions, workspaces);
+  assert.equal(counts.all, 5);
+  assert.equal(groups.length, 4); // frontend/app, backend/app, handbook, general
+
+  const frontendGrp = groups.find((g) => g.fullPath === '/work/frontend/app');
+  const backendGrp = groups.find((g) => g.fullPath === '/work/backend/app');
+  const handbookGrp = groups.find((g) => g.fullPath === '/work/docs/handbook');
+  const generalGrp = groups.find((g) => g.isGeneral);
+
+  assert.equal(frontendGrp.items.length, 2);
+  assert.equal(frontendGrp.name, 'app (frontend)');
+  assert.equal(backendGrp.items.length, 1);
+  assert.equal(backendGrp.name, 'app (backend)');
+  assert.equal(handbookGrp.name, 'handbook'); // No collision -> clean basename
+  assert.equal(handbookGrp.items[0].externalLabel, '外部运行中');
+  assert.equal(generalGrp.name, '通用会话');
+
+  // Fallback when no path field exists (never shows raw UUID)
+  assert.equal(resolveWorkspaceName('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'dsh', []), '本地工作区');
+  assert.equal(
+    resolveWorkspaceName('9a8c3b12-4d5e-4f6a-8b9c-0123456789ab', 'dsh', [
+      { host: 'dsh', workspaceId: '9a8c3b12-4d5e-4f6a-8b9c-0123456789ab', label: 'DSH / Rovewire' },
+    ]),
+    'Rovewire'
+  );
+});
+
+test('getHostEntries dynamically enumerates hosts without hardcoding dsh/pi/pi2', () => {
+  const hosts = getHostEntries({
+    hosts: {
+      claude: { host: 'claude', label: 'Claude Code', connected: true, status: 'connected' },
+      codex: { host: 'codex', label: 'Codex', connected: false, status: 'offline' },
+    },
+  });
+  assert.equal(hosts.length, 2);
+  assert.equal(hosts[0].host, 'claude');
+  assert.equal(hosts[0].label, 'Claude Code');
+  assert.equal(hosts[0].connected, true);
+  assert.equal(hosts[1].host, 'codex');
+  assert.equal(hosts[1].connected, false);
+});
+
+test('resolveSessionModel prefers authoritative R3 session.model and never guesses first model', () => {
+  const unknown = resolveSessionModel({ rows: [], model: null }, { models: [{ model_id: 'guess-me' }] }, {});
+  assert.equal(unknown, null);
+
+  const fromSnapshot = resolveSessionModel(
+    { rows: [], model: { provider: 'rw-local', model_id: 'deepseek-v4.1-flash-1214', source: 'effective' } },
+    { models: [{ provider: 'other', model_id: 'other-model' }] },
+    {}
+  );
+  assert.equal(fromSnapshot.modelId, 'deepseek-v4.1-flash-1214');
+  assert.equal(fromSnapshot.source, 'effective');
+});
+
+test('architectural invariants: only packages/ui/transport.js uses fetch/EventSource and no view hardcodes host lists', () => {
+  const frontendFiles = [
+    ...readdirSync(uiDir).filter((f) => f.endsWith('.js')).map((f) => resolve(uiDir, f)),
+    ...readdirSync(webDir).filter((f) => f.endsWith('.js')).map((f) => resolve(webDir, f)),
+  ];
+
+  for (const file of frontendFiles) {
+    const src = readFileSync(file, 'utf8');
+    const isTransport = file.endsWith('/transport.js');
+    if (!isTransport) {
+      assert.doesNotMatch(src, /\bfetch\s*\(/, `Non-transport file must not call fetch(): ${file}`);
+      assert.doesNotMatch(src, /\bnew\s+EventSource\b/, `Non-transport file must not use EventSource: ${file}`);
+    } else {
+      assert.match(src, /\bfetch\s*\(/);
+      assert.match(src, /\bnew\s+EventSource\b/);
+    }
+    assert.doesNotMatch(
+      src,
+      /\[\s*['"]dsh['"]\s*,\s*['"]pi['"]\s*,\s*['"]pi2['"]\s*\]/,
+      `Frontend file must not hardcode ['dsh','pi','pi2']: ${file}`
+    );
+  }
+});
