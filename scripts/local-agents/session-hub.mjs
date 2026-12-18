@@ -602,7 +602,12 @@ export class SessionHub {
     entry.model = stateRes.model ?? (entry.model && entry.host !== 'dsh' ? { ...entry.model, source: 'cached' } : null);
     entry.thinkingLevel = stateRes.thinking_level ?? null;
     entry.permissions = stateRes.permissions ?? null;
-    entry.capabilities = stateRes.capabilities ?? {};
+    entry.capabilities = stateRes.capabilities ?? {
+      commands: entry.features.has('command.invoke'),
+      files: entry.features.has('input.candidates'),
+      changes: false,
+      modelSelect: entry.features.has('model.select'),
+    };
     const projections = Array.isArray(stateRes.projections) ? stateRes.projections : [];
     const stateProj = projections.find((p) => p.key === 'session.state');
     const pendingKindsProj = projections.find((p) => p.key === 'session.pending_kinds');

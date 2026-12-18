@@ -612,19 +612,17 @@ function renderLiveSlot(session) {
 function renderQueuePanel(session) {
   const panel = $('#queue-panel');
   const queue = Array.isArray(session.queue) ? session.queue : [];
-  if (!queue.length && session.expiredQueue?.length) {
-    panel.className = 'queue-panel';
-    panel.textContent = '原运行实例已结束，' + session.expiredQueue.length + ' 条旧队列记录已失效，不会自动执行。';
-    return;
-  }
-  if (!queue.length) {
+  const expired = Array.isArray(session.expiredQueue) ? session.expiredQueue : [];
+  if (!queue.length && !expired.length && session.queueStatus !== 'unknown') {
     panel.className = 'queue-panel hidden';
     panel.replaceChildren();
     return;
   }
+  const queueText = (item) => (item.content || []).filter((p) => p.type === 'text')
+    .map((p) => p.text).join(' ') || '[队列消息]';
   const canUpdate = session.features?.includes('queue.update');
   const rows = queue.map((item) => {
-    const text = (item.content || []).filter((p) => p.type === 'text').map((p) => p.text).join(' ');
+    const text = queueText(item);
     return el(
       'div',
       { class: 'queue-item' },
@@ -642,8 +640,28 @@ function renderQueuePanel(session) {
         : null
     );
   });
+  const expiredRows = expired.map((item) => el(
+    'div',
+    { class: 'queue-item' },
+    el('span', { class: 'pill neutral', text: '已失效' }),
+    el('span', { class: 'queue-text', text: queueText(item) })
+  ));
+  const title = queue.length
+    ? `待处理队列（${queue.length} 条，按此顺序执行）— 暂停当前轮不会自动清空队列`
+    : '原运行实例的待处理队列已失效';
+  const hint = session.queueStatus === 'unknown'
+    ? el('div', { class: 'protocol-hint', text: '当前无法确认运行时队列状态，发送前请先刷新会话。' })
+    : null;
   panel.className = 'queue-panel';
-  panel.replaceChildren(el('div', { class: 'queue-title', text: `待处理队列（${queue.length} 条）— 暂停当前轮不会自动清空队列` }), ...rows);
+  panel.replaceChildren(...[
+    el('div', { class: 'queue-title', text: title }),
+    ...rows,
+    ...expiredRows,
+    expired.length
+      ? el('div', { class: 'protocol-hint', text: `${expired.length} 条旧队列记录已失效，不会自动执行。` })
+      : null,
+    hint,
+  ].filter(Boolean));
 }
 
 async function queueAction(key, action, itemId) {
@@ -1434,6 +1452,12 @@ function connectSse() {
         const prevSig = `${ses.running}|${ses.pending?.length || 0}|${ses.pendingKinds?.length || 0}|${ses.queue?.length || 0}`;
         ses.running = msg.running;
         ses.expiredQueue = msg.expiredQueue ?? [];
+        ses.queueStatus = msg.queueStatus ?? ses.queueStatus;
+        ses.model = msg.model ?? ses.model;
+        ses.thinkingLevel = msg.thinkingLevel ?? ses.thinkingLevel;
+        ses.permissions = msg.permissions ?? ses.permissions;
+        ses.capabilities = msg.capabilities ?? ses.capabilities;
+        ses.liveTools = msg.liveTools ?? ses.liveTools;
         ses.activeAttemptId = msg.activeAttemptId;
         ses.source = msg.source;
         ses.queue = msg.queue ?? ses.queue;
@@ -1462,6 +1486,7 @@ function connectSse() {
       if (ses) {
         ses.drafts = msg.drafts ?? [];
         ses.live = msg.live;
+        ses.liveTools = msg.liveTools ?? ses.liveTools;
       }
       if (msg.sessionKey === store.activeKey && ses) {
         renderLiveSlot(ses);
