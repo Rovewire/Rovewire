@@ -24,7 +24,7 @@ In Windows Explorer, double-click `Rovewire.lnk` in the same folder (`\\wsl.loca
 - `127.0.0.1:17863` — Pi host adapter (with `--tools read,bash,grep,find,ls` and operator-approved local extension `pi-local-ext.js`)
 - `127.0.0.1:17864` (UDP) — Rovewire Gateway bridge (authenticated R2 connector handshake and `ROVEWIRE_R2_CONTROL_GRANTS`)
 
-All requests require `Host: 127.0.0.1:17860`; POST requests also enforce `Origin: http://127.0.0.1:17860`. Provider credentials remain in ignored local `.env.local-agents` files (mode 600) inside each adapter package and never enter logs, browser responses, or git.
+All requests require `Host: 127.0.0.1:17860`; POST requests also enforce `Origin: http://127.0.0.1:17860`. Provider credentials remain under the isolated runtime root (dsh.key and pi.key, mode 600).
 
 ## Capabilities in Stage 4A
 
@@ -36,3 +36,9 @@ All requests require `Host: 127.0.0.1:17860`; POST requests also enforce `Origin
 - Choose `添加文件` before or after creating a session. Wait for `已送达`, then use `另存` to save the verified copy to the isolated receiver's `home/Downloads` directory. An existing file always gets a separate numbered copy.
 - Select delivered files in the intended session and send a message. If the host refuses the input, the message remains in the composer. Uncheck the file to send text alone, or reuse it in another authorized session. A receipt alone does not show that the host read the content.
 - The local test profile stores the receiver and runtime under `.temp/local-agents-04` in the workspace. Keep this directory when restarting. The workspace demo directory contains no transfer state. This launcher expects prebuilt sibling adapters, Gateway, isolated runtime dependencies and local credentials.
+
+## Local connector controls
+
+Pi 2 listens on loopback TCP 17865. Both installations share the session directory. Each has a separate adapter store, token and outbox. Each entry in `pi_hosts` identifies the device, runtime_env, install_instance and host_config. The connector instance_id is the lowercase SHA-256 of the compact UTF-8 JSON array of these four strings in order. Use distinct workspace IDs for distinct roots. The singular `pi_host` remains available for one attach connection. Discovery uses R2 host.describe. The process status probe reports the first Pi address.
+
+Closing a tab detaches the view. Pause addresses the displayed execution. Run `./start.sh disable-pi`, `disable-pi2` or `disable-dsh` for the current service lifetime. DSH keeps serving its own interface. A new start after `./start.sh stop` enables all three connectors. Stop exits the whole isolated profile, including native DSH work. Pi cannot detect external terminal occupancy. Sessions missing creation evidence for this installation and peer are read-only. Never open a managed Pi file concurrently in an external writer.

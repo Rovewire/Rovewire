@@ -69,9 +69,15 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
                             json!({"state":"queued","receipt_id":x["request_id"],"client_message_id":"e1"})
                         }
                         "request.lookup" => {
-                            assert_eq!(x["body"]["client_message_id"], "bad-echo");
-                            assert_eq!(calls, 2);
-                            json!({"found":false})
+                            if x["body"]["client_message_id"] == "e1" {
+                                assert_eq!(calls, 1);
+                                assert_eq!(x["body"]["intent_digest"].as_str().unwrap().len(), 64);
+                                json!({"state":"queued","mode":"queue","receipt_id":x["body"]["original_request_id"],"client_message_id":"e1"})
+                            } else {
+                                assert_eq!(x["body"]["client_message_id"], "bad-echo");
+                                assert_eq!(calls, 2);
+                                json!({"found":false})
+                            }
                         }
                         "sync.pull" => {
                             json!({"next":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m"}}],"has_more":false})
@@ -153,6 +159,17 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     let binding = &open["result"]["binding"];
     let t = json!({"binding_id":binding["binding_id"],"session_id":binding["session_id"]});
     let body = json!({"mode":"queue","client_message_id":"e1","content":[{"id":"1","type":"text","text":"hello"}]});
+    let sql = rovewire_core::sqlite::Connection::open(tmp.path().join("r2.db").to_str().unwrap())
+        .unwrap();
+    sql.execute_batch("CREATE TRIGGER fail_finish BEFORE UPDATE OF reply ON ledger BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    assert_eq!(
+        request(3, "message.submit", t.clone(), body.clone())
+            .await
+            .unwrap()
+            .unwrap_err()["code"],
+        "outcome_unknown"
+    );
+    sql.execute_batch("DROP TRIGGER fail_finish").unwrap();
     let result = request(3, "message.submit", t.clone(), body.clone())
         .await
         .unwrap()
