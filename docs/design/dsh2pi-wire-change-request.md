@@ -1,5 +1,9 @@
 # dsh2pi minimal wire/Core change request
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 Status: **approved and implemented on main**. The optional capability, Core
 binding/import state, Gateway operations and the DSH requester landed in runtime
 [#253](https://github.com/Rovewire/Rovewire/pull/253) through
@@ -718,3 +722,5 @@ and `host_input_candidates` for Pi input discovery on a bound session.
 
 These decisions are implemented in runtime #253–#257 and plugin #31–#42. Real
 Windows-native acceptance and publication remain open.
+
+</details>

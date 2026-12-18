@@ -1,5 +1,9 @@
 # dsh2pi host-session wiring (approved contract)
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 Status: **approved and implemented on main**. This note froze the decisions
 needed to wire the optional `host_session_v1` capability into Core, the Gateway,
 the Pi connector, and the DSH requester. The implementation landed in runtime
@@ -381,3 +385,5 @@ rows against the real DSH requester, Rust Gateway, Node connector and isolated
 Pi 1.8.0. A Windows-native real-stack run is not recorded; the Windows browser
 lab uses a scripted in-process gateway. The full restart matrix remains an
 acceptance contract until dedicated release evidence is recorded.
+
+</details>

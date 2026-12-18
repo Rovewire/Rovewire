@@ -1,5 +1,9 @@
 # R1-A Native API freeze
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 Status: **freeze candidate** for the R1-A integration baseline
 (`feat/r1-integration-baseline`). P2D, P2F and P2G build against this
 document; see [Change control](#change-control) before altering any rule here.
@@ -423,3 +427,5 @@ change must (a) update this document and the implementation in the same change,
 conformance points above rather than weaken them. Adding a capability name, an
 operation, or a field to a request is a wire revision change and requires a new
 Hello `revision`.
+
+</details>

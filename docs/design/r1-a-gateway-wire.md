@@ -1,5 +1,9 @@
 # R1-A Gateway wire and flow control
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 The Gateway is a symmetric Iroh 1.5.0 endpoint. Either side of an established
 link can initiate Native API calls. Node Core owns the Session Log, task
 admission, attempt outcomes and receipts.
@@ -166,3 +170,5 @@ every target (`rusqlite` with the `bundled` feature). No OS-provided engine,
 `winsqlite3.dll` loader, FFI shim or per-OS compatibility layer is linked, so a
 Core-backed build behaves the same on Linux and Windows. The Gateway-only build
 simply omits the `node-core` feature.
+
+</details>
