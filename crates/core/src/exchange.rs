@@ -71,6 +71,8 @@ impl Journal {
     CREATE TABLE IF NOT EXISTS bindings(peer TEXT,session TEXT,host TEXT,workspace TEXT,native TEXT,mode TEXT,data TEXT,PRIMARY KEY(peer,session),UNIQUE(peer,host,workspace,native,mode));
     CREATE TABLE IF NOT EXISTS metadata(view TEXT PRIMARY KEY,revision INTEGER,observation TEXT);
     CREATE TABLE IF NOT EXISTS ledger(peer TEXT,id TEXT,digest TEXT,route TEXT,reply TEXT,PRIMARY KEY(peer,id));
+    CREATE TABLE IF NOT EXISTS pending_exchange(peer TEXT,id TEXT,intent TEXT NOT NULL,
+      PRIMARY KEY(peer,id),FOREIGN KEY(peer,id) REFERENCES ledger(peer,id));
     CREATE TABLE IF NOT EXISTS events(view TEXT,pos INTEGER,ingress TEXT,digest TEXT,data TEXT,PRIMARY KEY(view,pos),UNIQUE(view,ingress));
     CREATE INDEX IF NOT EXISTS event_entity ON events(view,json_extract(data,'$.entity_id'),pos);
     CREATE TABLE IF NOT EXISTS progress(view TEXT PRIMARY KEY,token TEXT,ack INTEGER DEFAULT 0);
@@ -174,6 +176,44 @@ impl Journal {
         row.map(|(d, r, v)| Ok((d, parse(r)?, v.map(parse).transpose()?)))
             .transpose()
     }
+    pub fn fingerprint(intent: &Value) -> String {
+        sha256_hex(intent.to_string().as_bytes())
+    }
+
+    /// Only the transaction winner may dispatch. Pending work is evidence for
+    /// reconciliation, never an instruction to retry after a crash.
+    pub fn reserve(&mut self, peer: &str, id: &str, intent: &Value, route: &Value) -> Result<()> {
+        let tx = self.0.transaction().map_err(db)?;
+        let digest = Self::fingerprint(intent);
+        if tx
+            .execute(
+                "INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,NULL)",
+                params![peer, id, digest, route.to_string()],
+            )
+            .map_err(db)?
+            == 0
+        {
+            let old: String = tx
+                .query_row(
+                    "SELECT digest FROM ledger WHERE peer=? AND id=?",
+                    [peer, id],
+                    |r| r.get(0),
+                )
+                .map_err(db)?;
+            return Err(if old == digest {
+                "outcome_unknown"
+            } else {
+                "conflict"
+            });
+        }
+        tx.execute(
+            "INSERT INTO pending_exchange VALUES(?,?,?)",
+            params![peer, id, intent.to_string()],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)
+    }
+
     pub fn begin(&self, peer: &str, id: &str, digest: &str, route: &Value) -> Result<()> {
         if self
             .0
@@ -189,7 +229,9 @@ impl Journal {
         Ok(())
     }
     pub fn finish(&self, peer: &str, id: &str, reply: &Value) -> Result<()> {
-        Self::finish_on(&self.0, peer, id, reply)
+        let tx = self.0.unchecked_transaction().map_err(db)?;
+        Self::finish_on(&tx, peer, id, reply)?;
+        tx.commit().map_err(db)
     }
 
     fn finish_on(conn: &Connection, peer: &str, id: &str, reply: &Value) -> Result<()> {
@@ -203,6 +245,11 @@ impl Journal {
         {
             return Err("outcome_unknown");
         }
+        conn.execute(
+            "DELETE FROM pending_exchange WHERE peer=? AND id=?",
+            [peer, id],
+        )
+        .map_err(db)?;
         Ok(())
     }
     pub fn checkpoint(&self, b: &Binding) -> Result<Value> {

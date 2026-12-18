@@ -519,13 +519,16 @@ impl Route<'_> {
     }
     // A concurrent submit may still be finishing the journal. Read the
     // immutable admission without racing its writer or retrying the host.
-    async fn recover_start(&self, id: &str, digest: &str, route: &Value) -> R<Option<Value>> {
+    async fn recover_start(
+        &self,
+        x: &Exchange,
+        id: &str,
+        digest: &str,
+        route: &Value,
+    ) -> R<Option<Value>> {
         let Some(client) = route["start_client_message_id"].as_str() else {
             return Ok(None); // Legacy, non-start or non-Core intent.
         };
-        if route["host"] == DSH_HOST_REF {
-            return Ok(None);
-        }
         let peer = self.link.requester.clone();
         let sid = s(&route["target"], "session_id");
         let b = self.rt.db(move |j| j.binding(&peer, &sid)).await?;
@@ -535,6 +538,23 @@ impl Route<'_> {
             || b.mode != "continue"
         {
             return Err("stale_binding");
+        }
+        if b.host == DSH_HOST_REF {
+            let evidence = json!({"original_request_id":id,"intent_digest":digest,
+                "client_message_id":client,"mode":route["mode"]});
+            let Ok(receipt) = self.bridge(&b, x, "request.lookup", evidence).await else {
+                return Ok(None);
+            };
+            if receipt["receipt_id"] != id
+                || receipt["mode"] != route["mode"]
+                || receipt["client_message_id"] != client
+                || receipt["state"] != "queued"
+            {
+                return Ok(None);
+            }
+            return Ok(Some(
+                json!({"revision":2,"request_id":id,"op":"message.submit","result":receipt}),
+            ));
         }
         let origin = start_origin(digest, client, &b);
         let receipt = self
@@ -632,12 +652,12 @@ impl Route<'_> {
                     | "resource.finish"
             );
         // All supported mutation keys are ASCII and numbers are safe integers.
-        let digest = if write {
-            let canonical = serde_json::to_value(x).map_err(|_| "invalid_request")?;
-            sha256_hex(&serde_json::to_vec(&canonical).map_err(|_| "invalid_request")?)
+        let intent = if write {
+            serde_json::to_value(x).map_err(|_| "invalid_request")?
         } else {
-            String::new()
+            Value::Null
         };
+        let digest = Journal::fingerprint(&intent);
         if lookup && (!x.requires.is_empty() || !x.if_match.is_null()) {
             return Err("unsupported_semantics");
         }
@@ -667,7 +687,15 @@ impl Route<'_> {
                 }
                 let reply = match reply {
                     Some(v) => Some(v),
-                    None => self.recover_start(&id, &old, &route).await?,
+                    None => {
+                        let recovered = self.recover_start(x, &id, &old, &route).await?;
+                        if let Some(v) = recovered.clone() {
+                            let (p, key) = (peer.clone(), id.clone());
+                            // A simultaneous original writer may already have won.
+                            let _ = self.rt.db(move |j| j.finish(&p, &key, &v)).await;
+                        }
+                        recovered
+                    }
                 };
                 if lookup {
                     if let Some(v) = &reply
@@ -1023,13 +1051,15 @@ impl Route<'_> {
             return Err("unsupported_semantics");
         }
         if write {
-            let mut route = json!({"host":host,"workspace":workspace,"target":t});
-            if !dsh && op == "message.submit" && b["mode"] == "start" {
+            let mut route = json!({"host":host,"workspace":workspace,"target":t,"op":op});
+            if op == "message.submit" && (dsh || b["mode"] == "start") {
+                route["mode"] = b["mode"].clone();
+                route["source"] = json!("panel");
                 route["start_client_message_id"] = b["client_message_id"].clone();
             }
-            let (p, key, digest) = (peer.clone(), id.clone(), digest.clone());
+            let (p, key) = (peer.clone(), id.clone());
             self.rt
-                .db(move |j| j.begin(&p, &key, &digest, &route))
+                .db(move |j| j.reserve(&p, &key, &intent, &route))
                 .await?;
         }
         let opens_child = dsh && matches!(op, "session.fork" | "session.clone");
@@ -1055,7 +1085,7 @@ impl Route<'_> {
             }
             other => other,
         });
-        if write {
+        if write && reply["error"]["code"] != "outcome_unknown" {
             let (p, v) = (peer.clone(), reply.clone());
             self.rt
                 .db(move |j| j.finish(&p, &id, &v))
@@ -1383,6 +1413,7 @@ impl Route<'_> {
                     }
                 }
                 self.allowed(&b.host, &b.workspace, true).await?;
+                local["intent_digest"] = json!(digest);
                 let receipt = self.bridge(&b, x, op, local).await?;
                 if receipt["receipt_id"] != x.request_id
                     || receipt["client_message_id"] != body["client_message_id"]

@@ -423,3 +423,39 @@ fn delivery_survives_reopen_and_requires_a_per_session_grant() {
     drop(j);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn reserve_is_atomic_and_scoped_by_peer_intent_and_target() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let mut journal = Journal::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let intent = json!({"op":"message.submit","target":"a","body":"hello"});
+    db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON pending_exchange BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    assert!(journal.reserve("peer", "id", &intent, &json!({})).is_err());
+    assert!(journal.lookup("peer", "id").unwrap().is_none());
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    for peer in ["peer", "other"] {
+        journal.reserve(peer, "id", &intent, &json!({})).unwrap();
+    }
+    for field in ["op", "body", "target"] {
+        let mut changed = intent.clone();
+        changed[field] = json!("changed");
+        assert_eq!(
+            journal.reserve("peer", "id", &changed, &json!({})),
+            Err("conflict")
+        );
+    }
+    assert_eq!(
+        journal.reserve("peer", "id", &intent, &json!({})),
+        Err("outcome_unknown")
+    );
+    journal
+        .finish("peer", "id", &json!({"state":"queued"}))
+        .unwrap();
+    assert_eq!(
+        db.query_row("SELECT peer FROM pending_exchange", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "other"
+    );
+}
