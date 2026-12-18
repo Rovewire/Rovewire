@@ -599,8 +599,10 @@ impl Route<'_> {
                 if !(if dsh { self.rt.dsh } else { self.rt.pi }) {
                     continue;
                 }
-                let Output::Describe(list) = self.api(dsh, Command::Describe).await? else {
-                    return Err("gateway_unavailable");
+                let list = match self.api(dsh, Command::Describe).await {
+                    Ok(Output::Describe(list)) => list,
+                    Err("gateway_unavailable") if self.rt.dsh && self.rt.pi => continue,
+                    _ => return Err("gateway_unavailable"),
                 };
                 for h in list.hosts {
                     if b["host_refs"]
@@ -693,15 +695,7 @@ impl Route<'_> {
                 }
                 let reply = match reply {
                     Some(v) => Some(v),
-                    None => {
-                        let recovered = self.recover_start(x, &id, &old, &route).await?;
-                        if let Some(v) = recovered.clone() {
-                            let (p, key) = (peer.clone(), id.clone());
-                            // A simultaneous original writer may already have won.
-                            let _ = self.rt.db(move |j| j.finish(&p, &key, &v)).await;
-                        }
-                        recovered
-                    }
+                    None => self.recover_start(x, &id, &old, &route).await?,
                 };
                 if lookup {
                     if let Some(v) = &reply
@@ -839,7 +833,7 @@ impl Route<'_> {
                     })
                     .collect::<Vec<_>>();
                 let mut sessions=catalog.sessions.iter().filter(|a|selected(&a.workspace_id)&&a.title.to_lowercase().contains(&query)).skip(offset).take(limit+1).map(|a|json!({
-           "workspace_id":a.workspace_id,"host_ref":host,"read_only":!dsh && !a.binding.as_ref().is_some_and(|b| b.mode==HostAccessMode::Continue),"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
+           "workspace_id":a.workspace_id,"host_ref":host,"read_only":!dsh && !a.owned,"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
         })).collect::<Vec<_>>();
                 let more = sessions.len() > limit;
                 sessions.truncate(limit);
@@ -861,13 +855,7 @@ impl Route<'_> {
             }
             // Pi cannot attest occupancy of a terminal or a sibling installation.
             // Only a previously created continuation on this route is writable.
-            if !dsh
-                && b["mode"] == "continue"
-                && !entry
-                    .binding
-                    .as_ref()
-                    .is_some_and(|b| b.mode == HostAccessMode::Continue)
-            {
+            if !dsh && b["mode"] == "continue" && !entry.owned {
                 return Err("grant_denied");
             }
             workspace = entry.workspace_id.clone();
@@ -1790,6 +1778,19 @@ impl Route<'_> {
                     local["control_grants"] = json!(self.grants(&b.host, &b.workspace));
                 }
                 let mut v = self.bridge(&b, x, op, local).await?;
+                if dsh
+                    && let (Some(attempt), Some(source)) = (
+                        v["controls"]["active_attempt_id"].as_str(),
+                        v["controls"]["source"].as_str(),
+                    )
+                    && matches!(source, "panel" | "native")
+                {
+                    let (binding, attempt, source) =
+                        (b.binding.clone(), attempt.to_owned(), source.to_owned());
+                    self.rt
+                        .db(move |j| j.record_source(&binding, &attempt, &source))
+                        .await?;
+                }
                 if dsh && v.get("queue").is_some() {
                     if v["queue"].is_null() {
                         v.as_object_mut().unwrap().remove("queue_proof");

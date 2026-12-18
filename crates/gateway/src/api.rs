@@ -179,6 +179,8 @@ pub struct HostWorkspaceAccess {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostCatalogSession {
+    #[serde(default)]
+    pub owned: bool,
     pub host_ref: String,
     pub native_session_id: String,
     pub workspace_id: String,

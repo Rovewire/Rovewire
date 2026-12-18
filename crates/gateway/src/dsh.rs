@@ -213,6 +213,7 @@ impl DshHost {
                 continue;
             }
             sessions.push(HostCatalogSession {
+                owned: false,
                 host_ref: DSH_HOST_REF.into(),
                 native_session_id: required_text(session, "id")?.into(),
                 workspace_id: workspace.into(),

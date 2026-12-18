@@ -71,6 +71,7 @@ impl Journal {
     CREATE TABLE IF NOT EXISTS bindings(peer TEXT,session TEXT,host TEXT,workspace TEXT,native TEXT,mode TEXT,data TEXT,PRIMARY KEY(peer,session),UNIQUE(peer,host,workspace,native,mode));
     CREATE TABLE IF NOT EXISTS metadata(view TEXT PRIMARY KEY,revision INTEGER,observation TEXT);
     CREATE TABLE IF NOT EXISTS ledger(peer TEXT,id TEXT,digest TEXT,route TEXT,reply TEXT,PRIMARY KEY(peer,id));
+    CREATE TABLE IF NOT EXISTS execution_sources(binding TEXT,attempt TEXT,source TEXT NOT NULL,PRIMARY KEY(binding,attempt));
     CREATE TABLE IF NOT EXISTS pending_exchange(peer TEXT,id TEXT,intent TEXT NOT NULL,
       PRIMARY KEY(peer,id),FOREIGN KEY(peer,id) REFERENCES ledger(peer,id));
     CREATE TABLE IF NOT EXISTS events(view TEXT,pos INTEGER,ingress TEXT,digest TEXT,data TEXT,PRIMARY KEY(view,pos),UNIQUE(view,ingress));
@@ -252,6 +253,16 @@ impl Journal {
         .map_err(db)?;
         Ok(())
     }
+    pub fn record_source(&self, binding: &str, attempt: &str, source: &str) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT OR IGNORE INTO execution_sources VALUES(?,?,?)",
+                [binding, attempt, source],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     pub fn checkpoint(&self, b: &Binding) -> Result<Value> {
         self.0
             .query_row("SELECT token FROM progress WHERE view=?", [&b.view], |r| {

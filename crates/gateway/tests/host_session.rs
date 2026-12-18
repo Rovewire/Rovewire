@@ -222,7 +222,7 @@ async fn r2_pi_bind_resolves_each_handle_once_and_replays_without_opening_again(
     let key = SecretKey::generate();
     let (server, client, peer, _remote) =
         start_r2_pair(&dir, address, &key, &SecretKey::generate()).await;
-    let host = json!({"host_ref":"pi-default:fake-stable"});
+    let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
     let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
     let catalog = peer.exchange(list).await.unwrap().unwrap();
     let handle = &catalog["result"]["sessions"][0]["native_handle"];
@@ -276,7 +276,7 @@ async fn r2_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
             &SecretKey::generate(),
         )
         .await;
-        let host = json!({"host_ref":"pi-default:fake-stable"});
+        let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
         let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
         let catalog = peer.exchange(list).await.unwrap().unwrap();
         let handle = &catalog["result"]["sessions"][0]["native_handle"];
@@ -317,7 +317,7 @@ async fn interrupted_start(attached: bool) {
     let start = || start_r2_pair(&dir, address, &key, &server_key);
     let (server, client, peer, remote) = start().await;
     let exchange = r2_exchange;
-    let host = json!({"host_ref":"pi-default:fake-stable"});
+    let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
     let catalog = peer
         .exchange(exchange(1, "catalog.list", host.clone(), json!({})))
         .await

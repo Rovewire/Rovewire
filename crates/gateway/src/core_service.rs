@@ -756,6 +756,7 @@ impl Node {
                         })
                 });
             sessions.push(HostCatalogSession {
+                owned: session.owned,
                 host_ref: host_ref.clone(),
                 native_session_id: session.native_session_id,
                 workspace_id: session.workspace_id,

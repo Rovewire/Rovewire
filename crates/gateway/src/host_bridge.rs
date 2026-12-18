@@ -241,6 +241,8 @@ pub(crate) struct CatalogWorkspace {
 #[derive(Deserialize)]
 pub(crate) struct CatalogSession {
     #[serde(default)]
+    pub(crate) owned: bool,
+    #[serde(default)]
     pub(crate) host_ref: Option<String>,
     pub(crate) native_session_id: String,
     pub(crate) workspace_id: String,
