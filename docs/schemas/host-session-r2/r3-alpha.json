@@ -1,0 +1,44 @@
+{
+  "method": "host_exchange",
+  "revision": 2,
+  "scope": "Authenticated session binding. DSH 0.3.0-rc.2 and Pi 1.8.0 only.",
+  "binding": { "session.native_handle": "peer + host instance + workspace + native session scoped opaque ID" },
+  "state.read": {
+    "model": { "provider": "string", "model_id": "string", "source": ["effective", "cached"] },
+    "permissions": "DSH only, null if service absent, see rovewire.permissions",
+    "capabilities": ["commands", "files", "changes", "modelSelect"],
+    "queue": "Pi runtime FIFO within each placement. next_step precedes follow_up. No persistence guarantee.",
+    "queue_status": ["current", "unknown", "inactive", "restricted"],
+    "queue_item": ["queue_id", "placement", "content"],
+    "queue_revision": "opaque runtime generation and snapshot revision"
+  },
+  "request.lookup": {
+    "Pi queued receipt": ["queued", "expired", "outcome_unknown"],
+    "expired": "runtime no longer holds the queue, no future automatic execution. Prior consumption is not attested."
+  },
+  "model.select": { "scope_effect": { "pi": "session", "dsh": "session_and_host_default" } },
+  "extension.invoke": {
+    "version": 1,
+    "host": "dsh",
+    "grant": "extension.invoke on continue binding",
+    "rovewire.permissions": {
+      "catalog": { "value": {}, "result.value": ["items", "current", "sandbox", "approval", "live"] },
+      "item": ["id", "label", "description", "selectable"],
+      "select": { "value": { "id": "selectable item ID" }, "scope_effect": "session" }
+    },
+    "rovewire.workspace.changes": {
+      "summary": { "value": { "seq": "workspace.changes event seq" } },
+      "diff": { "value": { "seq": "workspace.changes event seq", "index": "zero-based file index" } },
+      "result.value": { "lifetime": "session", "availability": ["available", "unavailable"], "data": "optional native summary or diff up to 262144 bytes" }
+    }
+  },
+  "content": {
+    "reasoning": "restricted placeholder unless Pi publishReasoning permits non-redacted text",
+    "tool.changed": ["arguments_state", "arguments"],
+    "tool.result": ["availability", "content", "details", "duration_ms", "error"],
+    "detail_states": ["available", "restricted", "not_recorded"],
+    "detail_scope": "continue view only, 32768 encoded bytes per arguments or result, no binary, provider metadata or unrestricted plugin details",
+    "tool.execution": ["call_id", "name", "status", "phase", "duration_ms"]
+  },
+  "unsupported": ["history.revert", "workspace.restore"]
+}

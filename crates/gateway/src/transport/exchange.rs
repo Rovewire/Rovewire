@@ -29,7 +29,7 @@ struct ControlGrant {
 }
 
 fn restricted(op: &str, dsh: bool) -> bool {
-    dsh && op == "attempt.cancel"
+    dsh && matches!(op, "attempt.cancel" | "model.select" | "command.invoke")
         || matches!(
             op,
             "session.archive"
@@ -195,6 +195,10 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
                 "content.interleaved",
                 "session.rename",
                 "model.list",
+                "model.select",
+                "input.candidates",
+                "command.invoke",
+                "extension.invoke",
                 "session.fork",
                 "queue.update",
                 "session.archive",
@@ -271,7 +275,15 @@ fn profile(host: &str, write: bool, grants: &[&str]) -> Value {
                 _ => "read",
             };
             let mut f = json!({"name":name,"directions":[direction],"version":1});
-            if name == "extension.invoke" {
+            if name == "state.read" {
+                f["kinds"] = json!(["session.state", "session.model", "session.queue"]);
+            }
+            if name == "extension.invoke" && dsh {
+                f["kinds"] = json!(["rovewire.permissions", "rovewire.workspace.changes"]);
+                f["modes"] = json!(["catalog", "select", "summary", "diff"]);
+                f["directions"] = json!(["read", "write"]);
+            }
+            if name == "extension.invoke" && !dsh {
                 f["kinds"] = json!(["rovewire.pi.stats"]);
                 f["modes"] = json!(["read"]);
             }
@@ -295,7 +307,13 @@ fn profile(host: &str, write: bool, grants: &[&str]) -> Value {
                 f["modes"] = json!(["through"]);
             }
             if name == "model.select" {
-                f["modes"] = json!(["session"]);
+                let scope = if dsh {
+                    "session_and_host_default"
+                } else {
+                    "session"
+                };
+                f["modes"] = json!([scope]);
+                f["scope_effect"] = json!(scope);
             }
             if name == "message.submit" {
                 f["modes"] = if dsh {
@@ -648,7 +666,10 @@ impl Route<'_> {
             binding = Some(item);
         }
         let privileged = restricted(op, host == DSH_HOST_REF);
-        let write = privileged && !matches!(op, "agent.list" | "job.list")
+        let extension_read = op == "extension.invoke"
+            && host == DSH_HOST_REF
+            && matches!(b["action"].as_str(), Some("catalog" | "summary" | "diff"));
+        let write = privileged && !extension_read && !matches!(op, "agent.list" | "job.list")
             || matches!(
                 op,
                 "session.create"
@@ -943,11 +964,27 @@ impl Route<'_> {
             return Err("unsupported_semantics");
         }
         if op == "extension.invoke"
+            && dsh
+            && (b["version"] != 1
+                || !b["value"].is_object()
+                || !matches!(
+                    (b["namespace"].as_str(), b["action"].as_str()),
+                    (Some("rovewire.permissions"), Some("catalog" | "select"))
+                        | (Some("rovewire.workspace.changes"), Some("summary" | "diff"))
+                ))
+        {
+            return Err("unsupported_semantics");
+        }
+        if op == "extension.invoke"
+            && !dsh
             && (b["namespace"] != "rovewire.pi.stats"
                 || b["version"] != 1
                 || b["action"] != "read"
                 || b["value"] != json!({}))
         {
+            return Err("unsupported_semantics");
+        }
+        if dsh && op == "model.select" && b["scope"] != "session_and_host_default" {
             return Err("unsupported_semantics");
         }
         if op == "command.invoke" {
@@ -1562,6 +1599,19 @@ impl Route<'_> {
                     _ => Err("outcome_unknown"),
                 }
             }
+            "input.candidates" | "command.invoke" if dsh => {
+                let result = self.bridge(&b, x, op, body.clone()).await?;
+                if op == "command.invoke"
+                    && (result["receipt_id"] != x.request_id
+                        || !matches!(result["state"].as_str(), Some("completed" | "failed")))
+                {
+                    return Err("outcome_unknown");
+                }
+                if op == "input.candidates" && !result["candidates"].is_array() {
+                    return Err("adaptation_incomplete");
+                }
+                Ok(result)
+            }
             "command.invoke" if !dsh => {
                 let name = s(body, "command_id");
                 let query = Command::Candidates {
@@ -1623,6 +1673,10 @@ impl Route<'_> {
                 Ok(v)
             }
             "history.page" | "sync.pull" | "sync.ack" | "sync.snapshot" => {
+                // Read-only bindings have distinct Core views. Never import
+                // tool payloads into those views, or serve a revoked writer.
+                let details = b.mode == "continue";
+                self.allowed(&b.host, &b.workspace, details).await?;
                 if !self
                     .rt
                     .pulls
@@ -1649,7 +1703,7 @@ impl Route<'_> {
                     }
                     if op != "sync.pull" || decimal(&body["after"]) == Some(tail as u64) {
                         for page_number in 0..64 {
-                            let mut page=self.bridge(&b,x,"sync.pull",json!({"view_id":b.view,"after":checkpoint.as_str().unwrap_or("0"),"limit":256})).await?;
+                            let mut page=self.bridge(&b,x,"sync.pull",json!({"view_id":b.view,"after":checkpoint.as_str().unwrap_or("0"),"limit":256,"tool_details":details})).await?;
                             let next = page["next"].take();
                             let more = page["has_more"].as_bool().ok_or("adaptation_incomplete")?;
                             if !next.is_string() || more && next == checkpoint {
@@ -1679,7 +1733,7 @@ impl Route<'_> {
                         }
                     }
                 }
-                self.allowed(&b.host, &b.workspace, false).await?;
+                self.allowed(&b.host, &b.workspace, details).await?;
                 self.rt.db(move |j| j.page(&b, &op, &body)).await
             }
             "session.resume" | "session.rename" | "model.select" | "session.archive" => {

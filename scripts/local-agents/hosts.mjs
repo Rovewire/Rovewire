@@ -94,7 +94,7 @@ export function controlGrants(identity, refs, targets) {
       peer: identity,
       host: refs.dsh,
       workspace: targets.dsh,
-      operations: ['attempt.cancel', 'interaction.respond', 'attempt.retry', 'session.archive',
+      operations: ['model.select', 'command.invoke', 'extension.invoke', 'attempt.cancel', 'interaction.respond', 'attempt.retry', 'session.archive',
         'session.clone', 'plan.update', 'agent.list', 'job.list'],
     });
   }
