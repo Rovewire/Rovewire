@@ -68,6 +68,11 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
                             assert!(calls <= 2);
                             json!({"state":"queued","receipt_id":x["request_id"],"client_message_id":"e1"})
                         }
+                        "request.lookup" => {
+                            assert_eq!(x["body"]["client_message_id"], "bad-echo");
+                            assert_eq!(calls, 2);
+                            json!({"found":false})
+                        }
                         "sync.pull" => {
                             json!({"next":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m"}}],"has_more":false})
                         }
