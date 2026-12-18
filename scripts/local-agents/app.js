@@ -132,6 +132,7 @@ function renderStatus() {
   piPill.textContent = pi.connected ? '● Pi 已连接' : `Pi ${pi.status || '离线'}`;
 
   $('#new-dsh-btn').disabled = !dsh.connected;
+  $('#new-pi2-btn').disabled = !s.hosts?.pi2?.connected;
   $('#new-pi-btn').disabled = !pi.connected;
   $('#empty-new-dsh').disabled = !dsh.connected;
   $('#empty-new-pi').disabled = !pi.connected;
@@ -143,7 +144,7 @@ function renderDiagDrawer() {
   const grid = $('#diag-grid');
   const s = store.status;
   if (!s) return;
-  const cards = ['dsh', 'pi'].map((key) => {
+  const cards = ['dsh', 'pi', 'pi2'].map((key) => {
     const h = s.hosts?.[key] ?? {};
     const proof = h.proof;
     const statusText = h.connected ? '已连接' : (h.status || '离线');
@@ -205,7 +206,7 @@ function renderCatalog() {
 
   // Render per-host offline / error / empty banners independently.
   const bannerNodes = [];
-  for (const hostKey of ['dsh', 'pi']) {
+  for (const hostKey of ['dsh', 'pi', 'pi2']) {
     const info = data.hosts?.[hostKey];
     if (!info) continue;
     const label = hostKey.toUpperCase();
@@ -292,7 +293,7 @@ function renderCatalog() {
 
   // Pagination buttons for hosts with hasMore
   const moreBtns = [];
-  for (const hostKey of ['dsh', 'pi']) {
+  for (const hostKey of ['dsh', 'pi', 'pi2']) {
     const info = data.hosts?.[hostKey];
     if (info?.hasMore && info.next) {
       moreBtns.push(
@@ -890,6 +891,9 @@ function renderComposerState(session) {
   cancelBtn.textContent = isCancelling ? '停止中…' : '暂停';
 
   const sendBtn = $('#send-btn');
+  if (session.mode === 'read' && session.host !== 'dsh') {
+    hint.textContent = '只读历史。Pi 无法确认独立终端是否仍在运行，请在原终端控制。';
+  }
   sendBtn.disabled = !hostOnline || session.mode === 'read';
   sendBtn.textContent = store.claimedCommand ? '执行命令' : '发送';
 }
@@ -915,7 +919,7 @@ function renderTelemetryPanel(session) {
   );
 
   panel.replaceChildren(
-    el('div', { text: `Host=${session.host} · Attempt=${session.activeAttemptId || '(none)'} · Features=[${(session.features || []).join(', ')}]` }),
+    el('div', { text: `Host=${session.host} · 来源=${session.source || "unknown"} · Attempt=${session.activeAttemptId || '(none)'} · Features=[${(session.features || []).join(', ')}]` }),
     el(
       'table',
       { class: 'telemetry-table' },
@@ -1377,7 +1381,7 @@ function pickTriggerItem(item) {
   const before = text.slice(0, store.trigger.start);
   const after = text.slice(store.trigger.end);
   const atStart = before.trim().length === 0;
-  const inserted = session.host === 'pi' && atStart
+  const inserted = session.host !== 'dsh' && atStart
     ? `${item.id} `
     : `@${item.id} `;
   input.value = before + inserted + after;
@@ -1387,7 +1391,7 @@ function pickTriggerItem(item) {
   saveJson(STORAGE_DRAFTS, store.drafts);
   closeTriggerMenu();
   input.focus();
-  if (session.host === 'pi' && atStart) {
+  if (session.host !== 'dsh' && atStart) {
     setNotice('info', `已插入工作区路径 ${item.id}，只插入文本，不自动附加内容`);
   }
 }
@@ -1420,6 +1424,7 @@ function connectSse() {
         const prevSig = `${ses.running}|${ses.pending?.length || 0}|${ses.pendingKinds?.length || 0}|${ses.queue?.length || 0}`;
         ses.running = msg.running;
         ses.activeAttemptId = msg.activeAttemptId;
+        ses.source = msg.source;
         ses.queue = msg.queue ?? ses.queue;
         ses.queueRevision = msg.queueRevision ?? ses.queueRevision;
         ses.pending = msg.pending ?? [];
@@ -1513,6 +1518,7 @@ function bindUiEvents() {
   $('#refresh-catalog-btn').addEventListener('click', () => void fetchCatalog());
 
   $('#new-dsh-btn').addEventListener('click', () => void createSession('dsh'));
+  $('#new-pi2-btn').addEventListener('click', () => void createSession('pi2'));
   $('#new-pi-btn').addEventListener('click', () => void createSession('pi'));
   $('#empty-new-dsh').addEventListener('click', () => void createSession('dsh'));
   $('#empty-new-pi').addEventListener('click', () => void createSession('pi'));

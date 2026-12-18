@@ -1,12 +1,12 @@
 // Loaded only in this profile. Keep the actual credential out of inherited
 // environments. Record only the model field of the provider's SSE response.
 import { readFileSync, appendFileSync } from 'node:fs';
-import { root, packages, model, baseURL } from './paths.mjs';
+import { root, packages, model, baseURL, credential } from './paths.mjs';
 
 const host = process.env.RW_HOST;
 const placeholder = process.env.RW_LOCAL_AUTH;
 // Pi preserves an explicit fetch implementation installed after dispatcher import.
-if (host === 'pi') await import(packages + '/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js');
+if (host !== 'dsh') await import(packages + '/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js');
 const send = globalThis.fetch;
 const record = fields => appendFileSync(root + '/' + host + '.events',
   JSON.stringify({ at: Date.now(), ...fields }) + '\n');
@@ -40,7 +40,7 @@ globalThis.fetch = async (input, init) => {
   if (url !== baseURL + '/chat/completions') throw Error('Unexpected local provider route');
   const body = JSON.parse(init?.body ?? await input.clone().text());
   if (body.model !== model) throw Error('Unexpected local model');
-  const key = readFileSync(packages + '/' + host + '/.env.local-agents', 'utf8').trim();
+  const key = readFileSync(credential(host), 'utf8').trim();
   headers.set('authorization', 'Bearer ' + key);
   record({ requested: body.model, stream: body.stream });
   const response = await send(input, { ...init, headers, redirect: 'error' });

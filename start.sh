@@ -4,7 +4,7 @@ umask 077
 cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 runner=scripts/local-agents/run.sh
 usage() {
-  echo "Usage: ./start.sh [--no-open|--shortcut|status|stop|verify|verify-dsh|verify-pi]" >&2
+  echo "Usage: ./start.sh [--no-open|--shortcut|status|stop|verify|verify-dsh|verify-pi|disable-pi|disable-pi2|disable-dsh]" >&2
   echo "Also accepts -status, --status, -stop and --stop." >&2
   exit 64
 }
@@ -17,7 +17,7 @@ case ${1:-start} in
     rc=$?
     if (( rc == 3 )); then echo "Rovewire is not running." >&2; fi
     exit "$rc" ;;
-  verify|verify-dsh|verify-pi) exec /bin/bash "$runner" "$1" ;;
+  verify|verify-dsh|verify-pi|disable-pi|disable-pi2|disable-dsh) exec /bin/bash "$runner" "$1" ;;
   start|--no-open) ;;
   *) usage ;;
 esac

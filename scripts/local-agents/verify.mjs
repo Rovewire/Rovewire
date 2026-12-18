@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { model, root, packages } from './paths.mjs';
+import { model, root, packages, credential } from './paths.mjs';
 
 export async function verify(host, target, call, log) {
-  if (!existsSync(packages + '/' + host + '/.env.local-agents')) return { error: 'no_credentials' };
+  if (!existsSync(credential(host))) return { error: 'no_credentials' };
   const {binding} = await call('session.create',target,{profile:{}});
   const {session_id,binding_id} = binding;
   const bound = {session_id,binding_id};
@@ -17,7 +17,7 @@ export async function verify(host, target, call, log) {
   persist();
   log(host,'created',session_id,id,marker);
   const receipt = await call('message.submit',bound,{
-    client_message_id: id, mode: host === 'pi' ? 'start' : 'queue',
+    client_message_id: id, mode: host !== 'dsh' ? 'start' : 'queue',
     content:[{ id:'p',type:'text',text:'Do not use tools. Reply with exactly this text and nothing else: ' + marker }]
   },id);
   log(host,'receipt',receipt.state,receipt.attempt_id);
@@ -32,8 +32,8 @@ export async function verify(host, target, call, log) {
     const trace = existsSync(events) ? readFileSync(events,'utf8').trim().split('\n').map(s=>JSON.parse(s)).filter(e=>e.at>=at) : [];
     result.http = trace.findLast(e=>e.http)?.http;
     result.providerModel = trace.findLast(e=>e.returned)?.returned;
-    if (host === 'pi' && response && !existsSync(root + '/pi.probe-session')) {
-      writeFileSync(root + '/pi.probe-session',JSON.stringify(bound),{flag:'wx'});
+    if (host !== 'dsh' && response && !existsSync(root + '/' + host + '.probe-session')) {
+      writeFileSync(root + '/' + host + '.probe-session',JSON.stringify(bound),{flag:'wx'});
     }
     if (result.http >= 400) { result.error = trace.some(e=>e.denied) ? 'model_denied' : 'provider_rejected'; break; }
     if (response) {

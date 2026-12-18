@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { here, root, build, ip, packages, gateway, model, baseURL, provider } from './paths.mjs';
 
@@ -9,15 +9,22 @@ const profile = root + '/dsh/profiles/local';
 const agent = root + '/agent';
 const workspace = root + '/workspace';
 const pi = packages + '/pi';
-const instance = 'rw-local-pi';
+export const installations = ['pi', 'pi2'].map((host, index) => {
+  const parts = ['local', 'Ubuntu', host, 'rw-local'];
+  const [device, runtime_env, install_instance, host_config] = parts;
+  const instance = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const ref = 'pi-rovewire:' + createHash('sha256').update(instance).digest('hex').slice(0, 24);
+  return { host, instance, ref, port: index ? 17865 : 17863, data: root + '/' + host + '-data',
+    auth: root + '/' + host + '-auth', key: { device, runtime_env, install_instance, host_config } };
+});
 const piExtension = here + 'pi-local-ext.js';
 export const config = root + '/gateway.json';
 export const piExtLog = root + '/pi-ext.log';
 
 export function prepare() {
-  for (const dir of [profile + '/node_modules', workspace, agent, root + '/sessions', root + '/pdata',
+  for (const dir of [profile + '/node_modules', workspace, agent, root + '/sessions', ...installations.map(i => i.data), root + '/pi2-home',
     root + '/pi-home', root + '/dsh-home', root + '/tmp']) mkdirSync(dir, { recursive: true });
-  for (const host of ['dsh','pi']) {
+  for (const host of ['dsh','pi','pi2']) {
     const file = root + '/' + host + '-auth';
     if (!existsSync(file)) writeFileSync(file, secret(), { flag: 'wx' });
   }
@@ -66,12 +73,13 @@ export function hostSpec(host, identity) {
     args: ['--expose-internals',build + '/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js',
       '--profile','local','--host',ip,'--port','17861','--no-open']
   };
+  const { port, auth, instance, data } = installations.find(i => i.host === host);
   const dist = pi + '/node_modules/@earendil-works/pi-coding-agent/dist';
   return {
     env: { ...env, PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: root + '/sessions',
       ROVEWIRE_PI_LOG: piExtLog },
-    args: [pi + '/dist/cli.js','serve','--address',ip + ':17863','--token-file',root + '/pi-auth',
-      '--instance-id',instance,'--data-dir',root + '/pdata','--agent-dir',agent,'--session-dir',root + '/sessions',
+    args: [pi + '/dist/cli.js','serve','--address',ip + ':' + port,'--token-file',auth,
+      '--instance-id',instance,'--data-dir',data,'--agent-dir',agent,'--session-dir',root + '/sessions',
       '--workspaces-json', JSON.stringify([{ id: 'local-pi', title: 'Rovewire', path: workspace, ...grants(identity) }]),
       '--pi-cli',dist + '/cli.js','--pi-package',dist + '/index.js','--provider',provider,'--model',model,
       '--tools','read,bash,grep,find,ls','--extensions-json', JSON.stringify([piExtension])]
@@ -90,11 +98,11 @@ export function controlGrants(identity, refs, targets) {
         'session.clone', 'plan.update', 'agent.list', 'job.list'],
     });
   }
-  if (targets.pi) {
+  for (const { host } of installations) if (targets[host]) {
     list.push({
       peer: identity,
-      host: refs.pi,
-      workspace: targets.pi,
+      host: refs[host],
+      workspace: targets[host],
       operations: ['interaction.respond', 'extension.invoke'],
     });
   }
@@ -106,9 +114,11 @@ export function configure(identity, hosts) {
   json(config, { allowed_peers: [identity], bind_addr: ip + ':17864', relay: false, database: root + '/core.sqlite',
     workspaces: id ? [{ id, root: workspace, peers: [identity] }] : [],
     dsh_host: id ? { address: ip + ':17862', token_file: root + '/dsh-auth', creation_grants: { [id]: [identity] } } : undefined,
-    pi_host: hosts.includes('pi') ? { enabled: true, instance_id: instance, mode: 'attach', address: ip + ':17863',
-      token_file: root + '/pi-auth', data_dir: root + '/pdata', agent_dir: agent, session_dir: root + '/sessions',
-      workspaces: { 'local-pi': { root: workspace, ...grants(identity) } } } : undefined
+    pi_hosts: installations.filter(i => hosts.includes(i.host)).map(i => ({
+      ...i.key, connector: { enabled: true, instance_id: i.instance, mode: 'attach', address: ip + ':' + i.port,
+        token_file: i.auth, data_dir: i.data, agent_dir: agent, session_dir: root + '/sessions',
+        workspaces: { 'local-pi': { root: workspace, ...grants(identity) } } }
+    }))
   });
-  return { dsh: id, pi: hosts.includes('pi') ? 'local-pi' : undefined };
+  return { dsh: id, ...Object.fromEntries(hosts.filter(h => h !== 'dsh').map(h => [h, 'local-pi'])) };
 }

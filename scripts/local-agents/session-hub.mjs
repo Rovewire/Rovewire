@@ -224,19 +224,12 @@ export class SessionHub {
           proof: this.state.dsh?.proof ?? null,
           nativeUrl: 'http://127.0.0.1:17861/',
         },
-        pi: {
-          host: 'pi',
-          label: 'Pi',
-          version: '1.8.0',
-          hostRef: this.refs.pi,
-          workspaceId: targets.pi ?? null,
-          connected: this.state.pi?.status === 'connected',
-          status: this.state.pi?.status ?? 'starting',
-          credentials: this.state.pi?.credentials ?? false,
-          catalogModel: this.state.pi?.catalogModel ?? null,
-          proof: this.state.pi?.proof ?? null,
-          nativeUrl: null,
-        },
+        ...Object.fromEntries(['pi', 'pi2'].map(host => [host, {
+          host, label: host === 'pi' ? 'Pi' : 'Pi 2', version: '1.8.0', hostRef: this.refs[host],
+          workspaceId: targets[host] ?? null, connected: this.state[host]?.status === 'connected',
+          status: this.state[host]?.status ?? 'starting', credentials: this.state[host]?.credentials,
+          catalogModel: this.state[host]?.catalogModel ?? null, proof: this.state[host]?.proof ?? null, nativeUrl: null,
+        }])),
       },
     };
   }
@@ -246,7 +239,7 @@ export class SessionHub {
   }
 
   async catalog({ hostFilter = '', workspaceFilter = '', query = '', page = '', limit = 50 } = {}) {
-    const allHosts = ['dsh', 'pi'].filter((h) => !hostFilter || hostFilter === h);
+    const allHosts = ['dsh', 'pi', 'pi2'].filter((h) => !hostFilter || hostFilter === h);
     const results = {};
     const workspaces = [];
     const sessions = [];
@@ -315,7 +308,7 @@ export class SessionHub {
               boundKey: bound?.key ?? null,
               sessionId: bound?.target.session_id ?? null,
               title: bound?.title || item.title || '未命名会话',
-              mode: dirs.includes('continue') ? 'continue' : 'read',
+              mode: !item.read_only && dirs.includes('continue') ? 'continue' : 'read',
               running,
               awaiting,
               pendingCount: bound?.pending.length ?? 0,
@@ -375,7 +368,7 @@ export class SessionHub {
   }
 
   async createSession({ host, workspaceId }) {
-    if (!['dsh', 'pi'].includes(host)) throw Object.assign(Error('Unknown host'), { code: 'invalid_request' });
+    if (!['dsh', 'pi', 'pi2'].includes(host)) throw Object.assign(Error('Unknown host'), { code: 'invalid_request' });
     if (!this.isHostConnected(host)) throw Object.assign(Error(`${host.toUpperCase()} 当前离线`), { code: 'gateway_unavailable' });
     const targets = this.getTargets?.() ?? {};
     const ws = workspaceId || targets[host];
@@ -389,7 +382,7 @@ export class SessionHub {
   }
 
   async bindSession({ host, workspaceId, nativeHandle, title, mode = 'continue' }) {
-    if (!['dsh', 'pi'].includes(host)) throw Object.assign(Error('Unknown host'), { code: 'invalid_request' });
+    if (!['dsh', 'pi', 'pi2'].includes(host)) throw Object.assign(Error('Unknown host'), { code: 'invalid_request' });
     if (!this.isHostConnected(host)) throw Object.assign(Error(`${host.toUpperCase()} 当前离线`), { code: 'gateway_unavailable' });
     const handleKey = `${host}:${workspaceId}:${nativeHandle}`;
     const existingKey = this.byHandle.get(handleKey);
@@ -554,7 +547,7 @@ export class SessionHub {
 
     // Pi starts turns asynchronously; while the start request is still queued/running in Core,
     // keep running=true and preserve activeAttemptId so live streaming and Pause work reliably.
-    if (entry.host === 'pi' && !busy && entry.pendingStartRequestId) {
+    if (entry.host !== 'dsh' && !busy && entry.pendingStartRequestId) {
       try {
         const lk = await this.call('request.lookup', entry.target, { original_request_id: entry.pendingStartRequestId });
         const st = String(lk?.outcome?.state ?? '');
@@ -577,6 +570,7 @@ export class SessionHub {
     if (entry.host === 'dsh') {
       entry.queue = Array.isArray(stateRes.queue) ? stateRes.queue : [];
       entry.queueRevision = typeof stateRes.queue_revision === 'string' ? stateRes.queue_revision : null;
+      entry.source = stateRes.controls?.source ?? 'unknown';
       const activeId = stateRes.controls?.active_attempt_id;
       entry.activeAttemptId = typeof activeId === 'string' ? activeId : null;
     } else if (!busy) {
@@ -597,6 +591,7 @@ export class SessionHub {
       sessionKey: entry.key,
       host: entry.host,
       running: entry.running,
+      source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
       queueRevision: entry.queueRevision,
@@ -915,7 +910,7 @@ export class SessionHub {
       if (typeof receipt.attempt_id === 'string' && receipt.attempt_id) {
         entry.activeAttemptId = receipt.attempt_id;
       }
-      if (entry.host === 'pi' && effectiveMode === 'start') {
+      if (entry.host !== 'dsh' && effectiveMode === 'start') {
         entry.pendingStartRequestId = reqId;
       }
       this.scheduleWatch(entry, 80);
@@ -924,7 +919,8 @@ export class SessionHub {
         requestId: reqId,
         mode: effectiveMode,
         receipt,
-        activeAttemptId: entry.activeAttemptId,
+        source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
+      activeAttemptId: entry.activeAttemptId,
       };
     } catch (err) {
       if (entry.telemetry.active?.requestId === reqId) {
@@ -971,7 +967,7 @@ export class SessionHub {
         reqId,
         { attempt_id: targetAttempt }
       );
-      if (entry.host === 'pi') {
+      if (entry.host !== 'dsh') {
         entry.pendingStartRequestId = null;
         entry.activeAttemptId = null;
       }
@@ -1131,6 +1127,7 @@ export class SessionHub {
       features: [...entry.features],
       submitModes: entry.submitModes,
       running: entry.running,
+      source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
       queueRevision: entry.queueRevision,

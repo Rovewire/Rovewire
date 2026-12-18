@@ -6,9 +6,9 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSync } from 'node:fs';
-import { randomUUID, createHash } from 'node:crypto';
-import { here, root, packages, gateway, model, provider, ip } from './paths.mjs';
-import { hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
+import { randomUUID } from 'node:crypto';
+import { here, root, packages, gateway, model, provider, ip, credential } from './paths.mjs';
+import { installations, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 
 process.umask(0o077);
@@ -19,15 +19,15 @@ if (action === 'serve') {
   mkdirSync(root, { recursive: true });
   if (lstatSync(control, { throwIfNoEntry: false })?.isSocket()) unlinkSync(control);
 }
-const names = ['dsh', 'pi'];
-const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: 'starting', model, dsh: {}, pi: {} };
+const names = ['dsh', ...installations.map(i => i.host)];
+const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: 'starting', model, dsh: {}, pi: {}, pi2: {} };
 for (const h of names) {
-  state[h].credentials = existsSync(packages + '/' + h + '/.env.local-agents');
+  state[h].credentials = existsSync(credential(h));
   const file = root + '/' + h + '.proof';
   if (existsSync(file)) state[h].proof = JSON.parse(readFileSync(file, 'utf8'));
 }
 const children = new Map();
-const refs = { dsh: 'dsh:local', pi: 'pi-rovewire:' + createHash('sha256').update('rw-local-pi').digest('hex').slice(0, 24) };
+const refs = { dsh: 'dsh:local', ...Object.fromEntries(installations.map(i => [i.host, i.ref])) };
 let transport, targets, closing, verifying;
 const code = (err) => (/^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
 const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
@@ -70,9 +70,9 @@ function reachable(port) {
   });
 }
 async function launch(host, identity) {
-  const ports = host === 'dsh' ? [17861, 17862] : [17863];
+  const ports = host === 'dsh' ? [17861, 17862] : [installations.find(i => i.host === host).port];
   const row = state[host];
-  row.credentials = existsSync(packages + '/' + host + '/.env.local-agents');
+  row.credentials = existsSync(credential(host));
   for (const port of ports) {
     if (await reachable(port)) { row.status = 'port_busy_' + port; return false; }
   }
@@ -80,10 +80,13 @@ async function launch(host, identity) {
   const child = spawn(process.execPath, args, {
     cwd: root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
-    stdio: 'ignore',
+    stdio: host === 'dsh' ? ['ignore','ignore','ignore','ipc'] : 'ignore',
     detached: true,
   });
   children.set(host, child);
+  child.on('message', msg => {
+    if (host === 'dsh' && msg?.action === 'disabled') row.status = 'disabled';
+  });
   row.pid = child.pid;
   child.once('exit', (n, signal) => {
     row.status = 'exit_' + (signal ?? n);
@@ -103,7 +106,7 @@ async function launch(host, identity) {
 // binding until an explicit verification has produced a durable session.
 const probes = new Map();
 async function probeModel(host) {
-  const path = root + (host === 'pi' ? '/pi.probe-session' : '/dsh.binding');
+  const path = root + (host !== 'dsh' ? '/' + host + '.probe-session' : '/dsh.binding');
   const target = { host_ref: refs[host], workspace_id: targets[host] };
   let bound = probes.get(host);
   if (!bound && existsSync(path)) bound = JSON.parse(readFileSync(path, 'utf8'));
@@ -119,14 +122,15 @@ async function probeModel(host) {
 }
 async function check(host) {
   const row = state[host];
-  if (closing || !children.has(host) || !targets?.[host]) return;
+  if (closing || row.status === 'disabled' || !children.has(host) || !targets?.[host]) return;
   try {
     const { workspaces } = await call('catalog.list', { host_ref: refs[host] });
     const found = workspaces.find((w) => w.workspace_id === targets[host]);
     if (!found?.directions.includes('create')) { row.status = 'workspace_unavailable'; return; }
     row.catalogModel = await probeModel(host);
+    if (row.status === 'disabled') return;
     row.status = row.catalogModel ? 'connected' : 'model_unavailable';
-  } catch (error) { row.status = code(error); }
+  } catch (error) { if (row.status !== 'disabled') row.status = code(error); }
 }
 async function start() {
   const probe = createSocket('udp4');
@@ -347,7 +351,7 @@ const web = http.createServer(async (req, res) => {
       : errCode === 'payload_too_large' ? 413
       : errCode === 'gateway_unavailable' ? 503
       : 422;
-    return sendJson(res, httpStatus, { status: 'error', code: errCode, message: message(err) });
+    return sendJson(res, httpStatus, { status: 'error', code: errCode, effect: err.effect, message: message(err) });
   }
 });
 
@@ -357,6 +361,22 @@ const server = net.createServer((socket) => {
     socket.setTimeout(0);
     const cmd = String(data);
     if (cmd === 'stop') await stop();
+    if (cmd.startsWith('disable-')) {
+      const host = cmd.slice(8);
+      const child = children.get(host);
+      if (child && !closing) {
+        const exited = once(child, 'exit');
+        if (host === 'dsh') {
+          child.send({ action: 'disable' });
+          await waitFor(() => state.dsh.status === 'disabled', 10000);
+        } else {
+          child.kill('SIGTERM');
+          await exited;
+          state[host].status = 'disabled';
+        }
+        hub.broadcast('status', hub.statusPayload());
+      }
+    }
     let attempted;
     if (['verify', 'verify-dsh', 'verify-pi'].includes(cmd) && state.ready && !verifying && !closing) {
       const requested = names.filter((h) => cmd === 'verify' || cmd === 'verify-' + h);
@@ -401,10 +421,10 @@ async function ensureStarted() {
   await waitFor(async () => {
     current = await readStatus();
     // Exit 75 means a different launcher won the lock and is still starting.
-    return current?.ready || (!current && worker && worker.exitCode !== null && worker.exitCode !== 75);
+    return current?.startupFailed || current?.ready || (!current && worker && worker.exitCode !== null && worker.exitCode !== 75);
   }, 95000);
   if (!current?.ready) {
-    console.error('Rovewire did not become ready. Check port 17860 and ./start.sh status.');
+    console.error('Rovewire startup failed', current?.gateway ?? 'check port 17860', './start.sh status');
     process.exitCode = 1;
     return;
   }
@@ -424,7 +444,11 @@ if (action === 'start') {
       state.gateway = code(e);
       log('startup', JSON.stringify(state));
       if (!web.listening) await stop();
-      else state.ready = true;
+      else {
+        state.ready = false;
+        state.startupFailed = true;
+        for (const h of names) state[h].status ??= 'not_started';
+      }
     }
   });
   process.on('SIGTERM', stop);
@@ -437,6 +461,7 @@ if (action === 'start') {
   client.on('end', () => {
     console.log(data);
     const result = JSON.parse(data);
+    if (action?.startsWith('disable-') && result[action.slice(8)]?.status !== 'disabled') process.exitCode = 6;
     if (!result.ready && action !== 'stop') process.exitCode = 4;
     if (action?.startsWith('verify') && (!result.attempted || !result.attempted.every((h) => result[h].proof?.verified))) process.exitCode = 5;
   });
