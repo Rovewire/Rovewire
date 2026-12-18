@@ -29,6 +29,8 @@ for (const h of names) {
 const children = new Map();
 const refs = { dsh: 'dsh:local', ...Object.fromEntries(installations.map(i => [i.host, i.ref])) };
 let transport, targets, closing, verifying;
+let finishStartup;
+const startup = new Promise(resolve => { finishStartup = resolve; });
 const code = (err) => (/^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
 const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 const log = (...args) => console.log(new Date().toISOString(), ...args);
@@ -306,6 +308,8 @@ const web = http.createServer(async (req, res) => {
       const op = match[2];
 
       if (req.method === 'GET' && op === 'snapshot') {
+        await startup;
+        if (!state.ready) throw Object.assign(Error('Gateway unavailable'), { code: 'gateway_unavailable' });
         const entry = await hub.restore(sessionKey);
         await hub.syncSession(entry);
         return sendJson(res, 200, { status: 'ok', session: hub.snapshot(entry) });
@@ -326,6 +330,7 @@ const web = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
+        if (['models', 'permissions', 'changes'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
         if (op === 'submit') {
           const ids = body.files ?? [];
           if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length) throw Object.assign(Error('每轮最多 8 个不同附件'), { code: 'invalid_request' });
@@ -451,7 +456,7 @@ if (action === 'start') {
         state.startupFailed = true;
         for (const h of names) state[h].status ??= 'not_started';
       }
-    }
+    } finally { finishStartup(); }
   });
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

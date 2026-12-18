@@ -105,10 +105,12 @@ export function renderHistoryRecords(records) {
         if (typeof p.name === 'string') row.name = p.name;
         if (typeof p.status === 'string') row.status = p.status;
       }
+      row.argumentsState = p.arguments_state ?? 'not_recorded';
+      row.arguments = p.arguments;
     } else if (rec.kind === 'tool.result') {
       const callId = String(p.call_id ?? cursor);
       const output = extractTextParts(p.content) || (typeof p.summary === 'string' ? p.summary : '');
-      const restricted = Array.isArray(p.availability) && p.availability.includes('restricted') && !output;
+      const restricted = p.availability === 'restricted' || Array.isArray(p.availability) && p.availability.includes('restricted') && !output;
       let row = toolsByCall.get(callId);
       if (!row) {
         row = {
@@ -128,10 +130,14 @@ export function renderHistoryRecords(records) {
         if (output) row.output = output;
         row.restricted = restricted;
       }
+      row.availability = restricted ? 'restricted' : p.availability ?? (output ? 'available' : 'not_recorded');
+      row.details = p.details;
+      row.error = p.error;
+      row.durationMs = p.duration_ms;
     } else if (rec.kind === 'projection.changed') {
       const key = String(p.key ?? '');
       const val = p.value && typeof p.value === 'object' ? p.value : {};
-      if (key === 'command' || key === 'compaction' || key === 'interaction.history') {
+      if (key === 'workspace.changes' || key === 'command' || key === 'compaction' || key === 'interaction.history') {
         rows.push({
           kind: 'event',
           cursor,
@@ -443,6 +449,7 @@ export class SessionHub {
       features,
       submitModes,
       preview: new SessionPreview(),
+      liveTools: new Map(),
       running: false,
       activeAttemptId: null,
       pendingStartRequestId: null,
@@ -489,6 +496,9 @@ export class SessionHub {
     if (this.restoring.has(key)) return this.restoring.get(key);
     if (this.sessions.has(key)) return this.requireSession(key);
     const saved = this.index.get(key);
+    if (saved && !this.isHostConnected(saved.host)) {
+      throw Object.assign(Error('Host offline'), { code: 'gateway_unavailable' });
+    }
     if (!saved?.nativeHandle || this.refs[saved.host] !== saved.hostRef ||
         this.getTargets()[saved.host] !== saved.workspaceId) return this.requireSession(key);
     const opening = this.bindSession(saved).then(session => {
@@ -528,6 +538,10 @@ export class SessionHub {
   }
 
   async ensureLiveBaseline(entry) {
+    return entry.ensureLiveBaselineJob ??= this._ensureLiveBaseline(entry).finally(() => { entry.ensureLiveBaselineJob = null; });
+  }
+
+  async _ensureLiveBaseline(entry) {
     if (!entry.features.has('live.baseline')) return;
     try {
       const base = await this.call('live.baseline', entry.target, {});
@@ -538,11 +552,15 @@ export class SessionHub {
   }
 
   async refreshState(entry) {
+    return entry.refreshStateJob ??= this._refreshState(entry).finally(() => { entry.refreshStateJob = null; });
+  }
+
+  async _refreshState(entry) {
     const canInteractions = entry.features.has('interaction.respond');
     const canControls = entry.host === 'dsh' && entry.features.has('attempt.cancel');
     let stateRes;
     if (entry.host === 'dsh') {
-      const keys = ['session.state', 'session.pending_kinds', 'session.queue'];
+      const keys = ['session.state', 'session.pending_kinds', 'session.queue', 'session.model', 'session.permissions'];
       if (canInteractions) keys.push('session.interactions');
       if (canControls) keys.push('session.controls');
       const match = canInteractions || canControls ? { profile_epoch: entry.epoch } : undefined;
@@ -550,7 +568,7 @@ export class SessionHub {
         stateRes = await this.call('state.read', entry.target, { keys }, undefined, match);
       } catch (err) {
         if (errCode(err) === 'grant_denied' || errCode(err) === 'stale_revision') {
-          stateRes = await this.call('state.read', entry.target, { keys: ['session.state', 'session.pending_kinds', 'session.queue'] });
+          stateRes = await this.call('state.read', entry.target, { keys: ['session.state', 'session.pending_kinds', 'session.queue', 'session.model', 'session.permissions'] });
         } else {
           throw err;
         }
@@ -579,6 +597,9 @@ export class SessionHub {
       }
     }
 
+    entry.model = stateRes.model ?? (entry.model && entry.host !== 'dsh' ? { ...entry.model, source: 'cached' } : null);
+    entry.permissions = stateRes.permissions ?? null;
+    entry.capabilities = stateRes.capabilities ?? {};
     const projections = Array.isArray(stateRes.projections) ? stateRes.projections : [];
     const stateProj = projections.find((p) => p.key === 'session.state');
     const pendingKindsProj = projections.find((p) => p.key === 'session.pending_kinds');
@@ -635,6 +656,7 @@ export class SessionHub {
       // Pull any trailing live frames before pausing, then commit final history.
       await this.pullLive(entry);
       entry.preview.pause();
+      entry.liveTools.clear();
       await this.refreshHistory(entry);
       this.finalizeTelemetry(entry, 'idle');
     }
@@ -646,6 +668,12 @@ export class SessionHub {
       source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
+      model: entry.model,
+      scopeEffect: entry.host === 'dsh' ? 'session_and_host_default' : 'session',
+      permissions: entry.permissions,
+      capabilities: entry.capabilities,
+      live: entry.preview.position,
+      liveTools: [...entry.liveTools.values()],
       queueStatus: entry.queueStatus,
       expiredQueue: entry.expiredQueue,
       queueRevision: entry.queueRevision,
@@ -661,6 +689,10 @@ export class SessionHub {
   }
 
   async pullLive(entry) {
+    return entry.pullLiveJob ??= this._pullLive(entry).finally(() => { entry.pullLiveJob = null; });
+  }
+
+  async _pullLive(entry) {
     if (!entry.features.has('live.pull')) return { frames: 0, ended: false };
     if (!entry.preview.hasBaseline) {
       await this.ensureLiveBaseline(entry);
@@ -677,12 +709,17 @@ export class SessionHub {
         const frames = Array.isArray(pulled.frames) ? pulled.frames : [];
         hasMore = pulled.has_more === true;
         if (!frames.length) break;
-        totalFrames += frames.length;
-        entry.preview.apply(pulled);
+        const accepted = entry.preview.apply(pulled);
+        if (!accepted.length) break;
+        totalFrames += accepted.length;
         const now = Date.now();
-        for (const frame of frames) {
+        for (const { frame, chars } of accepted) {
+          if (frame.kind === 'tool.execution') {
+            entry.liveTools.set(frame.payload.call_id, frame.payload);
+            if (entry.liveTools.size > 64) entry.liveTools.delete(entry.liveTools.keys().next().value);
+          }
           if (frame.kind === 'stream.ended') ended = true;
-          this.recordFrameTelemetry(entry, frame, now);
+          this.recordFrameTelemetry(entry, frame, now, chars);
         }
         const drafts = entry.preview.drafts();
         const active = entry.telemetry.active;
@@ -690,6 +727,8 @@ export class SessionHub {
           sessionKey: entry.key,
           host: entry.host,
           drafts,
+          live: entry.preview.position,
+          liveTools: [...entry.liveTools.values()],
           ended,
           frameCount: totalFrames,
           telemetry: active
@@ -724,7 +763,7 @@ export class SessionHub {
     }
   }
 
-  recordFrameTelemetry(entry, frame, now) {
+  recordFrameTelemetry(entry, frame, now, chars) {
     let active = entry.telemetry.active;
     if (!active && (frame.kind === 'stream.started' || frame.kind === 'content.delta')) {
       active = {
@@ -743,11 +782,12 @@ export class SessionHub {
       entry.telemetry.active = active;
     }
     if (!active) return;
+    if (chars != null) active.totalChars = chars;
     if (frame.kind === 'content.delta' && frame.payload?.type === 'text' && typeof frame.payload.text === 'string' && frame.payload.text.length > 0) {
       if (!active.firstDeltaAt) active.firstDeltaAt = now;
       active.lastDeltaAt = now;
       active.deltaCount += 1;
-      active.totalChars += frame.payload.text.length;
+
       const sample = {
         seq: active.deltaCount,
         msFromSubmit: now - active.submitAt,
@@ -769,7 +809,7 @@ export class SessionHub {
     active.settledBy = reason;
     const lastAssistant = [...entry.rows].reverse().find((r) => r.kind === 'assistant');
     active.finalAssistantMessageId = lastAssistant?.messageId ?? null;
-    active.finalChars = lastAssistant?.text?.length ?? 0;
+    active.finalChars = [...(lastAssistant?.text ?? '')].length;
     entry.telemetry.recent.push(active);
     if (entry.telemetry.recent.length > 20) entry.telemetry.recent.shift();
     appendTrace(active);
@@ -777,8 +817,13 @@ export class SessionHub {
   }
 
   async refreshHistory(entry) {
+    return entry.refreshHistoryJob ??= this._refreshHistory(entry).finally(() => { entry.refreshHistoryJob = null; });
+  }
+
+  async _refreshHistory(entry) {
     try {
       const data = await this.call('history.page', entry.target, { limit: 50 });
+      if (BigInt(data.cut) < BigInt(entry.cut)) return;
       const records = Array.isArray(data.records) ? data.records : [];
       for (const rec of records) {
         if (rec.kind === 'message.committed' && rec.payload) {
@@ -789,6 +834,12 @@ export class SessionHub {
       const changed = rows.length !== entry.rows.length || String(data.cut) !== entry.cut ||
         rows.at(-1)?.text !== entry.rows.at(-1)?.text;
       entry.rows = rows;
+      if (!entry.model && entry.host !== 'dsh') {
+        const choice = records.findLast(r => r.kind === 'projection.changed' && r.payload?.key === 'model'
+          || r.kind === 'message.committed' && r.payload?.model);
+        const cached = choice?.payload.model ?? choice?.payload.value;
+        if (cached) entry.model = { ...cached, source: 'cached' };
+      }
       entry.cut = String(data.cut ?? '0');
       entry.hasMore = data.has_more === true;
       entry.next = typeof data.next === 'string' ? data.next : null;
@@ -1113,9 +1164,29 @@ export class SessionHub {
     return { status: 'ok', result: res, snapshot: this.snapshot(entry) };
   }
 
+  async directory(key, op, body) {
+    const entry = this.requireSession(key);
+    const select = body.action === 'select';
+    const model = op === 'models';
+    const feature = model ? (select ? 'model.select' : 'model.list') : 'extension.invoke';
+    if (!entry.features.has(feature) || (!model && entry.host !== 'dsh')) {
+      throw Object.assign(Error('Unavailable'), { code: 'unsupported_capability' });
+    }
+    const valid = model || op === 'permissions' ? ['catalog', 'select'] : ['summary','diff'];
+    if (!valid.includes(body.action) || (select && (!body.requestId || body.confirm !== true))) {
+      throw Object.assign(Error('Invalid action or missing confirmation'), { code: 'invalid_request' });
+    }
+    const request = model ? (select ? { model: body.model, scope: body.scope } : { page: body.page }) :
+      { namespace: op === 'permissions' ? 'rovewire.permissions' : 'rovewire.workspace.changes',
+        version: 1, action: body.action, value: select ? { id: body.id } : { seq: body.seq, index: body.index } };
+    const result = await this.call(feature, entry.target, request, body.requestId, { profile_epoch: entry.epoch });
+    if (select) await this.refreshState(entry);
+    return { status: 'ok', result, ...(select ? { snapshot: this.snapshot(entry) } : {}) };
+  }
+
   async inputCandidates(key, { kind, query = '' }) {
     const entry = this.requireSession(key);
-    if (!entry.features.has('input.candidates')) {
+    if (!entry.features.has('input.candidates') || (entry.host === 'dsh' && kind === 'session')) {
       return {
         status: 'ok',
         supported: false,
@@ -1123,9 +1194,7 @@ export class SessionHub {
         host: entry.host,
         kind,
         candidates: [],
-        message: entry.host === 'dsh'
-          ? 'DSH 原生支持 @ 文件引用与 / 命令，但当前 R2 适配层未暴露 input.candidates。'
-          : '当前绑定未暴露 input.candidates 能力。',
+        message: '当前绑定不支持此类候选。',
       };
     }
     const res = await this.call('input.candidates', entry.target, { kind, query });
@@ -1145,9 +1214,7 @@ export class SessionHub {
         status: 'error',
         code: 'unsupported_capability',
         reason: 'protocol_unsupported',
-        message: entry.host === 'dsh'
-          ? 'DSH 原生支持 /compact、/goal 等命令，但当前 R2 适配层未暴露 command.invoke；已拦截，未改发给模型。'
-          : '当前宿主未暴露 command.invoke；已拦截，未改发给模型。',
+        message: '当前绑定不支持命令。',
       };
     }
     const reqId = requestId || randomUUID();
@@ -1168,6 +1235,7 @@ export class SessionHub {
       settled: ['completed', 'failed', 'cancelled'].includes(String(receipt.state)),
       at: Date.now(),
     };
+    await this.refreshHistory(entry);
     entry.commands.push(record);
     if (entry.commands.length > 30) entry.commands.shift();
     if (typeof receipt.attempt_id === 'string' && receipt.attempt_id) {
@@ -1196,6 +1264,12 @@ export class SessionHub {
       source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,
       queue: entry.queue,
+      model: entry.model,
+      scopeEffect: entry.host === 'dsh' ? 'session_and_host_default' : 'session',
+      permissions: entry.permissions,
+      capabilities: entry.capabilities,
+      live: entry.preview.position,
+      liveTools: [...entry.liveTools.values()],
       queueStatus: entry.queueStatus,
       expiredQueue: entry.expiredQueue,
       queueRevision: entry.queueRevision,

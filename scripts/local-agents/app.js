@@ -521,8 +521,10 @@ function renderTimeline(session) {
       );
     } else if (row.kind === 'tool') {
       const statusClass = row.status === 'failed' ? 'danger' : row.status === 'completed' ? 'good' : 'running';
-      const body = row.output
-        ? el('pre', { class: 'tool-output', text: row.output })
+      const detail = [row.arguments, row.output, row.error, row.details].filter(Boolean)
+        .map(v => typeof v === 'string' ? v : JSON.stringify(v, null, 2)).join('\n');
+      const body = detail
+        ? el('details', {}, el('summary', { text: '查看详情' }), el('pre', { class: 'tool-output', text: detail }))
         : row.restricted
           ? el('div', { class: 'protocol-hint', text: '工具结果详情按宿主策略受限（已记录调用与状态）' })
           : null;
@@ -593,13 +595,13 @@ function renderLiveSlot(session) {
 
   const tel = live?.telemetry ?? session.telemetry?.active;
   const statsText = tel
-    ? `已收 ${tel.deltaCount} 段正文增量${tel.firstDeltaMs != null ? ` · 首段 ${tel.firstDeltaMs}ms` : ''} · ${tel.totalChars} 字符`
+    ? `已收 ${tel.deltaCount} 段正文增量${tel.firstDeltaMs != null ? ` · 首段 ${tel.firstDeltaMs}ms` : ''} · ${[...textDraft].length} 字符`
     : '等待宿主返回首个流式增量…';
 
   slot.className = 'live-slot';
   slot.replaceChildren(
     el('div', { class: 'live-head' }, el('span', { text: `${session.host.toUpperCase()} 实时流式输出` }), el('span', { text: statsText })),
-    reasoningDraft ? el('div', { class: 'protocol-hint', text: `思考：${reasoningDraft}` }) : null,
+    ...(reasoningDraft ? [el('div', { class: 'protocol-hint', text: `思考：${reasoningDraft}` })] : []),
     el('div', { class: 'live-body' }, textDraft || '', el('span', { class: 'live-cursor' }))
   );
 
@@ -884,7 +886,7 @@ function renderComposerState(session) {
 
   const hint = $('#protocol-hint');
   if (session.host === 'dsh') {
-    hint.textContent = 'DSH 支持 queue/steer、实时增量、原生授权与提问；R2 未暴露 input.candidates/command.invoke';
+    hint.textContent = 'DSH 支持 queue/steer、实时增量、原生授权与提问；命令和文件候选以当前宿主为准';
   } else {
     hint.textContent = 'Pi 支持 @ 文件/会话候选、/ 扩展命令、实时增量与原生交互；请选择候选后再发送';
   }
@@ -1184,8 +1186,7 @@ async function runLocalCommand(id) {
 }
 
 async function ensureBackendCommands(key) {
-  const cached = store.commandCache.get(key);
-  if (cached) return cached;
+
   const res = await apiGet(`/api/sessions/${encodeURIComponent(key)}/candidates?kind=command&query=`);
   store.commandCache.set(key, res);
   return res;
@@ -1458,8 +1459,9 @@ function connectSse() {
         frameCount: msg.frameCount || 0,
       });
       const ses = store.sessions.get(msg.sessionKey);
-      if (ses && msg.ended) {
-        store.liveDrafts.delete(msg.sessionKey);
+      if (ses) {
+        ses.drafts = msg.drafts ?? [];
+        ses.live = msg.live;
       }
       if (msg.sessionKey === store.activeKey && ses) {
         renderLiveSlot(ses);
