@@ -118,7 +118,13 @@ fn start_receipt(id: &str, client: &str, r: crate::TurnOutcome) -> Value {
     receipt
 }
 
-fn open_reply(x: &Exchange, binding: &Binding, profile: &Value, source: Option<&str>) -> Value {
+fn open_reply(
+    peer: &str,
+    x: &Exchange,
+    binding: &Binding,
+    profile: &Value,
+    source: Option<&str>,
+) -> Value {
     let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
     let mut result = json!({
         "binding": {
@@ -130,6 +136,7 @@ fn open_reply(x: &Exchange, binding: &Binding, profile: &Value, source: Option<&
         },
         "session": {
             "session_id": binding.session,
+            "native_handle": handle(peer, &binding.host, &binding.workspace, &binding.native),
             "workspace_id": binding.workspace,
             "host_ref": binding.host,
             "revision": "1",
@@ -693,10 +700,47 @@ impl Route<'_> {
                 } else if old != digest {
                     return Err("conflict");
                 }
-                let reply = match reply {
+                let mut reply = match reply {
                     Some(v) => Some(v),
                     None => self.recover_start(x, &id, &old, &route).await?,
                 };
+                // A queued receipt attests admission only. Revalidate even on
+                // idempotent replay. The journal keeps the original evidence.
+                if let Some(v) = reply.as_mut()
+                    && route["host"] != DSH_HOST_REF
+                    && v["op"] == "message.submit"
+                    && v["result"]["state"] == "queued"
+                    && matches!(v["result"]["mode"].as_str(), Some("steer" | "follow_up"))
+                {
+                    let sid = s(&route["target"], "session_id");
+                    let owner = peer.clone();
+                    let item = self.rt.db(move |j| j.binding(&owner, &sid)).await?;
+                    if item.binding != route["target"]["binding_id"] {
+                        return Err("stale_binding");
+                    }
+                    self.allowed(&item.host, &item.workspace, true).await?;
+                    let view = self
+                        .bridge(&item, x, "state.read", json!({"keys":["session.queue"]}))
+                        .await?;
+                    let receipt = &mut v["result"];
+                    let state = if view["queue_status"] == "inactive"
+                        || view["queue_epoch"].is_string()
+                            && receipt["queue_epoch"] != view["queue_epoch"]
+                    {
+                        "expired"
+                    } else if view["queue_status"] == "current"
+                        && receipt["queue_id"].is_string()
+                        && view["queue"]
+                            .as_array()
+                            .is_some_and(|q| q.iter().any(|i| i["queue_id"] == receipt["queue_id"]))
+                    {
+                        "queued"
+                    } else {
+                        "outcome_unknown"
+                    };
+                    receipt["state"] = json!(state);
+                    receipt["disposition"] = json!(state);
+                }
                 if lookup {
                     if let Some(v) = &reply
                         && matches!(v["op"].as_str(), Some("message.submit" | "command.invoke"))
@@ -1218,7 +1262,7 @@ impl Route<'_> {
         self.rt
             .db(move |journal| {
                 journal.finish_binding(&peer, &x.request_id, &candidate, |binding| {
-                    open_reply(&x, binding, &profile, source.as_deref())
+                    open_reply(&peer, &x, binding, &profile, source.as_deref())
                 })
             })
             .await
@@ -1277,6 +1321,7 @@ impl Route<'_> {
                 Some("session_busy") => "session_busy",
                 Some("unsupported_semantics") => "unsupported_semantics",
                 Some("outcome_unknown") => "outcome_unknown",
+                Some("backpressure") => "backpressure",
                 Some("rate_limited") => "rate_limited",
                 Some("invalid_request") => "invalid_request",
                 _ => "adaptation_incomplete",
