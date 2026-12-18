@@ -1,15 +1,134 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rovewire · 本机状态</title>
-<link rel="stylesheet" href="/style.css">
-<main>
-<header><strong>Rovewire</strong><span>本机环境　/　WSL Ubuntu</span></header>
-<h1>宿主连接</h1>
-<p id="gateway" role="status">正在连接本机服务…</p>
-<section></section>
-<footer><span>仅本机访问 · 127.0.0.1:17860</span><span id="time"></span></footer>
-</main>
-<script src="/status.js"></script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rovewire · 本机流式验收页</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <strong class="brand">Rovewire</strong>
+        <span class="env-tag">本机 · WSL Ubuntu</span>
+        <span id="gateway-pill" class="pill neutral">Gateway 连接中…</span>
+        <span id="sse-pill" class="pill neutral">实时通道连接中…</span>
+      </div>
+      <div class="topbar-right">
+        <button id="host-dsh-pill" class="pill clickable neutral" type="button" title="查看 DSH 连接诊断">DSH 检查中</button>
+        <button id="host-pi-pill" class="pill clickable neutral" type="button" title="查看 Pi 连接诊断">Pi 检查中</button>
+        <a class="link-btn" href="http://127.0.0.1:17861/" target="_blank" rel="noopener noreferrer">DSH 原首页 ↗</a>
+        <button id="diag-toggle" class="ghost-btn" type="button">环境诊断</button>
+      </div>
+    </header>
+
+    <section id="diag-drawer" class="diag-drawer hidden" aria-label="环境与宿主诊断">
+      <div class="diag-grid" id="diag-grid"></div>
+    </section>
+
+    <div class="workspace-grid">
+      <aside class="sidebar" aria-label="会话目录">
+        <div class="sidebar-controls">
+          <div class="filter-row">
+            <select id="host-filter" aria-label="按宿主筛选">
+              <option value="">全部宿主 (DSH + Pi)</option>
+              <option value="dsh">DSH (0.3.0-rc.2)</option>
+              <option value="pi">Pi (1.8.0)</option>
+            </select>
+            <select id="workspace-filter" aria-label="按工作区筛选">
+              <option value="">全部工作区</option>
+            </select>
+          </div>
+          <div class="search-row">
+            <input id="search-input" type="search" placeholder="查找对话标题或会话 ID…" autocomplete="off">
+            <button id="refresh-catalog-btn" class="icon-btn" type="button" title="刷新目录">↻</button>
+          </div>
+          <div class="new-session-row">
+            <button id="new-dsh-btn" class="primary-soft-btn" type="button" disabled>+ 新建 DSH</button>
+            <button id="new-pi-btn" class="primary-soft-btn" type="button" disabled>+ 新建 Pi</button>
+          </div>
+          <div class="tab-bar" role="tablist" aria-label="状态筛选">
+            <button class="tab-btn" data-tab="awaiting" type="button" role="tab">等我处理 <span class="badge" id="count-awaiting">0</span></button>
+            <button class="tab-btn" data-tab="running" type="button" role="tab">运行中 <span class="badge" id="count-running">0</span></button>
+            <button class="tab-btn" data-tab="recent" type="button" role="tab">最近</button>
+            <button class="tab-btn active" data-tab="all" type="button" role="tab">全部</button>
+          </div>
+        </div>
+
+        <div id="catalog-banners" class="catalog-banners"></div>
+        <div id="session-list" class="session-list" role="list"></div>
+        <div id="catalog-more" class="catalog-more hidden"></div>
+      </aside>
+
+      <main class="main-pane" aria-label="对话工作区">
+        <div id="empty-stage" class="empty-stage">
+          <h2>选择一个对话，或直接新建 DSH / Pi 会话</h2>
+          <p>同一页面通过本机 Gateway R2 协议操作两个真实宿主，支持实时正文增量流、暂停与队列检查、原生待答/授权以及 @ / 命令验证。</p>
+          <div class="empty-actions">
+            <button id="empty-new-dsh" class="primary-btn" type="button" disabled>新建 DSH 对话</button>
+            <button id="empty-new-pi" class="primary-btn" type="button" disabled>新建 Pi 对话</button>
+          </div>
+        </div>
+
+        <div id="chat-stage" class="chat-stage hidden">
+          <div class="chat-header">
+            <div class="chat-header-info">
+              <div class="chat-title-line">
+                <span id="active-host-badge" class="host-badge">DSH</span>
+                <h1 id="active-title">会话</h1>
+                <span id="active-run-pill" class="pill neutral">空闲</span>
+              </div>
+              <div id="active-meta" class="chat-meta"></div>
+            </div>
+            <div class="chat-header-actions">
+              <button id="sync-session-btn" class="ghost-btn" type="button">同步状态</button>
+              <button id="telemetry-toggle-btn" class="ghost-btn" type="button">流式时序</button>
+            </div>
+          </div>
+
+          <div id="telemetry-panel" class="telemetry-panel hidden"></div>
+
+          <div id="timeline-wrap" class="timeline-wrap">
+            <div id="older-wrap" class="older-wrap hidden">
+              <button id="load-older-btn" class="ghost-btn" type="button">加载更早历史</button>
+            </div>
+            <div id="timeline" class="timeline"></div>
+            <div id="live-slot" class="live-slot hidden"></div>
+          </div>
+
+          <div id="queue-panel" class="queue-panel hidden"></div>
+          <div id="interactions-panel" class="interactions-panel hidden"></div>
+
+          <div class="composer-wrap">
+            <div id="composer-notice" class="composer-notice hidden" role="status"></div>
+            <div id="trigger-menu" class="trigger-menu hidden" role="listbox" aria-label="候选菜单"></div>
+            <div class="composer-toolbar">
+              <div class="toolbar-left">
+                <span id="command-chip" class="command-chip hidden"></span>
+                <label class="mode-label" id="mode-wrap">
+                  <span>模式</span>
+                  <select id="submit-mode"></select>
+                </label>
+                <span id="protocol-hint" class="protocol-hint"></span>
+              </div>
+              <div class="toolbar-right">
+                <button id="lookup-btn" class="ghost-btn small hidden" type="button">查回执</button>
+              </div>
+            </div>
+            <div class="composer-box">
+              <button id="attach-btn" class="ghost-btn" type="button" disabled title="文件收发将在阶段 3 统一接入">添加文件</button>
+              <textarea id="composer-input" rows="2" placeholder="输入消息、@ 引用文件，或行首输入 / 查命令…（Ctrl+Enter 或 Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="composer-actions">
+                <button id="cancel-btn" class="danger-btn hidden" type="button">暂停</button>
+                <button id="send-btn" class="primary-btn" type="button">发送</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
 </html>

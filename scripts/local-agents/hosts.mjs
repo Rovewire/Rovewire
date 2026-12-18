@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { here, root, build, ip, packages, gateway, model, baseURL, provider } from './paths.mjs';
@@ -10,7 +10,9 @@ const agent = root + '/agent';
 const workspace = root + '/workspace';
 const pi = packages + '/pi';
 const instance = 'rw-local-pi';
+const piExtension = here + 'pi-local-ext.js';
 export const config = root + '/gateway.json';
+export const piExtLog = root + '/pi-ext.log';
 
 export function prepare() {
   for (const dir of [profile + '/node_modules', workspace, agent, root + '/sessions', root + '/pdata',
@@ -19,9 +21,24 @@ export function prepare() {
     const file = root + '/' + host + '-auth';
     if (!existsSync(file)) writeFileSync(file, secret(), { flag: 'wx' });
   }
+  const sampleFile = workspace + '/workspace-demo.txt';
+  if (!existsSync(sampleFile)) {
+    writeFileSync(sampleFile, [
+      'Rovewire Stage 2 Local Workspace Reference Demo',
+      'TOKEN: RW-DEMO-FILE-20261218',
+      'Purpose: Verify @ workspace file discovery and real file content reading on DSH and Pi.',
+    ].join('\n') + '\n');
+  }
   const plugin = 'dsh-rovewire-local-status';
   const link = profile + '/node_modules/' + plugin;
-  if (!existsSync(link)) symlinkSync(packages + '/dsh/scripts/local-status', link);
+  const pluginTarget = packages + '/dsh/scripts/local-status';
+  const stat = lstatSync(link, { throwIfNoEntry: false });
+  if (!stat) {
+    symlinkSync(pluginTarget, link);
+  } else if (stat.isSymbolicLink() && readlinkSync(link) !== pluginTarget) {
+    unlinkSync(link);
+    symlinkSync(pluginTarget, link);
+  }
   if (!existsSync(profile + '/package.json')) json(profile + '/package.json', { name: 'rw-local-profile', private: true,
     dependencies: { [plugin]: 'file:' + link },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',plugin] } } });
@@ -51,17 +68,41 @@ export function hostSpec(host, identity) {
   };
   const dist = pi + '/node_modules/@earendil-works/pi-coding-agent/dist';
   return {
-    env: { ...env, PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: root + '/sessions' },
+    env: { ...env, PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: root + '/sessions',
+      ROVEWIRE_PI_LOG: piExtLog },
     args: [pi + '/dist/cli.js','serve','--address',ip + ':17863','--token-file',root + '/pi-auth',
       '--instance-id',instance,'--data-dir',root + '/pdata','--agent-dir',agent,'--session-dir',root + '/sessions',
       '--workspaces-json', JSON.stringify([{ id: 'local-pi', title: 'Rovewire', path: workspace, ...grants(identity) }]),
-      '--pi-cli',dist + '/cli.js','--pi-package',dist + '/index.js','--provider',provider,'--model',model]
+      '--pi-cli',dist + '/cli.js','--pi-package',dist + '/index.js','--provider',provider,'--model',model,
+      '--tools','read,bash,grep,find,ls','--extensions-json', JSON.stringify([piExtension])]
   };
 }
 function grants(peer) { return { read_peers: [peer], continue_peers: [peer], create_peers: [peer] }; }
 
+export function controlGrants(identity, refs, targets) {
+  const list = [];
+  if (targets.dsh) {
+    list.push({
+      peer: identity,
+      host: refs.dsh,
+      workspace: targets.dsh,
+      operations: ['attempt.cancel', 'interaction.respond', 'attempt.retry', 'session.archive',
+        'session.clone', 'plan.update', 'agent.list', 'job.list'],
+    });
+  }
+  if (targets.pi) {
+    list.push({
+      peer: identity,
+      host: refs.pi,
+      workspace: targets.pi,
+      operations: ['interaction.respond', 'extension.invoke'],
+    });
+  }
+  return JSON.stringify(list);
+}
+
 export function configure(identity, hosts) {
-  const id = hosts.includes('dsh') ? readFileSync(root + '/workspace-id','utf8') : undefined;
+  const id = hosts.includes('dsh') ? readFileSync(root + '/workspace-id','utf8').trim() : undefined;
   json(config, { allowed_peers: [identity], bind_addr: ip + ':17864', relay: false, database: root + '/core.sqlite',
     workspaces: id ? [{ id, root: workspace, peers: [identity] }] : [],
     dsh_host: id ? { address: ip + ':17862', token_file: root + '/dsh-auth', creation_grants: { [id]: [identity] } } : undefined,
@@ -69,5 +110,5 @@ export function configure(identity, hosts) {
       token_file: root + '/pi-auth', data_dir: root + '/pdata', agent_dir: agent, session_dir: root + '/sessions',
       workspaces: { 'local-pi': { root: workspace, ...grants(identity) } } } : undefined
   });
-  return { dsh: id, pi: 'local-pi' };
+  return { dsh: id, pi: hosts.includes('pi') ? 'local-pi' : undefined };
 }

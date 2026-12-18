@@ -1,54 +1,36 @@
-# Local host status on Windows and WSL
+# Local streaming acceptance page on Windows and WSL
 
-This entry point is for the prepared Ubuntu checkout on this PC. It uses the sibling
-Rovewire-Adapter checkout, the WSL runtime directory in paths.mjs and the pinned
-Ubuntu path in create-shortcut.sh. It does not install tools or build on startup.
+This entry point serves the local acceptance page at `http://127.0.0.1:17860/` for both isolated real hosts (`DSH 0.3.0-rc.2` and `Pi 1.8.0`) on this PC. It uses the sibling `Rovewire-Adapter` worktree and the isolated WSL runtime directory in `paths.mjs`. It does not install packages or rebuild on startup.
 
-In Ubuntu, run `./start.sh` from the worktree root. Use `./start.sh --no-open`
-to keep the browser closed. In Windows Explorer, double-click the local
-`Rovewire.lnk` shortcut in that same folder. It runs Bash through wsl.exe
-with a Windows working directory. Check the path in
-any Windows security prompt. The browser opens http://127.0.0.1:17860/ after
-the Windows HTTP response matches the service instance reported through WSL.
-Reopening the file checks the existing service and opens another browser tab.
+## Launch, status, and stop
 
-To create a missing shortcut on this PC, run
-`./start.sh --shortcut` in Ubuntu from the
-prepared worktree. The generated shortcut stays local. Opening a batch file
-on a WSL share can cause a UNC working directory warning before the script runs.
-
-The status page is read-only. A catalog entry confirms local model configuration.
-Only a successful marked reply with matching native and provider models verifies
-access. The result and timestamp of the most recent explicit check survive a restart.
-The native DSH page keeps its own authentication on port 17861.
-
-Run these commands in the prepared worktree in Ubuntu.
+In Ubuntu, run from the Stage 2 worktree root (`/home/17765/Rovewire/.worktree/local-agents-02/Rovewire`):
 
 ```bash
-./start.sh status
-./start.sh stop
+./start.sh              # Start (or reuse) services and open http://127.0.0.1:17860/
+./start.sh --no-open    # Start (or reuse) services without opening a browser tab
+./start.sh status       # Check Gateway, DSH, and Pi status (also accepts -status/--status)
+./start.sh stop         # Stop only this instance's processes (also accepts -stop/--stop)
+./start.sh --shortcut   # Create/refresh Windows Explorer shortcut Rovewire.lnk
 ```
 
-The commands also accept `-status`, `--status`, `-stop` and `--stop`.
-When the service is already offline, status and stop report this and exit with code 3.
+In Windows Explorer, double-click `Rovewire.lnk` in the same folder (`\\wsl.localhost\Ubuntu\home\17765\Rovewire\.worktree\local-agents-02\Rovewire`).
 
-Only `./start.sh verify`, `./start.sh verify-pi` and `./start.sh verify-dsh`
-send a new prompt, one per selected connected host.
-These actions can incur provider charges. A failed verification exits with code 5.
-Status exits with code 3 when the service is absent and 4 during startup.
-Stop uses a private Unix socket and shuts down the owned bridge and child
-processes. A busy port is a diagnostic. Stop the other listener separately or
-use stop and start again after resolving the conflict.
+## Ports and isolation
 
-The profile uses the fixed OpenAI-compatible endpoint and model in paths.mjs.
-Each adapter package has a separate ignored .env.local-agents file containing
-only its credential. Use private file permissions and check ignore and tracking
-rules before provisioning. The isolated fetch hook adds credentials only to
-the configured model request. It records HTTP status and model identifiers
-without storing request bodies or authentication headers. No provider
-credentials are needed to open the status page.
+- `127.0.0.1:17860` — Same-origin acceptance page + `/api/*` + `/api/events` SSE + `/status`
+- `127.0.0.1:17861` — Native DSH home page (preserved with its own authentication)
+- `127.0.0.1:17862` — DSH host adapter
+- `127.0.0.1:17863` — Pi host adapter (with `--tools read,bash,grep,find,ls` and operator-approved local extension `pi-local-ext.js`)
+- `127.0.0.1:17864` (UDP) — Rovewire Gateway bridge (`ROVEWIRE_R2_BRIDGES=dsh,pi` + `ROVEWIRE_R2_CONTROL_GRANTS`)
 
-Keep the runtime directory and the sibling checkout in place. The runtime
-includes the Gateway binary, the DSH installation, the isolated workspace,
-native sessions, service identities, and the verification history. Do not
-publish these directories or copy them into a project.
+All requests require `Host: 127.0.0.1:17860`; POST requests also enforce `Origin: http://127.0.0.1:17860`. Provider credentials remain in ignored local `.env.local-agents` files (mode 600) inside each adapter package and never enter logs, browser responses, or git.
+
+## Capabilities in Stage 2
+
+- Browse, filter (`等我处理` / `运行中` / `最近` / `全部`), search, create, and switch DSH and Pi sessions with independent offline/error/empty banners and per-session draft preservation.
+- Real-time incremental text streaming via `live.baseline` + `live.pull` forwarded over SSE (`/api/events`) and reconciled with `history.page` and tool results without duplicates.
+- Turn cancellation (`attempt.cancel`) with host abort confirmation (`agent_settled_aborted`) and post-cancel queue inspection (`queue.update` on DSH).
+- Native interaction responses (`interaction.respond`) for DSH (`approval`, `question`) and Pi (`confirm`, `select`, `input`, `editor`), preventing duplicate answers.
+- `@` file/session discovery and `/` command dispatch (`input.candidates` / `command.invoke` on Pi; local UI commands separated from host commands; unknown `/` commands blocked locally and never sent to the model).
+- File transfer (`添加文件`) is reserved for Stage 3.
