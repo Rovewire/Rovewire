@@ -432,6 +432,7 @@ async function checkPendingRecovery(key) {
 }
 
 function renderActiveSession() {
+  renderFiles();
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session) return;
 
@@ -965,6 +966,9 @@ async function handleSend() {
   const raw = input.value;
   const trimmed = raw.trim();
 
+  const files = selections[session.key] || [];
+  if (uploading) return setNotice('warn', '请等待文件送达');
+  if (files.length && (store.claimedCommand || trimmed.startsWith('/'))) return setNotice('warn', '命令不接受附件，请先取消勾选文件');
   // Case 1: Claimed backend command (with optional arguments in input)
   if (store.claimedCommand) {
     const cmd = store.claimedCommand;
@@ -1059,7 +1063,7 @@ async function handleSend() {
   try {
     const res = await apiPost(`/api/sessions/${encodeURIComponent(session.key)}/submit`, {
       requestId: reqId,
-      text: raw,
+      text: raw, files,
       mode,
       attemptId: session.activeAttemptId,
     });
@@ -1073,7 +1077,12 @@ async function handleSend() {
 
     session.running = true;
     if (res.activeAttemptId) session.activeAttemptId = res.activeAttemptId;
-    setNotice('info', `已提交（mode=${res.mode}，state=${res.receipt?.state || 'queued'}，request=${reqId.slice(0, 8)}）`);
+    if (files.length) {
+      selections[session.key] = [];
+      saveJson('rw_selected', selections);
+      renderFiles();
+    }
+    setNotice('info', `消息已受理，尚无宿主读取证据（mode=${res.mode}，state=${res.receipt?.state || 'queued'}，request=${reqId.slice(0, 8)}）`);
     renderActiveSession();
     renderCatalog();
   } catch (err) {
@@ -1083,7 +1092,7 @@ async function handleSend() {
       saveJson(STORAGE_PENDING_REQ, store.pendingRequests);
       void checkPendingRecovery(session.key);
     }
-    setNotice('error', `发送被拒绝（${err.code}）：${err.message} — 草稿已保留，可直接修改后重发`);
+    setNotice('error', `${files.length ? '文件已送达，宿主未接受附件。取消勾选后可另发文本。' : ''}发送被拒绝（${err.code}）：${err.message} — 草稿已保留，可直接修改后重发`);
   }
 }
 
@@ -1608,4 +1617,59 @@ async function init() {
   await restorePreviousSession();
 }
 
+const inbox = loadJson('rw_deliveries', []);
+const selections = loadJson('rw_selected', {});
+let uploading = false;
+function renderFiles() {
+  const key = store.activeKey;
+  const selected = selections[key] || [];
+  const rows = inbox.map(file => {
+    const id = file.resource_id;
+    const checkbox = el('input', { type: 'checkbox', checked: selected.includes(id), disabled: !key,
+      onchange() {
+        selections[key] = checkbox.checked ? [...selected, id] : selected.filter(x => x !== id);
+        saveJson('rw_selected', selections);
+        renderFiles();
+      } });
+    const save = el('button', { class: 'ghost-btn', text: '另存', async onclick() {
+      save.disabled = true;
+      try {
+        const result = await apiPost('/api/save', { resource_id: id });
+        $('#delivery').textContent = '已另存到 ' + result.directory + '/' + result.name;
+      } catch (err) { $('#delivery').textContent = err.message; }
+      finally { save.disabled = false; }
+    } });
+    return el('div', { class: 'delivery' }, el('label', {}, checkbox, el('bdi', { text: file.name })),
+      el('small', { text: '已送达 · ' + file.bytes + ' B · ' + file.sha256.slice(0, 10) }), save);
+  });
+  $('#inbox').replaceChildren(...rows);
+  $('#attached').textContent = inbox.filter(f => selected.includes(f.resource_id)).map(f => '附件 · ' + f.name).join('，');
+}
+$('#attach-btn').onclick = () => { $('#files').open = true; $('#picker').click(); };
+$('#picker').onchange = async event => {
+  const key = store.activeKey;
+  const source = event.target;
+  uploading = source.disabled = true;
+  try {
+    for (const file of source.files) {
+      if (file.size > 8388608) throw Error('单文件不能超过 8 MiB');
+      $('#delivery').textContent = '正在送达 ' + file.name;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      const sha256 = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+      const blocks = [];
+      for (let n = 0; n < bytes.length; n += 24576) blocks.push(btoa(String.fromCharCode(...bytes.subarray(n, n + 24576))));
+      const meta = await apiPost('/api/files', { name: file.name, transfer_id: crypto.randomUUID(), sha256, data: blocks.join('') });
+      if (meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) throw Error('交付校验失败');
+      inbox.unshift(meta);
+      if (key) selections[key] = [...(selections[key] || []), meta.resource_id];
+      saveJson('rw_deliveries', inbox);
+      saveJson('rw_selected', selections);
+      $('#delivery').textContent = '文件已送达。勾选后随消息提交。';
+      renderFiles();
+    }
+  } catch (err) { $('#delivery').textContent = err.message; }
+  finally { uploading = source.disabled = false; source.value = ''; }
+};
+renderFiles();
 void init();

@@ -1,0 +1,67 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { link, mkdir, open, unlink, lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const fail = message => { throw Object.assign(Error(message), { code: 'invalid_request' }); };
+
+export async function deliver(transport, meta, bytes) {
+  if (typeof meta.name !== 'string' || !meta.name || meta.sha256 !== digest(bytes)) fail('文件校验失败');
+  const { upload_id, offset } = await transport.transfer('begin', {
+    name: meta.name, transfer_id: meta.transfer_id, bytes: String(bytes.length),
+    sha256: meta.sha256, kind: 'file', media_type: 'application/octet-stream',
+  });
+  for (let n = Number(offset); n < bytes.length;) {
+    const block = bytes.subarray(n, n + 32768);
+    const reply = await transport.transfer('write', { upload_id, offset: String(n),
+      data: block.toString('base64'), chunk_sha256: digest(block) });
+    n += block.length;
+    if (Number(reply.next_offset) !== n) fail('文件进度不一致');
+  }
+  return transport.transfer('finish', { upload_id });
+}
+
+export function saveName(original, index) {
+  let name = original.replace(/[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu, '_').replace(/[ .]+$/u, '') || 'file';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) || name.startsWith('.')) name = '_' + name;
+  const suffix = index ? ' (' + index + ')' : '';
+  const ext = name.match(/\.[^.]{1,16}$/u)?.[0] || '';
+  let stem = name.slice(0, name.length - ext.length);
+  while (Buffer.byteLength(stem + suffix + ext) > 255) stem = Array.from(stem).slice(0, -1).join('');
+  return stem + suffix + ext;
+}
+
+export async function saveCopy(transport, id) {
+  const meta = await transport.transfer('finish', { upload_id: id });
+  const dir = join(homedir(), 'Downloads');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await lstat(dir)).isDirectory()) fail('另存目录无效');
+  const tmp = join(dir, '.' + randomUUID());
+  const out = await open(tmp, 'wx', 0o600);
+  try {
+    const hash = createHash('sha256');
+    let n = 0;
+    try {
+      while (n < Number(meta.bytes)) {
+        const part = await transport.transfer('read', { resource_id: id, expected_sha256: meta.sha256,
+          offset: String(n), max_bytes: 262144 });
+        const data = Buffer.from(part.data, 'base64');
+        if (!data.length || n + data.length !== Number(part.next_offset)) fail('读取进度不一致');
+        hash.update(data);
+        await out.writeFile(data);
+        n += data.length;
+      }
+      await out.sync();
+    } finally { await out.close(); }
+    if (n !== Number(meta.bytes) || hash.digest('hex') !== meta.sha256) fail('另存校验失败');
+    for (let i = 0; i < 1000; i++) {
+      const name = saveName(meta.name, i);
+      try {
+        await link(tmp, join(dir, name));
+        return { name, directory: dir, bytes: n, sha256: meta.sha256 };
+      } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    fail('重名副本过多');
+  } finally { await unlink(tmp); }
+}

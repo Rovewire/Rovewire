@@ -848,7 +848,7 @@ export class SessionHub {
     }
   }
 
-  async submitMessage(key, { requestId, text, mode, attemptId }) {
+  async submitMessage(key, { requestId, text, mode, attemptId, files = [] }) {
     const entry = this.requireSession(key);
     if (entry.mode === 'read') {
       throw Object.assign(Error('当前会话为只读绑定，禁止提交'), { code: 'grant_denied' });
@@ -904,7 +904,7 @@ export class SessionHub {
         {
           client_message_id: reqId,
           mode: effectiveMode,
-          content: [{ id: 'text-0', type: 'text', text }],
+          content: [{ id: 'text-0', type: 'text', text }, ...files.map((resource_id, i) => ({ id: 'file-' + i, type: 'file', resource_id }))],
         },
         reqId,
         match

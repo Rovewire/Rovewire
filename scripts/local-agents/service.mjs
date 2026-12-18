@@ -1,4 +1,5 @@
 import { createSocket } from 'node:dgram';
+import { deliver, saveCopy } from './files.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -145,11 +146,8 @@ async function start() {
     gatewayArgs: ['bridge', '--config', config],
     identity,
     env: {
-      ROVEWIRE_R2_BRIDGES: hosts.join(','),
       ROVEWIRE_R2_CONTROL_GRANTS: controlGrants(identity, refs, targets),
     },
-    hostSessions: true,
-    hostSessionR2: true,
     connectTimeoutMs: 20000,
     requestTimeoutMs: 45000,
     shutdownTimeoutMs: 15000,
@@ -200,12 +198,12 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, limit = 131072) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 131072) throw Object.assign(Error('Request body too large'), { code: 'payload_too_large' });
+    if (bytes > limit) throw Object.assign(Error('Request body too large'), { code: 'payload_too_large' });
     chunks.push(chunk);
   }
   if (!bytes) return {};
@@ -280,6 +278,14 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (req.method === 'POST' && pathname === '/api/files') {
+      const { data, ...meta } = await readJsonBody(req, 12 * 1024 * 1024);
+      return sendJson(res, 200, await deliver(transport, meta, Buffer.from(data, 'base64')));
+    }
+    if (req.method === 'POST' && pathname === '/api/save') {
+      const { resource_id } = await readJsonBody(req);
+      return sendJson(res, 200, await saveCopy(transport, resource_id));
+    }
     if (req.method === 'POST' && pathname === '/api/sessions/create') {
       const body = await readJsonBody(req);
       return sendJson(res, 200, { status: 'ok', session: await hub.createSession(body) });
@@ -316,7 +322,13 @@ const web = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
-        if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
+        if (op === 'submit') {
+          const ids = body.files ?? [];
+          if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length) throw Object.assign(Error('每轮最多 8 个不同附件'), { code: 'invalid_request' });
+          const entry = hub.requireSession(sessionKey);
+          for (const resource_id of ids) await transport.transfer('grant', { ...entry.target, resource_id });
+          return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
+        }
         if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));
         if (op === 'cancel') return sendJson(res, 200, await hub.cancelTurn(sessionKey, body));
         if (op === 'queue') return sendJson(res, 200, await hub.updateQueue(sessionKey, body));

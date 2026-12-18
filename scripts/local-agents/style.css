@@ -418,3 +418,11 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   .workspace-grid { grid-template-columns: 1fr; }
   .sidebar { max-height: 36vh; border-right: none; border-bottom: 1px solid var(--border); }
 }
+#files { padding: 10px 16px; max-height: 38vh; overflow: auto; flex-shrink: 0; font-size: 13px; }
+#files summary { cursor: pointer; font-weight: 600; }
+#picker { margin: 10px 0; max-width: 100%; }
+#delivery, .delivery, #attached { overflow-wrap: anywhere; white-space: pre-wrap; }
+.delivery { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding: 8px 0; border-bottom: 1px solid #8883; }
+.delivery label { grid-column: span 2; }
+.delivery small { align-self: center; }
+#attached { max-height: 72px; overflow: auto; font-size: 13px; }

@@ -29,6 +29,12 @@
 
     <div class="workspace-grid">
       <aside class="sidebar" aria-label="会话目录">
+        <details id="files">
+          <summary>本机文件收发</summary>
+          <input type="file" id="picker" multiple>
+          <div id="delivery" role="status"></div>
+          <div id="inbox"></div>
+        </details>
         <div class="sidebar-controls">
           <div class="filter-row">
             <select id="host-filter" aria-label="按宿主筛选">
@@ -116,8 +122,9 @@
                 <button id="lookup-btn" class="ghost-btn small hidden" type="button">查回执</button>
               </div>
             </div>
+            <div id="attached"></div>
             <div class="composer-box">
-              <button id="attach-btn" class="ghost-btn" type="button" disabled title="文件收发将在阶段 3 统一接入">添加文件</button>
+              <button id="attach-btn" class="ghost-btn" type="button">添加文件</button>
               <textarea id="composer-input" rows="2" placeholder="输入消息、@ 引用文件，或行首输入 / 查命令…（Ctrl+Enter 或 Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="composer-actions">
                 <button id="cancel-btn" class="danger-btn hidden" type="button">暂停</button>
