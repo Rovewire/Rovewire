@@ -1,7 +1,7 @@
 param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start')
 $ErrorActionPreference = 'Stop'
 $address = 'http://127.0.0.1:17860/'
-$script = '/home/17765/Rovewire/.worktree/local-agents-01/Rovewire/scripts/local-agents/run.sh'
+$script = '/home/17765/Rovewire/.worktree/local-agents-04/Rovewire/scripts/local-agents/run.sh'
 $arguments = @('-d','Ubuntu','--exec','/bin/bash',$script)
 $wsl = "$env:SystemRoot\System32\wsl.exe"
 
