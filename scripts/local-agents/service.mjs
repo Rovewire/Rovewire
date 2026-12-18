@@ -193,7 +193,45 @@ const server = net.createServer(socket => {
     socket.end(JSON.stringify({...state,attempted}));
   });
 });
-if (action === 'serve') {
+function readStatus() {
+  return new Promise(resolve => {
+    const socket = net.connect(control, () => socket.write('status'));
+    let data = '';
+    socket.setTimeout(2000, () => socket.destroy());
+    socket.on('data', chunk => data += chunk);
+    socket.on('error', () => resolve(null));
+    socket.on('close', () => {
+      try { resolve(JSON.parse(data)); } catch { resolve(null); }
+    });
+  });
+}
+
+async function ensureStarted() {
+  let worker;
+  if (!await readStatus()) {
+    // Concurrent launchers can race here. flock admits just one owner.
+    worker = spawn('/bin/bash', [here + 'run.sh', 'serve'], {
+      detached: true, stdio: 'ignore'
+    });
+    worker.unref();
+  }
+  let current;
+  await waitFor(async () => {
+    current = await readStatus();
+    // Exit 75 means a different launcher won the lock and is still starting.
+    return current?.ready || (!current && worker && worker.exitCode !== null && worker.exitCode !== 75);
+  }, 95000);
+  if (!current?.ready) {
+    console.error('Rovewire did not become ready. Check port 17860 and ./start.sh status.');
+    process.exitCode = 1;
+    return;
+  }
+  console.log(current.instance);
+}
+
+if (action === 'start') {
+  await ensureStarted();
+} else if (action === 'serve') {
   server.on('error',()=>process.exit(2));
   server.listen(control,async()=>{
     try {
