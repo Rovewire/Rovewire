@@ -2417,18 +2417,12 @@ button:disabled {
   .chat-host-indicator {
     padding: 2px;
   }
-  .chat-dir-crumb,
-  .chat-crumb-sep {
-    display: none;
-  }
   .chat-title {
     font-size: 15px;
   }
   .chat-topbar .btn-ghost.icon-only.compact,
-
   .sidebar-top .btn-ghost.icon-only,
-  .composer-bar .btn-ghost.icon-only.compact,
-  .sidebar-section-head .btn-ghost.icon-only.compact {
+  .composer-bar .btn-ghost.icon-only.compact {
     width: 40px;
     height: 40px;
     flex: none;

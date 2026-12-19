@@ -2,6 +2,12 @@
 
 This entry point serves the local workbench web entry (`apps/web/` + `packages/ui/`) at `http://127.0.0.1:17860/` over an isolated Rovewire Gateway and local DSH / Pi host adapters. It does not install packages or rebuild on startup.
 
+## Using the workbench
+
+Open the launcher URL to use the workbench. On a narrow screen, open a conversation from the list and use the back arrow to return. On wider screens the list stays beside the conversation. Use the search button or Ctrl+K (⌘K on macOS) to search. The filter button groups the host and activity filters. Settings contains the theme and diagnostics.
+
+Press Enter to send and Shift+Enter to insert a line break. During a run, Enter queues a follow-up when available. Ctrl+Enter or ⌘Enter sends an interruption when the host allows it. The send menu offers the same choices on touch screens. Choose a model to see its supported reasoning levels. If a model change is deferred, wait until it takes effect before changing the level.
+
 ## Configuration
 
 Runtime state defaults to `.local-agents` under the repository root and can be customized via environment variables or an untracked `profile.json` placed inside the runtime state directory:
