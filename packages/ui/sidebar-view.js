@@ -3,6 +3,7 @@ import { el } from './dom.js';
 import {
   agentIcon,
   chevronIcon,
+  closeIcon,
   filterIcon,
   folderIcon,
   plusIcon,
@@ -38,16 +39,11 @@ export function createSidebarView(rootEl, callbacks) {
     }, renderSessionLauncher(store, callbacks));
   }
 
-  function renderFilterPopover(store, counts, hostEntries) {
+  function renderFilterPopover(store, hostEntries) {
     if (!store.filterPopoverOpen) return null;
 
-    const statusOptions = [
-      { id: 'all', label: '全部会话', count: counts.all },
-      { id: 'running', label: '运行中', count: counts.running },
-      { id: 'awaiting', label: '等我处理', count: counts.awaiting },
-    ];
     const hostOptions = [
-      { id: '', label: '全部宿主' },
+      { id: '', label: '全部 Agent' },
       ...hostEntries.map((h) => ({ id: h.host, label: h.label || hostLabel(h.host, store.status) })),
     ];
 
@@ -55,37 +51,17 @@ export function createSidebarView(rootEl, callbacks) {
       'div',
       {
         class: 'popover-panel filter-popover',
-        role: 'menu',
-        'aria-label': '筛选会话',
+        role: 'group',
+        'aria-label': '按 Agent 筛选',
         onclick: (e) => e.stopPropagation(),
       },
-      el('div', { class: 'popover-label', text: '按状态' }),
-      ...statusOptions.map((opt) =>
-        el(
-          'button',
-          {
-            class: `popover-option${store.statusFilter === opt.id ? ' is-selected' : ''}`,
-            type: 'button',
-            role: 'menuitemradio',
-            'aria-checked': String(store.statusFilter === opt.id),
-            onclick: () => callbacks.onFilterChange?.({ statusFilter: opt.id }),
-          },
-          el('span', { class: 'popover-option-title', text: opt.label }),
-          opt.count > 0
-            ? el('span', { class: `popover-count${opt.id === 'awaiting' ? ' is-warn' : ''}`, text: String(opt.count) })
-            : null
-        )
-      ),
-      el('div', { class: 'popover-divider' }),
-      el('div', { class: 'popover-label', text: '按宿主' }),
       ...hostOptions.map((opt) =>
         el(
           'button',
           {
             class: `popover-option${store.hostFilter === opt.id ? ' is-selected' : ''}`,
             type: 'button',
-            role: 'menuitemradio',
-            'aria-checked': String(store.hostFilter === opt.id),
+            'aria-pressed': String(store.hostFilter === opt.id),
             onclick: () => callbacks.onFilterChange?.({ hostFilter: opt.id }),
           },
           opt.id ? agentIcon(opt.id, 15) : null,
@@ -104,13 +80,15 @@ export function createSidebarView(rootEl, callbacks) {
         'span',
         { class: 'session-trailing is-awaiting', title: '等待你处理' },
         el('span', { class: 'status-dot is-warn' }),
+        el('span', { class: 'sr-only', text: '待处理' }),
         item.pendingCount > 0 ? el('span', { class: 'trailing-count', text: String(item.pendingCount) }) : null
       );
     } else if (item.running) {
       trailing = el(
         'span',
         { class: 'session-trailing is-running', title: item.queueCount > 0 ? `运行中 · 队列 ${item.queueCount}` : '运行中' },
-        el('span', { class: 'running-pulse-dot' })
+        el('span', { class: 'status-dot is-running' }),
+        el('span', { class: 'sr-only', text: '运行中' })
       );
     } else if (item.isReadOnly) {
       trailing = el('span', { class: 'session-readonly-tag', text: item.externalLabel || '只读' });
@@ -128,13 +106,13 @@ export function createSidebarView(rootEl, callbacks) {
           item.isReadOnly ? 'is-readonly' : '',
         ].filter(Boolean).join(' '),
         type: 'button',
-        role: 'listitem',
+        'aria-current': isActive ? 'true' : null,
         'data-host': item.host,
         'data-mode': item.mode,
         title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : ''}`,
         onclick: () => callbacks.onSelectSession?.(item),
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(item.host, 18)),
+      el('span', { class: 'session-agent-slot' }, agentIcon(item.host, 19)),
       el(
         'span',
         { class: 'session-row-main' },
@@ -187,7 +165,7 @@ export function createSidebarView(rootEl, callbacks) {
       'button',
       {
         id: 'new-session-btn',
-        class: 'btn-secondary sidebar-new-btn',
+        class: 'btn-primary sidebar-new-btn',
         type: 'button',
         disabled: store.selectingSession,
         'aria-expanded': String(store.newSessionPopoverOpen),
@@ -196,7 +174,7 @@ export function createSidebarView(rootEl, callbacks) {
           callbacks.onToggleNewSessionPopover?.();
         },
       },
-      plusIcon(15),
+      plusIcon(17),
       el('span', { text: '新建会话' })
     );
 
@@ -204,7 +182,8 @@ export function createSidebarView(rootEl, callbacks) {
       id: 'sidebar-search',
       class: 'sidebar-search-input',
       type: 'search',
-      placeholder: '搜索对话或工作目录…',
+      placeholder: '搜索会话或目录',
+      'aria-label': '搜索会话或工作目录',
       value: store.searchQuery,
       autocomplete: 'off',
       oninput: (e) => callbacks.onSearchChange?.(e.target.value),
@@ -216,12 +195,7 @@ export function createSidebarView(rootEl, callbacks) {
       el(
         'div',
         { class: 'sidebar-brand-row' },
-        el(
-          'div',
-          { class: 'brand-mark' },
-          el('span', { class: 'brand-dot' }),
-          el('span', { class: 'brand-name', text: 'Rovewire' })
-        ),
+        el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 142, height: 36 }),
         el(
           'button',
           {
@@ -231,7 +205,7 @@ export function createSidebarView(rootEl, callbacks) {
             title: '刷新会话目录',
             onclick: () => callbacks.onRefresh?.(),
           },
-          refreshIcon(14)
+          refreshIcon(17)
         )
       ),
       el(
@@ -243,24 +217,34 @@ export function createSidebarView(rootEl, callbacks) {
       el(
         'div',
         { class: 'sidebar-search-box' },
-        searchIcon(14),
+        searchIcon(16),
         searchInputEl
       )
     );
 
-    const activeFilterLabel = [
-      store.statusFilter === 'running' ? '运行中' : store.statusFilter === 'awaiting' ? '等我处理' : '',
-      store.hostFilter ? hostLabel(store.hostFilter, store.status) : '',
-    ].filter(Boolean).join(' · ');
-
+    const filters = [
+      { id: 'all', label: '全部' },
+      { id: 'running', label: '运行中' },
+      { id: 'awaiting', label: '待处理' },
+    ];
     const filterHeader = el(
       'div',
       { class: 'sidebar-section-head' },
-      el(
-        'span',
-        { class: 'sidebar-section-title' },
-        '工作目录',
-        activeFilterLabel ? el('span', { class: 'sidebar-active-filter', text: `· ${activeFilterLabel}` }) : null
+      el('div', { class: 'session-filters', role: 'group', 'aria-label': '按会话状态筛选' },
+        ...filters.map(({ id, label }) => el(
+          'button',
+          {
+            type: 'button',
+            'data-filter': id,
+            'aria-pressed': String(store.statusFilter === id),
+            onclick: () => callbacks.onFilterChange?.({ statusFilter: id }),
+          },
+          label,
+          id !== 'all' && counts[id] > 0 && el('span', {
+            class: 'filter-count',
+            text: counts[id] > 99 ? '99+' : String(counts[id]),
+          })
+        ))
       ),
       el(
         'div',
@@ -269,25 +253,31 @@ export function createSidebarView(rootEl, callbacks) {
           'button',
           {
             id: 'sidebar-filter-btn',
-            class: `btn-ghost icon-only compact${activeFilterLabel ? ' is-accent' : ''}`,
+            class: `btn-ghost icon-only compact${store.hostFilter ? ' is-accent' : ''}`,
             type: 'button',
-            title: '筛选会话',
+            title: '按 Agent 筛选',
             'aria-expanded': String(store.filterPopoverOpen),
             onclick: (e) => {
               e.stopPropagation();
               callbacks.onToggleFilterPopover?.();
             },
           },
-          filterIcon(14),
-          counts.awaiting > 0 && store.statusFilter !== 'awaiting'
-            ? el('span', { class: 'filter-alert-dot', title: `${counts.awaiting} 个会话等你处理` })
-            : null
+          filterIcon(17)
         ),
-        renderFilterPopover(store, counts, hostEntries)
+        renderFilterPopover(store, hostEntries)
       )
     );
 
     const listChildren = [...renderHostOfflineNotices(store)];
+    if (store.hostFilter) {
+      const label = hostLabel(store.hostFilter, store.status);
+      listChildren.unshift(el('button', {
+        class: 'active-host-filter',
+        type: 'button',
+        'aria-label': `清除 ${label} 筛选`,
+        onclick: () => callbacks.onFilterChange?.({ hostFilter: '' }),
+      }, agentIcon(store.hostFilter, 16), el('span', { text: label }), closeIcon(14)));
+    }
     if (store.notice && store.narrowView === 'list') {
       listChildren.unshift(el('div', {
         class: 'launch-message mobile-notice',
@@ -322,8 +312,8 @@ export function createSidebarView(rootEl, callbacks) {
             'aria-expanded': String(!collapsed),
             onclick: () => callbacks.onToggleGroup?.(group.id),
           },
-          chevronIcon(12, collapsed ? '' : 'is-open'),
-          folderIcon(13),
+          chevronIcon(14, collapsed ? '' : 'is-open'),
+          folderIcon(15),
           el('span', { class: 'dir-group-name', text: group.name }),
           el('span', { class: 'dir-group-count', text: String(group.items.length) })
         );
@@ -332,7 +322,7 @@ export function createSidebarView(rootEl, callbacks) {
           ? null
           : el(
               'div',
-              { class: 'dir-group-items', role: 'list' },
+              { class: 'dir-group-items' },
               ...group.items.map((item) => renderSessionRow(item, store))
             );
 
@@ -342,6 +332,7 @@ export function createSidebarView(rootEl, callbacks) {
 
     const moreBtns = [];
     for (const [hostKey, info] of Object.entries(store.catalog?.hosts || {})) {
+      if (store.hostFilter && store.hostFilter !== hostKey) continue;
       if (info?.hasMore && info.next) {
         moreBtns.push(
           el('button', {
@@ -359,12 +350,9 @@ export function createSidebarView(rootEl, callbacks) {
 
     listScrollEl = el('div', { class: 'sidebar-scroll' }, ...listChildren);
 
-    const hostDots = hostEntries.map((h) =>
-      el('span', {
-        class: `status-dot ${h.connected ? 'is-good' : 'is-danger'}`,
-        title: `${h.label || hostLabel(h.host, store.status)}: ${h.connected ? '已连接' : h.status || '离线'}`,
-      })
-    );
+    const online = hostEntries.filter((h) => h.connected).length;
+    const summary = hostEntries.map((h) => `${h.label} · ${h.connected ? '已连接' : '离线'}`).join('\n');
+    const environment = store.catalog?.environment || '本机';
 
     const footer = el(
       'div',
@@ -373,7 +361,7 @@ export function createSidebarView(rootEl, callbacks) {
         'div',
         { class: 'env-badge', title: store.sseConnected ? '实时通道已连接' : '实时通道重连中' },
         el('span', { class: `status-dot ${store.sseConnected ? 'is-good' : 'is-warn'}` }),
-        el('span', { class: 'env-badge-text', text: 'WSL: Ubuntu' })
+        el('span', { class: 'env-badge-text', text: store.sseConnected ? environment : '正在重连' })
       ),
       el(
         'div',
@@ -387,7 +375,7 @@ export function createSidebarView(rootEl, callbacks) {
             title: `主题：${THEME_LABELS[store.theme] || '跟随系统'}（点击切换）`,
             onclick: () => callbacks.onCycleTheme?.(),
           },
-          themeIcon(store.theme, 14)
+          themeIcon(store.theme, 17)
         ),
         el(
           'button',
@@ -395,12 +383,16 @@ export function createSidebarView(rootEl, callbacks) {
             id: 'sidebar-diag-btn',
             class: `btn-ghost compact footer-diag-btn${store.diagnosticsOpen ? ' is-active' : ''}`,
             type: 'button',
-            title: '打开宿主状态与诊断抽屉',
+            title: summary || '查看连接状态',
             onclick: () => callbacks.onToggleDiagnostics?.('overview'),
           },
-          el('span', { class: 'footer-host-dots' }, ...hostDots),
-          pulseIcon(13),
-          el('span', { text: '诊断' })
+          pulseIcon(16),
+          el('span', { text: '诊断' }),
+          hostEntries.length > 0 && el('span', {
+            class: 'footer-host-count',
+            text: `${online}/${hostEntries.length}`,
+            'aria-label': `${hostEntries.length} 个 Agent 中 ${online} 个已连接`,
+          })
         )
       )
     );

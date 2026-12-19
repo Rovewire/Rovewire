@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { here, root, packages, gateway, model, provider, ip, credential, webAppDir, uiPackageDir } from './paths.mjs';
+import { here, root, packages, gateway, model, provider, ip, credential, repoRoot, webAppDir, uiPackageDir } from './paths.mjs';
 import { installations, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 
@@ -254,7 +254,10 @@ async function readJsonBody(req, limit = 131072) {
   }
 }
 
+const brandDir = resolve(repoRoot, 'assets/brand/kit/01-Swift-vector');
 const webStaticAssets = {
+  '/favicon.svg': { file: resolve(brandDir, 'app-icon-dark.svg'), type: 'image/svg+xml' },
+  '/wordmark.svg': { file: resolve(brandDir, 'horizontal-black.svg'), type: 'image/svg+xml' },
   '/': { file: resolve(webAppDir, 'index.html'), type: 'text/html' },
   '/index.html': { file: resolve(webAppDir, 'index.html'), type: 'text/html' },
   '/app.js': { file: resolve(webAppDir, 'app.js'), type: 'text/javascript' },
@@ -310,8 +313,9 @@ const web = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'GET' && webStaticAssets[pathname]) {
+  if (req.method === 'GET' && Object.hasOwn(webStaticAssets, pathname)) {
     const asset = webStaticAssets[pathname];
+    if (!existsSync(asset.file)) return sendJson(res, 404, { status: 'error', code: 'not_found', message: 'Not found' });
     res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' });
     return res.end(readFileSync(asset.file));
   }
