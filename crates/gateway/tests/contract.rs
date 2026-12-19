@@ -6,22 +6,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iroh::Endpoint;
-use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets};
+use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
 use rovewire_core::host::{AttemptContext, CanonicalEvent, Projection};
-use rovewire_core::store::NodeCore;
 use rovewire_gateway::{
-    ALPN, ApiRequest, ApiResponse, CoreConfig, DeliveryIngress, DirectMode, EndpointId, ErrorCode,
-    Executor, Gateway, GatewayConfig, GatewayError, GatewayHandle, HelloOffer, Lookup,
-    OwnedGatewayProcess, Peer, RelayMode, SecretKey,
+    ALPN, CoreAction, CoreClient, CoreConfig, CoreResult, DeliveryIngress, DirectMode, EndpointId,
+    ErrorCode, Executor, Gateway, GatewayConfig, GatewayHandle, HelloOffer, Lookup,
+    OwnedGatewayProcess, RelayMode, SecretKey,
 };
-use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, MAX_BATCH_ENTRIES};
+use rovewire_protocol::session::AgentTaskState;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::oneshot;
 
 const PROFILE: &str = r#"{"schema":"roverire.agent-profile.v1","software":"fixture","permissions":{"workspace_write":false,"network":false,"approval_policy":"never"}}"#;
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -49,59 +47,62 @@ fn core(peer: EndpointId, executor: Option<Box<dyn Executor>>) -> CoreConfig {
     }
 }
 
-fn create(request_id: &str) -> ApiRequest {
-    ApiRequest::CreateSession {
+fn create(request_id: &str) -> CoreAction {
+    CoreAction::CreateSession {
         request_id: request_id.into(),
         workspace_id: "test".into(),
         profile_json: PROFILE.into(),
     }
 }
 
-async fn session(peer: &Peer, request_id: &str) -> String {
-    let ApiResponse::CreateSession(record) = peer.call(create(request_id)).await.unwrap() else {
+async fn session(peer: &CoreClient, request_id: &str) -> String {
+    let CoreResult::CreateSession(record) = peer.call(create(request_id)).await.unwrap() else {
         panic!("expected Session record");
     };
     record.session_id
 }
 
-fn submit(session_id: &str, request_id: &str) -> ApiRequest {
-    ApiRequest::SubmitTurn {
+fn submit(session_id: &str, request_id: &str) -> CoreAction {
+    CoreAction::SubmitTurn {
         request_id: request_id.into(),
         session_id: session_id.into(),
         prompt: "fixture input".into(),
     }
 }
 
-fn pull(session_id: &str, saved_cursor: u64, max_entries: u32) -> ApiRequest {
-    ApiRequest::EventsAfter {
+fn pull(session_id: &str, saved_cursor: u64, max_entries: u32) -> CoreAction {
+    CoreAction::EventsAfter {
         session_id: session_id.into(),
         saved_cursor,
         max_entries,
     }
 }
 
-fn snapshot_request(session_id: &str, after_cursor: u64, max_entries: u32) -> ApiRequest {
-    ApiRequest::GetSessionSnapshot {
+fn snapshot_request(session_id: &str, after_cursor: u64, max_entries: u32) -> CoreAction {
+    CoreAction::GetSessionSnapshot {
         session_id: session_id.into(),
         after_cursor,
         max_entries,
     }
 }
 
-fn ack(session_id: &str, cursor: u64) -> ApiRequest {
-    ApiRequest::AckCursor {
+fn ack(session_id: &str, cursor: u64) -> CoreAction {
+    CoreAction::AckCursor {
         session_id: session_id.into(),
         cursor,
     }
 }
 
-fn lookup(request_id: &str) -> ApiRequest {
-    ApiRequest::Lookup {
+fn lookup(request_id: &str) -> CoreAction {
+    CoreAction::Lookup {
         request_id: request_id.into(),
     }
 }
 
-async fn peers(dialer: &GatewayHandle, acceptor: &GatewayHandle) -> (Peer, Peer) {
+async fn peers(
+    dialer: &GatewayHandle,
+    acceptor: &GatewayHandle,
+) -> (rovewire_gateway::Peer, rovewire_gateway::Peer) {
     let (outgoing, incoming) = tokio::join!(
         dialer.dial(acceptor.addr()),
         tokio::time::timeout(DEADLINE, acceptor.accept()),
@@ -132,7 +133,7 @@ impl Executor for FixtureExecutor {
     }
 }
 
-async fn native_contract(relay: Option<RelayMode>) {
+async fn authenticated_local_core(relay: Option<RelayMode>) {
     let server_key = SecretKey::generate();
     let client_key = SecretKey::generate();
     let mut server_config = config(server_key.clone(), client_key.public());
@@ -175,9 +176,10 @@ async fn native_contract(relay: Option<RelayMode>) {
     let (dialer, acceptor) = peers(&client_handle, &server_handle).await;
     assert_eq!(dialer.id(), server_key.public());
     assert_eq!(acceptor.id(), client_key.public());
-    assert_eq!(dialer.capabilities(), &["native_api", "session_pull"]);
+    assert_eq!(dialer.capabilities(), &["host_session_v1_r2"]);
     assert_eq!(acceptor.capabilities(), dialer.capabilities());
 
+    let (dialer, acceptor) = (acceptor.local_core(), dialer.local_core());
     let reverse = session(&acceptor, "reverse").await;
     assert_eq!(
         acceptor
@@ -191,7 +193,7 @@ async fn native_contract(relay: Option<RelayMode>) {
     let id = session(&dialer, "create").await;
     assert_eq!(session(&dialer, "create").await, id);
     let denied = dialer
-        .call(ApiRequest::CreateSession {
+        .call(CoreAction::CreateSession {
             request_id: "denied".into(),
             workspace_id: "missing".into(),
             profile_json: PROFILE.into(),
@@ -201,14 +203,14 @@ async fn native_contract(relay: Option<RelayMode>) {
     assert_eq!(denied.code, ErrorCode::GrantDenied);
     let request = submit(&id, "turn");
     let response = dialer.call(request.clone()).await.unwrap();
-    let ApiResponse::SubmitTurn(turn) = &response else {
+    let CoreResult::SubmitTurn(turn) = &response else {
         panic!("expected turn outcome")
     };
     assert_eq!(turn.state, AgentTaskState::Completed);
     assert_eq!(dialer.call(request).await.unwrap(), response);
     assert_eq!(invocations.load(Ordering::Relaxed), 1);
 
-    let ApiResponse::EventsAfter(first) = dialer.call(pull(&id, 0, 2)).await.unwrap() else {
+    let CoreResult::EventsAfter(first) = dialer.call(pull(&id, 0, 2)).await.unwrap() else {
         panic!("expected event batch");
     };
     assert_eq!(
@@ -225,7 +227,7 @@ async fn native_contract(relay: Option<RelayMode>) {
     );
     assert_eq!(
         dialer.call(ack(&id, 1)).await.unwrap(),
-        ApiResponse::AckCursor
+        CoreResult::AckCursor
     );
     assert_eq!(
         dialer.call(pull(&id, 1, 1)).await.unwrap_err().code,
@@ -233,7 +235,7 @@ async fn native_contract(relay: Option<RelayMode>) {
     );
     assert_eq!(
         dialer.call(ack(&id, 2)).await.unwrap(),
-        ApiResponse::AckCursor
+        CoreResult::AckCursor
     );
     assert_eq!(
         dialer.call(ack(&id, 1)).await.unwrap_err().code,
@@ -253,7 +255,7 @@ async fn native_contract(relay: Option<RelayMode>) {
         ErrorCode::StaleCursor
     );
 
-    let ApiResponse::EventsAfter(tail) = dialer.call(pull(&id, 2, u32::MAX)).await.unwrap() else {
+    let CoreResult::EventsAfter(tail) = dialer.call(pull(&id, 2, u32::MAX)).await.unwrap() else {
         panic!("expected event batch");
     };
     assert_eq!(tail.entries[0].session_cursor, 3);
@@ -262,7 +264,7 @@ async fn native_contract(relay: Option<RelayMode>) {
         tail.entries.last().unwrap().session_cursor,
         tail.latest_cursor
     );
-    let ApiResponse::GetSessionSnapshot(snapshot) =
+    let CoreResult::GetSessionSnapshot(snapshot) =
         dialer.call(snapshot_request(&id, 0, 256)).await.unwrap()
     else {
         panic!("expected snapshot")
@@ -280,10 +282,10 @@ async fn native_contract(relay: Option<RelayMode>) {
             .call(ack(&id, snapshot.snapshot_cursor))
             .await
             .unwrap(),
-        ApiResponse::AckCursor
+        CoreResult::AckCursor
     );
     for _ in 0..2 {
-        let ApiResponse::EventsAfter(empty) = dialer
+        let CoreResult::EventsAfter(empty) = dialer
             .call(pull(&id, snapshot.snapshot_cursor, 256))
             .await
             .unwrap()
@@ -295,23 +297,23 @@ async fn native_contract(relay: Option<RelayMode>) {
 
     assert_eq!(
         dialer
-            .call(ApiRequest::GetDetail {
+            .call(CoreAction::GetDetail {
                 session_id: id.clone(),
                 detail_ref: "fixture/detail".into(),
             })
             .await
             .unwrap(),
-        ApiResponse::GetDetail("verified lazy detail".into())
+        CoreResult::GetDetail("verified lazy detail".into())
     );
     assert!(
-        matches!(dialer.call(lookup("create")).await.unwrap(), ApiResponse::Lookup(Lookup::SessionCreated(record)) if record.session_id == id)
+        matches!(dialer.call(lookup("create")).await.unwrap(), CoreResult::Lookup(Lookup::SessionCreated(record)) if record.session_id == id)
     );
     assert!(
-        matches!(dialer.call(lookup("turn")).await.unwrap(), ApiResponse::Lookup(Lookup::Task(receipt)) if receipt.task_id == turn.task_id)
+        matches!(dialer.call(lookup("turn")).await.unwrap(), CoreResult::Lookup(Lookup::Task(receipt)) if receipt.task_id == turn.task_id)
     );
     assert_eq!(
         dialer.call(lookup("absent")).await.unwrap(),
-        ApiResponse::Lookup(Lookup::NotFound)
+        CoreResult::Lookup(Lookup::NotFound)
     );
 
     dialer.detach();
@@ -320,19 +322,19 @@ async fn native_contract(relay: Option<RelayMode>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_contract_loopback() {
-    native_contract(None).await;
+async fn authenticated_local_core_loopback() {
+    authenticated_local_core(None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_contract_local_relay_only() {
+async fn authenticated_local_core_local_relay_only() {
     let mut config = ServerConfig::default();
     config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
     let relay = Server::spawn(config).await.unwrap();
     let url = format!("http://{}", relay.http_addr().unwrap())
         .parse()
         .unwrap();
-    native_contract(Some(RelayMode::custom([url]))).await;
+    authenticated_local_core(Some(RelayMode::custom([url]))).await;
     relay.shutdown().await.unwrap();
 }
 
@@ -362,26 +364,6 @@ async fn negotiation_and_identity_fail_closed() {
         incoming.unwrap().err().unwrap().code,
         ErrorCode::UnsupportedCapability
     );
-
-    let mut offer = HelloOffer::default();
-    offer.required.retain(|name| name != "session_pull");
-    offer.optional.push("unknown_optional".into());
-    let (outgoing, incoming) = tokio::join!(
-        client_handle.dial_with_offer(server_handle.addr(), offer),
-        tokio::time::timeout(DEADLINE, server_handle.accept()),
-    );
-    let outgoing = outgoing.unwrap();
-    let _incoming = incoming.unwrap().unwrap();
-    assert_eq!(outgoing.capabilities(), &["native_api"]);
-    assert_eq!(
-        outgoing
-            .call(pull("irrelevant", 0, 1))
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::UnsupportedCapability
-    );
-    outgoing.detach();
 
     let intruder = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -429,7 +411,10 @@ async fn receive_body<T: DeserializeOwned>(rx: &mut RecvStream, count: u32) -> T
     serde_json::from_slice(&body).unwrap()
 }
 
-async fn raw_link(client: &Endpoint, server: &GatewayHandle) -> (Connection, Peer) {
+async fn raw_link(
+    client: &Endpoint,
+    server: &GatewayHandle,
+) -> (Connection, rovewire_gateway::Peer) {
     let connect = async {
         let conn = client.connect(server.addr(), ALPN).await.unwrap();
         let (mut tx, mut rx) = conn.open_bi().await.unwrap();
@@ -443,7 +428,7 @@ async fn raw_link(client: &Endpoint, server: &GatewayHandle) -> (Connection, Pee
     (connection, peer.unwrap().unwrap())
 }
 
-async fn raw_call(conn: &Connection, value: &ApiRequest) -> Value {
+async fn raw_call(conn: &Connection, value: &Value) -> Value {
     let (mut tx, mut rx) = conn.open_bi().await.unwrap();
     send_frame(&mut tx, value).await;
     tx.finish().unwrap();
@@ -454,423 +439,6 @@ fn error_code(reply: &Value) -> &str {
     assert_eq!(reply["status"], "error", "{reply}");
     reply["body"]["code"].as_str().unwrap()
 }
-
-fn response(reply: Value) -> ApiResponse {
-    assert_eq!(reply["status"], "ok");
-    serde_json::from_value(reply["body"].clone()).unwrap()
-}
-
-async fn raw_case(executor: FixtureExecutor) -> (Gateway, Endpoint, Connection) {
-    let client_key = SecretKey::generate();
-    let server_key = SecretKey::generate();
-    let server = Gateway::bind_with_core(
-        config(server_key, client_key.public()),
-        core(client_key.public(), Some(Box::new(executor))),
-    )
-    .await
-    .unwrap();
-    let client = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .secret_key(client_key)
-        .transport_config(
-            QuicTransportConfig::builder()
-                .stream_receive_window(VarInt::from_u32(16 * 1024))
-                .receive_window(VarInt::from_u32(64 * 1024))
-                .build(),
-        )
-        .bind()
-        .await
-        .unwrap();
-    let (connection, _) = raw_link(&client, &server.attach()).await;
-    (server, client, connection)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slow_consumer_has_one_bounded_batch_and_explicit_ack() {
-    let fixture = FixtureExecutor {
-        invocations: Arc::default(),
-        events: 300,
-        event_bytes: 4096,
-    };
-    let (server, client, conn) = raw_case(fixture).await;
-    let ApiResponse::CreateSession(record) = response(raw_call(&conn, &create("create")).await)
-    else {
-        panic!("expected Session record");
-    };
-    let id = &record.session_id;
-    assert!(matches!(
-        response(raw_call(&conn, &submit(id, "turn")).await),
-        ApiResponse::SubmitTurn(_)
-    ));
-    let (mut tx, mut slow_rx) = conn.open_bi().await.unwrap();
-    send_frame(&mut tx, &pull(id, 0, 1000)).await;
-    tx.finish().unwrap();
-    let bytes = AsyncReadExt::read_u32(&mut slow_rx).await.unwrap();
-    assert!(bytes > 512 * 1024);
-    for _ in 0..12 {
-        assert_eq!(
-            error_code(&raw_call(&conn, &pull(id, 0, 256)).await),
-            "backpressure"
-        );
-    }
-    let early_ack = raw_call(&conn, &ack(id, MAX_BATCH_ENTRIES as u64)).await;
-    assert_eq!(error_code(&early_ack), "backpressure");
-    assert_eq!(
-        early_ack["body"]["message"],
-        "session batch still being written"
-    );
-
-    let ApiResponse::EventsAfter(batch) = response(receive_body(&mut slow_rx, bytes).await) else {
-        panic!("expected event batch");
-    };
-    assert_eq!(batch.entries.len(), MAX_BATCH_ENTRIES);
-    assert_eq!(batch.entries.first().unwrap().session_cursor, 1);
-    assert!(batch.latest_cursor > MAX_BATCH_ENTRIES as u64);
-    assert_eq!(
-        response(raw_call(&conn, &ack(id, 256)).await),
-        ApiResponse::AckCursor
-    );
-    let ApiResponse::EventsAfter(next) = response(raw_call(&conn, &pull(id, 256, 256)).await)
-    else {
-        panic!("expected next event batch");
-    };
-    assert_eq!(next.entries[0].session_cursor, 257);
-    assert_eq!(
-        next.entries.last().unwrap().session_cursor,
-        batch.latest_cursor
-    );
-
-    client.close().await;
-    server.dispose().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn subscription_window_capacity_is_reusable() {
-    let fixture = FixtureExecutor {
-        invocations: Arc::default(),
-        events: 0,
-        event_bytes: 0,
-    };
-    let (server, client, conn) = raw_case(fixture).await;
-    let mut ids = Vec::new();
-    for index in 0..17 {
-        let ApiResponse::CreateSession(record) =
-            response(raw_call(&conn, &create(&format!("c{index}"))).await)
-        else {
-            panic!("expected Session record");
-        };
-        let id = record.session_id;
-        response(raw_call(&conn, &submit(&id, &format!("t{index}"))).await);
-        ids.push(id);
-    }
-    for id in &ids[..16] {
-        assert!(matches!(
-            response(raw_call(&conn, &pull(id, 0, 1)).await),
-            ApiResponse::EventsAfter(_)
-        ));
-    }
-    assert_eq!(
-        error_code(&raw_call(&conn, &pull(&ids[16], 0, 1)).await),
-        "backpressure"
-    );
-    assert_eq!(
-        response(raw_call(&conn, &ack(&ids[0], 1)).await),
-        ApiResponse::AckCursor
-    );
-    assert!(matches!(
-        response(raw_call(&conn, &pull(&ids[16], 0, 1)).await),
-        ApiResponse::EventsAfter(_)
-    ));
-
-    client.close().await;
-    server.dispose().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn snapshot_pages_resume_across_the_page_limit() {
-    let fixture = FixtureExecutor {
-        invocations: Arc::default(),
-        events: 300,
-        event_bytes: 8,
-    };
-    let (server, client, conn) = raw_case(fixture).await;
-    let ApiResponse::CreateSession(record) = response(raw_call(&conn, &create("create")).await)
-    else {
-        panic!("expected Session record");
-    };
-    let id = &record.session_id;
-    assert!(matches!(
-        response(raw_call(&conn, &submit(id, "turn")).await),
-        ApiResponse::SubmitTurn(_)
-    ));
-
-    // The same retained log, assembled from the incremental pull path.
-    let mut expected = Vec::new();
-    let mut cursor = 0;
-    loop {
-        let ApiResponse::EventsAfter(batch) =
-            response(raw_call(&conn, &pull(id, cursor, 256)).await)
-        else {
-            panic!("expected event batch");
-        };
-        let Some(last) = batch.entries.last() else {
-            break;
-        };
-        cursor = last.session_cursor;
-        expected.extend(batch.entries);
-        let watermark = batch.latest_cursor;
-        response(raw_call(&conn, &ack(id, cursor)).await);
-        if cursor == watermark {
-            break;
-        }
-    }
-    assert!(expected.len() > MAX_BATCH_ENTRIES);
-
-    let mut assembled = Vec::new();
-    let mut after_cursor = 0;
-    let mut watermark = None;
-    let mut pages = 0;
-    loop {
-        let ApiResponse::GetSessionSnapshot(page) =
-            response(raw_call(&conn, &snapshot_request(id, after_cursor, u32::MAX)).await)
-        else {
-            panic!("expected snapshot page");
-        };
-        pages += 1;
-        assert!(page.log.len() <= MAX_BATCH_ENTRIES);
-        assert_eq!(
-            page.next_cursor,
-            page.log.last().map_or(after_cursor, |e| e.session_cursor)
-        );
-        assert_eq!(page.has_more, page.next_cursor < page.snapshot_cursor);
-        assert_eq!(
-            page.snapshot_cursor,
-            *watermark.get_or_insert(page.snapshot_cursor)
-        );
-        after_cursor = page.next_cursor;
-        assembled.extend(page.log);
-        if !page.has_more {
-            break;
-        }
-    }
-    assert!(pages > 1, "expected more than one snapshot page");
-    assert_eq!(after_cursor, watermark.unwrap());
-    assert_eq!(assembled, expected);
-    assert_eq!(
-        error_code(&raw_call(&conn, &snapshot_request(id, after_cursor + 1, 256)).await),
-        "stale_cursor"
-    );
-
-    client.close().await;
-    server.dispose().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn request_fin_drains_response_and_trailing_data_fails_closed() {
-    let fixture = FixtureExecutor {
-        invocations: Arc::default(),
-        events: 0,
-        event_bytes: 0,
-    };
-    let (server, client, conn) = raw_case(fixture).await;
-    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-    send_frame(&mut tx, &create("before-fin")).await;
-    assert_eq!(
-        response(raw_call(&conn, &lookup("before-fin")).await),
-        ApiResponse::Lookup(Lookup::NotFound)
-    );
-    tx.finish().unwrap();
-    assert!(matches!(
-        response(receive(&mut rx).await),
-        ApiResponse::CreateSession(_)
-    ));
-
-    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-    send_frame(&mut tx, &create("trailing")).await;
-    AsyncWriteExt::write_all(&mut tx, b"x").await.unwrap();
-    tx.finish().unwrap();
-    assert_eq!(error_code(&receive(&mut rx).await), "invalid_request");
-    assert_eq!(
-        response(raw_call(&conn, &lookup("trailing")).await),
-        ApiResponse::Lookup(Lookup::NotFound)
-    );
-
-    client.close().await;
-    server.dispose().await.unwrap();
-}
-
-struct BlockOnce {
-    started: Option<oneshot::Sender<()>>,
-    release: std::sync::mpsc::Receiver<()>,
-}
-
-impl Executor for BlockOnce {
-    fn execute(
-        &mut self,
-        _: &AttemptContext,
-        _: &mut DeliveryIngress<'_, '_>,
-    ) -> Result<(), CoreError> {
-        if let Some(started) = self.started.take() {
-            let _ = started.send(());
-            self.release
-                .recv_timeout(DEADLINE)
-                .map_err(|_| CoreError::HostFailed("fixture timed out".into()))?;
-        }
-        Ok(())
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn disconnected_pending_call_does_not_cancel_admitted_turn() {
-    interrupted_turn(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expired_pending_call_has_typed_timeout_and_can_be_recovered_by_lookup() {
-    interrupted_turn(true).await;
-}
-
-async fn interrupted_turn(expire: bool) {
-    let (started, wait) = oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let executor = BlockOnce {
-        started: Some(started),
-        release: gate,
-    };
-    let client_key = SecretKey::generate();
-    let server_key = SecretKey::generate();
-    let mut client_config = config(client_key.clone(), server_key.public());
-    if expire {
-        client_config.deadline = Duration::from_secs(3);
-    }
-    let server = Gateway::bind_with_core(
-        config(server_key, client_key.public()),
-        core(client_key.public(), Some(Box::new(executor))),
-    )
-    .await
-    .unwrap();
-    let client = Gateway::bind(client_config).await.unwrap();
-    let (peer, _) = peers(&client.attach(), &server.attach()).await;
-    let id = session(&peer, "create").await;
-    let pending = {
-        let peer = peer.clone();
-        tokio::spawn(async move { peer.call(submit(&id, "interrupted")).await })
-    };
-    tokio::time::timeout(DEADLINE, wait).await.unwrap().unwrap();
-    if !expire {
-        peer.clone().detach();
-    }
-    let expected = if expire {
-        ErrorCode::Timeout
-    } else {
-        ErrorCode::Disconnected
-    };
-    let error = pending.await.unwrap().unwrap_err();
-    assert_eq!(error.code, expected);
-    release.send(()).unwrap();
-    peer.detach();
-
-    let (reconnected, _) = peers(&client.attach(), &server.attach()).await;
-    assert!(
-        matches!(reconnected.call(lookup("interrupted")).await.unwrap(), ApiResponse::Lookup(Lookup::Task(receipt)) if receipt.state == AgentTaskState::Completed)
-    );
-    client.dispose().await.unwrap();
-    server.dispose().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owned_process_disposes_and_attached_peer_only_detaches() {
-    let key = SecretKey::generate();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("gateway.json");
-    let database = dir.path().join("core.db");
-    let owner = key.public().to_string();
-    let session_id = {
-        let mut authority = Authority::default();
-        authority.add_member(&owner);
-        authority.add_workspace("test", dir.path().to_path_buf());
-        authority.grant_workspace(&owner, "test");
-        let core = NodeCore::open(database.to_str().unwrap()).unwrap();
-        let session_id = core
-            .create_session(&owner, "create", "test", PROFILE, &authority)
-            .unwrap()
-            .session_id;
-        let turn = core
-            .admit_turn(&owner, "seed", &session_id, "fixture", &authority)
-            .unwrap();
-        core.finish_attempt(
-            &owner,
-            &turn.dispatch.unwrap(),
-            AgentAttemptOutcome::Completed,
-            &authority,
-        )
-        .unwrap();
-        session_id
-    };
-    std::fs::write(
-        &file,
-        json!({
-            "bind_addr": "127.0.0.1:0",
-            "allowed_peers": [key.public()],
-            "database": database,
-            "workspaces": [{"id": "test", "root": dir.path(), "peers": [key.public()]}],
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file)
-        .await
-        .unwrap();
-    let mut cfg = config(key, process.addr().id);
-    cfg.deadline = DEADLINE;
-    let node = Gateway::bind(cfg).await.unwrap();
-    let first = node.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(
-        first.call(lookup("absent")).await.unwrap(),
-        ApiResponse::Lookup(Lookup::NotFound)
-    );
-    let ApiResponse::EventsAfter(batch) = first.call(pull(&session_id, 0, 1)).await.unwrap() else {
-        panic!("expected the first event batch");
-    };
-    assert_eq!(batch.entries[0].session_cursor, 1);
-    assert_eq!(
-        first.call(pull(&session_id, 1, 1)).await.unwrap_err().code,
-        ErrorCode::Backpressure,
-    );
-    assert_eq!(
-        first.call(ack(&session_id, 1)).await.unwrap(),
-        ApiResponse::AckCursor
-    );
-    assert!(matches!(first.call(pull(&session_id, 1, 1)).await.unwrap(),
-        ApiResponse::EventsAfter(batch) if batch.entries[0].session_cursor == 2));
-    first.detach();
-    let second = node.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(
-        second.call(lookup("absent")).await.unwrap(),
-        ApiResponse::Lookup(Lookup::NotFound)
-    );
-    assert!(
-        matches!(second.call(pull(&session_id, 0, 1)).await.unwrap(),
-        ApiResponse::EventsAfter(batch) if batch.entries[0].session_cursor == 1)
-    );
-    tokio::time::timeout(Duration::from_secs(45), process.dispose())
-        .await
-        .expect("owned Gateway finished its bounded shutdown")
-        .unwrap();
-    let error: GatewayError = second.call(lookup("absent")).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::Disconnected);
-
-    let attached = node.attach();
-    attached.clone().detach();
-    assert!(!attached.is_closed());
-    node.dispose().await.unwrap();
-    assert!(attached.is_closed());
-    assert_eq!(
-        attached.accept().await.err().unwrap().code,
-        ErrorCode::GatewayUnavailable
-    );
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn owned_startup_reaps_a_child_with_truncated_or_oversized_readiness() {
@@ -896,4 +464,62 @@ async fn owned_startup_reaps_a_child_with_truncated_or_oversized_readiness() {
         let pid = std::fs::read_to_string(&pid).unwrap();
         assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
     }
+}
+
+#[tokio::test]
+async fn rejects_old_hello_and_direct_calls_before_business_dispatch() {
+    let client = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let server = Gateway::bind_with_core(
+        config(SecretKey::generate(), client.id()),
+        core(client.id(), None),
+    )
+    .await
+    .unwrap();
+    let h = server.attach();
+    let attempt = async {
+        let conn = client.connect(h.addr(), ALPN).await.unwrap();
+        let reply=raw_call(&conn,&json!({"revision":"1","required":["native_api","session_pull"],"optional":["host_session_v1"]})).await;
+        assert_eq!(error_code(&reply), "unsupported_capability");
+    };
+    let (_, rejection) = tokio::join!(attempt, h.accept());
+    assert!(rejection.is_err());
+    let (conn, peer) = raw_link(&client, &h).await;
+    let local = peer.local_core();
+    for method in [
+        "dsh_session",
+        "host_describe",
+        "host_catalog",
+        "host_bind",
+        "host_create_session",
+        "host_submit",
+        "host_input_candidates",
+        "host_live",
+        "host_cancel",
+        "host_read",
+        "host_admit",
+        "host_attachment_chunk",
+        "host_submit_attached",
+        "create_session",
+        "submit_turn",
+        "events_after",
+        "ack_cursor",
+        "get_session_snapshot",
+        "get_detail",
+        "lookup",
+    ] {
+        let reply=raw_call(&conn,&json!({"method":method,"request_id":"forbidden","workspace_id":"test","profile_json":PROFILE})).await;
+        assert_eq!(reply["status"], "error", "{method}");
+    }
+    let reply=raw_call(&conn,&json!({"method":"host_exchange","revision":1,"request_id":"16727ac3-1e59-4e99-844b-000000000001","target":{"host_ref":"dsh:local","workspace_id":"test"},"op":"session.create","body":{"profile":{}}})).await;
+    assert_eq!(error_code(&reply), "invalid_request");
+    assert_eq!(
+        local.call(lookup("forbidden")).await.unwrap(),
+        CoreResult::Lookup(Lookup::NotFound)
+    );
+    client.close().await;
+    server.dispose().await.unwrap();
 }

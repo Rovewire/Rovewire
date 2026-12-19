@@ -1,0 +1,61 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+export const here = fileURLToPath(new URL('.', import.meta.url));
+export const repoRoot = resolve(here, '../..');
+export const webAppDir = resolve(repoRoot, 'apps/web');
+export const uiPackageDir = resolve(repoRoot, 'packages/ui');
+
+export const build = process.env.ROVEWIRE_LOCAL_STATE || resolve(repoRoot, '.local-agents');
+
+function loadLocalProfile(dir) {
+  const file = resolve(dir, 'profile.json');
+  if (!existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const profileCfg = loadLocalProfile(build);
+
+export const packages = process.env.ROVEWIRE_ADAPTER_PACKAGES
+  || profileCfg.packages
+  || resolve(repoRoot, '../Rovewire-Adapter/packages');
+
+export const artifacts = process.env.ROVEWIRE_LOCAL_ARTIFACTS
+  || profileCfg.artifacts
+  || build;
+
+export const dshBin = process.env.ROVEWIRE_DSH_BIN
+  || profileCfg.dshBin
+  || (artifacts + '/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
+
+export const gateway = process.env.ROVEWIRE_GATEWAY_BIN
+  || profileCfg.gateway
+  || (existsSync(resolve(repoRoot, 'target/debug/rovewire-gateway'))
+    ? resolve(repoRoot, 'target/debug/rovewire-gateway')
+    : artifacts + '/target/debug/rovewire-gateway');
+
+export const root = build + '/state';
+
+export const model = process.env.ROVEWIRE_LOCAL_MODEL || profileCfg.model || 'local-model';
+export const provider = process.env.ROVEWIRE_LOCAL_PROVIDER || profileCfg.provider || 'rw-local';
+export const baseURL = process.env.ROVEWIRE_LOCAL_BASE_URL || profileCfg.baseURL || 'http://127.0.0.1:8000/v1';
+export const ip = '127.0.0.1';
+
+export const runtimeEnvOverrides = {
+  ROVEWIRE_LOCAL_STATE: build,
+  ROVEWIRE_LOCAL_ARTIFACTS: artifacts,
+  ROVEWIRE_ADAPTER_PACKAGES: packages,
+  ROVEWIRE_GATEWAY_BIN: gateway,
+  ROVEWIRE_DSH_BIN: dshBin,
+  ROVEWIRE_LOCAL_PROVIDER: provider,
+  ROVEWIRE_LOCAL_MODEL: model,
+  ROVEWIRE_LOCAL_BASE_URL: baseURL,
+};
+
+export const credential = host => artifacts + (host === 'dsh' ? '/dsh.key' : '/pi.key');

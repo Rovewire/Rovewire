@@ -256,11 +256,22 @@ impl State {
     }
 
     fn host_ref(&self) -> String {
-        format!("{}:fake-stable", self.instance_id)
+        {
+            use sha2::{Digest, Sha256};
+            let hash: String = Sha256::digest(self.instance_id.as_bytes())
+                .iter()
+                .take(12)
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            format!("pi-rovewire:{hash}")
+        }
     }
 
     fn dispatch(&mut self, frame: &Value) -> Result<Value, (&'static str, &'static str)> {
-        let request = &frame["request"];
+        let request = &frame["command"];
+        if request["op"] == "hello" {
+            return Ok(json!({"revision":2,"capability":"host_session_v1_r2"}));
+        }
         let op = request["op"].as_str().unwrap_or("");
         self.count(op);
         match op {
@@ -281,7 +292,7 @@ impl State {
             "open" => self.open(request),
             "create" => self.create(request),
             "read" => self.read(request),
-            "submit" | "submit_attached" => self.submit(request),
+            "submit" => self.submit(request),
             "live" => self.live(request),
             "cancel" => self.cancel(request),
             _ => Err(("invalid_request", "unknown operation")),
@@ -311,6 +322,7 @@ impl State {
             .map(|(id, session)| {
                 json!({
                     "host_ref": host_ref,
+                    "owned": true,
                     "native_session_id": id,
                     "workspace_id": session.workspace_id,
                     "title": session.title,

@@ -1,8 +1,6 @@
 # adapter_lifecycle_v1 — local Gateway ↔ adapter lifecycle
 
-Status: **implemented local contract**. It does not change the remote wire, the
-Native API operation shapes, or the Hello `required` capability list. The
-remote required list stays `["native_api","session_pull"]`.
+The local lifecycle contract is independent of R2 session negotiation. The Gateway requires `host_session_v1_r2` for remote sessions.
 
 ## Purpose
 
@@ -105,8 +103,7 @@ resurrect it.
 - A new adapter talking to an old Gateway never receives these frames and keeps
   its existing lazy-reconnect behaviour.
 - Unknown future events in `adapter_lifecycle_v1` are ignored, not fatal.
-- The contract is local-only. It is not carried over Iroh, not part of
-  `host_session_v1`, and does not alter the remote `required` list.
+- Lifecycle events stay local and grant no remote session permissions.
 
 ## Non-goals
 

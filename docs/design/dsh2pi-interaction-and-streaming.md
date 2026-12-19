@@ -1,5 +1,9 @@
 # Interactive Pi Sessions in DSH
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 **Status: implemented in the R1 integration branches.** The DSH requester,
 Rovewire Gateway, and Pi connector implement optimistic send with real-time
 thinking, a separate verified attachment channel with an admission barrier,
@@ -72,3 +76,5 @@ and isolated Pi 1.8.0 runtime in WSL with a local deterministic model endpoint.
 Browser manual acceptance on a real device and the 0.0.2 release follow
 integration. See the
 [DSH acceptance record](https://github.com/Rovewire/dsh-Rovewire/blob/main/docs/dsh2pi-real-chain-acceptance.md).
+
+</details>

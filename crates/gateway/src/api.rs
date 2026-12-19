@@ -7,13 +7,7 @@ use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, SessionLog
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const NATIVE_API: &str = "native_api";
-pub const SESSION_PULL: &str = "session_pull";
-pub const HOST_SESSION_V1: &str = "host_session_v1";
-/// A native host can own its presentation log and prompt admission.
-pub const HOST_NATIVE_SESSION_V1: &str = "host_native_session_v1";
-pub(crate) const SUPPORTED: &[&str] = &[NATIVE_API, SESSION_PULL];
-
+use rovewire_protocol::exchange::CAPABILITY;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloOffer {
@@ -26,222 +20,105 @@ impl Default for HelloOffer {
     fn default() -> Self {
         Self {
             revision: "1".into(),
-            required: SUPPORTED.iter().map(ToString::to_string).collect(),
+            required: vec![CAPABILITY.into()],
             optional: Vec::new(),
         }
     }
 }
-
 impl HelloOffer {
     pub fn with_r2() -> Self {
-        let mut offer = Self::with_host_session();
-        offer
-            .optional
-            .push(rovewire_protocol::exchange::CAPABILITY.into());
-        offer
-    }
-
-    /// Today's offer plus the optional host-session capability. Used only by a
-    /// Gateway that has an enabled `pi_host` configuration.
-    pub fn with_host_session() -> Self {
-        let mut offer = Self::default();
-        offer.optional.push(HOST_SESSION_V1.into());
-        offer
+        Self::default()
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ApiRequest {
+    FileTransfer { op: String, body: Value },
     HostExchange(Box<rovewire_protocol::exchange::Exchange>),
-    DshSession {
-        request: crate::DshSessionRequest,
-    },
-    CreateSession {
-        request_id: String,
-        workspace_id: String,
-        profile_json: String,
-    },
-    SubmitTurn {
-        request_id: String,
-        session_id: String,
-        prompt: String,
-    },
-    HostAttachmentChunk {
-        session_id: String,
-        attachment: crate::AttachmentRef,
-        offset: u64,
-        data: String,
-    },
-    HostSubmitAttached {
-        request_id: String,
-        session_id: String,
-        prompt: String,
-        attachments: Vec<crate::AttachmentRef>,
-    },
-    EventsAfter {
-        session_id: String,
-        saved_cursor: u64,
-        max_entries: u32,
-    },
-    AckCursor {
-        session_id: String,
-        cursor: u64,
-    },
-    /// One bounded, resumable snapshot page. Resume with
-    /// `after_cursor = next_cursor` until the reply reports `has_more = false`.
-    GetSessionSnapshot {
-        session_id: String,
-        after_cursor: u64,
-        max_entries: u32,
-    },
-    GetDetail {
-        session_id: String,
-        detail_ref: String,
-    },
+}
+impl ApiRequest {
+    pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
+        if !selected.iter().any(|c| c == CAPABILITY) {
+            return Err(GatewayError::new(
+                ErrorCode::UnsupportedCapability,
+                CAPABILITY,
+            ));
+        }
+        if let Self::HostExchange(x) = self
+            && x.revision != 2
+        {
+            return Err(GatewayError::new(
+                ErrorCode::InvalidRequest,
+                "invalid revision",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "data", rename_all = "snake_case")]
+pub enum ApiResponse {
+    FileTransfer(Value),
+    HostExchange(Value),
+}
+
+#[derive(Debug)]
+pub(crate) enum Command {
+    Local(CoreAction),
     Lookup {
         request_id: String,
     },
-    HostDescribe,
-    HostCatalog {
-        #[serde(default)]
+    Describe,
+    Catalog {
         host_refs: Vec<String>,
-        #[serde(default)]
         workspace_ids: Vec<String>,
     },
-    HostBind {
+    Bind {
         request_id: String,
         host_ref: String,
         native_session_id: String,
         mode: HostAccessMode,
-        #[serde(default)]
         import_after: Option<String>,
-        #[serde(default)]
         max_entries: Option<u32>,
     },
-    HostCreateSession {
+    Create {
         request_id: String,
         host_ref: String,
         workspace_id: String,
         profile_json: String,
     },
     /// Admit a Core-backed host turn and return its durable receipt immediately.
-    HostSubmit {
+    Submit {
+        #[cfg(feature = "node-core")]
+        files: Vec<rovewire_core::host::AttemptAttachment>,
         request_id: String,
         session_id: String,
         prompt: String,
     },
-    HostInputCandidates {
+    Candidates {
         session_id: String,
         kind: HostInputKind,
         query: String,
     },
-    HostLive {
-        session_id: String,
-        #[serde(default)]
-        after_live_checkpoint: Option<String>,
-        #[serde(default)]
-        max_frames: Option<u32>,
-    },
-    HostCancel {
+    Cancel {
         session_id: String,
         attempt_id: String,
         request_id: String,
     },
-    HostRead {
-        host_ref: String,
-        native_session_id: String,
-        after: Option<u64>,
-    },
-    HostAdmit {
-        host_ref: String,
-        native_session_id: String,
-        request_id: String,
-        prompt: String,
-    },
 }
-
-impl ApiRequest {
-    pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
-        require(selected, NATIVE_API)?;
-        if let Self::HostExchange(x) = self {
-            require(selected, HOST_SESSION_V1)?;
-            require(selected, rovewire_protocol::exchange::CAPABILITY)?;
-            if x.revision != 2 {
-                return Err(GatewayError::new(
-                    ErrorCode::InvalidRequest,
-                    "invalid revision",
-                ));
-            }
-        }
-        if matches!(
-            self,
-            Self::HostAttachmentChunk { .. } | Self::HostSubmitAttached { .. }
-        ) {
-            require(selected, HOST_SESSION_V1)?;
-            require(selected, crate::HOST_ATTACHMENTS_V1)?;
-        }
-        if matches!(self, Self::DshSession { .. }) {
-            require(selected, crate::DSH_SESSION_V1)?;
-        }
-        if matches!(self, Self::EventsAfter { .. } | Self::AckCursor { .. }) {
-            require(selected, SESSION_PULL)?;
-        }
-        if matches!(self, Self::HostRead { .. } | Self::HostAdmit { .. }) {
-            require(selected, HOST_SESSION_V1)?;
-            require(selected, HOST_NATIVE_SESSION_V1)?;
-        }
-        if matches!(
-            self,
-            Self::HostDescribe { .. }
-                | Self::HostCatalog { .. }
-                | Self::HostBind { .. }
-                | Self::HostCreateSession { .. }
-                | Self::HostSubmit { .. }
-                | Self::HostInputCandidates { .. }
-                | Self::HostLive { .. }
-                | Self::HostCancel { .. }
-        ) {
-            require(selected, HOST_SESSION_V1)?;
-        }
-        Ok(())
-    }
-}
-
-fn require(selected: &[String], name: &str) -> Result<(), GatewayError> {
-    if selected.iter().any(|capability| capability == name) {
-        Ok(())
-    } else {
-        Err(GatewayError::new(ErrorCode::UnsupportedCapability, name))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "method", content = "data", rename_all = "snake_case")]
-pub enum ApiResponse {
-    HostExchange(Value),
-    DshSession(serde_json::Value),
-    CreateSession(SessionRecord),
-    SubmitTurn(TurnOutcome),
-    HostSubmitAttached(TurnOutcome),
-    HostAttachmentChunk(u64),
-    EventsAfter(PullBatch),
-    AckCursor,
-    GetSessionSnapshot(Snapshot),
-    GetDetail(String),
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Output {
+    Local(CoreResult),
     Lookup(Lookup),
-    HostDescribe(HostDescriptionList),
-    HostCatalog(HostCatalog),
-    HostBind(HostBindResponse),
-    HostCreateSession(HostCreated),
-    HostSubmit(TurnOutcome),
-    HostInputCandidates(Vec<HostInputCandidate>),
-    HostLive(HostLiveResponse),
-    HostCancel(HostCancelResponse),
-    HostRead(HostReadResponse),
-    HostAdmit(HostAdmission),
+    Describe(HostDescriptionList),
+    Catalog(HostCatalog),
+    Bind(HostBindResponse),
+    Create(HostCreated),
+    Submit(TurnOutcome),
+    Candidates(Vec<HostInputCandidate>),
+    Cancel(HostCancelResponse),
 }
-
 /// A segment keeps its place in the stream even if a client does not render its kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostPresentationSegment {
@@ -256,11 +133,6 @@ pub struct HostReadResponse {
     pub cursor: Option<u64>,
     pub more: bool,
     pub running: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostAdmission {
-    pub accepted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,8 +160,6 @@ pub struct HostDescriptionList {
 pub struct HostDescription {
     pub host_ref: String,
     pub display_name: String,
-    pub operations: Vec<String>,
-    pub constraints: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -309,6 +179,8 @@ pub struct HostWorkspaceAccess {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostCatalogSession {
+    #[serde(default)]
+    pub owned: bool,
     pub host_ref: String,
     pub native_session_id: String,
     pub workspace_id: String,
@@ -357,30 +229,6 @@ pub struct HostCreated {
     pub binding_id: String,
     pub cursor: u64,
     pub state: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostLiveResponse {
-    pub frames: Vec<HostLiveFrame>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_live_checkpoint: Option<String>,
-    pub has_more: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostLiveFrame {
-    pub kind: String,
-    pub attempt_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    pub native_checkpoint: String,
-    pub transient: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -674,4 +522,52 @@ pub struct HostInputCandidate {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// Local Core and Replica operations. No request codec or remote route.
+#[derive(Clone, Debug)]
+pub enum CoreAction {
+    CreateSession {
+        request_id: String,
+        workspace_id: String,
+        profile_json: String,
+    },
+    SubmitTurn {
+        request_id: String,
+        session_id: String,
+        prompt: String,
+    },
+    EventsAfter {
+        session_id: String,
+        saved_cursor: u64,
+        max_entries: u32,
+    },
+    AckCursor {
+        session_id: String,
+        cursor: u64,
+    },
+    /// One bounded, resumable snapshot page. Resume with
+    /// `after_cursor = next_cursor` until the reply reports `has_more = false`.
+    GetSessionSnapshot {
+        session_id: String,
+        after_cursor: u64,
+        max_entries: u32,
+    },
+    GetDetail {
+        session_id: String,
+        detail_ref: String,
+    },
+    Lookup {
+        request_id: String,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CoreResult {
+    CreateSession(SessionRecord),
+    SubmitTurn(TurnOutcome),
+    EventsAfter(PullBatch),
+    AckCursor,
+    GetSessionSnapshot(Snapshot),
+    GetDetail(String),
+    Lookup(Lookup),
 }

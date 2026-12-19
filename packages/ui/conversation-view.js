@@ -1,0 +1,1963 @@
+/**
+ * Decoupled Conversation Detail & Floating Composer View (R3-alpha).
+ *
+ * Strictly decoupled from `sidebar-view.js` so narrow/mobile viewports can drill
+ * down from full-screen list <-> full-screen conversation via `onBackToList`.
+ */
+import { el } from './dom.js';
+import {
+  agentIcon,
+  alertIcon,
+  arrowDownIcon,
+  backIcon,
+  checkIcon,
+  chevronIcon,
+  closeIcon,
+  diffIcon,
+  lockIcon,
+  modelIcon,
+  plusIcon,
+  pulseIcon,
+  refreshIcon,
+  sendIcon,
+  shieldIcon,
+  sparkIcon,
+  stopIcon,
+  terminalIcon,
+} from './icons.js';
+import { renderMarkdown } from './markdown.js';
+import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
+import { getHostEntries, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
+
+/**
+ * Renders unified diff text with subtle color-coded added/removed/hunk lines.
+ */
+function renderDiffBlock(diffText) {
+  const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
+  return el(
+    'div',
+    { class: 'diff-code-view' },
+    ...lines.map((line) => {
+      let cls = 'diff-line';
+      if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-meta';
+      else if (line.startsWith('@@')) cls += ' is-hunk';
+      else if (line.startsWith('+')) cls += ' is-add';
+      else if (line.startsWith('-')) cls += ' is-del';
+      return el('div', { class: cls, text: line || ' ' });
+    })
+  );
+}
+
+function formatHunksAsUnifiedDiff(diffData) {
+  if (!diffData || typeof diffData !== 'object') return '';
+  if (typeof diffData.diff === 'string' && diffData.diff.trim()) return diffData.diff;
+  if (typeof diffData.patch === 'string' && diffData.patch.trim()) return diffData.patch;
+  if (Array.isArray(diffData.hunks) && diffData.hunks.length) {
+    const out = [];
+    for (const h of diffData.hunks) {
+      if (typeof h === 'string') {
+        out.push(h);
+      } else if (h && typeof h === 'object') {
+        if (h.header) out.push(String(h.header));
+        else if (h.oldStart != null || h.newStart != null) {
+          out.push(`@@ -${h.oldStart ?? 1},${h.oldLines ?? 0} +${h.newStart ?? 1},${h.newLines ?? 0} @@`);
+        }
+        if (Array.isArray(h.lines)) {
+          for (const l of h.lines) out.push(typeof l === 'string' ? l : String(l?.text ?? ''));
+        } else if (typeof h.content === 'string') {
+          out.push(h.content);
+        }
+      }
+    }
+    return out.join('\n');
+  }
+  if (typeof diffData.before === 'string' || typeof diffData.after === 'string') {
+    const lines = [];
+    if (diffData.before) {
+      for (const l of diffData.before.split('\n')) lines.push(`-${l}`);
+    }
+    if (diffData.after) {
+      for (const l of diffData.after.split('\n')) lines.push(`+${l}`);
+    }
+    return lines.join('\n');
+  }
+  return '';
+}
+
+/**
+ * Pure reusable turn file-change summary card component (R3-alpha).
+ * Supports interactive per-file diff expansion and honest unavailable fallback.
+ */
+export function renderFileChangesCard(summary) {
+  if (!summary || !Array.isArray(summary.files) || !summary.files.length) return null;
+  const totalAdded = Number(summary.added || 0);
+  const totalDeleted = Number(summary.deleted || 0);
+  return el(
+    'details',
+    { class: 'file-changes-card' },
+    el(
+      'summary',
+      { class: 'file-changes-head' },
+      el('span', { text: `${summary.files.length} files changed` }),
+      el(
+        'span',
+        { class: 'file-changes-diff' },
+        el('span', { class: 'diff-add', text: `+${totalAdded}` }),
+        el('span', { class: 'diff-del', text: `-${totalDeleted}` })
+      )
+    ),
+    el(
+      'ul',
+      { class: 'file-changes-list' },
+      ...summary.files.map((f) =>
+        el(
+          'li',
+          { class: 'file-changes-item' },
+          el('span', { class: 'file-changes-path', text: f.display || f.path }),
+          f.binary
+            ? el('span', { class: 'file-changes-meta', text: 'binary' })
+            : el(
+                'span',
+                { class: 'file-changes-diff' },
+                el('span', { class: 'diff-add', text: `+${f.added || 0}` }),
+                el('span', { class: 'diff-del', text: `-${f.deleted || 0}` })
+              )
+        )
+      )
+    )
+  );
+}
+
+export function createConversationView(rootEl, callbacks) {
+  let stageMounted = false;
+  let headerHostEl = null;
+  let scrollEl = null;
+  let historyHostEl = null;
+  let liveHostEl = null;
+  let backToBottomEl = null;
+  let dockCardsHostEl = null;
+  let composerHostEl = null;
+  let textareaEl = null;
+  let stickyBottom = true;
+  let lastRenderedSessionKey = null;
+  let lastHistorySig = '';
+  let lastLiveSig = '';
+
+  function updateBackToBottomVisibility() {
+    if (!scrollEl || !backToBottomEl) return;
+    const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+    stickyBottom = distance < 48;
+    backToBottomEl.classList.toggle('is-visible', !stickyBottom && scrollEl.scrollHeight > scrollEl.clientHeight + 120);
+  }
+
+  function scrollToBottom(smooth = false) {
+    if (!scrollEl) return;
+    stickyBottom = true;
+    scrollEl.scrollTo({
+      top: scrollEl.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+    if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
+  }
+
+  function autoResizeTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(180, Math.max(40, ta.scrollHeight))}px`;
+  }
+
+  function renderEmptyStage(store) {
+    const hostEntries = getHostEntries(store.status, store.catalog);
+    const onlineHosts = hostEntries.filter((h) => h.connected);
+    const quickButtons = onlineHosts.map((h, index) =>
+      el(
+        'button',
+        {
+          class: index === 0 ? 'btn-primary empty-start-btn' : 'btn-secondary empty-start-btn',
+          type: 'button',
+          'data-host': h.host,
+          onclick: () => callbacks.onQuickCreate?.(h.host),
+        },
+        agentIcon(h.host, 16),
+        el('span', { text: `新建 ${h.label || hostLabel(h.host, store.status)} 对话` })
+      )
+    );
+
+    return el(
+      'div',
+      { class: 'empty-stage' },
+      el('div', { class: 'empty-emblem' }, el('span', { class: 'empty-emblem-dot' })),
+      el('h2', { class: 'empty-title', text: 'Rovewire 本地多 Agent 工作台' }),
+      el('p', {
+        class: 'empty-subtitle',
+        text: '从左侧选择工作目录中的历史对话续接，或直接发起一个新的本地 Agent 会话。',
+      }),
+      onlineHosts.length
+        ? el('div', { class: 'empty-actions' }, ...quickButtons)
+        : el('div', { class: 'empty-offline-hint', text: '正在等待本地宿主就绪，可点击左下角「诊断」查看连接状态。' })
+    );
+  }
+
+  function renderStepRow(step, store, sessionKey) {
+    const stepKey = `${sessionKey}:${step.id}`;
+    const isExpanded = Boolean(store.expandedSteps.get(stepKey));
+
+    const stepIcon = step.kind === 'thinking'
+      ? sparkIcon(13)
+      : terminalIcon(13);
+
+    const statusCls = step.status === 'failed' || step.status === 'error'
+      ? 'is-error'
+      : ['running', 'proposed', 'accepted', 'queued', 'pending'].includes(String(step.status))
+        ? 'is-running'
+        : 'is-done';
+
+    const durationBadge = step.durationMs != null
+      ? el('span', { class: 'process-step-duration', text: `${step.durationMs}ms` })
+      : null;
+
+    // Three-state honest expandability: ONLY clickable when real available detail exists!
+    if (!step.hasDetail) {
+      return el(
+        'div',
+        {
+          class: `process-step is-static ${statusCls}`,
+          'data-step-kind': step.kind,
+          'data-tool-name': step.name || '',
+        },
+        el('span', { class: 'process-step-icon' }, stepIcon),
+        el('span', { class: 'process-step-label', text: step.summary }),
+        step.restrictedReason
+          ? el('span', { class: 'process-step-note', text: `· ${step.restrictedReason}` })
+          : null,
+        durationBadge,
+        step.status === 'failed' || step.status === 'error'
+          ? el('span', { class: 'process-step-status is-error', text: '失败' })
+          : ['running', 'proposed', 'pending'].includes(String(step.status))
+            ? el('span', { class: 'process-step-status is-running', text: '运行中…' })
+            : null
+      );
+    }
+
+    const toggleBtn = el(
+      'button',
+      {
+        class: `process-step is-expandable ${statusCls}${isExpanded ? ' is-open' : ''}`,
+        type: 'button',
+        'aria-expanded': String(isExpanded),
+        'data-step-kind': step.kind,
+        'data-tool-name': step.name || '',
+        'data-call-id': step.callId || '',
+        onclick: () => callbacks.onToggleStep?.(stepKey, !isExpanded),
+      },
+      chevronIcon(12, isExpanded ? 'is-open' : ''),
+      el('span', { class: 'process-step-icon' }, stepIcon),
+      el('span', { class: 'process-step-label', text: step.summary }),
+      durationBadge,
+      step.status === 'failed' || step.status === 'error'
+        ? el('span', { class: 'process-step-status is-error', text: '失败' })
+        : ['running', 'proposed', 'pending'].includes(String(step.status))
+          ? el('span', { class: 'process-step-status is-running', text: '运行中…' })
+          : null
+    );
+
+    if (!isExpanded) return toggleBtn;
+
+    const detailSections = [];
+
+    if (step.kind === 'tool') {
+      if (step.commandLine) {
+        detailSections.push(
+          el('div', { class: 'step-detail-cmd', text: `$ ${step.commandLine}` })
+        );
+      }
+      if (step.argsFormatted) {
+        detailSections.push(
+          el(
+            'div',
+            { class: 'step-detail-section' },
+            el('div', { class: 'step-detail-sublabel', text: '参数 (Arguments)' }),
+            el('pre', { class: 'step-detail-pre', text: step.argsFormatted })
+          )
+        );
+      } else if (step.argumentsState === 'restricted') {
+        detailSections.push(el('div', { class: 'step-detail-note', text: '入参受当前权限策略限制，未公开' }));
+      }
+
+      if (step.piDetails?.diff) {
+        const lineNote = step.piDetails.firstChangedLine != null
+          ? `（首变更行 L${step.piDetails.firstChangedLine}）`
+          : '';
+        detailSections.push(
+          el(
+            'div',
+            { class: 'step-detail-section' },
+            el('div', { class: 'step-detail-sublabel', text: `变更差异 Diff${lineNote}` }),
+            renderDiffBlock(step.piDetails.diff)
+          )
+        );
+      }
+
+      if (step.output) {
+        detailSections.push(
+          el(
+            'div',
+            { class: 'step-detail-section' },
+            el('div', { class: 'step-detail-sublabel', text: '输出 (Output)' }),
+            el('pre', { class: 'step-detail-pre', text: step.output })
+          )
+        );
+      }
+
+      if (step.piDetails?.metaNotes?.length) {
+        detailSections.push(
+          el('div', { class: 'step-detail-note', text: step.piDetails.metaNotes.join(' · ') })
+        );
+      }
+
+      if (step.errorText) {
+        detailSections.push(
+          el(
+            'div',
+            { class: 'step-detail-section is-error-block' },
+            el('div', { class: 'step-detail-sublabel is-error', text: '错误 (Error)' }),
+            el('pre', { class: 'step-detail-pre is-error', text: step.errorText })
+          )
+        );
+      }
+
+      if (step.availability === 'restricted') {
+        detailSections.push(el('div', { class: 'step-detail-note', text: '输出结果受当前权限策略限制，未公开' }));
+      }
+    } else if (step.detail) {
+      detailSections.push(el('pre', { class: 'step-detail-pre', text: step.detail }));
+    }
+
+    const boxTitle = step.kind === 'thinking'
+      ? '思考过程'
+      : step.isShell
+        ? `Shell · ${step.name}`
+        : step.kind === 'command'
+          ? '宿主命令'
+          : step.name || '工具详情';
+
+    const footText = step.status === 'failed' || step.status === 'error'
+      ? '✕ 失败'
+      : ['running', 'proposed', 'pending'].includes(String(step.status))
+        ? '● 运行中'
+        : '✓ 成功';
+
+    return el(
+      'div',
+      { class: 'process-step-expanded' },
+      toggleBtn,
+      el(
+        'div',
+        { class: 'step-detail-box' },
+        el(
+          'div',
+          { class: 'step-detail-head' },
+          el('span', { class: 'step-detail-title', text: boxTitle }),
+          step.durationMs != null
+            ? el('span', { class: 'step-detail-dur', text: `${step.durationMs} ms` })
+            : null
+        ),
+        ...detailSections,
+        el(
+          'div',
+          { class: 'step-detail-foot' },
+          el('span', { class: `step-detail-status ${statusCls}`, text: footText })
+        )
+      )
+    );
+  }
+
+  function renderProcessGroup(group, store, sessionKey) {
+    if (group.steps.length === 1) {
+      return el(
+        'div',
+        { class: 'process-layer' },
+        renderStepRow(group.steps[0], store, sessionKey)
+      );
+    }
+
+    const groupKey = `${sessionKey}:${group.id}`;
+    const manual = store.expandedGroups.get(groupKey);
+    const collapsed = manual !== undefined ? !manual : group.autoCollapsed;
+
+    const summaryBtn = el(
+      'button',
+      {
+        class: `process-group-summary${collapsed ? '' : ' is-open'}${group.hasError ? ' is-error' : ''}${group.isActive ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-expanded': String(!collapsed),
+        onclick: () => callbacks.onToggleGroupSteps?.(groupKey, collapsed),
+      },
+      chevronIcon(12, collapsed ? '' : 'is-open'),
+      el('span', { class: 'process-group-text', text: group.summary }),
+      group.isActive ? el('span', { class: 'running-pulse-dot inline' }) : null,
+      group.hasError ? el('span', { class: 'process-step-status is-error', text: '含失败步骤' }) : null
+    );
+
+    const children = collapsed
+      ? null
+      : el(
+          'div',
+          { class: 'process-group-steps' },
+          ...group.steps.map((s) => renderStepRow(s, store, sessionKey))
+        );
+
+    return el('div', { class: 'process-layer' }, summaryBtn, children);
+  }
+
+  function renderTurnChangesSegment(seg, session, store) {
+    const changeKey = `${session.key}:${seg.seq}`;
+    const entry = store.changesCache.get(changeKey);
+
+    if (!entry && session.capabilities?.changes !== false && session.mode !== 'read') {
+      queueMicrotask(() => callbacks.onFetchChangesSummary?.(session.key, seg.seq));
+    }
+
+    if (!entry || entry.loading) {
+      return el(
+        'div',
+        { class: 'file-changes-card is-loading', 'data-changes-seq': String(seg.seq) },
+        el(
+          'div',
+          { class: 'file-changes-head-row' },
+          diffIcon(13),
+          el('span', { text: '正在加载本轮文件变更摘要…' })
+        )
+      );
+    }
+
+    if (entry.availability === 'unavailable') {
+      return el(
+        'div',
+        { class: 'file-changes-card is-unavailable', 'data-changes-seq': String(seg.seq) },
+        el(
+          'div',
+          { class: 'file-changes-head-row' },
+          diffIcon(13),
+          el('span', { text: '临时变更摘要已随会话释放不可用' })
+        )
+      );
+    }
+
+    if (entry.error) {
+      return el(
+        'div',
+        { class: 'file-changes-card is-unavailable', 'data-changes-seq': String(seg.seq) },
+        el(
+          'div',
+          { class: 'file-changes-head-row' },
+          diffIcon(13),
+          el('span', { text: `无法读取变更摘要：${entry.error}` })
+        )
+      );
+    }
+
+    const data = entry.data;
+    const files = Array.isArray(data?.files) ? data.files : [];
+    if (!files.length) return null;
+
+    const isOpen = Boolean(store.expandedChanges.get(changeKey));
+    const totalAdded = Number(data.added || 0);
+    const totalDeleted = Number(data.deleted || 0);
+
+    const headBtn = el(
+      'button',
+      {
+        class: `file-changes-toggle${isOpen ? ' is-open' : ''}`,
+        type: 'button',
+        'aria-expanded': String(isOpen),
+        'data-changes-seq': String(seg.seq),
+        onclick: () => callbacks.onToggleChangesCard?.(changeKey, !isOpen),
+      },
+      el(
+        'span',
+        { class: 'file-changes-title' },
+        chevronIcon(12, isOpen ? 'is-open' : ''),
+        diffIcon(13),
+        el('span', { text: `${files.length} files changed` })
+      ),
+      el(
+        'span',
+        { class: 'file-changes-diff' },
+        el('span', { class: 'diff-add', text: `+${totalAdded}` }),
+        el('span', { class: 'diff-del', text: `-${totalDeleted}` })
+      )
+    );
+
+    if (!isOpen) {
+      return el('div', { class: 'file-changes-card', 'data-changes-seq': String(seg.seq) }, headBtn);
+    }
+
+    const fileRows = files.map((f, idx) => {
+      const fileKey = `${changeKey}:${idx}`;
+      const diffOpen = Boolean(store.expandedChangeFiles.get(fileKey));
+      const diffEntry = entry.diffs?.get(idx);
+      const displayPath = f.display || f.path || `file-${idx}`;
+      const shortName = displayPath.split(/[\\/]/).pop() || displayPath;
+      const showSubPath = displayPath !== shortName;
+
+      let diffPanel = null;
+      if (diffOpen) {
+        if (!diffEntry || diffEntry.loading) {
+          diffPanel = el('div', { class: 'file-diff-note', text: '正在加载单文件 diff…' });
+        } else if (diffEntry.availability === 'unavailable') {
+          diffPanel = el('div', { class: 'file-diff-note', text: '临时变更 diff 已随会话释放不可用' });
+        } else if (diffEntry.error) {
+          diffPanel = el('div', { class: 'file-diff-note is-error', text: diffEntry.error });
+        } else {
+          const unified = formatHunksAsUnifiedDiff(diffEntry.data);
+          diffPanel = unified
+            ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified))
+            : el('div', { class: 'file-diff-note', text: '该文件无可展示的文本 diff（可能为空变更或二进制文件）' });
+        }
+      }
+
+      return el(
+        'li',
+        { class: 'file-changes-item-wrap' },
+        el(
+          'button',
+          {
+            class: `file-changes-item-btn${diffOpen ? ' is-open' : ''}`,
+            type: 'button',
+            'aria-expanded': String(diffOpen),
+            'data-change-index': String(idx),
+            onclick: () => callbacks.onToggleChangeFileDiff?.(session.key, seg.seq, idx, !diffOpen),
+          },
+          el(
+            'span',
+            { class: 'file-changes-name-group' },
+            chevronIcon(11, diffOpen ? 'is-open' : ''),
+            el('span', { class: 'file-changes-short', text: shortName }),
+            showSubPath ? el('span', { class: 'file-changes-subpath', text: displayPath }) : null
+          ),
+          f.binary
+            ? el('span', { class: 'file-changes-meta', text: 'binary' })
+            : f.oversized
+              ? el('span', { class: 'file-changes-meta', text: 'oversized' })
+              : el(
+                  'span',
+                  { class: 'file-changes-diff' },
+                  el('span', { class: 'diff-add', text: `+${f.added || 0}` }),
+                  el('span', { class: 'diff-del', text: `-${f.deleted || 0}` })
+                )
+        ),
+        diffPanel
+      );
+    });
+
+    return el(
+      'div',
+      { class: 'file-changes-card is-expanded', 'data-changes-seq': String(seg.seq) },
+      headBtn,
+      el('ul', { class: 'file-changes-list' }, ...fileRows)
+    );
+  }
+
+  function computeHistorySignature(session, store, segments, hasLiveVisible) {
+    const key = session.key;
+    const prefix = `${key}:`;
+    const segParts = segments.map((seg) => {
+      if (seg.type === 'user') return `u:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'assistant') return `a:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'file-changes') {
+        const changeKey = `${key}:${seg.seq}`;
+        const entry = store.changesCache.get(changeKey);
+        const diffSig = entry?.diffs
+          ? [...entry.diffs.entries()].map(([i, d]) => `${i}:${d.loading ? 1 : 0}:${d.availability || ''}:${d.error || ''}`).join(',')
+          : '';
+        return `c:${seg.seq}:${entry?.loading ? 1 : 0}:${entry?.availability || ''}:${entry?.data?.files?.length || 0}:${entry?.error || ''}:${diffSig}`;
+      }
+      if (seg.type === 'process-group') {
+        const stepsSig = seg.steps
+          .map((s) => `${s.id}:${s.status}:${s.hasDetail ? 1 : 0}:${s.output?.length || 0}:${s.detail?.length || 0}:${s.durationMs ?? ''}`)
+          .join(',');
+        return `g:${seg.id}:${seg.autoCollapsed ? 1 : 0}:${seg.isActive ? 1 : 0}:${stepsSig}`;
+      }
+      return seg.type;
+    });
+
+    const expParts = [];
+    for (const [k, v] of store.expandedSteps) if (k.startsWith(prefix) && v) expParts.push(`s:${k}`);
+    for (const [k, v] of store.expandedGroups) if (k.startsWith(prefix)) expParts.push(`g:${k}=${v ? 1 : 0}`);
+    for (const [k, v] of store.expandedChanges) if (k.startsWith(prefix) && v) expParts.push(`c:${k}`);
+    for (const [k, v] of store.expandedChangeFiles) if (k.startsWith(prefix) && v) expParts.push(`f:${k}`);
+
+    const emptyFlag = !segments.length && !hasLiveVisible ? 'empty' : 'nonempty';
+    return [
+      key,
+      session.hasMore ? 1 : 0,
+      session.mode || '',
+      session.capabilities?.changes === false ? 0 : 1,
+      emptyFlag,
+      segParts.join('|'),
+      expParts.join('|'),
+    ].join('#');
+  }
+
+  function computeLiveSignature(live) {
+    if (!live.visible) return 'hidden';
+    const toolsSig = live.liveTools
+      .map((t) => `${t.callId}:${t.name}:${t.phase}:${t.status}:${t.durationMs ?? ''}`)
+      .join(',');
+    const phSig = live.toolPlaceholders
+      .map((p) => `${p.callId}:${p.name}:${p.status}`)
+      .join(',');
+    return [
+      live.waitingForFirstChunk ? 'wait' : 'data',
+      live.reasoning,
+      live.text,
+      toolsSig,
+      phSig,
+    ].join('\x1f');
+  }
+
+  function renderHistoryNodes(session, store, segments, hasLiveVisible) {
+    const nodes = [];
+
+    if (session.hasMore) {
+      nodes.push(
+        el(
+          'div',
+          { class: 'older-history-bar' },
+          el('button', {
+            id: 'load-older-btn',
+            class: 'btn-ghost compact',
+            type: 'button',
+            text: '加载更早历史',
+            onclick: () => callbacks.onLoadOlder?.(),
+          })
+        )
+      );
+    }
+
+    for (const seg of segments) {
+      if (seg.type === 'user') {
+        const mediaTags = (seg.media || []).map((m) =>
+          el('span', { class: 'msg-media-tag', text: `附件 · ${m.type}` })
+        );
+        nodes.push(
+          el(
+            'div',
+            { class: 'turn-user' },
+            el(
+              'div',
+              { class: 'user-bubble' },
+              el('div', { class: 'user-bubble-text', text: seg.text || '' }),
+              mediaTags.length ? el('div', { class: 'msg-media-row' }, ...mediaTags) : null
+            )
+          )
+        );
+      } else if (seg.type === 'process-group') {
+        nodes.push(renderProcessGroup(seg, store, session.key));
+      } else if (seg.type === 'file-changes') {
+        const card = renderTurnChangesSegment(seg, session, store);
+        if (card) nodes.push(card);
+      } else if (seg.type === 'assistant') {
+        // Formal prose: NEVER collapsed, NEVER reordered, high-contrast Markdown!
+        const proseEl = el('div', { class: 'assistant-prose md-body' });
+        proseEl.append(renderMarkdown(seg.text));
+        const mediaTags = (seg.media || []).map((m) =>
+          el('span', { class: 'msg-media-tag', text: `资源 · ${m.type}` })
+        );
+        nodes.push(
+          el(
+            'article',
+            { class: 'turn-assistant' },
+            proseEl,
+            mediaTags.length ? el('div', { class: 'msg-media-row' }, ...mediaTags) : null
+          )
+        );
+      }
+    }
+
+    if (!nodes.length && !hasLiveVisible) {
+      nodes.push(
+        el(
+          'div',
+          { class: 'timeline-empty' },
+          agentIcon(session.host, 28),
+          el('p', { text: '对话已就绪，输入内容即可开始交流。' })
+        )
+      );
+    }
+
+    return nodes;
+  }
+
+  function renderLiveNodes(live) {
+    if (!live.visible) return [];
+    const liveChildren = [];
+    if (live.reasoning) {
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'process-layer live-thinking' },
+          el(
+            'div',
+            { class: 'process-step is-static is-running' },
+            el('span', { class: 'process-step-icon' }, sparkIcon(13)),
+            el('span', { class: 'process-step-label', text: '正在思考…' })
+          ),
+          el('div', { class: 'live-thinking-text', text: live.reasoning })
+        )
+      );
+    }
+
+    // Render deduplicated SSE liveTools
+    for (const lt of live.liveTools) {
+      const isDone = lt.phase === 'tool_execution_end' || lt.status === 'completed' || lt.status === 'error' || lt.status === 'failed';
+      const isErr = lt.status === 'error' || lt.status === 'failed';
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'process-layer', 'data-live-call-id': lt.callId },
+          el(
+            'div',
+            { class: `process-step is-static ${isErr ? 'is-error' : isDone ? 'is-done' : 'is-running'}` },
+            el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+            el('span', { class: 'process-step-label', text: `${isDone ? '已执行' : '正在执行'} · ${lt.name}` }),
+            lt.durationMs != null ? el('span', { class: 'process-step-duration', text: `${lt.durationMs}ms` }) : null,
+            !isDone ? el('span', { class: 'running-pulse-dot inline' }) : null
+          )
+        )
+      );
+    }
+
+    if (!live.liveTools.length && live.toolPlaceholders.length) {
+      for (const tp of live.toolPlaceholders) {
+        liveChildren.push(
+          el(
+            'div',
+            { class: 'process-layer' },
+            el(
+              'div',
+              { class: 'process-step is-static is-running' },
+              el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+              el('span', { class: 'process-step-label', text: `调用工具 · ${tp.name}` }),
+              el('span', { class: 'running-pulse-dot inline' })
+            )
+          )
+        );
+      }
+    }
+
+    if (live.text) {
+      const mdHost = el('div', { class: 'assistant-prose md-body is-streaming' });
+      mdHost.append(renderMarkdown(live.text));
+      mdHost.append(el('span', { class: 'stream-caret', 'aria-hidden': 'true' }));
+      liveChildren.push(mdHost);
+    } else if (live.waitingForFirstChunk) {
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'live-waiting', role: 'status' },
+          el('span', { class: 'waiting-dots' }, el('i'), el('i'), el('i')),
+          el('span', { text: '正在思考并等待回复…' })
+        )
+      );
+    }
+    return [el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren)];
+  }
+
+  function renderQueueBar(session) {
+    const queue = Array.isArray(session.queue) ? session.queue : [];
+    const expired = Array.isArray(session.expiredQueue) ? session.expiredQueue : [];
+    const unknownStatus = session.queueStatus === 'unknown';
+
+    if (!queue.length && !expired.length && !unknownStatus) return null;
+
+    const canUpdate = session.features?.includes('queue.update');
+    const blocks = [];
+
+    if (unknownStatus) {
+      blocks.push(
+        el(
+          'div',
+          { class: 'queue-unknown-banner', role: 'alert' },
+          alertIcon(13),
+          el('span', { class: 'queue-unknown-text', text: '当前无法确认运行时队列状态，发送前请先同步刷新会话。' }),
+          el('button', {
+            class: 'btn-ghost compact',
+            type: 'button',
+            text: '立即刷新',
+            onclick: () => callbacks.onSyncSession?.(),
+          })
+        )
+      );
+    }
+
+    if (queue.length) {
+      blocks.push(
+        el('div', {
+          class: 'queue-card-head',
+          text: `待处理队列（${queue.length} 条，按此顺序执行）· 暂停当前轮不会清空队列`,
+        }),
+        ...queue.map((item, idx) => {
+          const text = (item.content || []).filter((p) => p.type === 'text').map((p) => p.text).join(' ');
+          const laneLabel = item.placement === 'next_step' ? '优先引导' : '顺序排队';
+          return el(
+            'div',
+            { class: 'queue-card-row' },
+            el('span', { class: 'queue-order', text: `#${idx + 1}` }),
+            el('span', { class: `queue-placement${item.placement === 'next_step' ? ' is-steer' : ''}`, text: laneLabel }),
+            el('span', { class: 'queue-row-text', text: text || '[队列消息]' }),
+            canUpdate
+              ? el(
+                  'div',
+                  { class: 'queue-row-actions' },
+                  item.placement === 'next_turn' || item.placement === 'follow_up'
+                    ? el('button', {
+                        class: 'btn-ghost compact',
+                        type: 'button',
+                        text: '引导',
+                        onclick: () => callbacks.onQueueAction?.(session.key, 'steer', item.queue_id),
+                      })
+                    : null,
+                  el('button', {
+                    class: 'btn-ghost compact',
+                    type: 'button',
+                    text: '移除',
+                    onclick: () => callbacks.onQueueAction?.(session.key, 'remove', item.queue_id),
+                  })
+                )
+              : null
+          );
+        })
+      );
+    }
+
+    if (expired.length) {
+      blocks.push(
+        el(
+          'div',
+          { class: 'queue-expired-section' },
+          el('div', {
+            class: 'queue-expired-head',
+            text: `跨重启已失效队列（${expired.length} 条）· 不会自动执行`,
+          }),
+          ...expired.map((item) => {
+            const idPart = item.id ? `#${String(item.id).slice(0, 8)}` : '';
+            return el(
+              'div',
+              { class: 'queue-card-row is-expired' },
+              el('span', { class: 'queue-placement is-expired', text: '已失效' }),
+              el('span', { class: 'queue-row-text', text: `原运行实例排队消息 ${idPart}（未保留正文，不会自动执行）`.trim() })
+            );
+          })
+        )
+      );
+    }
+
+    return el('div', { class: 'queue-card', id: 'queue-panel' }, ...blocks);
+  }
+
+  function renderQueueConfirmCard(session, store) {
+    const qc = store.queueConfirm;
+    if (!qc || qc.sessionKey !== session.key) return null;
+
+    return el(
+      'div',
+      { class: 'interaction-card queue-confirm-card', id: 'queue-confirm-card', role: 'alertdialog', 'aria-label': '确认保留待处理队列' },
+      el(
+        'div',
+        { class: 'interaction-head' },
+        el('span', { class: 'status-dot is-warn' }),
+        el('span', { class: 'interaction-title', text: '确认保留待处理队列并发送' }),
+        el('span', { class: 'interaction-badge', text: `待处理 ${qc.queueCount} 条` })
+      ),
+      el('div', {
+        class: 'interaction-body',
+        text: `当前会话暂停前仍有 ${qc.queueCount} 条待处理指令。发送本条新消息后，原队列指令可能按顺序继续执行。确认保留以上队列并发送？`,
+      }),
+      el(
+        'div',
+        { class: 'interaction-actions' },
+        el('button', {
+          id: 'confirm-queue-send-btn',
+          class: 'btn-primary',
+          type: 'button',
+          text: '确认保留队列并发送',
+          onclick: () => callbacks.onConfirmQueueSend?.(),
+        }),
+        el('button', {
+          id: 'cancel-queue-send-btn',
+          class: 'btn-ghost',
+          type: 'button',
+          text: '取消',
+          onclick: () => callbacks.onCancelQueueSend?.(),
+        })
+      )
+    );
+  }
+
+  function renderInteractions(session, store) {
+    const pending = (session.pending || []).filter((item) => !store.answeredInteractions.has(item.interaction_id));
+    if (!pending.length) return null;
+
+    const cards = pending.map((item) => {
+      const id = item.interaction_id;
+
+      if (item.kind === 'approval') {
+        return el(
+          'div',
+          { class: 'interaction-card', 'data-interaction-id': id },
+          el(
+            'div',
+            { class: 'interaction-head' },
+            el('span', { class: 'status-dot is-warn' }),
+            el('span', { class: 'interaction-title', text: `工具授权请求 · ${item.scope?.tool || 'Tool'}` }),
+            el('span', { class: 'interaction-badge', text: '仅本次生效' })
+          ),
+          item.display_reason || item.reason
+            ? el('div', { class: 'interaction-body', text: item.display_reason || item.reason })
+            : null,
+          el(
+            'div',
+            { class: 'interaction-actions' },
+            el('button', {
+              class: 'btn-primary',
+              type: 'button',
+              text: '允许一次',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'allow_once' }, e.currentTarget),
+            }),
+            el('button', {
+              class: 'btn-secondary is-danger-text',
+              type: 'button',
+              text: '拒绝',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'reject' }, e.currentTarget),
+            }),
+            el('button', {
+              class: 'btn-ghost',
+              type: 'button',
+              text: '取消',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
+            })
+          )
+        );
+      }
+
+      if (item.kind === 'question') {
+        const formState = new Map();
+        const blocks = (item.questions || []).map((q) => {
+          const st = { selected: new Set(), custom: '' };
+          formState.set(q.id, st);
+          const inputType = q.multiple ? 'checkbox' : 'radio';
+          const groupName = `q_${id}_${q.id}`;
+          const opts = (q.options || []).map((opt) =>
+            el(
+              'label',
+              { class: 'question-option' },
+              el('input', {
+                type: inputType,
+                name: groupName,
+                value: opt.id,
+                onchange: (e) => {
+                  if (!q.multiple) st.selected.clear();
+                  if (e.target.checked) st.selected.add(opt.id);
+                  else st.selected.delete(opt.id);
+                },
+              }),
+              el(
+                'span',
+                { class: 'question-option-text' },
+                el('strong', { text: opt.label }),
+                opt.description ? el('span', { class: 'question-option-desc', text: ` — ${opt.description}` }) : null
+              )
+            )
+          );
+          const customInput = q.allow_custom
+            ? el('input', {
+                class: 'interaction-input',
+                type: 'text',
+                placeholder: '或输入自定义回答…',
+                oninput: (e) => { st.custom = e.target.value; },
+              })
+            : null;
+          return el(
+            'div',
+            { class: 'question-block' },
+            q.header ? el('div', { class: 'question-header', text: q.header }) : null,
+            el('div', { class: 'interaction-body', text: q.text }),
+            q.detail ? el('div', { class: 'question-detail', text: q.detail }) : null,
+            ...opts,
+            customInput
+          );
+        });
+        return el(
+          'div',
+          { class: 'interaction-card', 'data-interaction-id': id },
+          el(
+            'div',
+            { class: 'interaction-head' },
+            el('span', { class: 'status-dot is-warn' }),
+            el('span', { class: 'interaction-title', text: 'Agent 提问' }),
+            el('span', { class: 'interaction-badge', text: '等我回答' })
+          ),
+          ...blocks,
+          el(
+            'div',
+            { class: 'interaction-actions' },
+            el('button', {
+              class: 'btn-primary',
+              type: 'button',
+              text: '提交回答',
+              onclick: (e) => {
+                const answers = (item.questions || []).map((q) => {
+                  const st = formState.get(q.id);
+                  const custom = st.custom.trim();
+                  return {
+                    id: q.id,
+                    selected_ids: [...st.selected],
+                    ...(custom ? { custom } : {}),
+                  };
+                });
+                callbacks.onRespondInteraction?.(session.key, item, { answers }, e.currentTarget);
+              },
+            })
+          )
+        );
+      }
+
+      if (item.kind === 'confirm') {
+        return el(
+          'div',
+          { class: 'interaction-card', 'data-interaction-id': id },
+          el(
+            'div',
+            { class: 'interaction-head' },
+            el('span', { class: 'status-dot is-warn' }),
+            el('span', { class: 'interaction-title', text: item.title || '确认操作' }),
+            el('span', { class: 'interaction-badge', text: '待确认' })
+          ),
+          item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
+          el(
+            'div',
+            { class: 'interaction-actions' },
+            el('button', {
+              class: 'btn-primary',
+              type: 'button',
+              text: '确认',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: true }, e.currentTarget),
+            }),
+            el('button', {
+              class: 'btn-secondary is-danger-text',
+              type: 'button',
+              text: '拒绝',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: false }, e.currentTarget),
+            }),
+            el('button', {
+              class: 'btn-ghost',
+              type: 'button',
+              text: '取消',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
+            })
+          )
+        );
+      }
+
+      if (item.kind === 'select') {
+        return el(
+          'div',
+          { class: 'interaction-card', 'data-interaction-id': id },
+          el(
+            'div',
+            { class: 'interaction-head' },
+            el('span', { class: 'status-dot is-warn' }),
+            el('span', { class: 'interaction-title', text: item.title || '请选择一项' }),
+            el('span', { class: 'interaction-badge', text: '待选择' })
+          ),
+          item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
+          el(
+            'div',
+            { class: 'interaction-actions' },
+            ...(item.choices || []).map((c) =>
+              el('button', {
+                class: 'btn-secondary',
+                type: 'button',
+                text: c.label,
+                onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: c.id }, e.currentTarget),
+              })
+            ),
+            el('button', {
+              class: 'btn-ghost',
+              type: 'button',
+              text: '取消',
+              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
+            })
+          )
+        );
+      }
+
+      const field = el(item.kind === 'editor' ? 'textarea' : 'input', {
+        class: 'interaction-input',
+        value: item.prefill || '',
+        placeholder: item.placeholder || '请输入内容…',
+        ...(item.kind === 'editor' ? { rows: 3 } : { type: 'text' }),
+      });
+      if (item.kind === 'editor') field.value = item.prefill || '';
+      return el(
+        'div',
+        { class: 'interaction-card', 'data-interaction-id': id },
+        el(
+          'div',
+          { class: 'interaction-head' },
+          el('span', { class: 'status-dot is-warn' }),
+          el('span', { class: 'interaction-title', text: item.title || '请输入内容' }),
+          el('span', { class: 'interaction-badge', text: '待输入' })
+        ),
+        item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
+        field,
+        el(
+          'div',
+          { class: 'interaction-actions' },
+          el('button', {
+            class: 'btn-primary',
+            type: 'button',
+            text: '提交',
+            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: field.value }, e.currentTarget),
+          }),
+          el('button', {
+            class: 'btn-ghost',
+            type: 'button',
+            text: '取消',
+            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
+          })
+        )
+      );
+    });
+
+    return el('div', { class: 'interactions-stack' }, ...cards);
+  }
+
+  function renderTriggerMenu(store) {
+    const tr = store.trigger;
+    if (!tr.open) return null;
+
+    const children = [];
+    if (tr.note) children.push(el('div', { class: 'trigger-note', text: tr.note }));
+
+    const groups = tr.kind === 'slash'
+      ? [
+          { key: 'backend', title: '宿主命令' },
+          { key: 'local', title: '工作台命令' },
+        ]
+      : [
+          { key: 'file', title: '工作区文件' },
+          { key: 'session', title: '工作区会话' },
+        ];
+
+    let flatIdx = 0;
+    for (const g of groups) {
+      const sub = tr.items.filter((i) => i.group === g.key);
+      if (!sub.length) continue;
+      children.push(el('div', { class: 'popover-label', text: g.title }));
+      for (const item of sub) {
+        const idx = flatIdx++;
+        children.push(
+          el(
+            'button',
+            {
+              class: `trigger-option${idx === tr.index ? ' is-active' : ''}`,
+              type: 'button',
+              role: 'option',
+              onmousedown: (e) => {
+                e.preventDefault();
+                callbacks.onPickTrigger?.(item);
+              },
+            },
+            el('span', { class: 'trigger-option-name', text: item.label }),
+            el('span', { class: 'trigger-option-desc', text: item.description || '' })
+          )
+        );
+      }
+    }
+
+    return el('div', { class: 'popover-panel trigger-popover', role: 'listbox', 'aria-label': '候选菜单' }, ...children);
+  }
+
+  /**
+   * Dynamic Permissions Popover (DSH only; hidden completely when `session.permissions === null`).
+   * Zero hardcoded presets — rendered strictly from live `items[]`.
+   */
+  function renderPermissionsControl(session, store) {
+    const basePerm = session.permissions;
+    if (!basePerm) return null;
+
+    const catState = store.permissionsCatalog.get(session.key);
+    const perm = catState?.data || basePerm;
+    const items = Array.isArray(perm.items) ? perm.items : [];
+    const currentItem = items.find((i) => i.id === perm.current);
+    const currentLabel = currentItem?.label || perm.current || '权限预设';
+
+    if (session.mode === 'read') {
+      return el(
+        'span',
+        { class: 'model-readonly-chip', title: '只读会话权限预设' },
+        shieldIcon(13),
+        el('span', { class: 'model-chip-text', text: currentLabel })
+      );
+    }
+
+    const disabled = Boolean(session.running);
+    const isLive = perm.live === true;
+
+    const popover = store.permissionsPopoverOpen && !disabled
+      ? el(
+          'div',
+          {
+            id: 'permissions-popover',
+            class: 'popover-panel permissions-popover',
+            role: 'menu',
+            'aria-label': '切换权限预设',
+            onclick: (e) => e.stopPropagation(),
+          },
+          el('div', { class: 'popover-label', text: '权限预设 · 仅当前会话生效' }),
+          !isLive
+            ? el('div', { class: 'popover-warn-banner', text: '当前会话尚未处于实时运行态，仅支持查看权限预设。' })
+            : null,
+          catState?.loading
+            ? el('div', { class: 'trigger-note', text: '正在拉取最新权限预设目录…' })
+            : catState?.error
+              ? el('div', { class: 'trigger-note', text: `目录拉取失败：${catState.error}` })
+              : !items.length
+                ? el('div', { class: 'trigger-note', text: '当前宿主未返回可配置权限预设' })
+                : el(
+                    'div',
+                    { class: 'model-option-list' },
+                    ...items.map((item) => {
+                      const isCurrent = item.id === perm.current;
+                      const canSelect = isLive && item.selectable === true;
+                      return el(
+                        'button',
+                        {
+                          class: `popover-option perm-option${isCurrent ? ' is-selected' : ''}${canSelect ? '' : ' is-disabled'}`,
+                          type: 'button',
+                          role: 'menuitemradio',
+                          disabled: !canSelect,
+                          'data-perm-id': item.id,
+                          'aria-checked': String(isCurrent),
+                          onclick: () => callbacks.onSelectPermission?.(session.key, item),
+                        },
+                        el(
+                          'div',
+                          { class: 'model-option-main' },
+                          el('span', { class: 'popover-option-title', text: item.label || item.id }),
+                          item.description
+                            ? el('span', { class: 'perm-option-desc', text: item.description })
+                            : null
+                        ),
+                        isCurrent
+                          ? checkIcon(13)
+                          : !canSelect
+                            ? el('span', { class: 'option-disabled-tag', text: item.selectable === false ? '不可选' : '非实时' })
+                            : null
+                      );
+                    })
+                  )
+        )
+      : null;
+
+    return el(
+      'div',
+      { class: 'model-capsule-wrap' },
+      el(
+        'button',
+        {
+          id: 'permissions-selector-btn',
+          class: `btn-ghost compact model-capsule${store.permissionsPopoverOpen ? ' is-active' : ''}`,
+          type: 'button',
+          disabled,
+          title: disabled ? '当前会话运行中，空闲后可切换权限预设' : `权限预设：${currentLabel}`,
+          'aria-expanded': String(Boolean(popover)),
+          onclick: (e) => {
+            e.stopPropagation();
+            callbacks.onTogglePermissionsPopover?.(session.key);
+          },
+        },
+        shieldIcon(13),
+        el('span', { class: 'model-chip-text', text: currentLabel }),
+        chevronIcon(11, store.permissionsPopoverOpen ? 'is-open' : '')
+      ),
+      popover
+    );
+  }
+
+  /**
+   * Model Selector (DSH + Pi) + Separate `thinkingLevel` Indicator.
+   * DSH shows explicit `session_and_host_default` warning and requires inline confirmation.
+   */
+  function renderModelControl(session, store) {
+    const hostStatus = store.status?.hosts?.[session.host];
+    const modelState = store.modelCatalog.get(session.key);
+    const resolved = resolveSessionModel(session, modelState, hostStatus);
+    const canSelectCap = session.capabilities?.modelSelect ?? (Array.isArray(session.features) && session.features.includes('model.select'));
+    const canInteractiveSelect = Boolean(canSelectCap) && session.mode !== 'read';
+    const scopeEffect = session.scopeEffect || (session.host === 'dsh' ? 'session_and_host_default' : 'session');
+    const isHostDefaultScope = scopeEffect === 'session_and_host_default';
+
+    const thinkingChip = typeof session.thinkingLevel === 'string' && session.thinkingLevel.trim()
+      ? el(
+          'span',
+          {
+            id: 'thinking-level-chip',
+            class: 'thinking-level-chip',
+            title: `当前思考级别：${session.thinkingLevel}`,
+          },
+          sparkIcon(11),
+          el('span', { text: `思考: ${session.thinkingLevel}` })
+        )
+      : null;
+
+    if (!canInteractiveSelect) {
+      if (!resolved?.modelId && !thinkingChip) return null;
+      return el(
+        'div',
+        { class: 'model-thinking-group' },
+        resolved?.modelId
+          ? el(
+              'span',
+              { class: 'model-readonly-chip', title: '只读会话模型' },
+              modelIcon(13),
+              el('span', { class: 'model-chip-text', text: resolved.modelId })
+            )
+          : null,
+        thinkingChip
+      );
+    }
+
+    const label = resolved?.modelId || '选择模型';
+    const disabled = Boolean(session.running);
+    const models = modelState?.models || [];
+    const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
+      ? store.pendingModelConfirm
+      : null;
+
+    let popoverBody = null;
+    if (store.modelPopoverOpen && !disabled) {
+      if (confirmTarget) {
+        const targetModel = confirmTarget.model;
+        popoverBody = el(
+          'div',
+          {
+            id: 'model-popover',
+            class: 'popover-panel model-popover',
+            role: 'alertdialog',
+            'aria-label': '确认切换模型并修改宿主默认设置',
+            onclick: (e) => e.stopPropagation(),
+          },
+          el('div', { class: 'popover-label', text: '确认全局默认作用域切换' }),
+          el(
+            'div',
+            { class: 'popover-warn-banner' },
+            alertIcon(13),
+            el('span', {
+              text: `切换为 ${targetModel.name || targetModel.model_id} 将同时修改宿主默认模型（session_and_host_default），影响本机 DSH 新会话默认配置。`,
+            })
+          ),
+          el(
+            'div',
+            { class: 'popover-confirm-actions' },
+            el('button', {
+              id: 'confirm-model-select-btn',
+              class: 'btn-primary compact',
+              type: 'button',
+              text: '确认切换（同时改默认）',
+              onclick: () => callbacks.onConfirmSelectModel?.(session.key, targetModel, scopeEffect),
+            }),
+            el('button', {
+              id: 'cancel-model-select-btn',
+              class: 'btn-ghost compact',
+              type: 'button',
+              text: '取消',
+              onclick: () => callbacks.onCancelSelectModel?.(),
+            })
+          )
+        );
+      } else {
+        popoverBody = el(
+          'div',
+          {
+            id: 'model-popover',
+            class: 'popover-panel model-popover',
+            role: 'menu',
+            'aria-label': '切换模型',
+            onclick: (e) => e.stopPropagation(),
+          },
+          el('div', {
+            class: 'popover-label',
+            text: isHostDefaultScope
+              ? `${hostLabel(session.host, store.status)} 模型目录`
+              : `${hostLabel(session.host, store.status)} 会话模型 · 仅当前会话生效`,
+          }),
+          isHostDefaultScope
+            ? el(
+                'div',
+                { class: 'popover-warn-banner' },
+                alertIcon(13),
+                el('span', { text: '提示：切换将同时修改宿主默认模型（session_and_host_default）' })
+              )
+            : null,
+          modelState?.loading
+            ? el('div', { class: 'trigger-note', text: '正在读取宿主模型目录…' })
+            : modelState?.error
+              ? el('div', { class: 'trigger-note', text: `读取模型目录失败：${modelState.error}` })
+              : !models.length
+                ? el('div', { class: 'trigger-note', text: '当前未返回可切换的模型列表' })
+                : el(
+                    'div',
+                    { class: 'model-option-list' },
+                    ...models.map((m) => {
+                      const isCurrent = Boolean(
+                        resolved?.modelId === m.model_id &&
+                        (!resolved?.provider || !m.provider || resolved.provider === m.provider)
+                      );
+                      const isAvailable = m.available !== false;
+                      return el(
+                        'button',
+                        {
+                          class: `popover-option model-option${isCurrent ? ' is-selected' : ''}${isAvailable ? '' : ' is-disabled'}`,
+                          type: 'button',
+                          role: 'menuitemradio',
+                          disabled: !isAvailable,
+                          'data-model-id': m.model_id,
+                          'aria-checked': String(isCurrent),
+                          onclick: () => callbacks.onRequestSelectModel?.(session.key, m, scopeEffect),
+                        },
+                        el(
+                          'div',
+                          { class: 'model-option-main' },
+                          el('span', { class: 'popover-option-title', text: m.name || m.model_id }),
+                          m.provider ? el('span', { class: 'model-option-provider', text: m.provider }) : null
+                        ),
+                        isCurrent
+                          ? checkIcon(13)
+                          : !isAvailable
+                            ? el('span', { class: 'option-disabled-tag', text: '不可用' })
+                            : null
+                      );
+                    })
+                  )
+        );
+      }
+    }
+
+    return el(
+      'div',
+      { class: 'model-thinking-group' },
+      el(
+        'div',
+        { class: 'model-capsule-wrap' },
+        el(
+          'button',
+          {
+            id: 'model-selector-btn',
+            class: `btn-ghost compact model-capsule${store.modelPopoverOpen ? ' is-active' : ''}`,
+            type: 'button',
+            disabled,
+            title: disabled
+              ? '当前会话运行中，空闲后可切换模型'
+              : isHostDefaultScope
+                ? '切换模型（同时修改宿主默认模型）'
+                : '切换当前会话模型（仅当前会话生效）',
+            'aria-expanded': String(Boolean(popoverBody)),
+            onclick: (e) => {
+              e.stopPropagation();
+              callbacks.onToggleModelPopover?.(session.key);
+            },
+          },
+          modelIcon(13),
+          el('span', { class: 'model-chip-text', text: label }),
+          chevronIcon(11, store.modelPopoverOpen ? 'is-open' : '')
+        ),
+        popoverBody
+      ),
+      thinkingChip
+    );
+  }
+
+  function renderComposer(session, store) {
+    const hostOnline = store.status?.hosts?.[session.host]?.connected !== false;
+    const isReadOnly = session.mode === 'read';
+    const isRunning = Boolean(session.running);
+    const isCancelling = store.cancelling.has(session.key);
+    const canCancel = isRunning && session.features?.includes('attempt.cancel');
+
+    const selectedIds = store.selectedFiles[session.key] || [];
+    const attachedFiles = store.inbox.filter((f) => selectedIds.includes(f.resource_id));
+    const pendingReq = store.pendingRequests[session.key];
+
+    const caps = session.capabilities || {};
+    const triggersPendingRestore = !isReadOnly && (caps.commands === false || caps.files === false);
+
+    const noticeBar = store.notice
+      ? el(
+          'div',
+          { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
+          el('span', { class: 'composer-notice-text', text: store.notice.text }),
+          el(
+            'button',
+            {
+              class: 'btn-ghost icon-only tiny',
+              type: 'button',
+              title: '关闭提示',
+              onclick: () => callbacks.onDismissNotice?.(),
+            },
+            closeIcon(12)
+          )
+        )
+      : null;
+
+    const chipItems = [];
+    if (store.claimedCommand) {
+      chipItems.push(
+        el(
+          'span',
+          { class: 'composer-chip is-command' },
+          el('span', { text: `/${store.claimedCommand.id}` }),
+          el(
+            'button',
+            {
+              type: 'button',
+              title: '取消命令',
+              onclick: () => callbacks.onClearClaimedCommand?.(),
+            },
+            closeIcon(11)
+          )
+        )
+      );
+    }
+    for (const file of attachedFiles) {
+      chipItems.push(
+        el(
+          'span',
+          { class: 'composer-chip is-file', title: `${file.name} (${file.bytes} B)` },
+          el('span', { text: file.name }),
+          el(
+            'button',
+            {
+              type: 'button',
+              title: '移除此附件',
+              onclick: () => callbacks.onToggleFileAttachment?.(session.key, file.resource_id, false),
+            },
+            closeIcon(11)
+          )
+        )
+      );
+    }
+    const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
+
+    let modePill = null;
+    if (isRunning && !isReadOnly) {
+      const modeOptions = session.host === 'dsh'
+        ? [
+            { value: 'queue', label: '排队' },
+            { value: 'steer', label: '引导' },
+          ]
+        : [
+            { value: 'follow_up', label: '后续' },
+            { value: 'steer', label: '引导' },
+          ];
+      const currentMode = modeOptions.some((o) => o.value === store.submitMode)
+        ? store.submitMode
+        : modeOptions[0].value;
+      modePill = el(
+        'div',
+        { class: 'mode-segment', title: '运行中发送方式' },
+        ...modeOptions.map((opt) =>
+          el('button', {
+            class: `mode-seg-btn${currentMode === opt.value ? ' is-active' : ''}`,
+            type: 'button',
+            text: opt.label,
+            onclick: () => callbacks.onChangeSubmitMode?.(opt.value),
+          })
+        )
+      );
+    }
+
+    const draftValue = store.drafts[session.key] ?? '';
+    textareaEl = el('textarea', {
+      id: 'composer-input',
+      class: 'composer-textarea',
+      rows: 1,
+      disabled: isReadOnly,
+      placeholder: isReadOnly
+        ? '此会话由外部终端管理，当前为只读模式'
+        : store.claimedCommand
+          ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
+          : triggersPendingRestore
+            ? '发送首条消息恢复会话后，即可启用 @ 文件与 / 命令候选…'
+            : '发送消息，输入 @ 引用文件，行首输入 / 查命令…',
+      oninput: (e) => {
+        autoResizeTextarea(e.target);
+        callbacks.onInputDraft?.(e.target.value, e.target.selectionStart);
+      },
+      onclick: (e) => callbacks.onCursorMove?.(e.target.selectionStart),
+      onkeydown: (e) => callbacks.onComposerKeyDown?.(e),
+    });
+    textareaEl.value = draftValue;
+
+    const rightActions = [];
+    if (canCancel || isCancelling) {
+      if (draftValue.trim() && !isReadOnly && hostOnline) {
+        rightActions.push(
+          el(
+            'button',
+            {
+              id: 'queue-send-btn',
+              class: 'btn-secondary composer-queue-send-btn',
+              type: 'button',
+              title: '加入队列 / 引导',
+              onclick: () => callbacks.onSend?.(),
+            },
+            sendIcon(14)
+          )
+        );
+      }
+      rightActions.push(
+        el(
+          'button',
+          {
+            id: 'cancel-btn',
+            class: 'btn-primary composer-circle-btn is-stop',
+            type: 'button',
+            disabled: !hostOnline || isCancelling,
+            title: isCancelling ? '正在停止当前轮…' : '停止当前生成',
+            'aria-label': isCancelling ? '停止中' : '停止',
+            onclick: () => callbacks.onCancel?.(),
+          },
+          stopIcon(13)
+        )
+      );
+    } else {
+      rightActions.push(
+        el(
+          'button',
+          {
+            id: 'send-btn',
+            class: 'btn-primary composer-circle-btn',
+            type: 'button',
+            disabled: !hostOnline || isReadOnly || store.uploading,
+            title: store.claimedCommand ? '执行命令' : '发送 (Enter)',
+            'aria-label': store.claimedCommand ? '执行命令' : '发送',
+            onclick: () => callbacks.onSend?.(),
+          },
+          sendIcon(16)
+        )
+      );
+    }
+
+    const bottomBar = el(
+      'div',
+      { class: 'composer-bar' },
+      el(
+        'div',
+        { class: 'composer-bar-left' },
+        el(
+          'button',
+          {
+            id: 'attach-btn',
+            class: 'btn-ghost icon-only compact',
+            type: 'button',
+            disabled: isReadOnly || store.uploading,
+            title: store.uploading ? '文件送达中…' : '添加本地文件附件',
+            onclick: () => callbacks.onPickFiles?.(),
+          },
+          plusIcon(16)
+        ),
+        renderModelControl(session, store),
+        renderPermissionsControl(session, store),
+        modePill,
+        pendingReq
+          ? el('button', {
+              id: 'lookup-btn',
+              class: 'btn-ghost compact',
+              type: 'button',
+              text: `查回执 (${pendingReq.requestId.slice(0, 6)})`,
+              onclick: () => callbacks.onLookupPending?.(),
+            })
+          : null
+      ),
+      el('div', { class: 'composer-bar-right' }, ...rightActions)
+    );
+
+    return el(
+      'div',
+      { class: 'composer-shell' },
+      noticeBar,
+      renderTriggerMenu(store),
+      el(
+        'div',
+        { class: `composer-box${isReadOnly ? ' is-readonly' : ''}` },
+        isReadOnly
+          ? el(
+              'div',
+              { class: 'readonly-strip' },
+              lockIcon(12),
+              el('span', { text: '外部终端会话 · 只读查看（如需控制请返回原终端）' })
+            )
+          : null,
+        chipRow,
+        textareaEl,
+        bottomBar
+      )
+    );
+  }
+
+  function renderHeader(session, store, gapCount) {
+    const dirName = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
+    const isCancelling = store.cancelling.has(session.key);
+
+    let statusDotClass = 'is-good';
+    let statusTitle = '空闲';
+    if (isCancelling) {
+      statusDotClass = 'is-warn';
+      statusTitle = '正在停止';
+    } else if (session.pending?.length > 0 || session.pendingKinds?.length > 0) {
+      statusDotClass = 'is-warn';
+      statusTitle = '等我处理';
+    } else if (session.running) {
+      statusDotClass = 'is-running';
+      statusTitle = '运行中';
+    } else if (session.mode === 'read') {
+      statusDotClass = 'is-muted';
+      statusTitle = '只读';
+    }
+
+    return el(
+      'header',
+      { class: 'chat-topbar' },
+      el(
+        'div',
+        { class: 'chat-topbar-left' },
+        el(
+          'button',
+          {
+            class: 'btn-ghost icon-only compact mobile-back-btn',
+            type: 'button',
+            title: '返回会话列表',
+            onclick: () => callbacks.onBackToList?.(),
+          },
+          backIcon(16)
+        ),
+        dirName ? el('span', { class: 'chat-dir-crumb', text: dirName }) : null,
+        dirName ? el('span', { class: 'chat-crumb-sep', text: '/' }) : null,
+        el('h1', { class: 'chat-title', text: session.title || '会话' })
+      ),
+      el(
+        'div',
+        { class: 'chat-topbar-right' },
+        el(
+          'div',
+          { class: 'chat-host-indicator', title: `${hostLabel(session.host, store.status)} · ${statusTitle}` },
+          agentIcon(session.host, 16),
+          el('span', { class: 'chat-host-name', text: hostLabel(session.host, store.status) }),
+          el('span', { class: `status-dot ${statusDotClass}` })
+        ),
+        el(
+          'button',
+          {
+            id: 'sync-session-btn',
+            class: 'btn-ghost icon-only compact',
+            type: 'button',
+            title: '同步当前会话状态与历史',
+            onclick: () => callbacks.onSyncSession?.(),
+          },
+          refreshIcon(14)
+        ),
+        el(
+          'button',
+          {
+            id: 'chat-diag-btn',
+            class: `btn-ghost icon-only compact${store.diagnosticsOpen ? ' is-active' : ''}`,
+            type: 'button',
+            title: gapCount > 0 ? `诊断与文件抽屉（含 ${gapCount} 条已隔离适配记录）` : '诊断与文件抽屉',
+            onclick: () => callbacks.onToggleDiagnostics?.('session'),
+          },
+          pulseIcon(14)
+        )
+      )
+    );
+  }
+
+  function ensureStageMounted() {
+    if (stageMounted) return;
+    headerHostEl = el('div', { class: 'chat-header-host' });
+    historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
+    liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
+    scrollEl = el(
+      'div',
+      {
+        id: 'timeline-wrap',
+        class: 'timeline-scroll',
+        onscroll: () => updateBackToBottomVisibility(),
+      },
+      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, liveHostEl)
+    );
+    backToBottomEl = el(
+      'button',
+      {
+        id: 'back-to-bottom-btn',
+        class: 'btn-secondary back-to-bottom-btn',
+        type: 'button',
+        title: '回到底部',
+        onclick: () => scrollToBottom(true),
+      },
+      arrowDownIcon(13),
+      el('span', { text: '回到底部' })
+    );
+    dockCardsHostEl = el('div', { class: 'composer-dock-cards' });
+    composerHostEl = el('div', { class: 'composer-host' });
+
+    const stage = el(
+      'div',
+      { class: 'chat-stage' },
+      headerHostEl,
+      el('div', { class: 'timeline-region' }, scrollEl, backToBottomEl),
+      el(
+        'div',
+        { class: 'composer-dock' },
+        el('div', { class: 'composer-column' }, dockCardsHostEl, composerHostEl)
+      )
+    );
+    rootEl.replaceChildren(stage);
+    stageMounted = true;
+  }
+
+  function applyScrollAfterTimelineUpdate(forceBottom = false) {
+    if (!scrollEl) return;
+    if (forceBottom || stickyBottom) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
+    } else {
+      // User is scrolled up reading history: NEVER mutate scrollTop!
+      updateBackToBottomVisibility();
+    }
+  }
+
+  function renderLive(store) {
+    const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
+    if (!session || !stageMounted || lastRenderedSessionKey !== session.key) {
+      render(store);
+      return;
+    }
+
+    const liveEntry = store.liveDrafts.get(session.key);
+    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
+    const { segments, unmatchedLiveTools } = buildTimelineSegments(session.rows || [], session.commands || [], {
+      isRunning: Boolean(session.running),
+      liveTools,
+    });
+    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
+
+    const historySig = computeHistorySignature(session, store, segments, live.visible);
+    if (historySig !== lastHistorySig) {
+      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
+      lastHistorySig = historySig;
+    }
+
+    const liveSig = computeLiveSignature(live);
+    if (liveSig !== lastLiveSig) {
+      liveHostEl.replaceChildren(...renderLiveNodes(live));
+      lastLiveSig = liveSig;
+    }
+
+    applyScrollAfterTimelineUpdate(false);
+  }
+
+  function render(store) {
+    const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
+    if (!session) {
+      stageMounted = false;
+      lastRenderedSessionKey = null;
+      lastHistorySig = '';
+      lastLiveSig = '';
+      headerHostEl = null;
+      scrollEl = null;
+      historyHostEl = null;
+      liveHostEl = null;
+      backToBottomEl = null;
+      dockCardsHostEl = null;
+      composerHostEl = null;
+      textareaEl = null;
+      rootEl.replaceChildren(renderEmptyStage(store));
+      return;
+    }
+
+    const switchingSession = lastRenderedSessionKey !== session.key;
+    if (switchingSession) {
+      stickyBottom = true;
+      lastRenderedSessionKey = session.key;
+      lastHistorySig = '';
+      lastLiveSig = '';
+    }
+
+    const wasInputFocused = Boolean(textareaEl && document.activeElement === textareaEl);
+    const selStart = wasInputFocused ? textareaEl.selectionStart : null;
+    const selEnd = wasInputFocused ? textareaEl.selectionEnd : null;
+
+    ensureStageMounted();
+
+    const liveEntry = store.liveDrafts.get(session.key);
+    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
+    const { segments, unmatchedLiveTools, diagnosticsGaps } = buildTimelineSegments(
+      session.rows || [],
+      session.commands || [],
+      {
+        isRunning: Boolean(session.running),
+        liveTools,
+      }
+    );
+    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
+
+    headerHostEl.replaceChildren(renderHeader(session, store, diagnosticsGaps.length));
+
+    const historySig = computeHistorySignature(session, store, segments, live.visible);
+    if (historySig !== lastHistorySig) {
+      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
+      lastHistorySig = historySig;
+    }
+
+    const liveSig = computeLiveSignature(live);
+    if (liveSig !== lastLiveSig) {
+      liveHostEl.replaceChildren(...renderLiveNodes(live));
+      lastLiveSig = liveSig;
+    }
+
+    const dockNodes = [
+      renderQueueBar(session),
+      renderQueueConfirmCard(session, store),
+      renderInteractions(session, store),
+    ].filter(Boolean);
+    dockCardsHostEl.replaceChildren(...dockNodes);
+
+    composerHostEl.replaceChildren(renderComposer(session, store));
+
+    if (textareaEl) {
+      autoResizeTextarea(textareaEl);
+      if (wasInputFocused && !switchingSession) {
+        textareaEl.focus({ preventScroll: true });
+        if (selStart !== null && selEnd !== null) {
+          try { textareaEl.setSelectionRange(selStart, selEnd); } catch {}
+        }
+      }
+    }
+
+    applyScrollAfterTimelineUpdate(switchingSession);
+  }
+
+  function focusComposer() {
+    textareaEl?.focus();
+  }
+
+  function getTextarea() {
+    return textareaEl;
+  }
+
+  return { render, renderLive, focusComposer, getTextarea, scrollToBottom };
+}

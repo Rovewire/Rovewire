@@ -1,0 +1,529 @@
+/**
+ * Pure Timeline Model (R3-alpha Fidelity):
+ * 1. Null/undefined text guard (eliminates literal "null" / "undefined").
+ * 2. Gap isolation (`adaptation_incomplete` / `gap.recorded` moved out of chat flow).
+ * 3. Formal prose vs. borderless process-step layering (formal prose NEVER collapsed/reordered).
+ * 4. Auto-collapse of contiguous completed process steps once subsequent prose appears or turn settles.
+ * 5. R3 three-state tool details (`available` | `restricted` | `not_recorded`) with DSH JSON parsing,
+ *    Pi object formatting, Pi `details.diff/patch`, DSH `error {name,code,reason}`, and `liveTools` dedup.
+ * 6. DSH `workspace.changes` events promoted to dedicated Turn File Changes segments.
+ * 7. Controlled reasoning (`reasoningState`: `available` | `restricted` | `not_recorded`).
+ */
+
+const RESTRICTED_REASONING_MARKERS = new Set(['[思考内容受限]', 'restricted']);
+
+export function safeString(value) {
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Extracts sanitized live streaming drafts. Never yields literal "null"/"undefined".
+ */
+export function extractLiveDrafts(drafts, isRunning, liveTools = []) {
+  const list = Array.isArray(drafts) ? drafts : [];
+  const textParts = [];
+  const reasoningParts = [];
+  const toolPlaceholders = [];
+
+  for (const d of list) {
+    if (!d || typeof d !== 'object') continue;
+    const text = safeString(d.text);
+    if (d.kind === 'agent' || d.kind === 'text') {
+      if (text) textParts.push(text);
+    } else if (d.kind === 'reasoning' || d.kind === 'thinking') {
+      if (text && !RESTRICTED_REASONING_MARKERS.has(text.trim())) {
+        reasoningParts.push(text);
+      }
+    } else if (d.kind === 'tool' || d.kind === 'tool_call') {
+      toolPlaceholders.push({
+        callId: safeString(d.call_id || d.callId),
+        name: safeString(d.name) || 'Tool',
+        status: safeString(d.status) || 'running',
+      });
+    }
+  }
+
+  const normalizedLiveTools = (Array.isArray(liveTools) ? liveTools : [])
+    .filter((t) => t && typeof t === 'object')
+    .map((t) => ({
+      callId: safeString(t.call_id || t.callId),
+      name: safeString(t.name) || 'Tool',
+      phase: safeString(t.phase),
+      status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
+      durationMs: Number.isFinite(Number(t.duration_ms ?? t.durationMs))
+        ? Number(t.duration_ms ?? t.durationMs)
+        : null,
+    }));
+
+  const text = textParts.join('');
+  const reasoning = reasoningParts.join('\n').trim();
+  const hasVisibleContent = Boolean(text || reasoning || toolPlaceholders.length || normalizedLiveTools.length);
+
+  return {
+    visible: Boolean(isRunning || hasVisibleContent),
+    waitingForFirstChunk: Boolean(isRunning && !text && !reasoning && !toolPlaceholders.length && !normalizedLiveTools.length),
+    text,
+    reasoning,
+    toolPlaceholders,
+    liveTools: normalizedLiveTools,
+  };
+}
+
+/**
+ * Partitions raw history rows:
+ * - `gap.recorded` (`adaptation_incomplete`, etc.) -> extracted into `diagnosticsGaps`.
+ * - Everything else remains in exact chronological order in `visibleRows`.
+ */
+export function partitionTimelineRows(rows) {
+  const visibleRows = [];
+  const diagnosticsGaps = [];
+
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    if (row.kind === 'gap') {
+      diagnosticsGaps.push({
+        cursor: safeString(row.cursor),
+        code: safeString(row.code) || 'gap',
+        occurredAt: row.occurredAt ?? null,
+      });
+      continue;
+    }
+    visibleRows.push(row);
+  }
+
+  return { visibleRows, diagnosticsGaps };
+}
+
+/**
+ * Parses and formats tool arguments:
+ * - DSH sends JSON strings (parsed & pretty-printed; extracts command/path headline when present).
+ * - Pi sends plain objects (pretty-printed JSON; extracts command/path headline when present).
+ */
+export function formatToolArguments(rawArgs) {
+  if (rawArgs === undefined || rawArgs === null) {
+    return { formatted: '', parsed: null, commandLine: '', targetPath: '' };
+  }
+  let parsed = null;
+  let formatted = '';
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (!trimmed) return { formatted: '', parsed: null, commandLine: '', targetPath: '' };
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && typeof obj === 'object') {
+        parsed = obj;
+        formatted = JSON.stringify(obj, null, 2);
+      } else {
+        formatted = trimmed;
+      }
+    } catch {
+      formatted = trimmed;
+    }
+  } else if (typeof rawArgs === 'object') {
+    parsed = rawArgs;
+    try {
+      formatted = JSON.stringify(rawArgs, null, 2);
+    } catch {
+      formatted = String(rawArgs);
+    }
+  } else {
+    formatted = String(rawArgs);
+  }
+
+  const commandLine = typeof parsed?.command === 'string'
+    ? parsed.command.trim()
+    : typeof parsed?.cmd === 'string'
+      ? parsed.cmd.trim()
+      : '';
+  const targetPath = typeof parsed?.path === 'string'
+    ? parsed.path.trim()
+    : typeof parsed?.file_path === 'string'
+      ? parsed.file_path.trim()
+      : typeof parsed?.file === 'string'
+        ? parsed.file.trim()
+        : '';
+
+  return { formatted, parsed, commandLine, targetPath };
+}
+
+export function formatToolError(rawErr) {
+  if (!rawErr) return '';
+  if (typeof rawErr === 'string') return rawErr.trim();
+  if (typeof rawErr === 'object') {
+    const parts = [];
+    if (rawErr.code) parts.push(`[${rawErr.code}]`);
+    if (rawErr.name) parts.push(String(rawErr.name));
+    const head = parts.join(' ');
+    const reason = safeString(rawErr.reason || rawErr.message).trim();
+    if (head && reason) return `${head}: ${reason}`;
+    return head || reason || JSON.stringify(rawErr);
+  }
+  return String(rawErr);
+}
+
+function extractPiDetails(details) {
+  if (!details || typeof details !== 'object') return null;
+  const diff = safeString(details.diff || details.patch).trim();
+  const patch = safeString(details.patch).trim();
+  const firstChangedLine = Number.isFinite(Number(details.firstChangedLine))
+    ? Number(details.firstChangedLine)
+    : null;
+  const metaNotes = [];
+  if (details.linesTruncated) metaNotes.push('输出行已截断');
+  if (details.truncation) metaNotes.push(`截断信息：${typeof details.truncation === 'string' ? details.truncation : JSON.stringify(details.truncation)}`);
+  if (details.fullOutputPath) metaNotes.push(`完整输出路径：${details.fullOutputPath}`);
+  if (details.fullOutputError) metaNotes.push(`完整输出读取错误：${details.fullOutputError}`);
+  if (details.matchLimitReached) metaNotes.push('匹配数达到上限');
+  if (details.resultLimitReached) metaNotes.push('结果数达到上限');
+  if (details.entryLimitReached) metaNotes.push('条目数达到上限');
+  if (details.imageUnsupportedByModel) metaNotes.push('当前模型不支持图像内容');
+
+  if (!diff && !patch && !metaNotes.length) return null;
+  return {
+    diff: diff || patch,
+    firstChangedLine,
+    metaNotes,
+  };
+}
+
+function isStepActiveOrAttention(step) {
+  if (step.kind === 'tool') {
+    const st = String(step.status || '').toLowerCase();
+    return st === 'running' || st === 'proposed' || st === 'pending' || st === 'failed' || st === 'error' || st === 'awaiting';
+  }
+  if (step.kind === 'command') {
+    const st = String(step.state || '').toLowerCase();
+    return st === 'running' || st === 'accepted' || st === 'queued' || st === 'failed';
+  }
+  return false;
+}
+
+function summarizeProcessGroup(steps) {
+  const toolSteps = steps.filter((s) => s.kind === 'tool');
+  const thinkingSteps = steps.filter((s) => s.kind === 'thinking');
+  const cmdSteps = steps.filter((s) => s.kind === 'command');
+  const eventSteps = steps.filter((s) => s.kind === 'process-event');
+
+  const shellLike = toolSteps.length > 0 && toolSteps.every((s) => /^(bash|shell|exec|terminal|run_command|sh)$/i.test(s.name));
+  if (toolSteps.length > 0 && !thinkingSteps.length && !cmdSteps.length && !eventSteps.length) {
+    if (shellLike) return `执行了 ${toolSteps.length} 条命令`;
+    if (toolSteps.length === 1) return toolSteps[0].summary;
+    return `执行了 ${toolSteps.length} 个工具步骤`;
+  }
+  if (thinkingSteps.length > 0 && !toolSteps.length && !cmdSteps.length && !eventSteps.length) {
+    return thinkingSteps.length === 1 ? '思考过程' : `完成了 ${thinkingSteps.length} 段思考`;
+  }
+  if (cmdSteps.length > 0 && !toolSteps.length && !thinkingSteps.length && !eventSteps.length) {
+    return cmdSteps.length === 1 ? `执行命令 /${cmdSteps[0].commandId}` : `执行了 ${cmdSteps.length} 条宿主命令`;
+  }
+  return `执行了 ${steps.length} 个步骤`;
+}
+
+function buildToolStep(row, index, liveByCallId = new Map()) {
+  const callId = safeString(row.callId);
+  const live = callId ? liveByCallId.get(callId) : null;
+  const name = safeString(row.name) || safeString(live?.name) || 'Tool';
+  const rawStatus = safeString(row.status) || safeString(live?.status) || 'completed';
+  const status = (rawStatus === 'running' && live?.phase === 'tool_execution_end' && live?.status)
+    ? live.status
+    : rawStatus;
+
+  const output = safeString(row.output).trim();
+  const errorText = formatToolError(row.error);
+  const piDetails = extractPiDetails(row.details);
+  const durationMs = Number.isFinite(Number(row.durationMs ?? live?.duration_ms))
+    ? Number(row.durationMs ?? live?.duration_ms)
+    : null;
+
+  const argInfo = formatToolArguments(row.arguments);
+
+  // Determine exact three-state argumentsState & availability per R3-alpha contract
+  const argumentsState = ['available', 'restricted', 'not_recorded'].includes(row.argumentsState)
+    ? row.argumentsState
+    : (argInfo.formatted ? 'available' : (row.restricted ? 'restricted' : 'not_recorded'));
+
+  const availability = ['available', 'restricted', 'not_recorded'].includes(row.availability)
+    ? row.availability
+    : (row.restricted ? 'restricted' : ((output || errorText || piDetails) ? 'available' : 'not_recorded'));
+
+  const hasAvailableArgs = argumentsState === 'available' && Boolean(argInfo.formatted);
+  const hasAvailableResult = availability === 'available' && Boolean(output || errorText || piDetails);
+  const hasDetail = hasAvailableArgs || hasAvailableResult;
+
+  const isRestricted = !hasDetail && (availability === 'restricted' || argumentsState === 'restricted' || Boolean(row.restricted));
+  const isNotRecorded = !hasDetail && !isRestricted && !['running', 'proposed', 'pending'].includes(status);
+
+  let stateNote = '';
+  if (isRestricted) stateNote = '权限受限';
+  else if (isNotRecorded) stateNote = '未记录详情';
+
+  let statusLabel = '已完成';
+  if (status === 'failed' || status === 'error') statusLabel = '失败';
+  else if (status === 'running' || status === 'proposed' || status === 'pending') statusLabel = '运行中';
+
+  const isShell = /^(bash|shell|exec|sh|terminal|run_command)$/i.test(name);
+  let summary = isShell ? `运行命令 · ${name}` : `调用工具 · ${name}`;
+  if (hasAvailableArgs && argInfo.commandLine) {
+    const shortCmd = argInfo.commandLine.length > 56
+      ? `${argInfo.commandLine.slice(0, 56)}…`
+      : argInfo.commandLine;
+    summary = `${name} · ${shortCmd}`;
+  } else if (hasAvailableArgs && argInfo.targetPath) {
+    const shortPath = argInfo.targetPath.split(/[\\/]/).pop() || argInfo.targetPath;
+    summary = `${name} · ${shortPath}`;
+  }
+
+  return {
+    id: `tool:${callId || safeString(row.cursor) || index}`,
+    callId,
+    kind: 'tool',
+    name,
+    status,
+    statusLabel,
+    summary,
+    argumentsState,
+    availability,
+    argsFormatted: hasAvailableArgs ? argInfo.formatted : '',
+    commandLine: hasAvailableArgs ? argInfo.commandLine : '',
+    output: availability === 'available' ? output : '',
+    errorText: availability === 'available' ? errorText : '',
+    piDetails: availability === 'available' ? piDetails : null,
+    durationMs,
+    hasDetail,
+    restricted: isRestricted,
+    restrictedReason: stateNote,
+    isShell,
+  };
+}
+
+function buildThinkingStep(row, baseId) {
+  const state = ['available', 'restricted', 'not_recorded'].includes(row.reasoningState)
+    ? row.reasoningState
+    : null;
+  const trimmed = safeString(row.reasoning).trim();
+
+  if (state === 'restricted' || (!state && RESTRICTED_REASONING_MARKERS.has(trimmed))) {
+    return {
+      id: `think:${baseId}`,
+      kind: 'thinking',
+      summary: '思考过程',
+      detail: '',
+      hasDetail: false,
+      restricted: true,
+      restrictedReason: '策略受限，未公开原文',
+      status: 'completed',
+      statusLabel: '已完成',
+    };
+  }
+  if (state === 'not_recorded' || !trimmed || RESTRICTED_REASONING_MARKERS.has(trimmed)) {
+    return null;
+  }
+  return {
+    id: `think:${baseId}`,
+    kind: 'thinking',
+    summary: '思考过程',
+    detail: trimmed,
+    hasDetail: true,
+    restricted: false,
+    restrictedReason: '',
+    status: 'completed',
+    statusLabel: '已完成',
+  };
+}
+
+function buildEventStep(row, index) {
+  const key = safeString(row.eventKey) || 'event';
+  const val = row.value && typeof row.value === 'object' ? row.value : {};
+  let summary = `记录事件 · ${key}`;
+  if (key === 'compaction') summary = '已压缩会话上下文';
+  else if (key === 'command') summary = `已记录命令 · ${safeString(val.command_id || val.name) || 'command'}`;
+  else if (key === 'interaction.history') summary = `交互记录 · ${safeString(val.decision || val.kind || '已处理')}`;
+
+  const detail = Object.keys(val).length ? JSON.stringify(val, null, 2) : '';
+  return {
+    id: `event:${safeString(row.cursor) || index}`,
+    kind: 'process-event',
+    eventKey: key,
+    summary,
+    detail,
+    hasDetail: Boolean(detail),
+    status: 'completed',
+    statusLabel: '已记录',
+  };
+}
+
+/**
+ * Transforms history rows + backend command records + SSE `liveTools` into ordered render segments:
+ *   - `{ type: 'user', ... }`
+ *   - `{ type: 'assistant', ... }` (formal prose — NEVER collapsed or reordered)
+ *   - `{ type: 'process-group', id, steps, summary, autoCollapsed, hasError, isActive }`
+ *   - `{ type: 'file-changes', id, seq, turn, lifetime, cursor }` (DSH R3 turn file changes)
+ */
+export function buildTimelineSegments(rows, commands = [], { isRunning = false, liveTools = [] } = {}) {
+  const { visibleRows, diagnosticsGaps } = partitionTimelineRows(rows);
+  const rawItems = [];
+
+  const liveByCallId = new Map();
+  for (const t of Array.isArray(liveTools) ? liveTools : []) {
+    if (t && typeof t === 'object' && typeof t.call_id === 'string' && t.call_id) {
+      liveByCallId.set(t.call_id, t);
+    }
+  }
+  const persistedToolCallIds = new Set();
+
+  for (let i = 0; i < visibleRows.length; i += 1) {
+    const row = visibleRows[i];
+
+    if (row.kind === 'user') {
+      const text = safeString(row.text);
+      rawItems.push({
+        type: 'user',
+        id: `user:${safeString(row.messageId) || safeString(row.cursor) || i}`,
+        cursor: safeString(row.cursor),
+        occurredAt: row.occurredAt ?? null,
+        text,
+        media: Array.isArray(row.media) ? row.media : [],
+      });
+      continue;
+    }
+
+    if (row.kind === 'assistant') {
+      const baseId = safeString(row.messageId) || safeString(row.cursor) || String(i);
+      const thinkStep = buildThinkingStep(row, baseId);
+      if (thinkStep) {
+        rawItems.push({ type: 'step', step: thinkStep });
+      }
+      const text = safeString(row.text);
+      if (text.trim()) {
+        rawItems.push({
+          type: 'assistant',
+          id: `asst:${baseId}`,
+          cursor: safeString(row.cursor),
+          occurredAt: row.occurredAt ?? null,
+          text,
+          model: row.model && typeof row.model === 'object' ? row.model : null,
+          finish: safeString(row.finish),
+          media: Array.isArray(row.media) ? row.media : [],
+        });
+      } else if (Array.isArray(row.media) && row.media.length > 0) {
+        rawItems.push({
+          type: 'assistant',
+          id: `asst:${baseId}`,
+          cursor: safeString(row.cursor),
+          occurredAt: row.occurredAt ?? null,
+          text: '',
+          model: row.model && typeof row.model === 'object' ? row.model : null,
+          finish: safeString(row.finish),
+          media: row.media,
+        });
+      }
+      continue;
+    }
+
+    if (row.kind === 'tool') {
+      if (row.callId) persistedToolCallIds.add(String(row.callId));
+      rawItems.push({ type: 'step', step: buildToolStep(row, i, liveByCallId) });
+      continue;
+    }
+
+    if (row.kind === 'event') {
+      if (row.eventKey === 'workspace.changes') {
+        const val = row.value && typeof row.value === 'object' ? row.value : {};
+        const seq = val.seq ?? Number(row.cursor);
+        if (seq !== undefined && seq !== null && !Number.isNaN(Number(seq))) {
+          rawItems.push({
+            type: 'file-changes',
+            id: `changes:${seq}:${safeString(row.cursor) || i}`,
+            seq: Number(seq),
+            turn: val.turn ?? null,
+            lifetime: safeString(val.lifetime) || 'session',
+            cursor: safeString(row.cursor),
+          });
+          continue;
+        }
+      }
+      rawItems.push({ type: 'step', step: buildEventStep(row, i) });
+      continue;
+    }
+  }
+
+  for (let i = 0; i < (Array.isArray(commands) ? commands.length : 0); i += 1) {
+    const cmd = commands[i];
+    if (!cmd || typeof cmd !== 'object') continue;
+    const state = safeString(cmd.state) || 'accepted';
+    const args = safeString(cmd.arguments);
+    rawItems.push({
+      type: 'step',
+      step: {
+        id: `cmd:${safeString(cmd.requestId) || i}`,
+        kind: 'command',
+        commandId: safeString(cmd.commandId) || 'command',
+        state,
+        status: state,
+        statusLabel: state === 'completed' ? '已完成' : state === 'failed' ? '失败' : '运行中',
+        summary: `命令 /${safeString(cmd.commandId)}${args ? ` ${args}` : ''}`,
+        detail: [
+          `request_id: ${safeString(cmd.requestId)}`,
+          cmd.taskId ? `task_id: ${safeString(cmd.taskId)}` : '',
+          `state: ${state}`,
+        ].filter(Boolean).join('\n'),
+        hasDetail: true,
+      },
+    });
+  }
+
+  // Group contiguous process steps without ever reordering formal prose!
+  const segments = [];
+  let pendingSteps = [];
+
+  const flushGroup = (followedByProse) => {
+    if (!pendingSteps.length) return;
+    const steps = pendingSteps;
+    pendingSteps = [];
+
+    const hasAttention = steps.some(isStepActiveOrAttention);
+    const hasError = steps.some((s) => s.status === 'failed' || s.status === 'error');
+    const isActive = steps.some((s) => ['running', 'proposed', 'accepted', 'queued', 'pending'].includes(String(s.status)));
+
+    const autoCollapsed = !hasAttention && (followedByProse || !isRunning);
+
+    segments.push({
+      type: 'process-group',
+      id: `grp:${steps[0].id}:${steps.length}`,
+      steps,
+      summary: summarizeProcessGroup(steps),
+      autoCollapsed,
+      hasError,
+      isActive,
+    });
+  };
+
+  for (const item of rawItems) {
+    if (item.type === 'step') {
+      pendingSteps.push(item.step);
+    } else {
+      flushGroup(item.type === 'assistant' || item.type === 'file-changes');
+      segments.push(item);
+    }
+  }
+  flushGroup(false);
+
+  // Deduplicated liveTools that have not yet appeared in persisted rows
+  const unmatchedLiveTools = [];
+  for (const t of Array.isArray(liveTools) ? liveTools : []) {
+    if (!t || typeof t !== 'object') continue;
+    const cid = safeString(t.call_id || t.callId);
+    if (cid && persistedToolCallIds.has(cid)) continue;
+    unmatchedLiveTools.push({
+      callId: cid,
+      name: safeString(t.name) || 'Tool',
+      phase: safeString(t.phase),
+      status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
+      durationMs: Number.isFinite(Number(t.duration_ms ?? t.durationMs))
+        ? Number(t.duration_ms ?? t.durationMs)
+        : null,
+    });
+  }
+
+  return { segments, diagnosticsGaps, unmatchedLiveTools };
+}

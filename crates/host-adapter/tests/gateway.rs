@@ -9,8 +9,8 @@ use rovewire_core::CoreError;
 use rovewire_core::authority::Authority;
 use rovewire_core::host::AttemptContext;
 use rovewire_gateway::{
-    ApiRequest, ApiResponse, CoreConfig, DirectMode, ErrorCode, Executor, Gateway, GatewayConfig,
-    Lookup, Peer, RelayMode, SecretKey,
+    CoreAction, CoreClient, CoreConfig, CoreResult, DirectMode, ErrorCode, Executor, Gateway,
+    GatewayConfig, Lookup, RelayMode, SecretKey,
 };
 use rovewire_host_adapter::{
     FakeHost, HostAdapter, NativeEntry, NativeEvent, NativeHost, NativeOutcome,
@@ -56,7 +56,7 @@ impl NativeHost for CrashingHost {
     }
 }
 
-async fn pair(dir: &TempDir, executor: Box<dyn Executor>) -> (Gateway, Gateway, Peer) {
+async fn pair(dir: &TempDir, executor: Box<dyn Executor>) -> (Gateway, Gateway, CoreClient) {
     let server_key = SecretKey::generate();
     let client_key = SecretKey::generate();
     let config = |key, allowed| GatewayConfig {
@@ -90,13 +90,13 @@ async fn pair(dir: &TempDir, executor: Box<dyn Executor>) -> (Gateway, Gateway, 
         client_handle.dial(server_handle.addr()),
         server_handle.accept(),
     );
-    assert!(incoming.is_ok());
-    (client, server, peer.unwrap())
+    peer.unwrap();
+    (client, server, incoming.unwrap().local_core())
 }
 
-async fn create_and_submit(peer: &Peer) -> (String, ApiRequest) {
-    let ApiResponse::CreateSession(session) = peer
-        .call(ApiRequest::CreateSession {
+async fn create_and_submit(peer: &CoreClient) -> (String, CoreAction) {
+    let CoreResult::CreateSession(session) = peer
+        .call(CoreAction::CreateSession {
             request_id: "create".into(),
             workspace_id: "fixture".into(),
             profile_json: PROFILE.into(),
@@ -107,7 +107,7 @@ async fn create_and_submit(peer: &Peer) -> (String, ApiRequest) {
         panic!("expected a Session")
     };
     let id = session.session_id;
-    let submit = ApiRequest::SubmitTurn {
+    let submit = CoreAction::SubmitTurn {
         request_id: "turn".into(),
         session_id: id.clone(),
         prompt: "fixture input".into(),
@@ -115,9 +115,9 @@ async fn create_and_submit(peer: &Peer) -> (String, ApiRequest) {
     (id, submit)
 }
 
-async fn lookup_state(peer: &Peer) -> AgentTaskState {
-    let ApiResponse::Lookup(Lookup::Task(task)) = peer
-        .call(ApiRequest::Lookup {
+async fn lookup_state(peer: &CoreClient) -> AgentTaskState {
+    let CoreResult::Lookup(Lookup::Task(task)) = peer
+        .call(CoreAction::Lookup {
             request_id: "turn".into(),
         })
         .await
@@ -163,8 +163,8 @@ async fn running_turn_leaves_core_queries_and_busy_admission_available() {
     tokio::time::timeout(DEADLINE, wait).await.unwrap().unwrap();
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        let ApiResponse::EventsAfter(batch) = peer
-            .call(ApiRequest::EventsAfter {
+        let CoreResult::EventsAfter(batch) = peer
+            .call(CoreAction::EventsAfter {
                 session_id: id.clone(),
                 saved_cursor: 0,
                 max_entries: 256,
@@ -176,8 +176,8 @@ async fn running_turn_leaves_core_queries_and_busy_admission_available() {
         };
         assert_eq!(batch.latest_cursor, 2);
         assert_eq!(batch.entries[0].event_kind, "user_input");
-        let ApiResponse::GetSessionSnapshot(snapshot) = peer
-            .call(ApiRequest::GetSessionSnapshot {
+        let CoreResult::GetSessionSnapshot(snapshot) = peer
+            .call(CoreAction::GetSessionSnapshot {
                 session_id: id.clone(),
                 after_cursor: 0,
                 max_entries: 256,
@@ -193,7 +193,7 @@ async fn running_turn_leaves_core_queries_and_busy_admission_available() {
             AgentAttemptOutcome::Running
         );
         assert_eq!(lookup_state(&peer).await, AgentTaskState::Running);
-        let ApiResponse::SubmitTurn(replay) = peer.call(submit).await.unwrap() else {
+        let CoreResult::SubmitTurn(replay) = peer.call(submit).await.unwrap() else {
             panic!("expected an idempotent admission receipt")
         };
         assert_eq!(
@@ -202,8 +202,8 @@ async fn running_turn_leaves_core_queries_and_busy_admission_available() {
         );
         assert_eq!(replay.state, AgentTaskState::Running);
 
-        let ApiResponse::SubmitTurn(queued) = peer
-            .call(ApiRequest::SubmitTurn {
+        let CoreResult::SubmitTurn(queued) = peer
+            .call(CoreAction::SubmitTurn {
                 request_id: "busy".into(),
                 session_id: id,
                 prompt: "wait".into(),
@@ -222,7 +222,7 @@ async fn running_turn_leaves_core_queries_and_busy_admission_available() {
 
     release.send(()).unwrap();
     assert!(
-        matches!(pending.await.unwrap().unwrap(), ApiResponse::SubmitTurn(reply)
+        matches!(pending.await.unwrap().unwrap(), CoreResult::SubmitTurn(reply)
         if reply.state == AgentTaskState::Completed)
     );
     assert_eq!(fake(&dir, vec![]).start_count().unwrap(), 1);
@@ -246,11 +246,11 @@ async fn runner_crash_after_start_settles_unknown_and_replay_never_starts_it_aga
     );
     assert_eq!(lookup_state(&peer).await, AgentTaskState::OutcomeUnknown);
     assert!(
-        matches!(peer.call(submit).await.unwrap(), ApiResponse::SubmitTurn(reply)
+        matches!(peer.call(submit).await.unwrap(), CoreResult::SubmitTurn(reply)
         if reply.state == AgentTaskState::OutcomeUnknown)
     );
-    let ApiResponse::GetSessionSnapshot(snapshot) = peer
-        .call(ApiRequest::GetSessionSnapshot {
+    let CoreResult::GetSessionSnapshot(snapshot) = peer
+        .call(CoreAction::GetSessionSnapshot {
             session_id: id,
             after_cursor: 0,
             max_entries: 256,
@@ -289,8 +289,8 @@ async fn required_host_gap_is_reported_via_gateway_and_remains_in_the_log() {
         ErrorCode::ExecutionFailed
     );
     assert_eq!(lookup_state(&peer).await, AgentTaskState::OutcomeUnknown);
-    let ApiResponse::EventsAfter(batch) = peer
-        .call(ApiRequest::EventsAfter {
+    let CoreResult::EventsAfter(batch) = peer
+        .call(CoreAction::EventsAfter {
             session_id: id,
             saved_cursor: 0,
             max_entries: 256,
@@ -319,11 +319,11 @@ async fn restarted_adapter_replays_a_lost_ack_through_gateway_ingress() {
     let (client, server, peer) = pair(&dir, Box::new(executor)).await;
     let (id, submit) = create_and_submit(&peer).await;
     assert!(
-        matches!(peer.call(submit).await.unwrap(), ApiResponse::SubmitTurn(reply)
+        matches!(peer.call(submit).await.unwrap(), CoreResult::SubmitTurn(reply)
         if reply.state == AgentTaskState::Completed)
     );
-    let ApiResponse::EventsAfter(batch) = peer
-        .call(ApiRequest::EventsAfter {
+    let CoreResult::EventsAfter(batch) = peer
+        .call(CoreAction::EventsAfter {
             session_id: id,
             saved_cursor: 0,
             max_entries: 256,

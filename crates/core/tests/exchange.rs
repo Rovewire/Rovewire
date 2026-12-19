@@ -370,3 +370,92 @@ fn resume_large_resource_after_reopen() {
         (now.elapsed() - elapsed).as_micros()
     );
 }
+
+#[test]
+fn delivery_survives_reopen_and_requires_a_per_session_grant() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let data = b"original";
+    let meta = json!({"transfer_id":"id1", "name":"../a\\b:报告<>.txt", "kind":"file",
+        "media_type":"application/octet-stream","bytes":"8","sha256":sha256_hex(data)});
+    let mut j = Journal::open(&path).unwrap();
+    let (start, _) = j.transfer("p", "", "resource.begin", &meta, &[]).unwrap();
+    let id = start["upload_id"].as_str().unwrap();
+    let write = json!({"upload_id":id,"offset":"0","chunk_sha256":sha256_hex(data)});
+    let b = binding();
+    assert!(j.grant_file("p", &b, id).is_err());
+    assert!(
+        j.transfer("p", "", "resource.write", &write, b"tampered")
+            .is_err()
+    );
+    j.transfer("p", "", "resource.write", &write, data).unwrap();
+    let finish = json!({"upload_id":id});
+    let (saved, _) = j
+        .transfer("p", "", "resource.finish", &finish, &[])
+        .unwrap();
+    assert_eq!(saved["name"], meta["name"]);
+    drop(j);
+    let mut j = Journal::open(&path).unwrap();
+    let (retry, _) = j.transfer("p", "", "resource.begin", &meta, &[]).unwrap();
+    assert_eq!(retry, json!({"upload_id":id,"offset":"8"}));
+    let mut changed = meta.clone();
+    changed["name"] = json!("different");
+    assert_eq!(
+        j.transfer("p", "", "resource.begin", &changed, &[])
+            .unwrap_err(),
+        "conflict"
+    );
+    assert!(j.blob("p", &b, id).is_err());
+    assert!(j.grant_file("other", &b, id).is_err());
+    j.grant_file("p", &b, id).unwrap();
+    j.grant_file("p", &b, id).unwrap();
+    assert_eq!(j.blob("p", &b, id).unwrap().1, data);
+    assert!(j.blob("p", &binding(), id).is_err());
+    assert!(j.blob("other", &b, id).is_err());
+    let read = json!({"resource_id":id,"max_bytes":100});
+    assert_eq!(
+        j.resource("p", &b, "resource.read", &read, &[]).unwrap().1,
+        data
+    );
+    assert!(
+        j.resource("p", &binding(), "resource.read", &read, &[])
+            .is_err()
+    );
+    drop(j);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn reserve_is_atomic_and_scoped_by_peer_intent_and_target() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let mut journal = Journal::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let intent = json!({"op":"message.submit","target":"a","body":"hello"});
+    db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON pending_exchange BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
+    assert!(journal.reserve("peer", "id", &intent, &json!({})).is_err());
+    assert!(journal.lookup("peer", "id").unwrap().is_none());
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    for peer in ["peer", "other"] {
+        journal.reserve(peer, "id", &intent, &json!({})).unwrap();
+    }
+    for field in ["op", "body", "target"] {
+        let mut changed = intent.clone();
+        changed[field] = json!("changed");
+        assert_eq!(
+            journal.reserve("peer", "id", &changed, &json!({})),
+            Err("conflict")
+        );
+    }
+    assert_eq!(
+        journal.reserve("peer", "id", &intent, &json!({})),
+        Err("outcome_unknown")
+    );
+    journal
+        .finish("peer", "id", &json!({"state":"queued"}))
+        .unwrap();
+    assert_eq!(
+        db.query_row("SELECT peer FROM pending_exchange", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "other"
+    );
+}

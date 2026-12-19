@@ -539,7 +539,7 @@
       "after",
       "timeout_ms"
     ],
-    "output": "state projections",
+    "output": "state projections and optional live fields per r3-alpha.json",
     "dsh": "state",
     "pi": "get_state",
     "evidence": {
@@ -824,7 +824,7 @@
       "page"
     ],
     "output": "typed candidates",
-    "dsh": null,
+    "dsh": "commands.list + fileReferences.list",
     "pi": "get_commands + scoped references",
     "evidence": {
       "pi": {
@@ -840,6 +840,17 @@
         "correlation": "traceOperations checks request ID and operation on the paired connection",
         "effects": "returned ID used by invoke",
         "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.3.0-rc.2"
+        ],
+        "run": "Rovewire-Adapter/packages/dsh/tests/pi-host-e2e.test.ts (controller with contributed services) and local 04-fix DSH probe",
+        "input": "command or file query",
+        "output": "typed scoped candidates",
+        "errors": "unsupported kinds rejected",
+        "correlation": "traceOperations checks operation and request ID",
+        "effects": "discovery only"
       }
     }
   },
@@ -850,7 +861,7 @@
       "content"
     ],
     "output": "explicit command receipt",
-    "dsh": null,
+    "dsh": "commands.list + commands.execute",
     "pi": "get_commands + explicit prompt + task lookup",
     "evidence": {
       "pi": {
@@ -866,6 +877,17 @@
         "effects": "local extension receives exact arguments once without a provider call",
         "environment": "real CLI and extension, local test provider",
         "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.3.0-rc.2"
+        ],
+        "run": "Rovewire-Adapter/packages/dsh/tests/pi-host-e2e.test.ts (controller with contributed services) and local 04-fix DSH probe",
+        "input": "registered command and text arguments",
+        "output": "terminal command receipt",
+        "errors": "unknown command refused",
+        "correlation": "traceOperations checks operation and request ID",
+        "effects": "one execution on replay, never prompt fallback"
       }
     }
   },
@@ -914,7 +936,7 @@
       "scope"
     ],
     "output": "receipt and observed selection",
-    "dsh": null,
+    "dsh": "sessionController.selectModel + agent.model.current",
     "pi": "set_model + get_state",
     "evidence": {
       "pi": {
@@ -931,6 +953,17 @@
         "correlation": "traceOperations checks request ID and operation on the paired connection",
         "effects": "effective model ID returned",
         "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.3.0-rc.2"
+        ],
+        "run": "Rovewire-Adapter/packages/dsh/tests/pi-host-e2e.test.ts (controller with contributed services) and local 04-fix DSH probe",
+        "input": "model and explicit session_and_host_default scope",
+        "output": "receipt.scope_effect and observed session.model",
+        "errors": "session-only scope rejected",
+        "correlation": "traceOperations checks operation and request ID",
+        "effects": "session changes, host saves default asynchronously"
       }
     }
   },
@@ -1396,7 +1429,7 @@
       "value"
     ],
     "output": "registered extension result",
-    "dsh": null,
+    "dsh": "permissionPresets.catalog/setPreset + workspaceChanges.summary/diff",
     "pi": "get_session_stats for rovewire.pi.stats v1 read",
     "evidence": {
       "pi": {
@@ -1412,6 +1445,17 @@
         "correlation": "traceOperations checks request ID and operation on the paired connection",
         "effects": "session counters, unregistered action rejected",
         "scope": "exercised profile only"
+      },
+      "dsh": {
+        "versions": [
+          "0.3.0-rc.2"
+        ],
+        "run": "Rovewire-Adapter/packages/dsh/tests/pi-host-e2e.test.ts (controller with contributed services) and local 04-fix DSH probe",
+        "input": "version 1, namespace/action/value (r3-alpha.json)",
+        "output": "bounded volatile read or confirmed selection",
+        "errors": "read binding denied for selection, missing snapshots unavailable",
+        "correlation": "traceOperations checks operation and request ID",
+        "effects": "only select writes, current preset re-read"
       }
     }
   }

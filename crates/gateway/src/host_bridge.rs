@@ -98,6 +98,7 @@ impl BridgeError {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum LocalRequest<'a> {
+    Hello,
     HostExchange {
         exchange: &'a Value,
     },
@@ -135,19 +136,8 @@ enum LocalRequest<'a> {
         prompt: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
-    },
-    SubmitAttached {
-        session_id: &'a str,
-        request_id: &'a str,
-        prompt: &'a str,
+        #[serde(skip_serializing_if = "<[rovewire_core::host::AttemptAttachment]>::is_empty")]
         attachments: &'a [rovewire_core::host::AttemptAttachment],
-    },
-    Live {
-        session_id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        after_live_checkpoint: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max_frames: Option<u32>,
     },
     Cancel {
         session_id: &'a str,
@@ -164,7 +154,7 @@ enum LocalRequest<'a> {
 impl LocalRequest<'_> {
     fn response_start_timeout(&self) -> Duration {
         match self {
-            Self::Submit { .. } | Self::SubmitAttached { .. } => SUBMIT_TIMEOUT,
+            Self::Submit { .. } => SUBMIT_TIMEOUT,
             _ => RPC_TIMEOUT,
         }
     }
@@ -190,7 +180,8 @@ impl LocalRequest<'_> {
 struct LocalFrame<'a> {
     token: &'a str,
     peer: &'a str,
-    request: &'a LocalRequest<'a>,
+    revision: u8,
+    command: &'a LocalRequest<'a>,
 }
 
 #[derive(Deserialize)]
@@ -231,9 +222,6 @@ pub(crate) struct DescribeData {
     pub(crate) instance_id: String,
     pub(crate) host_ref: String,
     pub(crate) display_name: String,
-    pub(crate) operations: Vec<String>,
-    #[serde(default)]
-    pub(crate) constraints: Value,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +240,8 @@ pub(crate) struct CatalogWorkspace {
 
 #[derive(Deserialize)]
 pub(crate) struct CatalogSession {
+    #[serde(default)]
+    pub(crate) owned: bool,
     #[serde(default)]
     pub(crate) host_ref: Option<String>,
     pub(crate) native_session_id: String,
@@ -319,16 +309,6 @@ pub(crate) struct DetailData {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct LiveData {
-    #[serde(default)]
-    pub(crate) frames: Vec<Value>,
-    #[serde(default)]
-    pub(crate) next_live_checkpoint: Option<String>,
-    #[serde(default)]
-    pub(crate) has_more: bool,
-}
-
-#[derive(Deserialize)]
 pub(crate) struct CancelData {
     #[serde(default)]
     pub(crate) cancelled: bool,
@@ -366,7 +346,8 @@ impl PiBridge {
         let frame = serde_json::to_vec(&LocalFrame {
             token: &self.token,
             peer,
-            request,
+            revision: 2,
+            command: request,
         })
         .map_err(|_| BridgeError::invalid("request could not be encoded"))?;
         if frame.len() > MAX_LOCAL_REQUEST_BYTES {
@@ -413,6 +394,16 @@ impl PiBridge {
         Err(BridgeError::new(error.code, error.message))
     }
 
+    pub(crate) fn probe(&self, peer: &str) -> Result<(), GatewayError> {
+        if self
+            .request(peer, &LocalRequest::Hello)
+            .map_err(|_| GatewayError::unavailable())?
+            != serde_json::json!({"capability":"host_session_v1_r2","revision":2})
+        {
+            return Err(GatewayError::unavailable());
+        }
+        Ok(())
+    }
     pub(crate) fn exchange(&self, peer: &str, exchange: &Value) -> Result<Value, GatewayError> {
         self.request(peer, &LocalRequest::HostExchange { exchange })
             .map_err(|e| e.gateway())
@@ -507,39 +498,14 @@ impl PiBridge {
         prompt: &str,
         attachments: &[rovewire_core::host::AttemptAttachment],
     ) -> Result<SubmitData, BridgeError> {
-        let request = if attachments.is_empty() {
-            LocalRequest::Submit {
-                session_id,
-                request_id,
-                prompt,
-                profile_json: None,
-            }
-        } else {
-            LocalRequest::SubmitAttached {
-                session_id,
-                request_id,
-                prompt,
-                attachments,
-            }
+        let request = LocalRequest::Submit {
+            session_id,
+            request_id,
+            prompt,
+            profile_json: None,
+            attachments,
         };
         decode(self.request(peer, &request)?)
-    }
-
-    pub(crate) fn live(
-        &self,
-        peer: &str,
-        session_id: &str,
-        after_live_checkpoint: Option<&str>,
-        max_frames: Option<u32>,
-    ) -> Result<LiveData, BridgeError> {
-        decode(self.request(
-            peer,
-            &LocalRequest::Live {
-                session_id,
-                after_live_checkpoint,
-                max_frames,
-            },
-        )?)
     }
 
     pub(crate) fn cancel(
@@ -582,7 +548,7 @@ fn decode<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, BridgeError> 
 }
 
 #[derive(Clone)]
-pub struct HostRuntime(Arc<Inner>);
+pub struct HostRuntime(Arc<Inner>, Vec<HostRuntime>);
 
 struct Inner {
     settings: Arc<PiHostSettings>,
@@ -607,13 +573,46 @@ impl HostRuntime {
         let token = token.trim().to_owned();
         let bridge = PiBridge::new(settings.address(), token)?;
         let outbox = settings.data_dir().join("rovewire-outbox.sqlite");
-        Ok(Self(Arc::new(Inner {
-            settings,
-            bridge,
-            sessions: Mutex::new(HashMap::new()),
-            host_ref: Mutex::new(None),
-            outbox,
-        })))
+        Ok(Self(
+            Arc::new(Inner {
+                settings,
+                bridge,
+                sessions: Mutex::new(HashMap::new()),
+                host_ref: Mutex::new(None),
+                outbox,
+            }),
+            Vec::new(),
+        ))
+    }
+
+    pub fn group(settings: &[Arc<PiHostSettings>]) -> Result<Option<Self>, GatewayError> {
+        let Some((first, rest)) = settings.split_first() else {
+            return Ok(None);
+        };
+        let mut root = Self::new(first.clone())?;
+        root.1 = rest
+            .iter()
+            .cloned()
+            .map(Self::new)
+            .collect::<Result<_, _>>()?;
+        Ok(Some(root))
+    }
+
+    pub(crate) fn instances(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(self.1.iter())
+    }
+
+    pub(crate) fn select(&self, reference: &str) -> Result<&Self, GatewayError> {
+        self.instances()
+            .find(|h| h.expected_ref() == reference)
+            .ok_or_else(|| GatewayError::new(ErrorCode::NotFound, "unknown Pi installation"))
+    }
+
+    pub(crate) fn expected_ref(&self) -> String {
+        format!(
+            "pi-rovewire:{}",
+            &sha256_hex(self.settings().instance_id().as_bytes())[..24]
+        )
     }
 
     pub fn settings(&self) -> &PiHostSettings {
@@ -630,7 +629,10 @@ impl HostRuntime {
             return Ok(host_ref);
         }
         let describe = self.0.bridge.describe(peer)?;
-        if !valid_host_ref(&describe.host_ref) {
+        if !valid_host_ref(&describe.host_ref)
+            || describe.instance_id != self.settings().instance_id()
+            || describe.host_ref != self.expected_ref()
+        {
             return Err(BridgeError::invalid(
                 "adapter returned an unusable host_ref",
             ));
@@ -681,9 +683,10 @@ impl Executor for HostSessionExecutor {
         context: &AttemptContext,
         delivery: &mut rovewire_core::executor::DeliveryIngress<'_, '_>,
     ) -> Result<(), CoreError> {
-        let binding = self
+        let (runtime, binding) = self
             .runtime
-            .adapter_binding(&context.session_id)
+            .instances()
+            .find_map(|rt| rt.adapter_binding(&context.session_id).map(|b| (rt, b)))
             .ok_or_else(|| CoreError::HostFailed("host session has no adapter binding".into()))?;
         if binding.requester.is_empty() {
             return Err(CoreError::HostFailed(
@@ -691,13 +694,13 @@ impl Executor for HostSessionExecutor {
             ));
         }
         let host = PiNativeHost::new(
-            self.runtime.0.bridge.clone(),
+            runtime.0.bridge.clone(),
             binding.requester,
             binding.adapter_session,
         );
         let mut adapter = HostAdapter::open(
-            &self.runtime.0.outbox,
-            &namespace(self.runtime.0.settings.instance_id()),
+            &runtime.0.outbox,
+            &namespace(runtime.0.settings.instance_id()),
             host,
         )?;
         adapter.execute(context, delivery)
@@ -943,25 +946,10 @@ mod tests {
             session_id: "session",
             request_id: "request",
             prompt: "prompt",
+            attachments: &[],
             profile_json: None,
         };
-        let attached = LocalRequest::SubmitAttached {
-            session_id: "session",
-            request_id: "request",
-            prompt: "prompt",
-            attachments: &[],
-        };
-        let live = LocalRequest::Live {
-            session_id: "session",
-            after_live_checkpoint: None,
-            max_frames: None,
-        };
         assert_eq!(submit.response_start_timeout(), Duration::from_secs(90));
-        assert_eq!(
-            attached.response_start_timeout(),
-            submit.response_start_timeout()
-        );
-        assert_eq!(live.response_start_timeout(), Duration::from_secs(10));
         assert_eq!(LocalRequest::Catalog.response_start_timeout(), RPC_TIMEOUT);
     }
 
@@ -974,6 +962,7 @@ mod tests {
             session_id: "session",
             request_id: "request",
             prompt: "prompt",
+            attachments: &[],
             profile_json: None,
         };
         adapter.write_all(&0x010203_u32.to_be_bytes()).unwrap();

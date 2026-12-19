@@ -1,5 +1,6 @@
-//! Opt-in session service. Never probe a legacy local endpoint with an R2 request.
+//! Authenticated R2 session service.
 use super::*;
+use crate::api::{Command, Output};
 use crate::{HostAccessMode, HostCatalog, HostCatalogSession};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rovewire_core::{
@@ -28,7 +29,7 @@ struct ControlGrant {
 }
 
 fn restricted(op: &str, dsh: bool) -> bool {
-    dsh && op == "attempt.cancel"
+    dsh && matches!(op, "attempt.cancel" | "model.select" | "command.invoke")
         || matches!(
             op,
             "session.archive"
@@ -117,7 +118,13 @@ fn start_receipt(id: &str, client: &str, r: crate::TurnOutcome) -> Value {
     receipt
 }
 
-fn open_reply(x: &Exchange, binding: &Binding, profile: &Value, source: Option<&str>) -> Value {
+fn open_reply(
+    peer: &str,
+    x: &Exchange,
+    binding: &Binding,
+    profile: &Value,
+    source: Option<&str>,
+) -> Value {
     let checkpoint = json!({"cut":"0","has_more":true,"complete":false});
     let mut result = json!({
         "binding": {
@@ -129,6 +136,7 @@ fn open_reply(x: &Exchange, binding: &Binding, profile: &Value, source: Option<&
         },
         "session": {
             "session_id": binding.session,
+            "native_handle": handle(peer, &binding.host, &binding.workspace, &binding.native),
             "workspace_id": binding.workspace,
             "host_ref": binding.host,
             "revision": "1",
@@ -187,6 +195,10 @@ fn features(dsh: bool, write: bool) -> Vec<&'static str> {
                 "content.interleaved",
                 "session.rename",
                 "model.list",
+                "model.select",
+                "input.candidates",
+                "command.invoke",
+                "extension.invoke",
                 "session.fork",
                 "queue.update",
                 "session.archive",
@@ -263,7 +275,15 @@ fn profile(host: &str, write: bool, grants: &[&str]) -> Value {
                 _ => "read",
             };
             let mut f = json!({"name":name,"directions":[direction],"version":1});
-            if name == "extension.invoke" {
+            if name == "state.read" {
+                f["kinds"] = json!(["session.state", "session.model", "session.queue"]);
+            }
+            if name == "extension.invoke" && dsh {
+                f["kinds"] = json!(["rovewire.permissions", "rovewire.workspace.changes"]);
+                f["modes"] = json!(["catalog", "select", "summary", "diff"]);
+                f["directions"] = json!(["read", "write"]);
+            }
+            if name == "extension.invoke" && !dsh {
                 f["kinds"] = json!(["rovewire.pi.stats"]);
                 f["modes"] = json!(["read"]);
             }
@@ -287,7 +307,13 @@ fn profile(host: &str, write: bool, grants: &[&str]) -> Value {
                 f["modes"] = json!(["through"]);
             }
             if name == "model.select" {
-                f["modes"] = json!(["session"]);
+                let scope = if dsh {
+                    "session_and_host_default"
+                } else {
+                    "session"
+                };
+                f["modes"] = json!([scope]);
+                f["scope_effect"] = json!(scope);
             }
             if name == "message.submit" {
                 f["modes"] = if dsh {
@@ -351,6 +377,55 @@ impl Runtime {
         .await
         .map_err(|_| "gateway_unavailable")?
     }
+    pub(super) async fn file(
+        &self,
+        state: &State,
+        link: &Link,
+        op: String,
+        body: Value,
+    ) -> R<Value> {
+        let route = Route {
+            rt: self,
+            state,
+            link,
+        };
+        route.check().await?;
+        let peer = link.requester.clone();
+        if op == "grant" {
+            let owner = peer.clone();
+            let sid = s(&body, "session_id");
+            let b = self.db(move |j| j.binding(&owner, &sid)).await?;
+            if b.binding != body["binding_id"] || b.mode != "continue" {
+                return Err("grant_denied");
+            }
+            route.allowed(&b.host, &b.workspace, true).await?;
+            return self
+                .db(move |j| j.grant_file(&peer, &b, &s(&body, "resource_id")))
+                .await;
+        }
+        let action = match op.as_str() {
+            "begin" => "resource.begin",
+            "write" => "resource.write",
+            "finish" => "resource.finish",
+            "read" => "resource.read",
+            _ => return Err("invalid_request"),
+        };
+        let bytes = if op == "write" {
+            STANDARD
+                .decode(s(&body, "data"))
+                .map_err(|_| "invalid_request")?
+        } else {
+            vec![]
+        };
+        self.db(move |j| {
+            let (mut answer, chunk) = j.transfer(&peer, "", action, &body, &bytes)?;
+            if op == "read" {
+                answer["data"] = json!(STANDARD.encode(chunk))
+            }
+            Ok(answer)
+        })
+        .await
+    }
     pub(super) async fn exchange(&self, state: &State, link: &Link, x: &Exchange) -> Value {
         let route = Route {
             rt: self,
@@ -389,7 +464,7 @@ impl Route<'_> {
         }
         Ok(())
     }
-    async fn api(&self, dsh: bool, req: ApiRequest) -> R<ApiResponse> {
+    async fn api(&self, dsh: bool, req: Command) -> R<Output> {
         if dsh {
             if !self.rt.dsh {
                 return Err("unsupported_capability");
@@ -399,7 +474,7 @@ impl Route<'_> {
                 .dsh
                 .as_ref()
                 .ok_or("gateway_unavailable")?
-                .host_request(self.link.conn.remote_id(), &req)
+                .execute(self.link.conn.remote_id(), &req)
                 .await
                 .map_err(code)?
                 .ok_or("unsupported_capability");
@@ -420,7 +495,7 @@ impl Route<'_> {
             )
             .await
             .map_err(code)?;
-        decode::<Reply<ApiResponse>>(&data.bytes)
+        decode::<Reply<Output>>(&data.bytes)
             .and_then(Reply::into_result)
             .map_err(code)
     }
@@ -428,14 +503,14 @@ impl Route<'_> {
         match self
             .api(
                 h == DSH_HOST_REF,
-                ApiRequest::HostCatalog {
+                Command::Catalog {
                     host_refs: vec![h.into()],
                     workspace_ids: vec![],
                 },
             )
             .await?
         {
-            ApiResponse::HostCatalog(c) => Ok(c),
+            Output::Catalog(c) => Ok(c),
             _ => Err("gateway_unavailable"),
         }
     }
@@ -451,7 +526,13 @@ impl Route<'_> {
         if !self.rt.pi {
             return Err("unsupported_capability");
         }
-        let rt = self.state.host.as_ref().ok_or("gateway_unavailable")?;
+        let rt = self
+            .state
+            .host
+            .as_ref()
+            .ok_or("gateway_unavailable")?
+            .select(h)
+            .map_err(code)?;
         let p = self.link.conn.remote_id();
         if !rt.settings().can_read(w, p) || write && !rt.settings().can_continue(w, p) {
             return Err("grant_denied");
@@ -469,13 +550,16 @@ impl Route<'_> {
     }
     // A concurrent submit may still be finishing the journal. Read the
     // immutable admission without racing its writer or retrying the host.
-    async fn recover_start(&self, id: &str, digest: &str, route: &Value) -> R<Option<Value>> {
+    async fn recover_start(
+        &self,
+        x: &Exchange,
+        id: &str,
+        digest: &str,
+        route: &Value,
+    ) -> R<Option<Value>> {
         let Some(client) = route["start_client_message_id"].as_str() else {
             return Ok(None); // Legacy, non-start or non-Core intent.
         };
-        if route["host"] == DSH_HOST_REF {
-            return Ok(None);
-        }
         let peer = self.link.requester.clone();
         let sid = s(&route["target"], "session_id");
         let b = self.rt.db(move |j| j.binding(&peer, &sid)).await?;
@@ -485,6 +569,23 @@ impl Route<'_> {
             || b.mode != "continue"
         {
             return Err("stale_binding");
+        }
+        if b.host == DSH_HOST_REF {
+            let evidence = json!({"original_request_id":id,"intent_digest":digest,
+                "client_message_id":client,"mode":route["mode"]});
+            let Ok(receipt) = self.bridge(&b, x, "request.lookup", evidence).await else {
+                return Ok(None);
+            };
+            if receipt["receipt_id"] != id
+                || receipt["mode"] != route["mode"]
+                || receipt["client_message_id"] != client
+                || receipt["state"] != "queued"
+            {
+                return Ok(None);
+            }
+            return Ok(Some(
+                json!({"revision":2,"request_id":id,"op":"message.submit","result":receipt}),
+            ));
         }
         let origin = start_origin(digest, client, &b);
         let receipt = self
@@ -523,10 +624,10 @@ impl Route<'_> {
                 if !(if dsh { self.rt.dsh } else { self.rt.pi }) {
                     continue;
                 }
-                let ApiResponse::HostDescribe(list) =
-                    self.api(dsh, ApiRequest::HostDescribe).await?
-                else {
-                    return Err("gateway_unavailable");
+                let list = match self.api(dsh, Command::Describe).await {
+                    Ok(Output::Describe(list)) => list,
+                    Err("gateway_unavailable") if self.rt.dsh && self.rt.pi => continue,
+                    _ => return Err("gateway_unavailable"),
                 };
                 for h in list.hosts {
                     if b["host_refs"]
@@ -565,7 +666,10 @@ impl Route<'_> {
             binding = Some(item);
         }
         let privileged = restricted(op, host == DSH_HOST_REF);
-        let write = privileged && !matches!(op, "agent.list" | "job.list")
+        let extension_read = op == "extension.invoke"
+            && host == DSH_HOST_REF
+            && matches!(b["action"].as_str(), Some("catalog" | "summary" | "diff"));
+        let write = privileged && !extension_read && !matches!(op, "agent.list" | "job.list")
             || matches!(
                 op,
                 "session.create"
@@ -584,12 +688,12 @@ impl Route<'_> {
                     | "resource.finish"
             );
         // All supported mutation keys are ASCII and numbers are safe integers.
-        let digest = if write {
-            let canonical = serde_json::to_value(x).map_err(|_| "invalid_request")?;
-            sha256_hex(&serde_json::to_vec(&canonical).map_err(|_| "invalid_request")?)
+        let intent = if write {
+            serde_json::to_value(x).map_err(|_| "invalid_request")?
         } else {
-            String::new()
+            Value::Null
         };
+        let digest = Journal::fingerprint(&intent);
         if lookup && (!x.requires.is_empty() || !x.if_match.is_null()) {
             return Err("unsupported_semantics");
         }
@@ -617,10 +721,47 @@ impl Route<'_> {
                 } else if old != digest {
                     return Err("conflict");
                 }
-                let reply = match reply {
+                let mut reply = match reply {
                     Some(v) => Some(v),
-                    None => self.recover_start(&id, &old, &route).await?,
+                    None => self.recover_start(x, &id, &old, &route).await?,
                 };
+                // A queued receipt attests admission only. Revalidate even on
+                // idempotent replay. The journal keeps the original evidence.
+                if let Some(v) = reply.as_mut()
+                    && route["host"] != DSH_HOST_REF
+                    && v["op"] == "message.submit"
+                    && v["result"]["state"] == "queued"
+                    && matches!(v["result"]["mode"].as_str(), Some("steer" | "follow_up"))
+                {
+                    let sid = s(&route["target"], "session_id");
+                    let owner = peer.clone();
+                    let item = self.rt.db(move |j| j.binding(&owner, &sid)).await?;
+                    if item.binding != route["target"]["binding_id"] {
+                        return Err("stale_binding");
+                    }
+                    self.allowed(&item.host, &item.workspace, true).await?;
+                    let view = self
+                        .bridge(&item, x, "state.read", json!({"keys":["session.queue"]}))
+                        .await?;
+                    let receipt = &mut v["result"];
+                    let state = if view["queue_status"] == "inactive"
+                        || view["queue_epoch"].is_string()
+                            && receipt["queue_epoch"] != view["queue_epoch"]
+                    {
+                        "expired"
+                    } else if view["queue_status"] == "current"
+                        && receipt["queue_id"].is_string()
+                        && view["queue"]
+                            .as_array()
+                            .is_some_and(|q| q.iter().any(|i| i["queue_id"] == receipt["queue_id"]))
+                    {
+                        "queued"
+                    } else {
+                        "outcome_unknown"
+                    };
+                    receipt["state"] = json!(state);
+                    receipt["disposition"] = json!(state);
+                }
                 if lookup {
                     if let Some(v) = &reply
                         && matches!(v["op"].as_str(), Some("message.submit" | "command.invoke"))
@@ -631,12 +772,12 @@ impl Route<'_> {
                             let result = self
                                 .api(
                                     false,
-                                    ApiRequest::Lookup {
+                                    Command::Lookup {
                                         request_id: id.clone(),
                                     },
                                 )
                                 .await?;
-                            let ApiResponse::Lookup(crate::Lookup::Task(task)) = result else {
+                            let Output::Lookup(crate::Lookup::Task(task)) = result else {
                                 return Err("outcome_unknown");
                             };
                             if outcome["task_id"] != task.task_id {
@@ -757,7 +898,7 @@ impl Route<'_> {
                     })
                     .collect::<Vec<_>>();
                 let mut sessions=catalog.sessions.iter().filter(|a|selected(&a.workspace_id)&&a.title.to_lowercase().contains(&query)).skip(offset).take(limit+1).map(|a|json!({
-           "workspace_id":a.workspace_id,"host_ref":host,"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
+           "workspace_id":a.workspace_id,"host_ref":host,"read_only":!dsh && !a.owned,"title":a.title,"state":if a.busy{"busy"}else{"idle"},"native_handle":handle(peer,&host,&a.workspace_id,&a.native_session_id)
         })).collect::<Vec<_>>();
                 let more = sessions.len() > limit;
                 sessions.truncate(limit);
@@ -775,6 +916,11 @@ impl Route<'_> {
                 })
                 .ok_or("not_found")?;
             if !workspace.is_empty() && workspace != entry.workspace_id {
+                return Err("grant_denied");
+            }
+            // Pi cannot attest occupancy of a terminal or a sibling installation.
+            // Only a previously created continuation on this route is writable.
+            if !dsh && b["mode"] == "continue" && !entry.owned {
                 return Err("grant_denied");
             }
             workspace = entry.workspace_id.clone();
@@ -818,11 +964,27 @@ impl Route<'_> {
             return Err("unsupported_semantics");
         }
         if op == "extension.invoke"
+            && dsh
+            && (b["version"] != 1
+                || !b["value"].is_object()
+                || !matches!(
+                    (b["namespace"].as_str(), b["action"].as_str()),
+                    (Some("rovewire.permissions"), Some("catalog" | "select"))
+                        | (Some("rovewire.workspace.changes"), Some("summary" | "diff"))
+                ))
+        {
+            return Err("unsupported_semantics");
+        }
+        if op == "extension.invoke"
+            && !dsh
             && (b["namespace"] != "rovewire.pi.stats"
                 || b["version"] != 1
                 || b["action"] != "read"
                 || b["value"] != json!({}))
         {
+            return Err("unsupported_semantics");
+        }
+        if dsh && op == "model.select" && b["scope"] != "session_and_host_default" {
             return Err("unsupported_semantics");
         }
         if op == "command.invoke" {
@@ -941,7 +1103,7 @@ impl Route<'_> {
                 || content[0]["text"].as_str().is_none_or(|s| {
                     s.trim().is_empty()
                         || s.contains("[rovewire-ref:")
-                        || s.trim_start().starts_with(['/', '!'])
+                        || s.trim_start().starts_with(['/', '!', '@'])
                 })
             {
                 return Err("unsupported_semantics");
@@ -975,13 +1137,15 @@ impl Route<'_> {
             return Err("unsupported_semantics");
         }
         if write {
-            let mut route = json!({"host":host,"workspace":workspace,"target":t});
-            if !dsh && op == "message.submit" && b["mode"] == "start" {
+            let mut route = json!({"host":host,"workspace":workspace,"target":t,"op":op});
+            if op == "message.submit" && (dsh || b["mode"] == "start") {
+                route["mode"] = b["mode"].clone();
+                route["source"] = json!("panel");
                 route["start_client_message_id"] = b["client_message_id"].clone();
             }
-            let (p, key, digest) = (peer.clone(), id.clone(), digest.clone());
+            let (p, key) = (peer.clone(), id.clone());
             self.rt
-                .db(move |j| j.begin(&p, &key, &digest, &route))
+                .db(move |j| j.reserve(&p, &key, &intent, &route))
                 .await?;
         }
         let opens_child = dsh && matches!(op, "session.fork" | "session.clone");
@@ -1007,7 +1171,7 @@ impl Route<'_> {
             }
             other => other,
         });
-        if write {
+        if write && reply["error"]["code"] != "outcome_unknown" {
             let (p, v) = (peer.clone(), reply.clone());
             self.rt
                 .db(move |j| j.finish(&p, &id, &v))
@@ -1037,13 +1201,13 @@ impl Route<'_> {
                     profile[key] = value.clone();
                 }
             }
-            let req = ApiRequest::HostCreateSession {
+            let req = Command::Create {
                 request_id,
                 host_ref: h.into(),
                 workspace_id: w.into(),
                 profile_json: profile.to_string(),
             };
-            let ApiResponse::HostCreateSession(created) = self.api(dsh, req).await? else {
+            let Output::Create(created) = self.api(dsh, req).await? else {
                 return Err("outcome_unknown");
             };
             (
@@ -1058,7 +1222,7 @@ impl Route<'_> {
             let response = if dsh {
                 self.api(
                     true,
-                    ApiRequest::HostBind {
+                    Command::Bind {
                         request_id,
                         host_ref: h.into(),
                         native_session_id: entry.native_session_id,
@@ -1085,11 +1249,11 @@ impl Route<'_> {
                     )
                     .await
                     .map_err(code)?;
-                decode::<Reply<ApiResponse>>(&data.bytes)
+                decode::<Reply<Output>>(&data.bytes)
                     .and_then(Reply::into_result)
                     .map_err(code)?
             };
-            let ApiResponse::HostBind(opened) = response else {
+            let Output::Bind(opened) = response else {
                 return Err("outcome_unknown");
             };
             (opened.session_id, opened.binding_id, native)
@@ -1135,7 +1299,7 @@ impl Route<'_> {
         self.rt
             .db(move |journal| {
                 journal.finish_binding(&peer, &x.request_id, &candidate, |binding| {
-                    open_reply(&x, binding, &profile, source.as_deref())
+                    open_reply(&peer, &x, binding, &profile, source.as_deref())
                 })
             })
             .await
@@ -1164,7 +1328,14 @@ impl Route<'_> {
                 .await
                 .map_err(code)?
         } else {
-            let rt = self.state.host.clone().ok_or("gateway_unavailable")?;
+            let rt = self
+                .state
+                .host
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .select(&b.host)
+                .map_err(code)?
+                .clone();
             let peer = self.link.requester.clone();
             tokio::task::spawn_blocking(move || rt.bridge().exchange(&peer, &data))
                 .await
@@ -1187,6 +1358,7 @@ impl Route<'_> {
                 Some("session_busy") => "session_busy",
                 Some("unsupported_semantics") => "unsupported_semantics",
                 Some("outcome_unknown") => "outcome_unknown",
+                Some("backpressure") => "backpressure",
                 Some("rate_limited") => "rate_limited",
                 Some("invalid_request") => "invalid_request",
                 _ => "adaptation_incomplete",
@@ -1194,7 +1366,11 @@ impl Route<'_> {
         }
         Ok(v["result"].take())
     }
-    async fn attachments(&self, b: &Binding, items: &[Value]) -> R<Vec<crate::AttachmentRef>> {
+    async fn attachments(
+        &self,
+        b: &Binding,
+        items: &[Value],
+    ) -> R<Vec<rovewire_core::host::AttemptAttachment>> {
         let mut refs = Vec::new();
         let mut total = 0;
         let mut files = false;
@@ -1206,7 +1382,7 @@ impl Route<'_> {
             );
             let (meta, bytes) = self.rt.db(move |j| j.blob(&peer, &binding, &id)).await?;
             total += bytes.len();
-            if total > 16777216 || bytes.is_empty() {
+            if total > 16777216 {
                 return Err("payload_too_large");
             }
             let media_type = s(&meta, "media_type");
@@ -1228,26 +1404,29 @@ impl Route<'_> {
             {
                 return Err("unsupported_semantics");
             }
-            let attachment = crate::AttachmentRef {
+            crate::attachments::validate_image(&media_type, &bytes).map_err(code)?;
+            let root = self
+                .state
+                .host
+                .as_ref()
+                .ok_or("gateway_unavailable")?
+                .select(&b.host)
+                .map_err(code)?
+                .settings()
+                .data_dir()
+                .to_owned();
+            let size = bytes.len() as u64;
+            let path =
+                tokio::task::spawn_blocking(move || crate::attachments::materialize(&root, &bytes))
+                    .await
+                    .map_err(|_| "gateway_unavailable")??;
+            let attachment = rovewire_core::host::AttemptAttachment {
+                path,
                 sha256: s(&meta, "sha256"),
-                bytes: bytes.len() as u64,
+                bytes: size,
                 media_type,
                 name: meta["name"].as_str().unwrap_or("attachment").into(),
             };
-            for (i, chunk) in bytes.chunks(16384).enumerate() {
-                let request = ApiRequest::HostAttachmentChunk {
-                    session_id: b.local.clone(),
-                    attachment: attachment.clone(),
-                    offset: (i * 16384) as u64,
-                    data: STANDARD.encode(chunk),
-                };
-                let ApiResponse::HostAttachmentChunk(next) = self.api(false, request).await? else {
-                    return Err("integrity_failure");
-                };
-                if next < ((i * 16384) + chunk.len()) as u64 {
-                    return Err("integrity_failure");
-                }
-            }
             refs.push(attachment);
         }
         Ok(refs)
@@ -1330,6 +1509,7 @@ impl Route<'_> {
                     }
                 }
                 self.allowed(&b.host, &b.workspace, true).await?;
+                local["intent_digest"] = json!(digest);
                 let receipt = self.bridge(&b, x, op, local).await?;
                 if receipt["receipt_id"] != x.request_id
                     || receipt["client_message_id"] != body["client_message_id"]
@@ -1358,20 +1538,11 @@ impl Route<'_> {
                 let origin = start_origin(digest, client, &b);
                 let prompt = s(&body["content"][0], "text");
                 let content = body["content"].as_array().ok_or("invalid_request")?;
-                let req = if content.len() > 1 {
-                    let attachments = self.attachments(&b, &content[1..]).await?;
-                    ApiRequest::HostSubmitAttached {
-                        session_id: b.local,
-                        request_id,
-                        prompt,
-                        attachments,
-                    }
-                } else {
-                    ApiRequest::HostSubmit {
-                        session_id: b.local,
-                        request_id,
-                        prompt,
-                    }
+                let req = Command::Submit {
+                    request_id: request_id.clone(),
+                    session_id: b.local.clone(),
+                    prompt,
+                    files: self.attachments(&b, &content[1..]).await?,
                 };
                 let data = self
                     .state
@@ -1386,10 +1557,10 @@ impl Route<'_> {
                     )
                     .await
                     .map_err(code)?;
-                let response = decode::<Reply<ApiResponse>>(&data.bytes)
+                let response = decode::<Reply<Output>>(&data.bytes)
                     .and_then(Reply::into_result)
                     .map_err(code)?;
-                let ApiResponse::HostSubmit(r) = response else {
+                let Output::Submit(r) = response else {
                     return Err("outcome_unknown");
                 };
                 Ok(start_receipt(&x.request_id, client, r))
@@ -1410,13 +1581,13 @@ impl Route<'_> {
                 let attempt_id = s(body, "attempt_id");
                 // HostBridge submits the Core attempt ID as Pi's native journal key.
                 let request_id = attempt_id.clone();
-                let req = ApiRequest::HostCancel {
+                let req = Command::Cancel {
                     session_id: b.local,
                     attempt_id: attempt_id.clone(),
                     request_id,
                 };
                 match self.api(false, req).await? {
-                    ApiResponse::HostCancel(r)
+                    Output::Cancel(r)
                         if r.cancelled
                             && r.evidence["attempt_id"] == attempt_id
                             && r.evidence["agent_settled_aborted"] == true =>
@@ -1428,14 +1599,27 @@ impl Route<'_> {
                     _ => Err("outcome_unknown"),
                 }
             }
+            "input.candidates" | "command.invoke" if dsh => {
+                let result = self.bridge(&b, x, op, body.clone()).await?;
+                if op == "command.invoke"
+                    && (result["receipt_id"] != x.request_id
+                        || !matches!(result["state"].as_str(), Some("completed" | "failed")))
+                {
+                    return Err("outcome_unknown");
+                }
+                if op == "input.candidates" && !result["candidates"].is_array() {
+                    return Err("adaptation_incomplete");
+                }
+                Ok(result)
+            }
             "command.invoke" if !dsh => {
                 let name = s(body, "command_id");
-                let query = ApiRequest::HostInputCandidates {
+                let query = Command::Candidates {
                     session_id: b.local.clone(),
                     kind: crate::HostInputKind::Command,
                     query: name.clone(),
                 };
-                let ApiResponse::HostInputCandidates(items) = self.api(false, query).await? else {
+                let Output::Candidates(items) = self.api(false, query).await? else {
                     return Err("gateway_unavailable");
                 };
                 if items
@@ -1453,12 +1637,13 @@ impl Route<'_> {
                 } else {
                     format!("/{name} {args}")
                 };
-                let req = ApiRequest::HostSubmit {
+                let req = Command::Submit {
+                    files: vec![],
                     session_id: b.local,
                     request_id,
                     prompt,
                 };
-                let ApiResponse::HostSubmit(r) = self.api(false, req).await? else {
+                let Output::Submit(r) = self.api(false, req).await? else {
                     return Err("outcome_unknown");
                 };
                 let mut receipt = json!({"receipt_id":x.request_id,"command_id":name,"task_id":r.task_id,"state":r.state});
@@ -1473,12 +1658,12 @@ impl Route<'_> {
                 }
                 let kind = serde_json::from_value(body["kind"].clone())
                     .map_err(|_| "unsupported_semantics")?;
-                let req = ApiRequest::HostInputCandidates {
+                let req = Command::Candidates {
                     session_id: b.local,
                     kind,
                     query: s(body, "query"),
                 };
-                let ApiResponse::HostInputCandidates(items) = self.api(false, req).await? else {
+                let Output::Candidates(items) = self.api(false, req).await? else {
                     return Err("gateway_unavailable");
                 };
                 let mut v = json!({"candidates":items});
@@ -1488,6 +1673,10 @@ impl Route<'_> {
                 Ok(v)
             }
             "history.page" | "sync.pull" | "sync.ack" | "sync.snapshot" => {
+                // Read-only bindings have distinct Core views. Never import
+                // tool payloads into those views, or serve a revoked writer.
+                let details = b.mode == "continue";
+                self.allowed(&b.host, &b.workspace, details).await?;
                 if !self
                     .rt
                     .pulls
@@ -1514,7 +1703,7 @@ impl Route<'_> {
                     }
                     if op != "sync.pull" || decimal(&body["after"]) == Some(tail as u64) {
                         for page_number in 0..64 {
-                            let mut page=self.bridge(&b,x,"sync.pull",json!({"view_id":b.view,"after":checkpoint.as_str().unwrap_or("0"),"limit":256})).await?;
+                            let mut page=self.bridge(&b,x,"sync.pull",json!({"view_id":b.view,"after":checkpoint.as_str().unwrap_or("0"),"limit":256,"tool_details":details})).await?;
                             let next = page["next"].take();
                             let more = page["has_more"].as_bool().ok_or("adaptation_incomplete")?;
                             if !next.is_string() || more && next == checkpoint {
@@ -1544,7 +1733,7 @@ impl Route<'_> {
                         }
                     }
                 }
-                self.allowed(&b.host, &b.workspace, false).await?;
+                self.allowed(&b.host, &b.workspace, details).await?;
                 self.rt.db(move |j| j.page(&b, &op, &body)).await
             }
             "session.resume" | "session.rename" | "model.select" | "session.archive" => {
@@ -1688,6 +1877,19 @@ impl Route<'_> {
                     local["control_grants"] = json!(self.grants(&b.host, &b.workspace));
                 }
                 let mut v = self.bridge(&b, x, op, local).await?;
+                if dsh
+                    && let (Some(attempt), Some(source)) = (
+                        v["controls"]["active_attempt_id"].as_str(),
+                        v["controls"]["source"].as_str(),
+                    )
+                    && matches!(source, "panel" | "native")
+                {
+                    let (binding, attempt, source) =
+                        (b.binding.clone(), attempt.to_owned(), source.to_owned());
+                    self.rt
+                        .db(move |j| j.record_source(&binding, &attempt, &source))
+                        .await?;
+                }
                 if dsh && v.get("queue").is_some() {
                     if v["queue"].is_null() {
                         v.as_object_mut().unwrap().remove("queue_proof");

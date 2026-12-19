@@ -1,5 +1,9 @@
 # dsh2pi: Pi Agent as a Rovewire Host (Design and Minimal Interface Request)
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 Status: **design approved; connector and wire implemented on main.** The optional
 `host_session_v1` capability, Core binding/import state, Gateway operations and
 the DSH requester landed in runtime [#253](https://github.com/Rovewire/Rovewire/pull/253)
@@ -563,3 +567,5 @@ in runtime #253. The binding resolutions are:
 Authorized session readers receive Pi's `thinking_delta` events through
 `host_live` alongside text and tool updates. Historical reasoning projection
 remains a host policy choice.
+
+</details>

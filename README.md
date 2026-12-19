@@ -11,15 +11,15 @@ The original reference workflow is a remote project test run. One peer offers it
 
 ## Current status
 
-R1-A integrates Node Core, Gateway, Replica, and a controlled Host Adapter on this repository's main branch ([integration PR #228](https://github.com/Rovewire/Rovewire/pull/228)). Main also carries the optional [`host_session_v1` contract](docs/design/dsh2pi-host-session-wiring.md), the Gateway lifecycle and attach bridge ([#253](https://github.com/Rovewire/Rovewire/pull/253)–[#257](https://github.com/Rovewire/Rovewire/pull/257)). The separate [DSH plugin](https://github.com/Rovewire/dsh-Rovewire) has a Gateway client, the DSH sidebar and an isolated Web lab; the [Pi connector](https://github.com/Rovewire/pi-Rovewire) implements the Pi side. A WSL-hosted real chain passed at the recorded run revisions; a current-main rerun and a Windows-native real-stack package run are not recorded. See the [verification split](https://github.com/Rovewire/dsh-Rovewire/blob/main/docs/r1-native-dsh-lab.md#verification-split) before treating a lab run as evidence for a deployed host or a real cross-device Gateway.
+Use the [local acceptance page](scripts/local-agents/README.md) with matching [DSH and Pi connectors](https://github.com/Rovewire/Rovewire-Adapter). The Gateway requires `host_session_v1_r2`. Session calls use `host_exchange` with revision 2. The device file service can deliver and save a file before a conversation exists. Each session needs a separate grant to use that file.
 
 | Component | What to read |
 | --- | --- |
 | Node Core and protocol | [Core portability and durability](docs/design/r1-a-core-hardening.md), [protocol specification](crates/protocol/README.md) |
-| Gateway | [Wire and flow control](docs/design/r1-a-gateway-wire.md), [Native API contract](docs/design/r1-a-native-api-freeze.md) |
+| Gateway | [Session handshake, operations and file delivery](docs/design/host-session-r2.md), [local lifecycle](docs/design/adapter-lifecycle.md) |
 | Replica | [Replay, snapshots, and offline reads](docs/design/r1-a-replica-sync.md) |
 | Host Adapter | [Attempt lifecycle, projection, and recovery](docs/design/r1-a-host-adapter.md) |
-| Agent host connector | [Experimental R2 subset](docs/design/host-session-r2.md), [Frozen `host_session_v1` decisions](docs/design/dsh2pi-host-session-wiring.md), [interactive sessions: attachments, streaming, slash/`@`](docs/design/dsh2pi-interaction-and-streaming.md), [Pi connector](https://github.com/Rovewire/pi-Rovewire) |
+| Agent host connector | [R2 operations and limits](docs/design/host-session-r2.md), [local build instructions](https://github.com/Rovewire/Rovewire-Adapter) |
 
 To run the Rust workspace checks used by [CI](.github/workflows/protocol-interoperability.yml):
 

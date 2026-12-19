@@ -1,5 +1,9 @@
 # DSH Session capability
 
+> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+
+<details><summary>Historical design record</summary>
+
 Iroh's authenticated endpoint identity establishes the device principal. Enable
 `dsh_session_v1` on the accepting Gateway by configuring its local DSH adapter.
 The capability uses the existing `rovewire/gateway/1` ALPN and `native_api`
@@ -35,3 +39,5 @@ NDK linker and the `x86_64-linux-android` target. Generate the device key on the
 device using `keygen` and pair its public identity at the Gateway. Configure
 the requester to launch `connect` with its key file, the PC Gateway's public
 identity, and its reachable IPv4 UDP address.
+
+</details>

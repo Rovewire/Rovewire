@@ -52,6 +52,31 @@ No command starts, restarts, or stops a Pi adapter. Pi is attach-only: run
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Installation {
+    device: String,
+    runtime_env: String,
+    install_instance: String,
+    host_config: String,
+    connector: PiHostConfiguration,
+}
+
+impl Installation {
+    fn key(&self) -> Result<String, &'static str> {
+        let parts = [
+            &self.device,
+            &self.runtime_env,
+            &self.install_instance,
+            &self.host_config,
+        ];
+        if parts.iter().any(|s| s.trim().is_empty() || s.len() > 128) {
+            return Err("invalid installation identity");
+        }
+        Ok(config_fingerprint(&serde_json::to_vec(&parts).unwrap()))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Configuration {
     secret_key: Option<SecretKey>,
     allowed_peers: Vec<EndpointId>,
@@ -60,6 +85,8 @@ struct Configuration {
     relay: bool,
     dsh_host: Option<DshConfiguration>,
     pi_host: Option<PiHostConfiguration>,
+    #[serde(default)]
+    pi_hosts: Vec<Installation>,
     #[cfg(feature = "node-core")]
     database: Option<String>,
     #[cfg(feature = "node-core")]
@@ -351,20 +378,35 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .to_path_buf();
     let data_dir = data_dir(&config_path);
 
-    let pi_host = match configuration.pi_host {
-        Some(pi_host) => pi_host.activate(&config_dir)?,
-        None => None,
-    };
-    let pi_status = match &pi_host {
-        Some(settings) => PiStatus::Attach(settings.address()),
-        None => PiStatus::Disabled,
-    };
-    let pi_settings = pi_host.map(Arc::new);
+    let mut pi_settings = vec![];
+    if let Some(single) = configuration.pi_host
+        && let Some(settings) = single.activate(&config_dir)?
+    {
+        pi_settings.push(Arc::new(settings));
+    }
+    for installation in configuration.pi_hosts {
+        let key = installation.key()?;
+        if let Some(settings) = installation.connector.activate(&config_dir)? {
+            if settings.instance_id() != key
+                || pi_settings.iter().any(|p| {
+                    p.instance_id() == key
+                        || p.address() == settings.address()
+                        || p.data_dir() == settings.data_dir()
+                        || p.token_file() == settings.token_file()
+                })
+            {
+                return Err("Pi connector identity or storage collision".into());
+            }
+            pi_settings.push(Arc::new(settings));
+        }
+    }
+    let pi_status = pi_settings
+        .first()
+        .map_or(PiStatus::Disabled, |s| PiStatus::Attach(s.address()));
     #[cfg(feature = "node-core")]
-    let host_runtime = match &pi_settings {
-        Some(settings) => Some(HostRuntime::new(settings.clone())?),
-        None => None,
-    };
+    let pi_enabled = !pi_settings.is_empty() && configuration.database.is_some();
+    #[cfg(feature = "node-core")]
+    let host_runtime = HostRuntime::group(&pi_settings)?;
     // Bind the control endpoint first, then take the per-data-directory lock.
     // A concurrent starter therefore sees either no lock or a lock whose
     // endpoint is already listening.
@@ -441,25 +483,30 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .iter()
         .map(|adapter| adapter.instance_id.clone())
         .collect();
-    match &pi_settings {
-        Some(settings) => {
-            let record = AdapterRecord {
-                kind: "pi_host".into(),
-                instance_id: settings.instance_id().to_owned(),
-                address: settings.address(),
-                token_file: settings.token_file().to_path_buf(),
-                enabled: true,
-                authorized_peers: settings.authorized_peers(),
-                last_online_unix_ms: rovewire_gateway::lifecycle::adapter_reachable(
-                    settings.address(),
-                    std::time::Duration::from_millis(300),
-                )
-                .then(unix_ms),
-            };
-            registry.disable_other("pi_host", Some(&record.instance_id));
-            registry.upsert(record);
+    for record in &mut registry.adapters {
+        if record.kind == "pi_host"
+            && !pi_settings
+                .iter()
+                .any(|s| s.instance_id() == record.instance_id)
+        {
+            record.enabled = false;
         }
-        None => registry.disable_other("pi_host", None),
+    }
+    for settings in &pi_settings {
+        let record = AdapterRecord {
+            kind: "pi_host".into(),
+            instance_id: settings.instance_id().to_owned(),
+            address: settings.address(),
+            token_file: settings.token_file().to_path_buf(),
+            enabled: true,
+            authorized_peers: settings.authorized_peers(),
+            last_online_unix_ms: rovewire_gateway::lifecycle::adapter_reachable(
+                settings.address(),
+                std::time::Duration::from_millis(300),
+            )
+            .then(unix_ms),
+        };
+        registry.upsert(record);
     }
     let _ = registry.save(&data_dir);
     // Only adapters that existed before this start can have lost a previous
@@ -485,7 +532,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         // Host-bound Sessions reuse the canonical log and detail stores, so
         // their workspaces and the union of their peer lists are registered
         // here. Per-class host grants are still enforced by every handler.
-        if let Some(settings) = &pi_settings {
+        for settings in &pi_settings {
             for (workspace_id, root, peers) in settings.workspace_peers() {
                 authority.add_workspace(&workspace_id, root);
                 for peer in peers {
@@ -508,6 +555,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
+    let dsh_enabled = configuration.dsh_host.is_some();
     let gateway = if let Some(dsh) = configuration.dsh_host {
         let token = std::fs::read_to_string(dsh.token_file)?;
         gateway.with_dsh_host(DshHost::new(
@@ -526,20 +574,16 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
 
     #[cfg(feature = "node-core")]
-    let gateway = match std::env::var("ROVEWIRE_R2_BRIDGES").as_deref() {
-        Ok(s @ ("dsh" | "pi" | "dsh,pi")) => gateway.with_r2(
-            &data_dir.join("sessions-r2.db"),
-            s.contains("dsh"),
-            s.contains("pi"),
-        )?,
-        Ok(_) => return Err("invalid explicit R2 bridge selection".into()),
-        Err(_) => gateway,
+    let gateway = if dsh_enabled || pi_enabled {
+        gateway.with_r2(&data_dir.join("sessions-r2.db"), dsh_enabled, pi_enabled)?
+    } else {
+        gateway
     };
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
-    let pi_supervisor = match pi_settings.as_ref().map(|settings| (**settings).clone()) {
-        Some(settings) => Some(PiHostSupervisor::start(settings).await?),
-        None => None,
-    };
+    let mut supervisors = Vec::new();
+    for settings in pi_settings {
+        supervisors.push(PiHostSupervisor::start((*settings).clone()).await?);
+    }
 
     let handle = gateway.attach();
     if configuration.relay {
@@ -640,10 +684,10 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
             }
         }
     }
-    let pi_stopped = match pi_supervisor {
-        Some(supervisor) => supervisor.dispose().await,
-        None => Ok(()),
-    };
+    let mut pi_stopped = Ok(());
+    for supervisor in supervisors {
+        pi_stopped = pi_stopped.and(supervisor.dispose().await);
+    }
     let gateway_stopped = gateway.dispose().await;
     control.stop();
     drop(lock);
