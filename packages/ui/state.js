@@ -428,6 +428,7 @@ export function createStore() {
   return {
     status: null,
     sseConnected: false,
+    bindingReady: false,
     catalog: null,
     catalogError: false,
     newWorkspaceKey: '',
@@ -495,9 +496,9 @@ export function createStore() {
       saveStorageJson(STORAGE_KEYS.SELECTED_FILES, this.selectedFiles);
     },
 
-    saveActivePointer(session) {
-      if (!session) return;
-      saveStorageJson(STORAGE_KEYS.ACTIVE, {
+    sessionPointer(session) {
+      return {
+        instance: this.status?.instance,
         key: session.key,
         host: session.host,
         hostRef: session.hostRef,
@@ -505,7 +506,11 @@ export function createStore() {
         workspaceId: session.workspaceId,
         nativeHandle: session.nativeHandle,
         title: session.title,
-      });
+      };
+    },
+
+    saveActivePointer(session) {
+      if (session) saveStorageJson(STORAGE_KEYS.ACTIVE, this.sessionPointer(session));
     },
 
     loadActivePointer() {
@@ -518,6 +523,7 @@ export function createStore() {
       if (!host || host.state !== 'ready' || (saved.hostRef && host.hostRef !== saved.hostRef)) return null;
       const entry = this.catalog.sessions.find(item => item.host === saved.host &&
         item.workspaceId === saved.workspaceId && item.nativeHandle === saved.nativeHandle);
+      if (entry?.hostRef && entry.hostRef !== host.hostRef) return null;
       if (!entry && !host.hasMore) return null;
       // An older pointer without a recorded mode cannot authorize a continuation.
       const mode = saved.mode === 'continue' && entry?.mode === 'continue' ? 'continue' : 'read';

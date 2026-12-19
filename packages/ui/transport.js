@@ -12,17 +12,24 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
 
   let client, desired, subscribed;
   let updates = Promise.resolve();
+  function resetClient(id) {
+    client = id;
+    desired = subscribed = null;
+    updates = Promise.resolve();
+  }
   function subscribe(binding) {
+    const owner = client;
     desired = binding;
     updates = updates.then(async () => {
-      if (!client || subscribed === desired) return;
+      if (!owner || owner !== client || subscribed === desired) return;
       const next = desired;
       await requestJson('POST','/api/subscriptions',{binding_id:next || subscribed,visible:Boolean(next)});
-      subscribed = next;
-    }).catch(() => { subscribed = null; });
+      if (owner === client) subscribed = next;
+    }).catch(() => { if (owner === client) subscribed = null; });
     return updates;
   }
   async function requestJson(method, path, body, signal) {
+    const owner = client;
     const init = {
       method,
       signal, headers: { Accept: 'application/json', ...(client && {'X-Rovewire-Client':client}) },
@@ -33,6 +40,9 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     }
     const res = await fetch(prefix + path, init);
     const data = await res.json().catch(() => ({}));
+    if (owner && owner !== client) {
+      throw Object.assign(Error('连接已切换，请检查操作结果。'), { effect: 'unknown' });
+    }
     if (!res.ok) {
       const err = new Error(data.body?.message || data.message || `HTTP ${res.status}`);
       err.code = data.body?.code || data.code || (res.status === 404 ? 'not_found' : 'http_error');
@@ -188,12 +198,11 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       es.addEventListener('hello', event => {
         const hello = JSON.parse(event.data);
         if (hello.revision !== 3 || !hello.id) { es.close(); return; }
-        client = hello.id;
-        subscribed = null;
-        void subscribe(desired);
+        // Only the workbench can decide which binding is valid for this service instance.
+        resetClient(hello.id);
         handlers.onOpen?.();
       });
-      es.onerror = () => { client = null; handlers.onError?.(); };
+      es.onerror = () => { resetClient(null); handlers.onError?.(); };
       const eventNames = ['changed', 'status.changed'];
       for (const name of eventNames) {
         es.addEventListener(name, (event) => {

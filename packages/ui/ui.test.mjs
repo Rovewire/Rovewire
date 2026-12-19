@@ -4,6 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { attachmentKind, attachmentPolicy, checkAttachments, preflightFiles } from './attachments.js';
+import { createSessionRecovery } from './session-recovery.js';
+import { createHttpTransport } from './transport.js';
 import {
   formatFileReference,
   parseInlineTokens,
@@ -17,6 +19,7 @@ import {
   partitionTimelineRows,
 } from './timeline-model.js';
 import {
+  createStore,
   getHostEntries,
   hasUserEcho,
   groupSessionsByWorkspace,
@@ -29,6 +32,197 @@ import {
 
 const uiDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(uiDir, '../../apps/web');
+
+function recoveryFixture(mode = 'continue') {
+  const store = createStore();
+  const original = { host: 'agent', hostRef: 'agent:local', nativeHandle: 'native', workspaceId: 'local',
+    key: 'before', mode, generation: 35 };
+  const entry = { ...original, mode: 'continue' };
+  const catalog = { hosts: { agent: { hostRef: original.hostRef, state: 'ready' } }, sessions: [entry] };
+  const status = { ready: true, instance: 'new' };
+  store.status = { ready: true, instance: 'original' };
+  store.activeKey = original.key;
+  store.sessions.set(original.key, original);
+  store.drafts.before = 'unsent text';
+  store.pendingRequests.before = { requestId: 'unsettled' };
+  store.selectedFiles.before = ['previous-resource'];
+  const calls = [], timers = new Set();
+  const transport = {
+    async getStatus() { calls.push('status'); return { ...status }; },
+    async getCatalog() { calls.push('catalog'); return catalog; },
+    async getSnapshot(key) { calls.push(['snapshot', key]); return { session: original }; },
+    async bindSession(target) {
+      calls.push(['bind', target]);
+      return { session: { ...original, mode: target.mode, key: 'after', generation: 1 } };
+    },
+  };
+  const recovery = createSessionRecovery({
+    store, transport,
+    applyCatalog(data) { store.catalog = data; },
+    activate(session, view) {
+      store.activeKey = session.key;
+      store.sessions.set(session.key, session);
+      store.narrowView = view;
+    },
+    render() {}, invalidate() {},
+    schedule(fn) { timers.add(fn); return fn; },
+    cancel(token) { timers.delete(token); },
+  });
+  return { store, original, status, catalog, transport, timers, calls, recovery };
+}
+
+test('a restarted workbench waits for readiness and rebinds only the original native session', async () => {
+  const { recovery, status, transport, store, calls, timers } = recoveryFixture();
+  recovery.disconnect();
+  status.ready = false;
+  await recovery.open();
+  assert.deepEqual(calls, ['status']);
+  assert.equal(store.bindingReady, false);
+  assert.equal(store.sessions.size, 0);
+  assert.equal(timers.size, 1);
+  status.ready = true;
+  const getCatalog = transport.getCatalog;
+  transport.getCatalog = async () => { throw Object.assign(Error(), { status: 503 }); };
+  await recovery.check();
+  assert.equal(timers.size, 1);
+  transport.getCatalog = getCatalog;
+  await [...timers][0]();
+  assert.deepEqual(calls, ['status', 'status', 'status', 'catalog', ['bind', {
+    host: 'agent', workspaceId: 'local', nativeHandle: 'native', mode: 'continue',
+  }]]);
+  assert.equal(timers.size, 0);
+  assert.equal(store.activeKey, 'after');
+  assert.equal(store.catalog.sessions[0].boundKey, 'after');
+  assert.equal(store.bindingReady, true);
+  assert.equal(store.narrowView, 'list');
+  assert.deepEqual(store.drafts, { after: 'unsent text' });
+  assert.deepEqual(store.pendingRequests, { before: { requestId: 'unsettled' } });
+  assert.deepEqual(store.selectedFiles, { before: ['previous-resource'] });
+});
+
+test('a transient disconnect reuses a live binding and recovers an evicted binding without gaining access', async () => {
+  const { recovery, status, store, transport, calls } = recoveryFixture('read');
+  status.instance = 'original';
+  await recovery.open();
+  assert.deepEqual(calls, ['status', 'catalog', ['snapshot', 'before']]);
+  assert.equal(store.activeKey, 'before');
+  transport.getSnapshot = async () => { throw Object.assign(Error(), { code: 'stale_binding' }); };
+  await recovery.open();
+  assert.equal(calls.at(-1)[1].mode, 'read');
+  assert.equal(store.sessions.get('after').mode, 'read');
+  assert.equal(store.drafts.after, 'unsent text');
+});
+
+test('a failed restart can recover on refresh, with a reset generation and a stricter catalog permission', async () => {
+  const { recovery, status, store, transport, catalog, original, calls } = recoveryFixture();
+  status.ready = false;
+  status.startupFailed = true;
+  await recovery.open();
+  assert.equal(store.notice.kind, 'warn');
+  status.ready = true;
+  status.startupFailed = false;
+  catalog.sessions[0].mode = 'read';
+  transport.bindSession = async target => {
+    assert.equal(target.mode, 'read');
+    assert.equal(store.sessions.has(original.key), false);
+    return { session: { ...original, mode: 'read', generation: 1 } };
+  };
+  await recovery.check();
+  assert.equal(store.activeKey, 'before');
+  assert.equal(store.sessions.get('before').generation, 1);
+  assert.equal(store.notice, null);
+  assert.equal(store.drafts.before, 'unsent text');
+  await recovery.check();
+  assert.deepEqual(calls, ['status', 'status', 'catalog', 'status']);
+});
+
+test('recovery rejects a missing workspace, an unexpected binding or an access upgrade and retains local text', async () => {
+  for (const change of [
+    ({ catalog }) => { catalog.sessions[0].workspaceId = 'other'; },
+    ({ catalog }) => { catalog.hosts.agent.hostRef = 'another:installation'; },
+    ({ transport, original }) => { transport.bindSession = async () => ({ session: { ...original, nativeHandle: 'other' } }); },
+    ({ transport, original }) => { transport.bindSession = async () => ({ session: { ...original, mode: 'continue' } }); },
+    ({ transport }) => { transport.bindSession = async () => { throw Object.assign(Error(), { status: 503 }); }; },
+    ({ status }) => { status.ready = false; status.startupFailed = true; },
+  ]) {
+    const fixture = recoveryFixture('read');
+    change(fixture);
+    const { store, timers, recovery, calls } = fixture;
+    await recovery.open();
+    assert.equal(store.activeKey, null);
+    assert.equal(store.notice.kind, 'warn');
+    assert.equal(store.bindingReady, false);
+    assert.deepEqual(store.drafts, { before: 'unsent text' });
+    assert.equal(timers.size, 0);
+    assert.ok(!calls.some(c => c[0] === 'bind'));
+  }
+});
+
+test('an automatic binding cannot merge drafts or pending operations into an occupied key', async () => {
+  const { recovery, store } = recoveryFixture();
+  store.drafts.after = 'other text';
+  await recovery.open();
+  assert.equal(store.activeKey, null);
+  assert.equal(store.bindingReady, false);
+  assert.deepEqual(store.drafts, { before: 'unsent text', after: 'other text' });
+  assert.deepEqual(store.pendingRequests, { before: { requestId: 'unsettled' } });
+});
+
+test('a late automatic binding cannot switch the selected session or copy a draft after a second disconnect', async () => {
+  for (const action of ['select', 'disconnect']) {
+    const { recovery, transport, store, original } = recoveryFixture();
+    const started = Promise.withResolvers();
+    const result = Promise.withResolvers();
+    transport.bindSession = () => { started.resolve(); return result.promise; };
+    const restoring = recovery.open();
+    await started.promise;
+    recovery[action]();
+    store.activeKey = 'manual';
+    store.drafts.manual = 'another draft';
+    result.resolve({ session: { ...original, key: 'after' } });
+    await restoring;
+    assert.equal(store.activeKey, 'manual');
+    assert.deepEqual(store.drafts, { before: 'unsent text', manual: 'another draft' });
+  }
+});
+
+test('an SSE hello never replays subscriptions from a previous client, even with a delayed response', async (t) => {
+  let events;
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const original = globalThis.EventSource;
+  t.after(() => {
+    if (original) globalThis.EventSource = original;
+    else delete globalThis.EventSource;
+  });
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+  };
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    const owner = options.headers['X-Rovewire-Client'];
+    calls.push([owner, path, JSON.parse(options.body)]);
+    if (owner === 'first') await pending.promise;
+    return Response.json({});
+  });
+  const transport = createHttpTransport();
+  transport.connectEvents();
+  const hello = id => events.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify({ id, revision: 3 }) }));
+  hello('first');
+  const sending = transport.subscribe('old');
+  await Promise.resolve();
+  events.onerror();
+  hello('second');
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  await transport.subscribe('current');
+  pending.resolve();
+  await sending;
+  await transport.subscribe('current');
+  assert.deepEqual(calls, [
+    ['first', '/api/subscriptions', { binding_id: 'old', visible: true }],
+    ['second', '/api/subscriptions', { binding_id: 'current', visible: true }],
+  ]);
+});
 
 const manifest = (content, transfer_bytes = 8388608) => ({
   operations: { 'message.submit': { enabled: true, modes: ['start', 'queue', 'steer'] } },
