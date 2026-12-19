@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readHistoryWindow } from './history-window.mjs';
 import { mergeLive } from '../../packages/ui/session-stream.js';
+import { attachmentPolicy } from '../../packages/ui/attachments.js';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
@@ -117,8 +118,8 @@ export class SessionHub {
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
-  constructor({call, refs, state, getTargets, labels = {}}) {
-    Object.assign(this, {call, refs, state, getTargets, labels});
+  constructor({call, attachments, refs, state, getTargets, labels = {}}) {
+    Object.assign(this, {call, attachments, refs, state, getTargets, labels});
   }
 
   async describe() {
@@ -245,7 +246,13 @@ export class SessionHub {
       e.pending = [];
       e.claim = null;
     }
-    Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1});
+    // A host may support images while its generated provider profile only accepts text.
+    const profile = this.labels[e.host]?.localModel;
+    const imageInputDisabled = Boolean(profile && state.capabilities.content?.includes('image') &&
+      (profile.imageInput !== true || state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model));
+    const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
+    Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
+      imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
   }
 
   async historyOlder(key, {before, through}) {
@@ -268,8 +275,9 @@ export class SessionHub {
       epoch:s.profile_epoch, head:s.head, viewId:h.view_id, generation:e.generation, features:[...e.features],
       controls:c, source:c.source, activeAttemptId:c.active_attempt_id, occupancy:s.occupancy, running:e.running,
       submitModes:ops['message.submit'].enabled ? ops['message.submit'].modes : [],
+      attachmentPolicy:e.attachmentPolicy, imageInputDisabled:e.imageInputDisabled,
       capabilities:{commands:candidateKinds.includes('command'), files:candidateKinds.includes('file'),
-        candidateKinds, content:m.content, operations:ops},
+        candidateKinds, content:e.content, operations:ops},
       scopeEffect:ops['model.select'].scopes[0], model:s.model && {...s.model, provider:s.model.provider_id},
       thinkingLevel:s.model?.thinking_level ?? s.model?.reasoning_effort,
       permissions:s.permissions && {current:s.permissions.preset_id, live:s.permissions.live, items:e.presets || []},
@@ -305,14 +313,20 @@ export class SessionHub {
   async submitMessage(key, {requestId, text, mode, attemptId, acknowledgedQueueRevision, files = []}) {
     const e = this.requireSession(key);
     const s = e.state;
-    const lane = s.capabilities.operations['message.submit'].placements.find(l => l.mode === mode);
-    if (!requestId || (!lane && mode !== 'start')) fail('invalid_request');
+    const submit = s.capabilities.operations['message.submit'];
+    const lane = submit.placements.find(l => l.mode === mode);
+    if (!requestId || typeof text !== 'string' || !text.trim() || (!lane && mode !== 'start')) fail('invalid_request');
+    if (!submit.enabled || !submit.modes.includes(mode) || e.mode === 'read') fail('unsupported_capability');
     const match = {head:s.head};
     if (lane?.requires_turn) Object.assign(match, {turn_id:s.controls.turn_id, attempt_id:attemptId});
     if (lane?.requires_queue_revision) match.queue_revision = s.queue?.queue_revision;
     if (mode === 'start' && (s.queue?.status === 'unknown' || s.queue?.items.length &&
         acknowledgedQueueRevision !== s.queue.queue_revision)) fail('stale_revision');
-    const content = [{id:'text', type:'text', text}, ...files.map((resource_id,i) => ({type:'file',id:'f'+i,resource_id}))];
+    if (!Array.isArray(files)) fail('invalid_request');
+    if (files.length && mode !== 'start') fail('unsupported_semantics');
+    const parts = files.length ? await this.attachments(e, files) : [];
+    if (s.profile_epoch !== e.state.profile_epoch) fail('stale_revision');
+    const content = [{id:'text', type:'text', text}, ...parts];
     return this.write(e, 'message.submit', {client_message_id:requestId, mode, content,
       ...(acknowledgedQueueRevision && {acknowledged_queue_revision:acknowledgedQueueRevision})}, requestId, match);
   }

@@ -9,6 +9,11 @@ env_args=(PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" ROVEWIRE
 for var in ROVEWIRE_CODEX_INSTALLATION ROVEWIRE_LOCAL_ARTIFACTS ROVEWIRE_ADAPTER_PACKAGES ROVEWIRE_GATEWAY_BIN ROVEWIRE_DSH_BIN ROVEWIRE_LOCAL_PROVIDER ROVEWIRE_LOCAL_MODEL ROVEWIRE_LOCAL_BASE_URL; do
   if [[ -n "${!var:-}" ]]; then env_args+=("$var=${!var}"); fi
 done
+if [[ -v ROVEWIRE_LOCAL_IMAGE_INPUT ]]; then
+  image_input=0
+  if [[ "$ROVEWIRE_LOCAL_IMAGE_INPUT" == 1 ]]; then image_input=1; fi
+  env_args+=("ROVEWIRE_LOCAL_IMAGE_INPUT=$image_input")
+fi
 run=(/usr/bin/env -i "${env_args[@]}" /usr/bin/node service.mjs)
 case "${1:-status}" in
   serve) exec flock --nonblock --conflict-exit-code 75 --close "$runtime/service.lock" "${run[@]}" serve ;;

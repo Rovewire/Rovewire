@@ -453,6 +453,7 @@ export function createStore() {
     selectedFiles: loadStorageJson(STORAGE_KEYS.SELECTED_FILES, {}),
     deliveryStatus: '',
     uploading: false,
+    uploadKey: null,
     // Drawers & Popovers
     diagnosticsOpen: false,
     diagnosticsTab: 'overview', // 'overview' | 'session' | 'files'

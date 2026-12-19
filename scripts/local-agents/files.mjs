@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { link, mkdir, open, unlink, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { attachmentKind, checkAttachments as validateAttachments } from '../../packages/ui/attachments.js';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = message => { throw Object.assign(Error(message), { code: 'invalid_request' }); };
@@ -11,7 +12,7 @@ export async function deliver(transport, meta, bytes) {
   if (bytes.length > 8 * 1024 * 1024) fail('单文件超过上限');
   const { upload_id, offset } = await transport.transfer('begin', {
     name: meta.name, transfer_id: meta.transfer_id, bytes: String(bytes.length),
-    sha256: meta.sha256, kind: 'file', media_type: 'application/octet-stream',
+    sha256: meta.sha256, ...attachmentKind(bytes),
   });
   for (let n = Number(offset); n < bytes.length;) {
     const block = bytes.subarray(n, n + 32768);
@@ -21,6 +22,35 @@ export async function deliver(transport, meta, bytes) {
     if (Number(reply.next_offset) !== n) fail('文件进度不一致');
   }
   return transport.transfer('finish', { upload_id });
+}
+
+export async function checkAttachments(transport, entry, ids) {
+  if (!Array.isArray(ids) || ids.length > 8 || ids.some(id => typeof id !== 'string' || !id)
+    || new Set(ids).size !== ids.length) fail('每轮最多 8 个不同附件');
+  const items = [];
+  // Validate the entire immutable selection before granting any session access.
+  for (const id of ids) {
+    const item = await transport.transfer('finish', { upload_id: id });
+    if (item.resource_id !== id) fail('附件标识不一致');
+    items.push(item);
+  }
+  validateAttachments(entry, items);
+  return items;
+}
+
+export async function grantAttachments(transport, entry, ids) {
+  const items = await checkAttachments(transport, entry, ids);
+  const parts = [];
+  for (const item of items) {
+    const resource_id = item.resource_id;
+    const grant = await transport.transfer('grant', { ...entry.target, resource_id });
+    if (['sha256', 'bytes', 'kind', 'media_type'].some(field => grant[field] !== item[field])) {
+      fail('附件授权与送达信息不一致');
+    }
+    parts.push({ id: `file-${parts.length}`, type: grant.kind, resource_id });
+  }
+  // Pi accepts text, then images, then files. Preserve order within each group.
+  return parts.sort((a, b) => Number(b.type === 'image') - Number(a.type === 'image'));
 }
 
 export function saveName(original, index) {
@@ -65,17 +95,4 @@ export async function saveCopy(transport, id) {
     }
     fail('重名副本过多');
   } finally { await unlink(tmp); }
-}
-
-export async function checkAttachments(transport, manifest, ids) {
-  if (!ids.length) return;
-  if (!manifest.content.includes('file')) fail('当前绑定不支持文件');
-  let total = 0;
-  for (const id of ids) {
-    const meta = await transport.transfer('finish', {upload_id:id});
-    const size = Number(meta.bytes);
-    if (meta.resource_id !== id || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024) fail('文件引用无效');
-    total += size;
-    if (total > 16 * 1024 * 1024) fail('附件总量超过上限');
-  }
 }

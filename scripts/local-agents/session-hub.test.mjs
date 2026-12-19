@@ -2,7 +2,97 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
+import {grantAttachments} from './files.mjs';
 import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
+import {preflightFiles} from '../../packages/ui/attachments.js';
+
+test('generated model restrictions block images before upload and grant without disabling files', async () => {
+  const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
+    operations:{'message.submit':{enabled:true, modes:['start'], placements:[]},
+      'model.select':{enabled:false, scopes:[]}}};
+  const localModel = {provider:'p',model:'m',imageInput:false};
+  const model = {provider_id:'p',model_id:'m'};
+  const calls = [];
+  const transfer = async (op, body) => {
+    calls.push(op);
+    return {resource_id:body.upload_id, kind:'image', media_type:'image/png', bytes:'16', sha256:'digest'};
+  };
+  const hub = new SessionHub({refs:{custom:'h'},labels:{custom:{localModel}},
+    attachments:(e,ids) => grantAttachments({transfer},e,ids),call:async op => {
+      if (op === 'history.page') return {records:[], cut:'0', view_id:'v'};
+      assert.equal(op,'state.read');
+      return {head:'h1',profile_epoch:'1',model,capabilities:manifest,controls:{can_submit:true},
+        pending_interactions_summary:{count:0}};
+    }});
+  const entry = hub.register({host_ref:'h',workspace_id:'w'},
+    {binding_id:'b',session_id:'s',manifest,mode:'continue',session:{}});
+  const refresh = async () => { await hub.syncSession(entry); return hub.snapshot(entry); };
+  const png = new File([Uint8Array.of(137,80,78,71,13,10,26,10)],'capture.png');
+  const text = new File(['plain'],'notes.txt');
+  const off = await refresh();
+  assert.equal(off.attachmentPolicy,null);
+  assert.deepEqual(off.capabilities.content,['text']);
+  await assert.rejects(preflightFiles([png],off),/模型未启用图片输入/);
+  await assert.rejects(hub.submitMessage('b',{requestId:'req',mode:'start',text:'hi',files:['capture']}),
+    {code:'unsupported_semantics'});
+  assert.deepEqual(calls,['finish']);
+  manifest.content.push('file');
+  const filesOnly = await refresh();
+  await preflightFiles([text],filesOnly);
+  await assert.rejects(preflightFiles([text,png],filesOnly),/模型未启用图片输入/);
+  localModel.imageInput = true;
+  await preflightFiles([png,text],await refresh());
+  for (const other of [{provider_id:'p',model_id:null},{provider_id:'q',model_id:'m'},{provider_id:'p',model_id:'n'}]) {
+    Object.assign(model,other);
+    await assert.rejects(preflightFiles([png],await refresh()),/模型未启用图片输入/);
+  }
+  delete hub.labels.custom.localModel;
+  await preflightFiles([png],await refresh());
+  assert.deepEqual(manifest.content,['text','image','file']);
+});
+
+test('R3 submits a verified screenshot only to its binding and refreshes limits with state', async () => {
+  const target = {binding_id:'b', session_id:'s'};
+  const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
+    operations:{'message.submit':{enabled:true, modes:['start','queue'], placements:[{mode:'queue'}]},
+      'model.select':{enabled:false, scopes:[]}}};
+  const grants = [], messages = [];
+  const transfer = async (op, body) => {
+    const meta = {kind:'image', media_type:'image/png', bytes:'32769', sha256:'digest'};
+    if (op === 'finish') return {...meta, resource_id:body.upload_id};
+    assert.equal(op,'grant');
+    grants.push(body);
+    return meta;
+  };
+  const hub = new SessionHub({refs:{local:'h'}, attachments:(e,ids) => grantAttachments({transfer},e,ids),
+    call:async (op, t, body, id, match) => {
+      assert.deepEqual(t,target);
+      if (op === 'history.page') return {records:[], cut:'0', view_id:'v'};
+      if (op === 'state.read') return {head:'h1', profile_epoch:manifest.profile_epoch,
+        capabilities:manifest, controls:{can_submit:true}, pending_interactions_summary:{count:0}};
+      assert.equal(op,'message.submit');
+      messages.push({body,id,match});
+      return {receipt:{state:'accepted'}};
+    }});
+  const entry = hub.register({host_ref:'h',workspace_id:'w'},{...target, manifest, mode:'continue', session:{}});
+  await hub.syncSession(entry);
+  assert.deepEqual(hub.snapshot(entry).attachmentPolicy,{images:true,files:false,fileBytes:8388608});
+  const input = {requestId:'request', text:'read this', mode:'start', files:['screenshot']};
+  await assert.rejects(hub.submitMessage('b',{...input,mode:'queue'}),{code:'unsupported_semantics'});
+  await assert.rejects(hub.submitMessage('b',{...input,text:' '}),{code:'invalid_request'});
+  assert.equal(grants.length,0);
+  await hub.submitMessage('b',input);
+  assert.deepEqual(grants,[{...target,resource_id:'screenshot'}]);
+  assert.deepEqual(messages[0].body.content.map(part => part.type),['text','image']);
+  assert.equal(messages[0].body.content[1].resource_id,'screenshot');
+  assert.deepEqual(messages[0].match,{profile_epoch:'1', head:'h1'});
+  manifest.profile_epoch = '2';
+  manifest.limits.transfer_bytes = 32768;
+  await hub.syncSession(entry);
+  await assert.rejects(hub.submitMessage('b',{...input,requestId:'second'}),{code:'payload_too_large'});
+  assert.equal(grants.length,1);
+  assert.equal(messages.length,1);
+});
 
 test('arbitrary host names have the same read-only handshake and no inferred modes', async () => {
   const operations = {'session.create':{enabled:false},'message.submit':{enabled:true}};

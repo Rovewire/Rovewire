@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { attachmentKind, attachmentPolicy, checkAttachments, preflightFiles } from './attachments.js';
 import {
   formatFileReference,
   parseInlineTokens,
@@ -28,6 +29,56 @@ import {
 
 const uiDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(uiDir, '../../apps/web');
+
+const manifest = (content, transfer_bytes = 8388608) => ({
+  operations: { 'message.submit': { enabled: true, modes: ['start', 'queue', 'steer'] } },
+  content, limits: { transfer_bytes },
+});
+const image = bytes => ({ kind: 'image', media_type: 'image/png', bytes });
+
+test('DSH preflight uses R3 transfer limits and shares the batch budget with checked images', async () => {
+  const png = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), new Uint8Array(32760)], 'screen.dat');
+  const content = ['text', 'image'];
+  const session = { attachmentPolicy: attachmentPolicy(manifest(content)) };
+  const larger = new File([png, 'x'], 'screen.png');
+  await preflightFiles([png, larger], session);
+  await preflightFiles([png], session, [image(8388608), image(8388608 - png.size)]);
+  await assert.rejects(preflightFiles([larger], session, [image(8388608), image(8388608 - png.size)]), /16 MiB/);
+  await assert.rejects(preflightFiles([png, larger], session, Array(7).fill(image(1))), /8 个/);
+  await assert.rejects(preflightFiles([png, new File(['text'], 'fake.png', { type: 'image/png' })], session), /PNG/);
+  session.attachmentPolicy = attachmentPolicy(manifest(content, 32768));
+  await preflightFiles([png], session);
+  await assert.rejects(preflightFiles([larger], session), /32 KiB/);
+});
+
+test('image detection distinguishes common screen captures from ordinary binary files', () => {
+  for (const [content, type] of [
+    [Uint8Array.of(255, 216, 255), 'image/jpeg'],
+    [Buffer.from('GIF89a'), 'image/gif'],
+    [Buffer.from('GIF87a'), 'image/gif'],
+    [Buffer.from('RIFF1234WEBP'), 'image/webp'],
+  ]) assert.deepEqual(attachmentKind(content), { kind: 'image', media_type: type });
+  assert.deepEqual(attachmentKind(Buffer.from('RIFF1234WAVE')), { kind: 'file', media_type: 'application/octet-stream' });
+});
+
+test('Pi checks total and per-item limits and only accepts attachments on start', () => {
+  const content = ['text', 'image', 'file'];
+  const file = { kind: 'file', media_type: 'application/octet-stream', bytes: '8388608' };
+  const session = { attachmentPolicy: attachmentPolicy(manifest(content)) };
+  checkAttachments(session, [image(8388608), file]);
+  assert.throws(() => checkAttachments(session, [image(8388608), file, file]), /16 MiB/);
+  assert.throws(() => checkAttachments({ ...session, running: true }, [file]), /等待/);
+  assert.throws(() => checkAttachments({ ...session, mode: 'read' }, [file]), /不支持附件/);
+  assert.throws(() => checkAttachments(session, [image(8388609)]), /8 MiB/);
+  assert.throws(() => checkAttachments(session, Array(9).fill(image(10))), /8 个/);
+  session.attachmentPolicy = attachmentPolicy(manifest(content, 2048));
+  assert.throws(() => checkAttachments(session, [image(2049)]), /2 KiB/);
+  assert.equal(attachmentPolicy(manifest(['text'])), null);
+  assert.equal(attachmentPolicy(manifest(content, 0)), null);
+  const disabled = manifest(content);
+  disabled.operations['message.submit'].enabled = false;
+  assert.equal(attachmentPolicy(disabled), null);
+});
 
 test('streaming markdown parses headings, lists, tables, and unclosed code fences safely', () => {
   const input = [

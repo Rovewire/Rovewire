@@ -1,4 +1,5 @@
 import { sendModes, occupancyLabels } from './session-stream.js';
+import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
  *
@@ -1476,7 +1477,10 @@ export function createConversationView(rootEl, callbacks) {
     const canCancel = isRunning && session.controls?.can_cancel && session.features?.includes('attempt.cancel');
 
     const selectedIds = store.selectedFiles[session.key] || [];
-    const attachedFiles = store.inbox.filter((f) => selectedIds.includes(f.resource_id));
+    const attachedFiles = selectedIds.map(id => store.inbox.find(f => f.resource_id === id)
+      ?? { resource_id: id, name: '附件已失效，请移除后重新选择' });
+    const uploadingHere = store.uploading && store.uploadKey === session.key;
+    const attachments = session.attachmentPolicy;
     const sending = store.sending.has(session.key);
     const pendingReq = !sending && store.pendingRequests[session.key];
 
@@ -1524,7 +1528,7 @@ export function createConversationView(rootEl, callbacks) {
       chipItems.push(
         el(
           'span',
-          { class: 'composer-chip is-file', title: `${file.name} (${file.bytes} B)` },
+          { class: 'composer-chip is-file', title: file.bytes == null ? file.name : `${file.name} (${file.bytes} B)` },
           el('span', { text: file.name }),
           el(
             'button',
@@ -1596,7 +1600,7 @@ export function createConversationView(rootEl, callbacks) {
           class: 'btn-secondary composer-queue-send-btn',
           type: 'button',
           hidden: !draftValue.trim(),
-          disabled: store.selectingSession || store.uploading || sending,
+          disabled: store.selectingSession || uploadingHere || sending,
           title: '发送后续消息',
           'aria-label': '发送后续消息',
           onclick: () => callbacks.onSend?.(),
@@ -1626,7 +1630,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || isReadOnly || !sendModes(session).length || store.uploading || store.selectingSession || sending,
+            disabled: !hostOnline || isReadOnly || !sendModes(session).length || uploadingHere || store.selectingSession || sending,
             title: store.claimedCommand ? '执行命令' : session.occupancy === 'external_unknown' ? '尝试续聊' : '发送 (Enter)',
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -1648,8 +1652,10 @@ export function createConversationView(rootEl, callbacks) {
             id: 'attach-btn',
             class: 'btn-ghost icon-only compact',
             type: 'button',
-            disabled: isReadOnly || store.uploading || !session.capabilities?.content.includes('file'),
-            title: store.uploading ? '文件送达中…' : '添加本地文件附件',
+            disabled: isReadOnly || store.selectingSession || store.uploading || !attachments,
+            title: session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
+              : !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
+              : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
           },
           plusIcon(16)

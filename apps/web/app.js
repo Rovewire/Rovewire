@@ -7,6 +7,7 @@ import { sendModes } from '../../packages/ui/session-stream.js';
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
+import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
 import {
   createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, resolveWorkspaceGroupKey, workspaceChoices,
@@ -462,9 +463,14 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
 
-  if (store.uploading) return setNotice('warn', '请等待文件送达完成');
+  if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '请等待文件送达完成');
   if (files.length && (store.claimedCommand || trimmed.startsWith('/'))) {
     return setNotice('warn', '命令不接受附件，请先取消勾选文件');
+  }
+  try {
+    checkAttachments(session, selectedAttachments(files));
+  } catch (err) {
+    return setNotice('warn', err.message);
   }
 
   // Case 1: Claimed backend command
@@ -988,17 +994,48 @@ function pickTriggerItem(item) {
   }
 }
 
-// --- Stage 3 Local File Upload & Save Copy ---
-async function handleFilesPicked(fileList) {
-  const key = store.activeKey;
+// A picker belongs to the composer that opened it. Inbox delivery needs no session.
+let pickerKey;
+function pickFiles(key) {
+  pickerKey = key;
+  filePicker.click();
+}
+
+function selectedAttachments(ids) {
+  return ids.map(id => store.inbox.find(item => item.resource_id === id));
+}
+
+function toggleAttachment(key, resourceId, attach) {
+  if (!key || store.selectingSession) return;
+  const current = store.selectedFiles[key] || [];
+  const next = attach ? [...new Set([...current, resourceId])] : current.filter(id => id !== resourceId);
+  try {
+    if (attach) checkAttachments(store.sessions.get(key), selectedAttachments(next));
+    store.selectedFiles[key] = next;
+    store.saveFiles();
+    store.deliveryStatus = '';
+  } catch (err) {
+    store.deliveryStatus = err.message;
+  }
+  renderAll();
+}
+
+async function handleFilesPicked(files, key) {
+  const session = key ? store.sessions.get(key) : null;
+  const report = (kind, text) => {
+    store.deliveryStatus = text;
+    if (key && store.activeKey === key && !store.selectingSession) setNotice(kind, text);
+    if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+  };
   store.uploading = true;
+  store.uploadKey = key;
   filePicker.disabled = true;
   renderAll();
   try {
-    for (const file of fileList) {
-      if (file.size > 8388608) throw Error('单文件不能超过 8 MiB');
-      store.deliveryStatus = `正在送达 ${file.name}…`;
-      setNotice('info', store.deliveryStatus);
+    if (key && !session) throw Error('会话已失效，请重新打开会话');
+    await preflightFiles(files, session, selectedAttachments(store.selectedFiles[key] || []));
+    for (const file of files) {
+      report('info', `正在送达 ${file.name}…`);
       const bytes = new Uint8Array(await file.arrayBuffer());
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       const sha256 = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -1012,26 +1049,32 @@ async function handleFilesPicked(fileList) {
         sha256,
         data: blocks.join(''),
       });
-      if (meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) {
+      if (!meta.resource_id || meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) {
         throw Error('文件交付校验失败');
       }
       store.inbox.unshift(meta);
       if (key) {
         const cur = store.selectedFiles[key] || [];
         if (!cur.includes(meta.resource_id)) {
+          // A turn or a restored draft can change the selection during transfer.
+          try {
+            checkAttachments(store.sessions.get(key), [...selectedAttachments(cur), meta]);
+          } catch (err) {
+            store.saveFiles();
+            throw Error(`${file.name} 已送达收发箱，未附加到会话。${err.message}`);
+          }
           store.selectedFiles[key] = [...cur, meta.resource_id];
         }
       }
       store.saveFiles();
-      store.deliveryStatus = `文件 ${file.name} 已送达，已附带到当前输入框。`;
-      setNotice('good', store.deliveryStatus);
+      report('good', key ? `已附加 ${file.name}` : `${file.name} 已送达收发箱`);
       renderAll();
     }
   } catch (err) {
-    store.deliveryStatus = err.message;
-    setNotice('error', `文件送达失败：${err.message}`);
+    report('error', err.message);
   } finally {
     store.uploading = false;
+    store.uploadKey = null;
     filePicker.disabled = false;
     filePicker.value = '';
     renderAll();
@@ -1214,15 +1257,8 @@ const conversationView = createConversationView(conversationRoot, {
     } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
   },
   onLookupPending: () => void handleLookupPending(),
-  onPickFiles: () => filePicker.click(),
-  onToggleFileAttachment: (key, resourceId, attach) => {
-    const cur = store.selectedFiles[key] || [];
-    store.selectedFiles[key] = attach
-      ? (cur.includes(resourceId) ? cur : [...cur, resourceId])
-      : cur.filter((id) => id !== resourceId);
-    store.saveFiles();
-    renderAll();
-  },
+  onPickFiles: () => pickFiles(store.activeKey),
+  onToggleFileAttachment: toggleAttachment,
   onClearClaimedCommand: () => {
     store.claimedCommand = null;
     conversationView.render(store);
@@ -1277,16 +1313,8 @@ const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
     store.diagnosticsTab = tab;
     diagnosticsDrawer.render(store);
   },
-  onPickFiles: () => filePicker.click(),
-  onToggleFileAttachment: (key, resourceId, attach) => {
-    if (!key) return;
-    const cur = store.selectedFiles[key] || [];
-    store.selectedFiles[key] = attach
-      ? (cur.includes(resourceId) ? cur : [...cur, resourceId])
-      : cur.filter((id) => id !== resourceId);
-    store.saveFiles();
-    renderAll();
-  },
+  onPickFiles: () => pickFiles(null),
+  onToggleFileAttachment: toggleAttachment,
   onSaveFileCopy: (resourceId) => handleSaveFileCopy(resourceId),
 });
 
@@ -1306,7 +1334,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 filePicker.addEventListener('change', (event) => {
-  if (event.target.files?.length) void handleFilesPicked(event.target.files);
+  const key = pickerKey === undefined ? store.activeKey : pickerKey;
+  pickerKey = undefined;
+  if (event.target.files?.length) void handleFilesPicked([...event.target.files], key);
 });
 
 // --- SSE Event Stream via Thin Transport ---
