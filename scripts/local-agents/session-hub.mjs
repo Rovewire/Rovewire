@@ -113,12 +113,17 @@ export function renderHistoryRecords(records) {
           value: val,
         });
       }
+    } else if (rec.kind === 'turn.changed' && typeof p.turn_id === 'string' && p.turn_id &&
+        (!rec.turn_id || rec.turn_id === p.turn_id) && ['completed','failed','interrupted','unknown'].includes(p.status)) {
+      rows.push({ kind:'turn', cursor, occurredAt, turnId:p.turn_id, attemptId:rec.attempt_id, status:p.status });
     } else if (rec.kind === 'gap.recorded') {
       rows.push({
         kind: 'gap',
         cursor,
         occurredAt,
         code: String(p.code ?? 'gap'),
+        ...(p.code === 'authentication' && p.path === '/assistant' && p.disposition === 'not_recorded' &&
+          {authTurnId:rec.entity_id, attemptId:rec.attempt_id}),
       });
     }
   }

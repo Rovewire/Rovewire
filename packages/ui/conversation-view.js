@@ -555,6 +555,7 @@ export function createConversationView(rootEl, callbacks) {
     const prefix = `${key}:`;
     const segParts = segments.map((seg) => {
       if (seg.type === 'user') return `u:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'turn-outcome') return `t:${seg.cursor}:${seg.status}:${seg.text}`;
       if (seg.type === 'assistant') return `a:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
       if (seg.type === 'file-changes') {
         const changeKey = `${key}:${seg.seq}`;
@@ -641,6 +642,11 @@ export function createConversationView(rootEl, callbacks) {
     for (const seg of segments) {
       if (seg.type === 'user') {
         nodes.push(userBubble(seg.text, seg.media));
+      } else if (seg.type === 'turn-outcome') {
+        const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
+        nodes.push(el('div', {
+          class: `composer-notice is-${tone}`, role: 'status', 'data-turn-status': seg.status, text: seg.text,
+        }));
       } else if (seg.type === 'process-group') {
         nodes.push(renderProcessGroup(seg, store, session.key));
       } else if (seg.type === 'file-changes') {

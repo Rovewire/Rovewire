@@ -417,6 +417,15 @@ function orderedRows(rows, liveByCallId) {
 export function buildTimelineSegments(rows, commands = [], { isRunning = false, liveTools = [] } = {}) {
   const { visibleRows, diagnosticsGaps } = partitionTimelineRows(rows);
   const rawItems = [];
+  const outcomes = new Map();
+  for (const [index, row] of (rows || []).entries()) {
+    if (row?.kind !== 'turn') continue;
+    const previous = rows[index - 1];
+    const auth = previous?.kind === 'gap' && previous.authTurnId === row.turnId &&
+      (!previous.attemptId || !row.attemptId || previous.attemptId === row.attemptId) &&
+      /^\d+$/.test(previous.cursor) && String(BigInt(previous.cursor) + 1n) === row.cursor;
+    outcomes.set(row.turnId, { row, auth });
+  }
 
   const liveByCallId = new Map();
   for (const t of Array.isArray(liveTools) ? liveTools : []) {
@@ -427,6 +436,20 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   const persistedToolCallIds = new Set();
 
   for (const [i, row] of orderedRows(visibleRows, liveByCallId).entries()) {
+
+    if (row.kind === 'turn') {
+      const latest = outcomes.get(row.turnId);
+      if (latest?.row !== row || row.status === 'completed') continue;
+      const text = {
+        failed: latest.auth
+          ? '本轮认证失败。请在当前宿主的独立环境中登录或更新凭据，然后重试。'
+          : '本轮执行失败，请在宿主中查看执行记录。',
+        interrupted: '本轮已中断。',
+        unknown: '本轮结果未确认，请先核对宿主记录，避免重复执行。',
+      }[row.status];
+      if (text) rawItems.push({ type: 'turn-outcome', cursor: row.cursor, status: row.status, text });
+      continue;
+    }
 
     if (row.kind === 'user') {
       const text = safeString(row.text);

@@ -3,9 +3,49 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { SessionHub } from './session-hub.mjs';
-import { createStore, getHostEntries, workspaceChoices, launchTarget } from '../../packages/ui/state.js';
+import { SessionHub, renderHistoryRecords } from './session-hub.mjs';
+import { createStore, getHostEntries, workspaceChoices, launchTarget, reconcileCancelNotice } from '../../packages/ui/state.js';
+import { buildTimelineSegments } from '../../packages/ui/timeline-model.js';
 import { sendModes } from '../../packages/ui/session-stream.js';
+
+test('durable outcomes render once with authentication guidance only for the matching assistant gap', () => {
+  const gap = {kind:'gap.recorded',entity_id:'turn',cursor:'11',payload:{code:'authentication',path:'/assistant',
+    disposition:'not_recorded',required:false,recoverable:true}};
+  const outcome = (status,cursor='12') => ({kind:'turn.changed',cursor,payload:{turn_id:'turn',status}});
+  const project = (...records) => buildTimelineSegments(renderHistoryRecords(records));
+  const failure = project(gap,outcome('failed'));
+  assert.equal(failure.segments.length,1);
+  assert.equal(failure.diagnosticsGaps.length,1);
+  assert.match(failure.segments[0].text,/登录或更新凭据/);
+  assert.equal(project(gap).segments.length,0);
+  assert.equal(project(outcome('running'),outcome('completed','13')).segments.length,0);
+  for (const previous of [{...gap,entity_id:'other'},{...gap,cursor:'9'},
+    {...gap,payload:{...gap.payload,path:'/tool'}},{...gap,payload:{...gap.payload,code:'other'}}]) {
+    assert.match(project(previous,outcome('failed')).segments[0].text,/执行失败/);
+  }
+  const interrupted = project(outcome('interrupted'),outcome('interrupted','13'));
+  assert.equal(interrupted.segments.length,1);
+  assert.match(interrupted.segments[0].text,/已中断/);
+  assert.match(project(gap,outcome('unknown')).segments[0].text,/结果未确认/);
+});
+
+test('cancellation waits for a new committed outcome for its binding, view and matching turn or attempt', () => {
+  const cancelTarget = {key:'key',viewId:'view',cut:'7',turnId:'turn',attemptId:'attempt'};
+  const pending = {kind:'warn',text:'pending',cancelTarget};
+  const row = {kind:'turn',cursor:'8',turnId:'turn',status:'interrupted'};
+  const snapshot = {key:'key',viewId:'view',rows:[row]};
+  for (const update of [{key:'other'},{viewId:'new'},{rows:[],running:false},{rows:[{...row,turnId:'other'}]},
+    {rows:[{...row,attemptId:'other'}]},{rows:[{...row,cursor:'7'}]},{rows:[{...row,status:'running'}]}]) {
+    assert.equal(reconcileCancelNotice(pending,{...snapshot,...update}),pending);
+  }
+  for (const status of ['failed','interrupted','unknown']) {
+    assert.equal(reconcileCancelNotice(pending,{...snapshot,rows:[{...row,status}]}),null);
+  }
+  const done = reconcileCancelNotice(pending,{...snapshot,rows:[{...row,status:'completed'}]});
+  assert.match(done.text,/已结束/);
+  const anotherNotice = {kind:'info',text:'other'};
+  assert.equal(reconcileCancelNotice(anotherNotice,snapshot),anotherNotice);
+});
 
 test('isolated CLI launch profiles', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'rw-installations-'));

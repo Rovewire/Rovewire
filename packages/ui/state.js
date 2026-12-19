@@ -411,6 +411,19 @@ export function hasUserEcho(rows, send) {
   });
 }
 
+// Only a committed result for this exact target can settle an accepted stop.
+export function reconcileCancelNotice(notice, session) {
+  const target = notice?.cancelTarget;
+  if (!target || target.key !== session.key || target.viewId !== session.viewId || !/^\d+$/.test(target.cut)) return notice;
+  const result = session.rows?.findLast(row => row.kind === 'turn' &&
+    ['completed', 'failed', 'interrupted', 'unknown'].includes(row.status) &&
+    (target.turnId ? row.turnId === target.turnId : target.attemptId && row.attemptId === target.attemptId) &&
+    (!target.attemptId || !row.attemptId || row.attemptId === target.attemptId) &&
+    /^\d+$/.test(row.cursor) && BigInt(row.cursor) > BigInt(target.cut));
+  if (!result) return notice;
+  return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
+}
+
 export function createStore() {
   return {
     status: null,
