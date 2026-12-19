@@ -1,14 +1,4 @@
-/**
- * Decoupled Sidebar View (Antigravity minimalist skeleton).
- *
- * Features:
- * - Minimal search + single "+ 新建会话" Secondary button with Directory + Dynamic Agent popover
- * - Normalized full-path working-directory grouping (never raw UUIDs, disambiguates same basename)
- * - Crisp Agent icons on left, relative time / running pulse / amber dot on right
- * - External/read-only sessions dimmed with "外部运行中" / "只读" label
- * - Minimal top-right filter menu dynamically derived from `store.status.hosts`
- * - Compact footer: environment label ("WSL: Ubuntu"), theme toggle, dynamic host dots & diagnostics trigger
- */
+import { renderSessionLauncher } from './session-launcher.js';
 import { el } from './dom.js';
 import {
   agentIcon,
@@ -26,7 +16,6 @@ import {
   getHostEntries,
   groupSessionsByWorkspace,
   hostLabel,
-  resolveWorkspaceGroupKey,
 } from './state.js';
 
 const THEME_LABELS = {
@@ -38,146 +27,15 @@ const THEME_LABELS = {
 export function createSidebarView(rootEl, callbacks) {
   let searchInputEl = null;
   let listScrollEl = null;
-  let selectedNewDirKey = '';
 
-  function buildWorkspaceChoices(store, hostEntries) {
-    const workspaces = store.catalog?.workspaces || [];
-    const byKey = new Map();
-
-    for (const w of workspaces) {
-      const info = resolveWorkspaceGroupKey(w.workspaceId, w.host, workspaces);
-      const groupKey = info?.key || 'name:local';
-      const baseName = info?.baseName || '本地工作区';
-      let entry = byKey.get(groupKey);
-      if (!entry) {
-        entry = {
-          key: groupKey,
-          baseName,
-          parentName: info?.parentName || '',
-          fullPath: info?.fullPath || '',
-          dirName: baseName,
-          byHost: new Map(),
-        };
-        byKey.set(groupKey, entry);
-      }
-      if (w.canCreate !== false) {
-        entry.byHost.set(w.host, w.workspaceId);
-      }
-    }
-
-    // Disambiguate colliding basenames across distinct full paths
-    const choices = [...byKey.values()];
-    const baseCounts = new Map();
-    for (const c of choices) {
-      const k = c.baseName.toLowerCase();
-      baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
-    }
-    for (const c of choices) {
-      if ((baseCounts.get(c.baseName.toLowerCase()) || 0) > 1 && c.parentName) {
-        c.dirName = `${c.baseName} (${c.parentName})`;
-      }
-    }
-
-    // Fallback when catalog hasn't arrived yet but status has host targets
-    if (!choices.length && hostEntries.length) {
-      const fallback = { key: 'name:rovewire', dirName: 'Rovewire', fullPath: '', byHost: new Map() };
-      for (const h of hostEntries) {
-        if (h.workspaceId) fallback.byHost.set(h.host, h.workspaceId);
-      }
-      if (fallback.byHost.size) choices.push(fallback);
-    }
-
-    return choices;
-  }
-
-  function renderNewSessionPopover(store, hostEntries) {
+  function renderNewSessionPopover(store) {
     if (!store.newSessionPopoverOpen) return null;
-    const dirs = buildWorkspaceChoices(store, hostEntries);
-    if (!selectedNewDirKey || !dirs.some((d) => d.key === selectedNewDirKey)) {
-      selectedNewDirKey = dirs[0]?.key || '';
-    }
-    const activeDir = dirs.find((d) => d.key === selectedNewDirKey) || { key: '', dirName: 'Rovewire', byHost: new Map() };
-
-    const dirSection = dirs.length > 0
-      ? el(
-          'div',
-          { class: 'popover-section' },
-          el('div', { class: 'popover-label', text: '目标工作目录' }),
-          el(
-            'div',
-            { class: 'popover-dir-list' },
-            ...dirs.map((d) =>
-              el(
-                'button',
-                {
-                  class: `popover-option${d.key === activeDir.key ? ' is-selected' : ''}`,
-                  type: 'button',
-                  title: d.fullPath || d.dirName,
-                  onclick: (e) => {
-                    e.stopPropagation();
-                    selectedNewDirKey = d.key;
-                    render(store);
-                  },
-                },
-                folderIcon(14),
-                el('span', { class: 'popover-option-title', text: d.dirName })
-              )
-            )
-          )
-        )
-      : null;
-
-    const hostRows = hostEntries.map((h) => {
-      const hostKey = h.host;
-      const connected = Boolean(h.connected);
-      const wsId = activeDir.byHost.get(hostKey) || h.workspaceId || '';
-      const canLaunch = connected && Boolean(wsId || hostKey);
-      const modelHint = h.catalogModel || store.status?.model || '';
-
-      return el(
-        'button',
-        {
-          class: `popover-agent-row${connected ? '' : ' is-offline'}`,
-          type: 'button',
-          disabled: !canLaunch,
-          'data-host': hostKey,
-          onclick: (e) => {
-            e.stopPropagation();
-            callbacks.onCreateSession?.(hostKey, wsId);
-          },
-        },
-        agentIcon(hostKey, 20),
-        el(
-          'div',
-          { class: 'popover-agent-info' },
-          el('div', { class: 'popover-agent-name', text: h.label || hostLabel(hostKey, store.status) }),
-          el('div', {
-            class: 'popover-agent-sub',
-            text: connected ? (modelHint || '已连接 · 就绪') : `离线 (${h.status || '未连接'})`,
-          })
-        ),
-        el('span', { class: `status-dot ${connected ? 'is-good' : 'is-danger'}` })
-      );
-    });
-
-    return el(
-      'div',
-      {
-        class: 'popover-panel new-session-popover',
-        role: 'dialog',
-        'aria-label': '新建会话',
-        onclick: (e) => e.stopPropagation(),
-      },
-      dirSection,
-      el(
-        'div',
-        { class: 'popover-section' },
-        el('div', { class: 'popover-label', text: '选择 Agent 启动' }),
-        hostRows.length
-          ? el('div', { class: 'popover-agent-list' }, ...hostRows)
-          : el('div', { class: 'trigger-note', text: '尚未发现可用宿主' })
-      )
-    );
+    return el('div', {
+      class: 'popover-panel new-session-popover',
+      role: 'dialog',
+      'aria-label': '新建会话',
+      onclick: (e) => e.stopPropagation(),
+    }, renderSessionLauncher(store, callbacks));
   }
 
   function renderFilterPopover(store, counts, hostEntries) {
@@ -325,15 +183,13 @@ export function createSidebarView(rootEl, callbacks) {
       }
     );
 
-    const anyHostOnline = hostEntries.some((h) => h.connected);
-
     const newBtn = el(
       'button',
       {
         id: 'new-session-btn',
         class: 'btn-secondary sidebar-new-btn',
         type: 'button',
-        disabled: !anyHostOnline,
+        disabled: store.selectingSession,
         'aria-expanded': String(store.newSessionPopoverOpen),
         onclick: (e) => {
           e.stopPropagation();
@@ -382,7 +238,7 @@ export function createSidebarView(rootEl, callbacks) {
         'div',
         { class: 'sidebar-action-wrap' },
         newBtn,
-        renderNewSessionPopover(store, hostEntries)
+        renderNewSessionPopover(store)
       ),
       el(
         'div',
@@ -432,10 +288,20 @@ export function createSidebarView(rootEl, callbacks) {
     );
 
     const listChildren = [...renderHostOfflineNotices(store)];
+    if (store.notice && store.narrowView === 'list') {
+      listChildren.unshift(el('div', {
+        class: 'launch-message mobile-notice',
+        role: store.notice.kind === 'error' ? 'alert' : 'status',
+        text: store.notice.text,
+      }));
+    }
 
-    if (!store.catalog) {
+    if (store.catalogError) {
+      listChildren.push(el('div', { class: 'sidebar-empty', role: 'alert', text: '目录刷新失败，请重试' }));
+    }
+    if (!store.catalog && !store.catalogError) {
       listChildren.push(el('div', { class: 'sidebar-empty', text: '正在加载会话目录…' }));
-    } else if (!groups.length) {
+    } else if (store.catalog && !groups.length) {
       const emptyMsg = store.statusFilter === 'awaiting'
         ? '暂无待处理会话'
         : store.statusFilter === 'running'

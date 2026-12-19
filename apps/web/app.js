@@ -7,7 +7,9 @@
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
-import { createStore, getHostEntries, hasUserEcho, hostLabel } from '../../packages/ui/state.js';
+import {
+  createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, resolveWorkspaceGroupKey, workspaceChoices,
+} from '../../packages/ui/state.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
@@ -28,6 +30,7 @@ const diagnosticsRoot = document.querySelector('#diagnostics-root');
 const filePicker = document.querySelector('#file-picker');
 
 let triggerReqId = 0;
+let catalogRequest = 0;
 
 applyTheme(store.theme);
 bindGlobalRipple(document);
@@ -87,15 +90,24 @@ function closeTriggerMenu() {
 }
 
 async function fetchCatalog() {
+  const request = ++catalogRequest;
   try {
-    store.catalog = await transport.getCatalog({
-      host: store.hostFilter,
-      query: store.searchQuery.trim(),
-    });
-    renderSidebarAndDrawer();
-  } catch (err) {
-    setNotice('error', `目录刷新失败：${err.message}`);
+    // Session filters must not narrow the launcher's list of available workspaces.
+    const catalog = await transport.getCatalog();
+    if (request !== catalogRequest) return;
+    store.catalog = catalog;
+    store.catalogError = false;
+    if (!store.newWorkspaceKey) {
+      const dirs = workspaceChoices(catalog.workspaces);
+      const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
+      store.newWorkspaceKey = first?.key || '';
+    }
+  } catch {
+    if (request !== catalogRequest) return;
+    store.catalogError = true;
   }
+  renderSidebarAndDrawer();
+  if (!store.activeKey) conversationView.render(store);
 }
 
 async function loadMoreCatalog(hostKey, pageToken) {
@@ -103,7 +115,6 @@ async function loadMoreCatalog(hostKey, pageToken) {
     const nextData = await transport.getCatalog({
       host: hostKey,
       page: pageToken,
-      query: store.searchQuery.trim(),
     });
     if (store.catalog) {
       store.catalog.hosts[hostKey] = nextData.hosts[hostKey];
@@ -302,52 +313,47 @@ function activateSession(session) {
   renderAll();
 }
 
-async function createSession(host, workspaceId = '') {
-  closeAllPopovers();
+async function selectSession(host, action, request) {
   const gen = ++store.selectionGen;
-  setNotice('info', `正在创建 ${hostLabel(host, store.status)} 新会话…`);
+  store.selectingSession = true;
+  closeAllPopovers();
+  store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
+  renderAll();
   try {
-    const res = await transport.createSession({ host, workspaceId });
+    const { session } = await request();
     if (gen !== store.selectionGen) return;
-    activateSession(res.session);
-    setNotice(null, '');
+    if (!session?.key) throw new Error('会话不可用');
+    store.selectingSession = false;
+    store.notice = null;
+    activateSession(session);
     void fetchCatalog();
   } catch (err) {
     if (gen !== store.selectionGen) return;
-    setNotice('error', `新建 ${hostLabel(host, store.status)} 会话失败（${err.code}）：${err.message}`);
+    store.selectingSession = false;
+    store.notice = { kind: 'error', text: `${action}会话失败：${err.message}` };
+    renderAll();
   }
 }
 
-async function openCatalogSession(item) {
-  closeAllPopovers();
-  const gen = ++store.selectionGen;
-  setNotice('info', `正在打开 ${hostLabel(item.host, store.status)} 会话…`);
-  try {
-    let session;
-    if (item.boundKey && store.sessions.has(item.boundKey)) {
-      const res = await transport.getSnapshot(item.boundKey);
-      session = res.session;
-    } else if (item.nativeHandle) {
-      const res = await transport.bindSession({
-        host: item.host,
-        workspaceId: item.workspaceId,
-        nativeHandle: item.nativeHandle,
-        title: item.title,
-        mode: item.mode,
-      });
-      session = res.session;
-    } else if (item.boundKey) {
-      const res = await transport.getSnapshot(item.boundKey);
-      session = res.session;
+function createSession(host, workspaceId) {
+  if (!workspaceId || store.selectingSession || store.catalogError) return;
+  return selectSession(host, '新建', () => transport.createSession({ host, workspaceId }));
+}
+
+function openCatalogSession(item) {
+  return selectSession(item.host, '打开', () => {
+    if (item.boundKey && (store.sessions.has(item.boundKey) || !item.nativeHandle)) {
+      return transport.getSnapshot(item.boundKey);
     }
-    if (!session || gen !== store.selectionGen) return;
-    activateSession(session);
-    setNotice(null, '');
-    void fetchCatalog();
-  } catch (err) {
-    if (gen !== store.selectionGen) return;
-    setNotice('error', `打开会话失败（${err.code}）：${err.message}`);
-  }
+    if (!item.nativeHandle) throw new Error('缺少会话信息');
+    return transport.bindSession({
+      host: item.host,
+      workspaceId: item.workspaceId,
+      nativeHandle: item.nativeHandle,
+      title: item.title,
+      mode: item.mode,
+    });
+  });
 }
 
 async function syncActiveSession() {
@@ -396,7 +402,19 @@ async function ensureBackendCommands(key) {
 }
 
 async function runLocalCommand(cmd) {
-  if (cmd.host) return createSession(cmd.host);
+  if (cmd.host) {
+    const session = store.sessions.get(store.activeKey);
+    const workspaces = store.catalog?.workspaces;
+    const current = resolveWorkspaceGroupKey(session?.workspaceId, session?.host, workspaces);
+    const directory = workspaceChoices(workspaces).find((dir) => dir.key === current?.key);
+    const host = getHostEntries(store.status, store.catalog).find((entry) => entry.host === cmd.host);
+    const target = launchTarget(directory, host);
+    if (store.catalogError || !target.workspaceId) {
+      setNotice('error', '无法在当前工作目录启动此 Agent，请从「新建会话」选择目录。');
+      return;
+    }
+    return createSession(cmd.host, target.workspaceId);
+  }
   if (cmd.id === 'sync') return syncActiveSession();
   if (cmd.id === 'clear-draft') {
     if (store.activeKey) store.saveDraft(store.activeKey, '');
@@ -412,7 +430,7 @@ async function runLocalCommand(cmd) {
 
 async function handleSend({ confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session) return;
+  if (!session || store.selectingSession) return;
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
@@ -1014,8 +1032,15 @@ const sidebarView = createSidebarView(sidebarRoot, {
     store.modelPopoverOpen = false;
     store.permissionsPopoverOpen = false;
     store.pendingModelConfirm = null;
+    const inline = conversationRoot.querySelector('.session-launcher');
+    if (inline?.getClientRects().length) {
+      inline.querySelector('select, button')?.focus();
+      sidebarView.render(store);
+      return;
+    }
     store.newSessionPopoverOpen = !store.newSessionPopoverOpen;
     sidebarView.render(store);
+    sidebarRoot.querySelector('.launch-folder select')?.focus();
   },
   onToggleFilterPopover: () => {
     store.newSessionPopoverOpen = false;
@@ -1027,10 +1052,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
   },
   onFilterChange: ({ statusFilter, hostFilter }) => {
     if (statusFilter !== undefined) store.statusFilter = statusFilter;
-    if (hostFilter !== undefined) {
-      store.hostFilter = hostFilter;
-      void fetchCatalog();
-    }
+    if (hostFilter !== undefined) store.hostFilter = hostFilter;
     store.filterPopoverOpen = false;
     sidebarView.render(store);
   },
@@ -1060,7 +1082,8 @@ const conversationView = createConversationView(conversationRoot, {
     store.narrowView = 'list';
     shellRoot.dataset.view = store.narrowView;
   },
-  onQuickCreate: (host) => void createSession(host),
+  onCreateSession: (host, wsId) => void createSession(host, wsId),
+  onRefresh: () => void fetchCatalog(),
   onSyncSession: () => void syncActiveSession(),
   onLoadOlder: () => void loadOlderHistory(),
   onToggleDiagnostics: (tab = 'session') => {
@@ -1244,7 +1267,7 @@ function connectEvents() {
     onOpen: () => {
       store.sseConnected = true;
       renderSidebarAndDrawer();
-      void fetchCatalog();
+      if (store.catalog || store.catalogError) void fetchCatalog();
       if (store.activeKey) void syncActiveSession();
     },
     onError: () => {
@@ -1253,7 +1276,11 @@ function connectEvents() {
     },
     onEvent: (type, msg) => {
       if (type === 'status') {
-        store.status = msg;
+        // Periodic status frames carry new envelope fields even when nothing changed.
+        // Replacing controls on every heartbeat would dismiss an open native picker.
+        const { seq, at, type: eventType, ...status } = msg;
+        if (JSON.stringify(status) === JSON.stringify(store.status)) return;
+        store.status = status;
         renderAll();
         return;
       }
@@ -1342,17 +1369,16 @@ function connectEvents() {
 }
 
 async function restorePreviousSession() {
-  const gen = store.selectionGen;
   const saved = store.loadActivePointer();
-  if (!saved) return;
+  if (!saved || store.selectionGen) return;
   try {
     const res = await transport.getSnapshot(saved.key);
-    if (gen === store.selectionGen) activateSession(res.session);
+    if (!store.selectionGen) activateSession(res.session);
     return;
   } catch {
     // Backend may have restarted without index entry; fall back to nativeHandle re-bind.
   }
-  if (saved.nativeHandle && saved.host && saved.workspaceId) {
+  if (!store.selectionGen && saved.nativeHandle && saved.host && saved.workspaceId) {
     try {
       const res = await transport.bindSession({
         host: saved.host,
@@ -1360,7 +1386,7 @@ async function restorePreviousSession() {
         nativeHandle: saved.nativeHandle,
         title: saved.title,
       });
-      if (gen === store.selectionGen) activateSession(res.session);
+      if (!store.selectionGen) activateSession(res.session);
     } catch {
       // Ignore if session no longer exists.
     }

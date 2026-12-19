@@ -19,6 +19,7 @@ import {
   plusIcon,
   pulseIcon,
   refreshIcon,
+  rovewireMark,
   sendIcon,
   shieldIcon,
   sparkIcon,
@@ -27,7 +28,8 @@ import {
 } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
-import { getHostEntries, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
+import { renderSessionLauncher } from './session-launcher.js';
+import { hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
 
 /**
  * Renders unified diff text with subtle color-coded added/removed/hunk lines.
@@ -169,34 +171,18 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function renderEmptyStage(store) {
-    const hostEntries = getHostEntries(store.status, store.catalog);
-    const onlineHosts = hostEntries.filter((h) => h.connected);
-    const quickButtons = onlineHosts.map((h, index) =>
-      el(
-        'button',
-        {
-          class: index === 0 ? 'btn-primary empty-start-btn' : 'btn-secondary empty-start-btn',
-          type: 'button',
-          'data-host': h.host,
-          onclick: () => callbacks.onQuickCreate?.(h.host),
-        },
-        agentIcon(h.host, 16),
-        el('span', { text: `新建 ${h.label || hostLabel(h.host, store.status)} 对话` })
+    return el('div', { class: 'empty-stage' },
+      el('div', { class: 'launch-panel' },
+        rovewireMark(50),
+        el('h1', { text: '新建会话' }),
+        el('p', { text: '选择工作目录，然后选择要使用的 Agent。' }),
+        renderSessionLauncher(store, callbacks),
+        store.notice && el('div', {
+          class: 'launch-message',
+          role: store.notice.kind === 'error' ? 'alert' : 'status',
+          text: store.notice.text,
+        })
       )
-    );
-
-    return el(
-      'div',
-      { class: 'empty-stage' },
-      el('div', { class: 'empty-emblem' }, el('span', { class: 'empty-emblem-dot' })),
-      el('h2', { class: 'empty-title', text: 'Rovewire 本地多 Agent 工作台' }),
-      el('p', {
-        class: 'empty-subtitle',
-        text: '从左侧选择工作目录中的历史对话续接，或直接发起一个新的本地 Agent 会话。',
-      }),
-      onlineHosts.length
-        ? el('div', { class: 'empty-actions' }, ...quickButtons)
-        : el('div', { class: 'empty-offline-hint', text: '正在等待本地宿主就绪，可点击左下角「诊断」查看连接状态。' })
     );
   }
 
@@ -1585,7 +1571,7 @@ export function createConversationView(rootEl, callbacks) {
       id: 'composer-input',
       class: 'composer-textarea',
       rows: 1,
-      disabled: isReadOnly,
+      disabled: isReadOnly || store.selectingSession,
       placeholder: isReadOnly
         ? '此会话由外部终端管理，当前为只读模式'
         : store.claimedCommand
@@ -1610,9 +1596,9 @@ export function createConversationView(rootEl, callbacks) {
             'button',
             {
               id: 'queue-send-btn',
+              disabled: store.selectingSession || sending,
               class: 'btn-secondary composer-queue-send-btn',
               type: 'button',
-              disabled: sending,
               title: '加入队列 / 引导',
               onclick: () => callbacks.onSend?.(),
             },
@@ -1643,7 +1629,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || isReadOnly || store.uploading || sending,
+            disabled: !hostOnline || isReadOnly || store.uploading || store.selectingSession || sending,
             title: store.claimedCommand ? '执行命令' : '发送 (Enter)',
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -1694,7 +1680,7 @@ export function createConversationView(rootEl, callbacks) {
       renderTriggerMenu(store),
       el(
         'div',
-        { class: `composer-box${isReadOnly ? ' is-readonly' : ''}` },
+        { inert: store.selectingSession, class: `composer-box${isReadOnly ? ' is-readonly' : ''}` },
         isReadOnly
           ? el(
               'div',
