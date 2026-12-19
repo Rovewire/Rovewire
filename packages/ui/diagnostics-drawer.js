@@ -35,9 +35,10 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       el(
         'dl',
         { class: 'diag-kv' },
-        el('dt', { text: '环境' }), el('dd', { text: 'WSL: Ubuntu' }),
+        el('dt', { text: '环境' }), el('dd', { text: s.environment || store.catalog?.environment || '本机' }),
         el('dt', { text: '实时通道' }), el('dd', { text: store.sseConnected ? 'SSE 已连接' : 'SSE 重连中' }),
-        el('dt', { text: '默认模型' }), el('dd', { text: s.model || '-' }),
+        ...(hostEntries.some(h => h.credentials !== null)
+          ? [el('dt', { text: '默认模型' }), el('dd', { text: s.model || '-' })] : []),
         ...(nativeEntry
           ? [
               el('dt', { text: `${nativeEntry.label} 原首页` }),
@@ -60,7 +61,8 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     const hostCards = hostEntries.map((h) => {
       const key = h.host;
       const proof = h.proof;
-      const proofText = proof?.verified
+      const managed = h.credentials === null;
+      const proofText = managed ? '在会话中验证' : proof?.verified
         ? `已验证 (${proof.marker})`
         : !h.credentials
           ? '缺少本机凭据'
@@ -84,8 +86,8 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
           'dl',
           { class: 'diag-kv' },
           el('dt', { text: 'Host Ref' }), el('dd', { text: h.hostRef || '-' }),
-          el('dt', { text: '目录模型' }), el('dd', { text: h.catalogModel || s.model || '-' }),
-          el('dt', { text: '凭据状态' }), el('dd', { text: h.credentials ? '已就绪' : '缺失' }),
+          el('dt', { text: '目录模型' }), el('dd', { text: h.catalogModel || (managed ? '由宿主管理' : s.model || '-') }),
+          el('dt', { text: '凭据状态' }), el('dd', { text: managed ? '由宿主管理' : h.credentials ? '已就绪' : '缺失' }),
           el('dt', { text: '实测模型' }), el('dd', { text: proof?.providerModel || '无' }),
           el('dt', { text: '标记验证' }), el('dd', { text: proofText })
         )

@@ -10,7 +10,7 @@ import { createHttpTransport } from '../../packages/ui/transport.js';
 import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
 import {
-  createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, resolveWorkspaceGroupKey, workspaceChoices,
+  createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
@@ -314,6 +314,7 @@ function installSnapshot(session) {
   const pending = store.pendingRequests[session.key];
   if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
   reconcileOutgoing(session);
+  store.notice = reconcileCancelNotice(store.notice, session);
 }
 
 function activateSession(session) {
@@ -477,7 +478,7 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   // Case 1: Claimed backend command
   if (store.claimedCommand) {
     if (session.capabilities?.commands === false) {
-      setNotice('warn', '发送首条消息恢复会话后可用（当前宿主尚未激活命令调用）');
+      setNotice('warn', '当前会话不支持宿主命令');
       return;
     }
     const cmd = store.claimedCommand;
@@ -521,7 +522,7 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
     }
 
     if (session.capabilities?.commands === false) {
-      setNotice('warn', `发送首条消息恢复会话后可用（已拦截 /${cmdName}，不会发给模型）`);
+      setNotice('warn', `当前会话不支持宿主命令，已拦截 /${cmdName}，不会发给模型`);
       return;
     }
 
@@ -723,13 +724,21 @@ async function handleCancel() {
   const key = session.key;
   store.cancelling.add(key);
   store.queueConfirm = null;
+  const pending = { kind: 'warn', text: '正在停止当前生成…', cancelTarget: {
+    key, cut: session.cut, viewId: session.viewId, turnId: session.controls?.turn_id, attemptId: session.activeAttemptId,
+  } };
+  store.notice = pending;
   renderConversationAndDrawer();
-  setNotice('warn', '正在停止当前生成…');
   try {
     const res = await transport.cancelTurn(key, { attemptId: session.activeAttemptId });
     if (res.snapshot) installSnapshot(res.snapshot);
-    if (res.result?.receipt?.state === 'accepted') setNotice('warn','停止请求已受理，等待结算');
-    else if (res.status === 'cancelled' || res.result?.receipt?.state === 'completed') {
+    if (store.activeKey !== key || store.notice !== pending) return;
+    const receipt = res.result?.receipt;
+    if ((receipt?.attempt_id && receipt.attempt_id !== pending.cancelTarget.attemptId) ||
+        (receipt?.turn_id && pending.cancelTarget.turnId && receipt.turn_id !== pending.cancelTarget.turnId)) {
+      pending.text = '停止回执与当前轮次不符，请核对执行记录。';
+    } else if (receipt?.state === 'accepted') pending.text = '停止请求已受理，等待结算';
+    else if (res.status === 'cancelled' || receipt?.state === 'completed') {
       const qLen = res.snapshot?.queue?.length || 0;
       const queueNote = qLen > 0 ? `；队列仍保留 ${qLen} 条待处理消息` : '';
       setNotice('good', `已停止本轮生成${queueNote}`);
@@ -737,11 +746,14 @@ async function handleCancel() {
       setNotice('info', res.message || '当前轮已自然结束');
     } else if (res.status === 'target_changed') {
       setNotice('warn', res.message || '目标轮次已变化');
-    } else if (res.status === 'outcome_unknown') {
-      setNotice('warn', res.message || '尚未收到宿主中止确认');
+    } else if (res.status === 'outcome_unknown' || receipt?.state === 'outcome_unknown') {
+      pending.text = '尚未收到宿主中止确认';
     }
   } catch (err) {
-    setNotice('error', `停止失败（${err.code}）：${err.message}`);
+    if (store.activeKey !== key || store.notice !== pending) return;
+    if (!err.code || ['http_error','outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
+      pending.text = '尚未收到宿主中止确认，请核对执行记录。';
+    } else setNotice('error', `停止失败（${err.code}）：${err.message}`);
   } finally {
     store.cancelling.delete(key);
     renderAll();
@@ -862,7 +874,7 @@ async function updateTriggerMenu(text, cursorPos) {
     let note = '';
 
     if (session.capabilities?.commands === false) {
-      note = '发送首条消息恢复会话后可用（当前宿主尚未激活 / 命令候选）';
+      note = '当前会话仅提供本地命令';
     } else {
       try {
         const res = await transport.getCandidates(session.key, { kind: 'command', query });
@@ -909,7 +921,7 @@ async function updateTriggerMenu(text, cursorPos) {
     let note = '';
 
     if (session.capabilities?.files === false) {
-      note = '发送首条消息恢复会话后可用（当前宿主尚未激活 @ 文件候选）';
+      note = '当前会话不支持 @ 文件候选';
     } else {
       try {
         const calls = [transport.getCandidates(session.key, { kind: 'file', query })];
@@ -1364,7 +1376,7 @@ function connectEvents() {
   });
 }
 
-async function restorePreviousSession() {
+async function restorePreviousSession(catalogReady) {
   const saved = store.loadActivePointer();
   if (!saved || store.selectionGen) return;
   try {
@@ -1374,14 +1386,11 @@ async function restorePreviousSession() {
   } catch {
     // Backend may have restarted without index entry; fall back to nativeHandle re-bind.
   }
-  if (!store.selectionGen && saved.nativeHandle && saved.host && saved.workspaceId) {
+  await catalogReady;
+  const binding = store.restoreBinding(saved);
+  if (!store.selectionGen && binding) {
     try {
-      const res = await transport.bindSession({
-        host: saved.host,
-        workspaceId: saved.workspaceId,
-        nativeHandle: saved.nativeHandle,
-        title: saved.title,
-      });
+      const res = await transport.bindSession(binding);
       if (!store.selectionGen) activateSession(res.session);
     } catch {
       // Ignore if session no longer exists.
@@ -1398,7 +1407,8 @@ async function init() {
     renderAll();
   }
   connectEvents();
-  await Promise.all([fetchCatalog(), restorePreviousSession()]);
+  const catalogReady = fetchCatalog();
+  await Promise.all([catalogReady, restorePreviousSession(catalogReady)]);
 }
 
 void init();

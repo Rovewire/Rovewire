@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { cliHostSpec, cliLabels } from './cli-hosts.mjs';
 import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
@@ -28,6 +29,7 @@ export const labels = {
     ...Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port], localModel}])),
   }),
   ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true}}),
+  ...cliLabels(),
 };
 export const credentials = host => labels[host].isolated ? null : existsSync(credential(host));
 export async function bridge() {
@@ -96,7 +98,8 @@ function identityForBridge() {
   return execFileSync(gateway, ['bridge','--config',config,'--print-identity'], { encoding: 'utf8' }).trim();
 }
 
-export function hostSpec(host, identity) {
+export function hostSpec(host, identity, claudeEnvironment) {
+  if (labels[host].cli) return cliHostSpec(host, identity, claudeEnvironment);
   if (labels[host].isolated) {
     const {home, state, workspace:folder, exe, verified_writer, known} = nativeConfig;
     const token_file = root + '/codex-auth';
@@ -133,7 +136,7 @@ function grants(peer) { return { read_peers: [peer], continue_peers: [peer], cre
 export function controlGrants(identity, refs, targets) {
   const list = Object.keys(refs).filter(h => targets[h]).map(h => ({
     peer:identity, host:refs[h], workspace:targets[h],
-    operations:['model.list','model.select','input.candidates','command.invoke','extension.invoke','attempt.cancel',
+    operations:labels[h]?.cli ? ['attempt.cancel'] : ['model.list','model.select','input.candidates','command.invoke','extension.invoke','attempt.cancel',
       'interaction.claim','interaction.read','interaction.respond','attempt.retry','queue.update','session.release',
       'permission.list','permission.select','reasoning.select','changes.summary','changes.diff'],
   }));
@@ -142,9 +145,12 @@ export function controlGrants(identity, refs, targets) {
 
 export function configure(identity, hosts) {
   const id = hosts.includes('dsh') ? readFileSync(root + '/workspace-id','utf8').trim() : undefined;
+  const isolated = hosts.filter(h => labels[h]?.isolated);
   json(config, { allowed_peers: [identity], bind_addr: ip + ':17864', relay: false, database: root + '/core-r3.sqlite',
-    session_hosts: hosts.includes('codex') ? {'codex:local':{address:ip+':17866',token_file:root+'/codex-auth',
-      workspaces:{local:[identity]},creation_grants:{local:[identity]}}} : {},
+    session_hosts: Object.fromEntries(isolated.map(h => [labels[h].ref, {
+      address:ip+':'+labels[h].ports[0], token_file:root+'/'+h+'-auth',
+      workspaces:{local:[identity]}, creation_grants:{local:[identity]},
+    }])),
     workspaces: id ? [{ id, root: workspace, peers: [identity] }] : [],
     dsh_host: id ? { address: ip + ':17862', token_file: root + '/dsh-auth', creation_grants: { [id]: [identity] } } : undefined,
     pi_hosts: installations.filter(i => hosts.includes(i.host)).map(i => ({
@@ -153,5 +159,6 @@ export function configure(identity, hosts) {
         workspaces: { 'local-pi': { root: workspace, ...grants(identity) } } }
     }))
   });
-  return { dsh:id, ...(hosts.includes('codex') && {codex:'local'}), ...Object.fromEntries(hosts.filter(h => installations.some(i => i.host === h)).map(h => [h, 'local-pi'])) };
+  return { dsh:id, ...Object.fromEntries(isolated.map(h => [h, 'local'])),
+    ...Object.fromEntries(hosts.filter(h => installations.some(i => i.host === h)).map(h => [h, 'local-pi'])) };
 }

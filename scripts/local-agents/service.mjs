@@ -11,10 +11,12 @@ import { resolve } from 'node:path';
 import { here, root, packages, gateway, model, provider, ip, credential, repoRoot, webAppDir, uiPackageDir } from './paths.mjs';
 import { labels, credentials, bridge, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
+import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 process.umask(0o077);
 const control = process.platform === 'win32' ? '\\\\.\\pipe\\rovewire-agents-r3' : root + '/control.sock';
 const action = process.argv[2];
+const claudeEnvironment = action === 'serve' ? takeClaudeEnvironment() : {};
 if (action === 'serve') {
   // The launcher holds the exclusive flock for the lifetime of this process.
   mkdirSync(root, { recursive: true });
@@ -110,19 +112,21 @@ async function launch(host, identity) {
     if (await reachable(port)) { row.status = 'port_busy_' + port; return false; }
   }
   let spec;
-  try { spec = hostSpec(host,identity); }
+  try { spec = hostSpec(host,identity,claudeEnvironment); }
   catch (e) { row.status = code(e); return false; }
   const {args,env} = spec;
   const child = spawn(process.execPath, args, {
-    cwd: root + '/workspace',
+    cwd: spec.cwd ?? root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
     stdio: ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe'],
-    detached: true,
+    detached: !(labels[host].cli && process.platform === 'win32'),
+    windowsHide: true,
   });
   child.stderr?.on('data', chunk => {
     try {
       const err = JSON.parse(String(chunk));
-      if (labels[host].isolated) row.failure = {code:code(err), remedy:err.remedy, detected_version:err.detected_version};
+      if (labels[host].cli) row.failure = {code:code(err)};
+      else if (labels[host].isolated) row.failure = {code:code(err), remedy:err.remedy, detected_version:err.detected_version};
     } catch { /* Unstructured native output may contain private data. */ }
   });
   children.set(host, child);

@@ -555,6 +555,7 @@ export function createConversationView(rootEl, callbacks) {
     const prefix = `${key}:`;
     const segParts = segments.map((seg) => {
       if (seg.type === 'user') return `u:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'turn-outcome') return `t:${seg.cursor}:${seg.status}:${seg.text}`;
       if (seg.type === 'assistant') return `a:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
       if (seg.type === 'file-changes') {
         const changeKey = `${key}:${seg.seq}`;
@@ -641,6 +642,11 @@ export function createConversationView(rootEl, callbacks) {
     for (const seg of segments) {
       if (seg.type === 'user') {
         nodes.push(userBubble(seg.text, seg.media));
+      } else if (seg.type === 'turn-outcome') {
+        const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
+        nodes.push(el('div', {
+          class: `composer-notice is-${tone}`, role: 'status', 'data-turn-status': seg.status, text: seg.text,
+        }));
       } else if (seg.type === 'process-group') {
         nodes.push(renderProcessGroup(seg, store, session.key));
       } else if (seg.type === 'file-changes') {
@@ -1485,7 +1491,7 @@ export function createConversationView(rootEl, callbacks) {
     const pendingReq = !sending && store.pendingRequests[session.key];
 
     const caps = session.capabilities || {};
-    const triggersPendingRestore = !isReadOnly && (caps.commands === false || caps.files === false);
+    const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
 
     const noticeBar = store.notice
       ? el(
@@ -1578,9 +1584,7 @@ export function createConversationView(rootEl, callbacks) {
         ? '此会话由外部终端管理，当前为只读模式'
         : store.claimedCommand
           ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
-          : triggersPendingRestore
-            ? '发送首条消息后可用 @ 和 /'
-            : '输入消息，@ 引用文件，/ 查看命令',
+          : hints.join('，'),
       oninput: (e) => {
         autoResizeTextarea(e.target);
         if (queueButton) queueButton.hidden = !e.target.value.trim();
@@ -1593,7 +1597,7 @@ export function createConversationView(rootEl, callbacks) {
 
     const rightActions = [];
     if (canCancel || isCancelling) {
-      if (!isReadOnly && hostOnline) {
+      if (!isReadOnly && hostOnline && sendModes(session).length) {
         // Keep the same textarea mounted while composing, including during IME input.
         queueButton = el('button', {
           id: 'queue-send-btn',

@@ -113,12 +113,17 @@ export function renderHistoryRecords(records) {
           value: val,
         });
       }
+    } else if (rec.kind === 'turn.changed' && typeof p.turn_id === 'string' && p.turn_id &&
+        (!rec.turn_id || rec.turn_id === p.turn_id) && ['completed','failed','interrupted','unknown'].includes(p.status)) {
+      rows.push({ kind:'turn', cursor, occurredAt, turnId:p.turn_id, attemptId:rec.attempt_id, status:p.status });
     } else if (rec.kind === 'gap.recorded') {
       rows.push({
         kind: 'gap',
         cursor,
         occurredAt,
         code: String(p.code ?? 'gap'),
+        ...(p.code === 'authentication' && p.path === '/assistant' && p.disposition === 'not_recorded' &&
+          {authTurnId:rec.entity_id, attemptId:rec.attempt_id}),
       });
     }
   }
@@ -150,7 +155,8 @@ export class SessionHub {
         version: manifest?.native_version, status: row.status, connected: row.status === 'connected' && !!manifest,
         credentials: row.credentials, proof: row.proof};
     }
-    return {...this.state, hosts, failures:this.failures ?? [], method:'host_exchange', revision:3,
+    return {...this.state, hosts, environment:'本机 · ' + process.platform,
+      failures:this.failures ?? [], method:'host_exchange', revision:3,
       capability:'host_session_v1_r3'};
   }
 
@@ -168,9 +174,11 @@ export class SessionHub {
           ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
         });
         const canCreate = m.operations['session.create'].enabled;
-        hosts[host] = {host, hostRef, state:'ready', count:data.sessions.length, next:data.next, hasMore:data.has_more};
+        const label = this.labels[host]?.label;
+        hosts[host] = {host, hostRef, label, state:'ready', count:data.sessions.length, next:data.next, hasMore:data.has_more};
         for (const w of data.workspaces) workspaces.push({host, hostRef, workspaceId:w.workspace_id,
-          label:w.label, canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
+          label:this.labels[host]?.cli ? `${w.label || w.workspace_id} · ${label}` : w.label,
+          canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
         for (const item of data.sessions) {
           const e = [...this.sessions.values()].find(s => s.host === host && s.workspaceId === item.workspace_id &&
             s.nativeHandle === item.native_handle);

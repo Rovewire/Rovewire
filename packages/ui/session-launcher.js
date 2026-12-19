@@ -37,7 +37,7 @@ export function renderSessionLauncher(store, callbacks) {
     select.title = directory?.fullPath || directory?.label || '';
     list.replaceChildren(...hosts.map((host) => {
       const { workspaceId, reason } = launchTarget(directory, host);
-      const hint = reason || host.catalogModel || store.status?.model || '已连接';
+      const hint = reason || host.catalogModel || (host.credentials !== null && store.status?.model) || '已连接';
       return el('button', {
         class: 'launch-host',
         type: 'button',

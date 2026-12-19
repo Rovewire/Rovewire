@@ -51,8 +51,18 @@ Closing a tab detaches the view. Pause addresses the displayed execution. Run `.
 
 Build the matching Gateway and Adapter packages first. The shared Node transport is distributed with the dsh package. The service requires host_session_v1_r3. Keep the entire set together and use a fresh state directory. Startup only negotiates and lists authorized workspaces. An explicit verify command can send a real model request.
 
-For Windows native use, run launch.ps1 -Native in a foreground terminal. Use a separate terminal for launch.ps1 -Native status or stop. Supply ROVEWIRE_LOCAL_STATE on local Windows storage, ROVEWIRE_GATEWAY_BIN pointing to the Windows executable, ROVEWIRE_ADAPTER_PACKAGES pointing to the built packages directory, and ROVEWIRE_CODEX_INSTALLATION pointing to a private JSON file. The native launcher starts only the local Codex installation. Leave the WSL stack stopped while using the same ports. No cross-platform fallback occurs.
+For Windows native use, run launch.ps1 -Native in a foreground terminal. Use a separate terminal for launch.ps1 -Native status or stop. Supply ROVEWIRE_LOCAL_STATE on local Windows storage, ROVEWIRE_GATEWAY_BIN pointing to the Windows executable, ROVEWIRE_ADAPTER_PACKAGES pointing to the built packages directory, and at least one installation from the table. Leave the WSL stack stopped while using the same ports. In WSL, explicitly configured installations run alongside the default DSH and Pi hosts.
 
-Use absolute same-platform paths for home, state, workspace and optional exe in the installation file. Keep the three directories separate. Use a dedicated empty test home. Never assert verified_writer without independently checking the storage generation and exact binary. Authenticated access to the configured workspace gives the local requester write and control access. Do not share the local browser session. The adapter listens on loopback port 17866. It receives no simulated provider or workbench API key. Check /status before opening a session. In WSL the existing launcher can add an explicitly configured Linux installation via the same variable.
+Each variable points to a private JSON file. Build the selected Adapter package with `npm ci` and `npm run build` in its package directory before starting the workbench.
+
+| Installation variable | Adapter package directory | Host reference | Loopback port |
+| --- | --- | --- | --- |
+| `ROVEWIRE_CODEX_INSTALLATION` | `codex` | `codex:local` | 17866 |
+| `ROVEWIRE_CLAUDE_CODE_INSTALLATION` | `claude-code` | `claude-code:local` | 17867 |
+| `ROVEWIRE_ANTIGRAVITY_INSTALLATION` | `antigravity` | `antigravity:local` | 17868 |
+
+Set `home`, `state`, `workspace` and `exe` to absolute same-platform paths. Create the three directories first and keep them separate. Use a dedicated empty home and private state per installation. For Codex, `exe` is optional. Never assert `verified_writer` without independently checking the storage generation and exact binary. Authenticated access to the configured workspace gives the local requester write and control access. Do not share the local browser session.
+
+Claude Code uses `.claude` inside its isolated home. Set `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_MODEL` in the launcher environment as needed. On native Windows, `CLAUDE_CODE_GIT_BASH_PATH` can point to the Git Bash executable. Only the Claude Code adapter receives these settings. Keep credentials out of the installation files. For both CLI adapters, check `/status` and send a text message in the selected workspace to verify native execution. Automatic provider verification skips isolated installations.
 
 A pending count only indicates a request. Open the conversation and explicitly choose to answer. Check the offered scope before confirming. Pending settings apply on a subsequent turn. During cooling the release control requests process exit. If external occupancy is unknown, check the original application before explicitly attempting a continuation.

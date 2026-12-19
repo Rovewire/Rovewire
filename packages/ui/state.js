@@ -37,7 +37,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: info?.workspaceId ?? null,
         connected: Boolean(info?.connected),
         status: info?.status || 'starting',
-        credentials: Boolean(info?.credentials),
+        credentials: info?.credentials === null ? null : Boolean(info?.credentials),
         catalogModel: info?.catalogModel ?? null,
         proof: info?.proof ?? null,
         nativeUrl: info?.nativeUrl ?? null,
@@ -51,7 +51,7 @@ export function getHostEntries(status, catalog = null) {
       seen.add(hostKey);
       entries.push({
         host: info?.host || hostKey,
-        label: hostLabel(hostKey),
+        label: info?.label || hostLabel(hostKey),
         version: '',
         hostRef: info?.hostRef || '',
         workspaceId: null,
@@ -411,6 +411,19 @@ export function hasUserEcho(rows, send) {
   });
 }
 
+// Only a committed result for this exact target can settle an accepted stop.
+export function reconcileCancelNotice(notice, session) {
+  const target = notice?.cancelTarget;
+  if (!target || target.key !== session.key || target.viewId !== session.viewId || !/^\d+$/.test(target.cut)) return notice;
+  const result = session.rows?.findLast(row => row.kind === 'turn' &&
+    ['completed', 'failed', 'interrupted', 'unknown'].includes(row.status) &&
+    (target.turnId ? row.turnId === target.turnId : target.attemptId && row.attemptId === target.attemptId) &&
+    (!target.attemptId || !row.attemptId || row.attemptId === target.attemptId) &&
+    /^\d+$/.test(row.cursor) && BigInt(row.cursor) > BigInt(target.cut));
+  if (!result) return notice;
+  return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
+}
+
 export function createStore() {
   return {
     status: null,
@@ -487,6 +500,8 @@ export function createStore() {
       saveStorageJson(STORAGE_KEYS.ACTIVE, {
         key: session.key,
         host: session.host,
+        hostRef: session.hostRef,
+        mode: session.mode,
         workspaceId: session.workspaceId,
         nativeHandle: session.nativeHandle,
         title: session.title,
@@ -495,6 +510,18 @@ export function createStore() {
 
     loadActivePointer() {
       return loadStorageJson(STORAGE_KEYS.ACTIVE, null);
+    },
+
+    restoreBinding(saved) {
+      if (!saved?.nativeHandle || !saved.host || !saved.workspaceId) return null;
+      const host = this.catalog?.hosts?.[saved.host];
+      if (!host || host.state !== 'ready' || (saved.hostRef && host.hostRef !== saved.hostRef)) return null;
+      const entry = this.catalog.sessions.find(item => item.host === saved.host &&
+        item.workspaceId === saved.workspaceId && item.nativeHandle === saved.nativeHandle);
+      if (!entry && !host.hasMore) return null;
+      // An older pointer without a recorded mode cannot authorize a continuation.
+      const mode = saved.mode === 'continue' && entry?.mode === 'continue' ? 'continue' : 'read';
+      return { host: saved.host, workspaceId: saved.workspaceId, nativeHandle: saved.nativeHandle, mode };
     },
   };
 }
