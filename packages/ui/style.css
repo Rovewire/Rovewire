@@ -248,6 +248,13 @@ a:focus-visible {
   display: inline-block;
   vertical-align: middle;
 }
+.rw-agent-icon {
+  font-family: var(--font-sans);
+  color: var(--text-secondary);
+}
+.rw-agent-icon.has-initials {
+  color: light-dark(hsl(var(--host-hue) 60% 24%), hsl(var(--host-hue) 55% 78%));
+}
 .rw-chevron {
   transition: transform var(--dur-tier1-in) var(--ease-tier1);
 }
@@ -2468,8 +2475,6 @@ button:disabled {
    R3-alpha Additions: Permissions, Model Scope Confirmation, Thinking Level,
    Three-State Tool Details, Unified Diff, Turn File Changes & Expired Queue
    ========================================================================== */
-.agent-generic { color: var(--text-secondary); }
-
 .model-thinking-group {
   display: inline-flex;
   align-items: center;

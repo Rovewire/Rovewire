@@ -35,26 +35,36 @@ function icon(viewBox, size, className, ...paths) {
   );
 }
 
-/**
- * Distinct Agent icon for sidebar rows, chat header, and new-session picker.
- * - Other dynamic hosts: clean neutral hexagon-node emblem
- */
-export function agentIcon(host, size = 18) {
-  // Generic dynamic agent host emblem
-  return svgEl(
-    'svg',
-    {
-      viewBox: '0 0 20 20',
-      width: size,
-      height: size,
-      fill: 'none',
-      class: 'rw-agent-icon agent-generic',
-      'aria-label': String(host || 'Agent'),
-    },
-    svgEl('rect', { x: '1.5', y: '1.5', width: '17', height: '17', rx: '5', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-opacity': '0.35', 'stroke-width': '1.1' }),
-    svgEl('circle', { cx: '10', cy: '10', r: '3.6', stroke: 'currentColor', 'stroke-width': '1.55' }),
-    svgEl('circle', { cx: '10', cy: '10', r: '1.3', fill: 'currentColor' })
-  );
+export function agentMark(label) {
+  const words = String(label || '').normalize().match(/\p{L}[\p{L}\p{M}]*|\p{N}+/gu) || [];
+  const initials = words.slice(0, 2).map(word => [...word.toUpperCase()][0]).join('');
+  // Use the full label for the tint so similarly named hosts can share initials.
+  let hash = 0;
+  for (const char of words.join(' ').toLowerCase()) {
+    hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  }
+  return { initials, hue: (hash + 151) % 360 };
+}
+
+export function agentIcon(label, size = 18, { announce = false } = {}) {
+  const { initials, hue } = agentMark(label);
+  const badge = svgEl('svg', {
+    viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
+    class: initials ? 'rw-agent-icon has-initials' : 'rw-agent-icon',
+    ...(announce ? { role: 'img', 'aria-label': String(label || 'Agent') } : { 'aria-hidden': 'true' }),
+  }, svgEl('rect', { x: '0.5', y: '0.5', width: '19', height: '19', rx: '5.5', 'fill-opacity': '0.11' }));
+  if (initials) {
+    const pair = [...initials].length === 2;
+    badge.style.setProperty('--host-hue', String(hue));
+    badge.append(svgEl('text', {
+      x: '10', y: '10.25', 'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'font-size': pair ? 10.5 : 12, 'font-weight': '700',
+      ...(pair ? { textLength: '14.5', lengthAdjust: 'spacingAndGlyphs' } : {}),
+    }, initials));
+  } else {
+    badge.append(svgEl('circle', { cx: '10', cy: '10', r: '3.5' }));
+  }
+  return badge;
 }
 
 export function searchIcon(size = 15) {

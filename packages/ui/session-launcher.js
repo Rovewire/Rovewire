@@ -46,7 +46,7 @@ export function renderSessionLauncher(store, callbacks) {
         disabled: !workspaceId || store.selectingSession,
         onclick: () => callbacks.onCreateSession(host.host, workspaceId),
       },
-      agentIcon(host.host, 23),
+      agentIcon(host.label || host.host, 23),
       el('span', { class: 'launch-details' },
         el('strong', { text: host.label }),
         el('span', { text: hint })
