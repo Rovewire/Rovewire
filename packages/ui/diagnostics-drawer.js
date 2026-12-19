@@ -7,6 +7,7 @@
  * neatly organized and strictly OUT of the main conversation canvas.
  */
 import { el } from './dom.js';
+import { IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, closeIcon, plusIcon } from './icons.js';
 import { partitionTimelineRows } from './timeline-model.js';
 import { getHostEntries, hostLabel } from './state.js';
@@ -277,7 +278,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
         { class: 'drawer-file-row' },
         el(
           'label',
-          { class: 'drawer-file-check' },
+          { class: 'drawer-file-check', title: file.kind === 'image' && session?.imageInputDisabled ? IMAGE_INPUT_DISABLED : '' },
           el('input', {
             type: 'checkbox',
             checked: isChecked,

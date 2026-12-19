@@ -59,6 +59,9 @@ export const root = build + '/state';
 export const model = process.env.ROVEWIRE_LOCAL_MODEL || profileCfg.model || 'local-model';
 export const provider = process.env.ROVEWIRE_LOCAL_PROVIDER || profileCfg.provider || 'rw-local';
 export const baseURL = process.env.ROVEWIRE_LOCAL_BASE_URL || profileCfg.baseURL || 'http://127.0.0.1:8000/v1';
+export const imageInput = process.env.ROVEWIRE_LOCAL_IMAGE_INPUT === undefined
+  ? profileCfg.imageInput === true
+  : process.env.ROVEWIRE_LOCAL_IMAGE_INPUT === '1';
 export const ip = '127.0.0.1';
 
 export const runtimeEnvOverrides = {
@@ -70,6 +73,7 @@ export const runtimeEnvOverrides = {
   ROVEWIRE_LOCAL_PROVIDER: provider,
   ROVEWIRE_LOCAL_MODEL: model,
   ROVEWIRE_LOCAL_BASE_URL: baseURL,
+  ROVEWIRE_LOCAL_IMAGE_INPUT: imageInput ? '1' : '0',
 };
 
 export const credential = host => artifacts + (host === 'dsh' ? '/dsh.key' : '/pi.key');

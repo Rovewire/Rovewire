@@ -3,6 +3,7 @@ const MIB = 1024 * 1024;
 const FILE_BYTES = 8 * MIB;
 const TOTAL_BYTES = 16 * MIB;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const IMAGE_INPUT_DISABLED = '当前模型未启用图片输入，请移除图片或切换模型';
 
 export function attachmentKind(bytes) {
   // A file picker may supply an empty MIME type or infer one from the extension.
@@ -40,6 +41,7 @@ function reject(message, code = 'unsupported_semantics') {
 
 export function checkAttachments(session, items) {
   if (!items.length) return;
+  if (session?.imageInputDisabled && items.some(item => item?.kind === 'image')) reject(IMAGE_INPUT_DISABLED);
   const policy = session?.attachmentPolicy;
   if (!policy || session.mode === 'read') reject('此会话不支持附件，请移除附件后再发送');
   if (session.running) reject('追加消息只支持文本，请等待本轮结束或移除附件');

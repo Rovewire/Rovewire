@@ -3,7 +3,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
+import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
 const secret = () => randomBytes(32).toString('hex');
@@ -21,10 +21,11 @@ const installations = ['pi', 'pi2'].map((host, index) => {
 });
 const native = process.env.ROVEWIRE_CODEX_INSTALLATION;
 const nativeConfig = native && JSON.parse(readFileSync(resolve(native),'utf8'));
+const localModel = { provider, model, imageInput };
 export const labels = {
   ...(process.platform === 'win32' ? {} : {
-    dsh:{label:'DSH', ref:'dsh:local', ports:[17861,17862], ipc:true, nativeUrl:'http://127.0.0.1:17861/'},
-    ...Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port]}])),
+    dsh:{label:'DSH', ref:'dsh:local', ports:[17861,17862], ipc:true, nativeUrl:'http://127.0.0.1:17861/', localModel},
+    ...Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port], localModel}])),
   }),
   ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true}}),
 };
@@ -68,20 +69,28 @@ export function prepare() {
   if (!existsSync(profile + '/package.json')) json(profile + '/package.json', { name: 'rw-local-profile', private: true,
     dependencies: { [plugin]: 'file:' + link },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',plugin] } } });
-  json(profile + '/cordis.patch.yml', [
+  const models = modelProfiles(localModel, baseURL);
+  json(profile + '/cordis.patch.yml', models.dsh);
+  json(agent + '/models.json', models.pi);
+  return identityForBridge();
+}
+
+export function modelProfiles({ provider, model, imageInput }, baseURL) {
+  const input = imageInput === true ? ['text', 'image'] : ['text'];
+  const dsh = [
     { id: 'agent-default-model', config: { provider, model } },
     { id: 'session-title-llm', disabled: true },
     { id: 'llm-pi-ai', config: { providers: { [provider]: {
       displayName: 'Rovewire', apiKeyEnv: 'RW_LOCAL_AUTH', api: 'openai-completions', baseURL,
-      models: [{ id: model, name: model, contextWindow: 128000 }]
+      models: [{ id: model, name: model, input, contextWindow: 128000 }]
     } } } }
-  ]);
-  json(agent + '/models.json', { providers: { [provider]: {
+  ];
+  const pi = { providers: { [provider]: {
     baseUrl: baseURL, api: 'openai-completions', apiKey: '$RW_LOCAL_AUTH',
-    models: [{ id: model, name: model, reasoning: false, input: ['text'], contextWindow: 128000,
+    models: [{ id: model, name: model, reasoning: false, input, contextWindow: 128000,
       maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
-  } } });
-  return identityForBridge();
+  } } };
+  return { dsh, pi };
 }
 function identityForBridge() {
   return execFileSync(gateway, ['bridge','--config',config,'--print-identity'], { encoding: 'utf8' }).trim();

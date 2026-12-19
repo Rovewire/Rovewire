@@ -1,4 +1,5 @@
 import { sendModes, occupancyLabels } from './session-stream.js';
+import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
  *
@@ -1652,7 +1653,8 @@ export function createConversationView(rootEl, callbacks) {
             class: 'btn-ghost icon-only compact',
             type: 'button',
             disabled: isReadOnly || store.selectingSession || store.uploading || !attachments,
-            title: !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
+            title: session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
+              : !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
           },
