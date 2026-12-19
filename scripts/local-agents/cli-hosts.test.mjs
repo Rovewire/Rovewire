@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { SessionHub } from './session-hub.mjs';
-import { getHostEntries, workspaceChoices, launchTarget } from '../../packages/ui/state.js';
+import { createStore, getHostEntries, workspaceChoices, launchTarget } from '../../packages/ui/state.js';
 import { sendModes } from '../../packages/ui/session-stream.js';
 
 test('isolated CLI launch profiles', async t => {
@@ -161,4 +161,57 @@ test('independent R3 installations keep like-named workspaces distinct and only 
   assert.equal(snapshot.capabilities.commands,false);
   assert.equal(snapshot.capabilities.files,false);
   await hub.cancelTurn(e.key,{attemptId:snapshot.activeAttemptId,requestId:'request'});
+});
+
+test('native sessions rebind by installation and handle without promoting read-only access', async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  const storage = new Map();
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    setItem:(k,v) => storage.set(k,v), getItem:k => storage.get(k),
+  }});
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis,'localStorage',old);
+    else delete globalThis.localStorage;
+  });
+  const refs = {'claude-code':'claude-code:local',antigravity:'antigravity:local'};
+  const manifests = Object.values(refs).map(host_ref => ({host_ref, profile_epoch:'3', content:['text'],
+    operations:{'session.create':{enabled:true},'session.bind':{enabled:true},'model.select':{enabled:false,scopes:[]},
+      'message.submit':{enabled:true,modes:['start'],placements:[]}}}));
+  const hub = new SessionHub({refs,state:{gateway:'connected'},call:async (op,target,body,id,match) => {
+    const hostRef = target.host_ref ?? target.binding_id;
+    const manifest = manifests.find(m => m.host_ref === hostRef);
+    const read = hostRef === refs.antigravity;
+    const entry = {workspace_id:'local',native_handle:'same-handle',read_only:read,title:'Previous session',
+      occupancy:read ? 'external_locked' : 'detached_idle',pending_interactions_summary:{count:0}};
+    if (op === 'host.describe') return {hosts:manifests,failures:[]};
+    if (op === 'catalog.list') return {workspaces:[{workspace_id:'local',label:'Project'}],sessions:[entry]};
+    if (op === 'history.page') return {records:[],cut:'0',view_id:'v'};
+    if (op === 'state.read') return {state:'idle',profile_epoch:'3',capabilities:manifest,
+      controls:{can_submit:!read},pending_interactions_summary:{count:0}};
+    assert.equal(op,'session.bind');
+    assert.deepEqual(body,{native_handle:'same-handle',mode:read ? 'read' : 'continue'});
+    assert.deepEqual(match,{profile_epoch:'3'});
+    return {binding_id:hostRef,session_id:'session',manifest,session:entry,persisted:true,mode:body.mode};
+  }});
+  const store = createStore();
+  store.catalog = await hub.catalog();
+  assert.equal(store.catalog.sessions.length,2);
+  for (const item of store.catalog.sessions) {
+    const bound = await hub.bindSession(item);
+    store.saveActivePointer(bound);
+    const pointer = store.loadActivePointer();
+    const restored = store.restoreBinding(pointer);
+    assert.equal(restored.mode,item.mode);
+    assert.equal((await hub.bindSession(restored)).hostRef,refs[item.host]);
+    assert.equal(store.restoreBinding({...pointer,hostRef:'another-installation'}),null);
+    assert.equal(store.restoreBinding({...pointer,workspaceId:'another-workspace'}),null);
+    assert.equal(store.restoreBinding({...pointer,nativeHandle:'removed'}),null);
+    store.catalog.hosts[item.host].hasMore = true;
+    assert.equal(store.restoreBinding({...pointer,nativeHandle:'later-page'}).mode,'read');
+    store.catalog.hosts[item.host].hasMore = false;
+    assert.equal(store.restoreBinding({...pointer,mode:undefined}).mode,'read');
+    assert.equal(store.restoreBinding({...pointer,mode:'read'}).mode,'read');
+    item.mode = 'read';
+    assert.equal(store.restoreBinding({...pointer,mode:'continue'}).mode,'read');
+  }
 });

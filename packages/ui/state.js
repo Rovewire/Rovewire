@@ -482,6 +482,8 @@ export function createStore() {
       saveStorageJson(STORAGE_KEYS.ACTIVE, {
         key: session.key,
         host: session.host,
+        hostRef: session.hostRef,
+        mode: session.mode,
         workspaceId: session.workspaceId,
         nativeHandle: session.nativeHandle,
         title: session.title,
@@ -490,6 +492,18 @@ export function createStore() {
 
     loadActivePointer() {
       return loadStorageJson(STORAGE_KEYS.ACTIVE, null);
+    },
+
+    restoreBinding(saved) {
+      if (!saved?.nativeHandle || !saved.host || !saved.workspaceId) return null;
+      const host = this.catalog?.hosts?.[saved.host];
+      if (!host || host.state !== 'ready' || (saved.hostRef && host.hostRef !== saved.hostRef)) return null;
+      const entry = this.catalog.sessions.find(item => item.host === saved.host &&
+        item.workspaceId === saved.workspaceId && item.nativeHandle === saved.nativeHandle);
+      if (!entry && !host.hasMore) return null;
+      // An older pointer without a recorded mode cannot authorize a continuation.
+      const mode = saved.mode === 'continue' && entry?.mode === 'continue' ? 'continue' : 'read';
+      return { host: saved.host, workspaceId: saved.workspaceId, nativeHandle: saved.nativeHandle, mode };
     },
   };
 }

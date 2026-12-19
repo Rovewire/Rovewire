@@ -1362,7 +1362,7 @@ function connectEvents() {
   });
 }
 
-async function restorePreviousSession() {
+async function restorePreviousSession(catalogReady) {
   const saved = store.loadActivePointer();
   if (!saved || store.selectionGen) return;
   try {
@@ -1372,14 +1372,11 @@ async function restorePreviousSession() {
   } catch {
     // Backend may have restarted without index entry; fall back to nativeHandle re-bind.
   }
-  if (!store.selectionGen && saved.nativeHandle && saved.host && saved.workspaceId) {
+  await catalogReady;
+  const binding = store.restoreBinding(saved);
+  if (!store.selectionGen && binding) {
     try {
-      const res = await transport.bindSession({
-        host: saved.host,
-        workspaceId: saved.workspaceId,
-        nativeHandle: saved.nativeHandle,
-        title: saved.title,
-      });
+      const res = await transport.bindSession(binding);
       if (!store.selectionGen) activateSession(res.session);
     } catch {
       // Ignore if session no longer exists.
@@ -1396,7 +1393,8 @@ async function init() {
     renderAll();
   }
   connectEvents();
-  await Promise.all([fetchCatalog(), restorePreviousSession()]);
+  const catalogReady = fetchCatalog();
+  await Promise.all([catalogReady, restorePreviousSession(catalogReady)]);
 }
 
 void init();
