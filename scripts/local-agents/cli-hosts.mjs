@@ -6,7 +6,9 @@ const installations = {
   'claude-code': { label: 'Claude Code', variable: 'ROVEWIRE_CLAUDE_CODE_INSTALLATION', port: 17867 },
   antigravity: { label: 'Antigravity', variable: 'ROVEWIRE_ANTIGRAVITY_INSTALLATION', port: 17868 },
 };
-const providerKeys = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL'];
+const claudeKeys = [
+  'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_GIT_BASH_PATH',
+];
 
 export function cliLabels(env = process.env) {
   return Object.fromEntries(Object.entries(installations)
@@ -19,7 +21,11 @@ export function cliLabels(env = process.env) {
 // Extract settings before any Gateway or adapter process can inherit them.
 export function takeClaudeEnvironment(env = process.env) {
   const settings = {};
-  for (const key of providerKeys) {
+  // The native launcher inherits the operator environment. Neither a personal
+  // profile directory nor a provider key should reach the Gateway.
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.GEMINI_API_KEY;
+  for (const key of claudeKeys) {
     if (env.ROVEWIRE_CLAUDE_CODE_INSTALLATION && env[key]) settings[key] = env[key];
     delete env[key];
   }
@@ -71,7 +77,7 @@ export function cliHostSpec(host, identity, claudeEnvironment) {
   });
   if (host === 'claude-code') {
     env.CLAUDE_CONFIG_DIR = join(home, '.claude');
-    for (const key of providerKeys) if (claudeEnvironment?.[key]) env[key] = claudeEnvironment[key];
+    for (const key of claudeKeys) if (claudeEnvironment?.[key]) env[key] = claudeEnvironment[key];
   }
   return { args: [entry, file], env, cwd: workspace };
 }

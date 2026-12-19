@@ -67,6 +67,7 @@ test('isolated CLI launch profiles', async t => {
   const settings = {
     ANTHROPIC_BASE_URL:'https://example.invalid', ANTHROPIC_MODEL:'model-marker',
     ANTHROPIC_API_KEY:'key-marker', ANTHROPIC_AUTH_TOKEN:'token-marker',
+    CLAUDE_CODE_GIT_BASH_PATH:join(dir,'Git Bash','bin','bash.exe'),
   };
   const hosts = ['claude-code','antigravity'];
   const profiles = {};
@@ -86,8 +87,11 @@ test('isolated CLI launch profiles', async t => {
     assert.deepEqual(cliLabels({}),{});
     assert.deepEqual(Object.keys(cliLabels({ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude})),['claude-code']);
     assert.deepEqual(Object.keys(cliLabels({ROVEWIRE_ANTIGRAVITY_INSTALLATION:antigravity})),['antigravity']);
-    assert.deepEqual(takeClaudeEnvironment({...settings}),{});
-    const environment = {...settings,ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'};
+    const disabled = {...settings,GEMINI_API_KEY:'ambient-key',CLAUDE_CONFIG_DIR:join(dir,'personal')};
+    assert.deepEqual(takeClaudeEnvironment(disabled),{});
+    assert.deepEqual(disabled,{});
+    const environment = {...settings,GEMINI_API_KEY:'ambient-key',CLAUDE_CONFIG_DIR:join(dir,'personal'),
+      ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'};
     assert.deepEqual(takeClaudeEnvironment(environment),settings);
     assert.deepEqual(environment,{ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'});
   });
@@ -100,12 +104,13 @@ test('isolated CLI launch profiles', async t => {
       peer:'peer',host:refs[h],workspace:'local',operations:['attempt.cancel'],
     })));
     for (const [index, host] of hosts.entries()) {
-      const {args, env, cwd} = hostSpec(host,'peer',{...settings,UNRELATED:'not-forwarded'});
+      const {args, env, cwd} = hostSpec(host,'peer',{...settings,UNRELATED:'not-forwarded',GEMINI_API_KEY:'ambient-key'});
       assert.equal(args[0],join(packages,host,'dist','cli.js'));
       const json = await readFile(args[1],'utf8');
-      assert.doesNotMatch(json + JSON.stringify(data) + JSON.stringify(args),/key-marker|token-marker|model-marker/);
+      assert.doesNotMatch(json + JSON.stringify(data) + JSON.stringify(args),/key-marker|token-marker|model-marker|Git Bash|ambient-key/);
       const profile = JSON.parse(json);
       assert.equal(profile.host,host+':local');
+      assert.equal(profile.exe,process.execPath);
       assert.equal(profile.port,17867+index);
       assert.equal(resolve(profile.token_file),join(root,host+'-auth'));
       assert.equal(cwd,profiles[host].workspace);
@@ -120,6 +125,7 @@ test('isolated CLI launch profiles', async t => {
       assert.equal(env.CLAUDE_CONFIG_DIR,host === 'claude-code' ? join(env.HOME,'.claude') : undefined);
       assert.equal(env.UNRELATED,undefined);
       assert.equal(env.RW_LOCAL_AUTH,undefined);
+      assert.equal(env.GEMINI_API_KEY,undefined);
       for (const [key, value] of Object.entries(settings)) {
         assert.equal(env[key],host === 'claude-code' ? value : undefined);
       }
