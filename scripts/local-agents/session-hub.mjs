@@ -209,8 +209,10 @@ export class SessionHub {
     this.clients.add(res);
     res.on('close', () => this.clients.delete(res));
     const status = this.statusPayload();
-    if (this.clients.size === 1) this.lastStatus = JSON.stringify(status);
-    this.sendEvent(res, 'status', status);
+    const signature = JSON.stringify(status);
+    if (this.clients.size === 1) this.lastStatus = signature;
+    if (this.lastStatus !== signature) this.broadcast('status', status);
+    else this.sendEvent(res, 'status', status);
   }
 
   sendEvent(res, type, payload) {
