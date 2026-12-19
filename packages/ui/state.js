@@ -357,6 +357,17 @@ export function resolveSessionModel(session, modelState, hostStatus) {
   return null;
 }
 
+// A host can assign its own message ID. Only match text beyond the history
+// cut observed at submit time, never an older identical prompt.
+export function hasUserEcho(rows, send) {
+  return rows.some((row) => {
+    if (row.kind !== 'user') return false;
+    if (row.clientMessageId) return row.clientMessageId === send.requestId;
+    return /^\d+$/.test(row.cursor) && /^\d+$/.test(send.cut) &&
+      BigInt(row.cursor) > BigInt(send.cut) && row.text?.trim() === send.text.trim();
+  });
+}
+
 export function createStore() {
   return {
     status: null,
@@ -372,13 +383,14 @@ export function createStore() {
     collapsedGroups: new Set(),
     // Sessions & live state
     sessions: new Map(), // key -> snapshot
-    liveDrafts: new Map(), // key -> { drafts, liveTools, telemetry, frameCount }
     modelCatalog: new Map(), // key -> { loaded, loading, models, failures, hasMore, next, error }
     permissionsCatalog: new Map(), // key -> { loaded, loading, data, error }
     changesCache: new Map(), // `${key}:${seq}` -> { loading, availability, lifetime, data, error, diffs: Map }
     expandedChanges: new Map(), // `${key}:${seq}` -> boolean
     expandedChangeFiles: new Map(), // `${key}:${seq}:${index}` -> boolean
     drafts: loadStorageJson(STORAGE_KEYS.DRAFTS, {}),
+    sending: new Set(),
+    outgoing: new Map(),
     pendingRequests: loadStorageJson(STORAGE_KEYS.PENDING_REQ, {}),
     activeKey: null,
     selectionGen: 0,

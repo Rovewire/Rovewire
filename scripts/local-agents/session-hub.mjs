@@ -53,15 +53,22 @@ export function renderHistoryRecords(records) {
       const textParts = [];
       const reasoningParts = [];
       const toolCalls = [];
+      // Preserve block order without copying raw tool arguments or private metadata.
+      const blocks = [];
       const media = [];
 
       for (const part of parts) {
         if (!part || typeof part !== 'object') continue;
-        if (part.type === 'text' && typeof part.text === 'string') textParts.push(part.text);
-        else if (part.type === 'reasoning') {
-          reasoningParts.push(typeof part.text === 'string' ? part.text : '[思考内容受限]');
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textParts.push(part.text);
+          blocks.push({ kind: 'text', text: part.text });
+        } else if (part.type === 'reasoning') {
+          const text = typeof part.text === 'string' ? part.text : '[思考内容受限]';
+          reasoningParts.push(text);
+          blocks.push({ kind: 'reasoning', text });
         } else if (part.type === 'tool_call' && typeof part.call_id === 'string') {
           toolCalls.push(part.call_id);
+          blocks.push({ kind: 'tool', callId: part.call_id });
         } else if (part.type === 'image' || part.type === 'file') {
           media.push({ type: part.type, resourceId: part.resource_id ?? '', availability: part.availability });
         }
@@ -82,6 +89,8 @@ export function renderHistoryRecords(records) {
         reasoningState: !reasoningParts.length ? 'not_recorded' :
           parts.some(part => part?.type === 'reasoning' && typeof part.text !== 'string') ? 'restricted' : 'available',
         toolCalls,
+        blocks: p.role === 'assistant' && toolCalls.length ? blocks : undefined,
+        clientMessageId: p.role === 'user' ? p.client_message_id : undefined,
         media,
         model: p.model && typeof p.model === 'object' ? p.model : undefined,
         finish: typeof p.finish === 'string' ? p.finish : undefined,
@@ -689,7 +698,9 @@ export class SessionHub {
       pending: entry.pending,
       pendingKinds: entry.pendingKinds,
     };
-    const sig = JSON.stringify(statePayload);
+    // The live cursor is already carried by live.delta. Its movement alone
+    // should not invalidate the header, composer and controls.
+    const sig = JSON.stringify({ ...statePayload, live: undefined });
     if (sig !== entry.lastStateSig) {
       entry.lastStateSig = sig;
       this.broadcast('session.state', statePayload);
@@ -730,6 +741,11 @@ export class SessionHub {
           if (frame.kind === 'stream.ended') ended = true;
           this.recordFrameTelemetry(entry, frame, now, chars);
         }
+        // Commit the preceding assistant message before displaying a tool
+        // or the next stream from the same pull batch.
+        if (accepted.some(({ frame }) => frame.kind === 'stream.ended')) {
+          await this.refreshHistory(entry);
+        }
         const drafts = entry.preview.drafts();
         const active = entry.telemetry.active;
         this.broadcast('live.delta', {
@@ -753,7 +769,6 @@ export class SessionHub {
       }
       if (ended) {
         entry.lastActivity = Date.now();
-        await this.refreshHistory(entry);
         this.finalizeTelemetry(entry, 'stream.ended');
       }
       return { frames: totalFrames, ended };
@@ -1044,7 +1059,9 @@ export class SessionHub {
       if (entry.host !== 'dsh' && effectiveMode === 'start') {
         entry.pendingStartRequestId = reqId;
       }
-      this.scheduleWatch(entry, 80);
+      // Start polling immediately. Do not hold the HTTP receipt for history I/O.
+      this.scheduleWatch(entry, 0);
+      void this.refreshHistory(entry);
       return {
         status: 'ok',
         requestId: reqId,

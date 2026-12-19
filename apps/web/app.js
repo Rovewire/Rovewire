@@ -7,7 +7,7 @@
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
-import { createStore, getHostEntries, hostLabel } from '../../packages/ui/state.js';
+import { createStore, getHostEntries, hasUserEcho, hostLabel } from '../../packages/ui/state.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
@@ -266,8 +266,27 @@ async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
   if (store.activeKey === sessionKey) conversationView.render(store);
 }
 
-function activateSession(session) {
+function reconcileOutgoing(session) {
+  const send = store.outgoing.get(session.key);
+  if (send && hasUserEcho(session.rows || [], send)) store.outgoing.delete(session.key);
+}
+
+function installSnapshot(session) {
+  const current = store.sessions.get(session.key);
+  // A slow snapshot must not roll back a more recent SSE commit.
+  if (current?.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
+    for (const field of ['rows', 'cut', 'next', 'hasMore', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
+      session[field] = current[field];
+    }
+  }
   store.sessions.set(session.key, session);
+  const pending = store.pendingRequests[session.key];
+  if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
+  reconcileOutgoing(session);
+}
+
+function activateSession(session) {
+  installSnapshot(session);
   store.activeKey = session.key;
   store.narrowView = 'conversation';
   store.claimedCommand = null;
@@ -338,7 +357,7 @@ async function syncActiveSession() {
   try {
     const res = await transport.getSnapshot(key);
     if (gen !== store.selectionGen || store.activeKey !== key) return;
-    store.sessions.set(key, res.session);
+    installSnapshot(res.session);
     // Clear stale volatile changes cache entries on manual sync so restarted sessions report honest availability
     for (const ck of [...store.changesCache.keys()]) {
       if (ck.startsWith(`${key}:`)) store.changesCache.delete(ck);
@@ -508,6 +527,12 @@ async function handleSend({ confirmedQueue = false, queueRevision = undefined } 
   }
 
   // Case 4: Normal message submit
+  const key = session.key;
+  if (store.sending.has(key) || session.mode === 'read') return;
+  if (store.pendingRequests[key]) {
+    setNotice('warn', '上一条消息尚未确认，请先查回执，避免重复发送。');
+    return;
+  }
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
   const mode = session.host === 'dsh'
@@ -516,10 +541,24 @@ async function handleSend({ confirmedQueue = false, queueRevision = undefined } 
       ? (store.submitMode === 'steer' ? 'steer' : 'follow_up')
       : 'start';
 
-  store.pendingRequests[session.key] = { requestId: reqId, text: raw, at: Date.now() };
+  const send = { requestId: reqId, text: raw, files, cut: session.cut, at: Date.now(), queued: session.running };
+  store.sending.add(key);
+  store.pendingRequests[key] = send;
   store.savePendingRequests();
+  if (!send.queued) store.outgoing.set(key, send);
+  store.saveDraft(key, '');
+  if (files.length) {
+    store.selectedFiles[key] = [];
+    store.saveFiles();
+  }
+  triggerReqId++;
+  store.trigger.open = false;
+  store.notice = send.queued ? { kind: 'info', text: '正在提交追加消息…' } : null;
   conversationView.render(store);
+  conversationView.scrollToBottom(false);
+  sidebarView.render(store);
 
+  let res;
   try {
     const payload = {
       requestId: reqId,
@@ -531,28 +570,20 @@ async function handleSend({ confirmedQueue = false, queueRevision = undefined } 
     const ackRev = confirmedQueue ? (queueRevision ?? session.queueRevision) : session.queueRevision;
     if (ackRev) payload.acknowledgedQueueRevision = ackRev;
 
-    const res = await transport.submitMessage(session.key, payload);
-    store.saveDraft(session.key, '');
-    closeTriggerMenu();
-    delete store.pendingRequests[session.key];
-    store.savePendingRequests();
-
-    session.running = true;
-    if (res.activeAttemptId) session.activeAttemptId = res.activeAttemptId;
-    if (files.length) {
-      store.selectedFiles[session.key] = [];
-      store.saveFiles();
-    }
-    setNotice(null, '');
-    renderAll();
-    conversationView.scrollToBottom(false);
+    res = await transport.submitMessage(key, payload);
   } catch (err) {
-    if (err.code && err.code !== 'http_error') {
-      delete store.pendingRequests[session.key];
-      store.savePendingRequests();
+    store.sending.delete(key);
+    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
+      if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。');
+      return;
     }
+    delete store.pendingRequests[key];
+    store.savePendingRequests();
+    restoreRejected(key, send);
+    if (store.activeKey !== key) return;
     if (err.code === 'stale_revision') {
       await syncActiveSession();
+      if (store.activeKey !== key) return;
       const refreshed = store.sessions.get(session.key);
       if (refreshed && refreshed.host !== 'dsh' && !refreshed.running && (refreshed.queue?.length || 0) > 0) {
         store.queueConfirm = {
@@ -569,7 +600,37 @@ async function handleSend({ confirmedQueue = false, queueRevision = undefined } 
     }
     const prefix = files.length ? '文件已送达，宿主未接受附件（取消勾选后可另发文本）。' : '';
     setNotice('error', `${prefix}发送被拒绝（${err.code}）：${err.message} — 草稿已保留`);
+    return;
   }
+  store.sending.delete(key);
+  delete store.pendingRequests[key];
+  store.savePendingRequests();
+  const current = store.sessions.get(key);
+  if (current && !send.settled) {
+    current.running = true;
+    if (res.activeAttemptId) current.activeAttemptId = res.activeAttemptId;
+  }
+  if (store.activeKey === key) {
+    store.notice = send.queued ? { kind: 'good', text: '追加消息已受理' } : null;
+    renderConversationAndDrawer();
+  }
+  sidebarView.render(store);
+}
+
+function restoreRejected(key, send) {
+  if (!store.drafts[key]) {
+    store.saveDraft(key, send.text);
+    if (send.files?.length) {
+      store.selectedFiles[key] = [...new Set([...send.files, ...(store.selectedFiles[key] || [])])];
+      store.saveFiles();
+    }
+    if (store.outgoing.get(key) === send) store.outgoing.delete(key);
+  } else {
+    // Never replace newer input with the rejected prompt.
+    send.failed = true;
+    store.outgoing.set(key, send);
+  }
+  sidebarView.render(store);
 }
 
 async function handleLookupPending() {
@@ -578,17 +639,25 @@ async function handleLookupPending() {
   if (!key || !pending) return;
   try {
     const res = await transport.lookupRequest(key, { requestId: pending.requestId });
-    store.sessions.set(key, res.snapshot);
+    if (store.pendingRequests[key] !== pending) return;
+    delete store.pendingRequests[key];
+    store.savePendingRequests();
     if (res.lookup?.found) {
-      delete store.pendingRequests[key];
-      store.savePendingRequests();
-      setNotice('good', `已找回原请求回执（状态：${res.lookup.outcome?.state || 'unknown'}，未重复发送）`);
+      const failed = ['failed', 'rejected'].includes(res.lookup.outcome?.state);
+      if (failed) restoreRejected(key, pending);
+      else if (!pending.queued && pending.cut) store.outgoing.set(key, pending);
+      installSnapshot(res.snapshot);
+      if (store.activeKey !== key) return;
+      setNotice(failed ? 'error' : 'good', `已找回原请求回执（状态：${res.lookup.outcome?.state || 'unknown'}，未重复发送）`);
     } else {
-      setNotice('warn', '未找到该请求回执，宿主尚未受理该次发送');
+      installSnapshot(res.snapshot);
+      if (!hasUserEcho(res.snapshot.rows || [], pending)) restoreRejected(key, pending);
+      if (store.activeKey !== key) return;
+      setNotice('warn', '暂未找到回执，请核对会话记录后再决定是否重发。');
     }
     renderAll();
   } catch (err) {
-    setNotice('error', `查询回执失败（${err.code}）：${err.message}`);
+    if (store.activeKey === key) setNotice('error', `查询回执失败（${err.code}）：${err.message}`);
   }
 }
 
@@ -602,7 +671,7 @@ async function handleCancel() {
   setNotice('warn', '正在停止当前生成…');
   try {
     const res = await transport.cancelTurn(key, { attemptId: session.activeAttemptId });
-    if (res.snapshot) store.sessions.set(key, res.snapshot);
+    if (res.snapshot) installSnapshot(res.snapshot);
     if (res.status === 'cancelled') {
       const qLen = res.snapshot?.queue?.length || 0;
       const queueNote = qLen > 0 ? `；队列仍保留 ${qLen} 条待处理消息` : '';
@@ -625,7 +694,7 @@ async function handleCancel() {
 async function handleQueueAction(key, action, itemId) {
   try {
     const res = await transport.updateQueue(key, { action, itemId });
-    store.sessions.set(key, res.snapshot);
+    installSnapshot(res.snapshot);
     setNotice('good', action === 'remove' ? '已移除队列项' : '已切换为引导');
     renderAll();
   } catch (err) {
@@ -643,7 +712,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
       ...payload,
     });
     store.answeredInteractions.add(item.interaction_id);
-    store.sessions.set(key, res.snapshot);
+    installSnapshot(res.snapshot);
     setNotice('good', `已提交答复（状态：${res.result?.receipt?.state || 'completed'}）`);
     renderAll();
   } catch (err) {
@@ -670,7 +739,7 @@ async function confirmSelectModel(key, modelItem, scopeEffect) {
       requestId: crypto.randomUUID(),
       confirm: true,
     });
-    if (res.snapshot) store.sessions.set(key, res.snapshot);
+    if (res.snapshot) installSnapshot(res.snapshot);
     const actualScope = res.result?.receipt?.scope_effect || scopeEffect;
     const scopeText = actualScope === 'session_and_host_default'
       ? '已生效（同时修改了宿主默认模型）'
@@ -699,7 +768,7 @@ async function handleSelectPermission(key, permItem) {
       confirm: true,
     });
     if (res.snapshot) {
-      store.sessions.set(key, res.snapshot);
+      installSnapshot(res.snapshot);
       if (res.snapshot.permissions) {
         store.permissionsCatalog.set(key, {
           loaded: true,
@@ -1030,9 +1099,10 @@ const conversationView = createConversationView(conversationRoot, {
   onRespondInteraction: (key, item, payload, btn) => void handleRespondInteraction(key, item, payload, btn),
   onInputDraft: (val, cursorPos) => {
     if (!store.activeKey) return;
+    const hadDraft = Boolean(store.drafts[store.activeKey]?.trim());
     store.saveDraft(store.activeKey, val);
     void updateTriggerMenu(val, cursorPos);
-    sidebarView.render(store);
+    if (hadDraft !== Boolean(val.trim())) sidebarView.render(store);
   },
   onCursorMove: (cursorPos) => {
     if (!store.activeKey) return;
@@ -1194,6 +1264,9 @@ function connectEvents() {
           const prevSig = `${ses.running}|${ses.pending?.length || 0}|${ses.pendingKinds?.length || 0}|${ses.queue?.length || 0}`;
           const prevCmdCap = ses.capabilities?.commands;
 
+          if (ses.running && !msg.running && store.sending.has(ses.key)) {
+            store.pendingRequests[ses.key].settled = true;
+          }
           ses.running = msg.running;
           ses.activeAttemptId = msg.activeAttemptId;
           ses.source = msg.source;
@@ -1221,7 +1294,7 @@ function connectEvents() {
 
           const nextSig = `${ses.running}|${ses.pending?.length || 0}|${ses.pendingKinds?.length || 0}|${ses.queue?.length || 0}`;
           sidebarChanged = prevSig !== nextSig;
-          if (!ses.running) store.liveDrafts.delete(msg.sessionKey);
+          if (!ses.running) ses.drafts = [];
           if (msg.sessionKey === store.activeKey) renderConversationAndDrawer();
         } else {
           sidebarChanged = true;
@@ -1229,29 +1302,12 @@ function connectEvents() {
         if (sidebarChanged) sidebarView.render(store);
         return;
       }
-      if (type === 'live.delta') {
+      if (type === 'live.delta' || type === 'live.reset') {
         const ses = store.sessions.get(msg.sessionKey);
-        if (ses && msg.liveTools !== undefined) ses.liveTools = msg.liveTools;
-        store.liveDrafts.set(msg.sessionKey, {
-          drafts: msg.drafts || [],
-          liveTools: msg.liveTools || [],
-          telemetry: msg.telemetry || null,
-          frameCount: msg.frameCount || 0,
-        });
-        if (msg.ended) store.liveDrafts.delete(msg.sessionKey);
-        if (msg.sessionKey === store.activeKey) {
-          conversationView.renderLive(store);
-          if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
-        }
-        return;
-      }
-      if (type === 'live.reset') {
-        store.liveDrafts.set(msg.sessionKey, {
-          drafts: msg.drafts || [],
-          liveTools: [],
-          telemetry: null,
-          frameCount: 0,
-        });
+        if (!ses) return;
+        ses.drafts = msg.drafts || [];
+        ses.liveTools = msg.liveTools || [];
+        if (msg.live) ses.live = msg.live;
         if (msg.sessionKey === store.activeKey) {
           conversationView.renderLive(store);
           if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
@@ -1261,7 +1317,9 @@ function connectEvents() {
       if (type === 'history.update') {
         const ses = store.sessions.get(msg.sessionKey);
         if (!ses) return;
+        if (msg.cut && ses.cut && BigInt(msg.cut) < BigInt(ses.cut)) return;
         ses.rows = msg.rows || [];
+        reconcileOutgoing(ses);
         ses.cut = msg.cut ?? ses.cut;
         ses.hasMore = msg.hasMore === true;
         ses.next = msg.next ?? null;
@@ -1274,6 +1332,7 @@ function connectEvents() {
         const ses = store.sessions.get(msg.sessionKey);
         if (!ses) return;
         const idx = (ses.commands || []).findIndex((c) => c.requestId === msg.command.requestId);
+        ses.commands = [...(ses.commands || [])];
         if (idx >= 0) ses.commands[idx] = msg.command;
         else ses.commands.push(msg.command);
         if (msg.sessionKey === store.activeKey) renderConversationAndDrawer();
@@ -1283,11 +1342,12 @@ function connectEvents() {
 }
 
 async function restorePreviousSession() {
+  const gen = store.selectionGen;
   const saved = store.loadActivePointer();
   if (!saved) return;
   try {
     const res = await transport.getSnapshot(saved.key);
-    activateSession(res.session);
+    if (gen === store.selectionGen) activateSession(res.session);
     return;
   } catch {
     // Backend may have restarted without index entry; fall back to nativeHandle re-bind.
@@ -1300,7 +1360,7 @@ async function restorePreviousSession() {
         nativeHandle: saved.nativeHandle,
         title: saved.title,
       });
-      activateSession(res.session);
+      if (gen === store.selectionGen) activateSession(res.session);
     } catch {
       // Ignore if session no longer exists.
     }
@@ -1316,8 +1376,7 @@ async function init() {
     renderAll();
   }
   connectEvents();
-  await fetchCatalog();
-  await restorePreviousSession();
+  await Promise.all([fetchCatalog(), restorePreviousSession()]);
 }
 
 void init();

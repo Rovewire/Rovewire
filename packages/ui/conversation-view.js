@@ -134,6 +134,8 @@ export function createConversationView(rootEl, callbacks) {
   let scrollEl = null;
   let historyHostEl = null;
   let liveHostEl = null;
+  let outgoingHostEl = null;
+  let projection = null;
   let backToBottomEl = null;
   let dockCardsHostEl = null;
   let composerHostEl = null;
@@ -617,6 +619,17 @@ export function createConversationView(rootEl, callbacks) {
     ].join('\x1f');
   }
 
+  function userBubble(text, media, status) {
+    const tags = media.map((m) => el('span', { class: 'msg-media-tag', text: `附件 · ${m.type}` }));
+    return el('div', { class: 'turn-user' },
+      el('div', { class: 'user-bubble' },
+        el('div', { class: 'user-bubble-text', text }),
+        tags.length ? el('div', { class: 'msg-media-row' }, ...tags) : null,
+        status ? el('div', { class: 'send-status', role: 'status', text: status }) : null
+      )
+    );
+  }
+
   function renderHistoryNodes(session, store, segments, hasLiveVisible) {
     const nodes = [];
 
@@ -638,21 +651,7 @@ export function createConversationView(rootEl, callbacks) {
 
     for (const seg of segments) {
       if (seg.type === 'user') {
-        const mediaTags = (seg.media || []).map((m) =>
-          el('span', { class: 'msg-media-tag', text: `附件 · ${m.type}` })
-        );
-        nodes.push(
-          el(
-            'div',
-            { class: 'turn-user' },
-            el(
-              'div',
-              { class: 'user-bubble' },
-              el('div', { class: 'user-bubble-text', text: seg.text || '' }),
-              mediaTags.length ? el('div', { class: 'msg-media-row' }, ...mediaTags) : null
-            )
-          )
-        );
+        nodes.push(userBubble(seg.text, seg.media));
       } else if (seg.type === 'process-group') {
         nodes.push(renderProcessGroup(seg, store, session.key));
       } else if (seg.type === 'file-changes') {
@@ -1490,7 +1489,8 @@ export function createConversationView(rootEl, callbacks) {
 
     const selectedIds = store.selectedFiles[session.key] || [];
     const attachedFiles = store.inbox.filter((f) => selectedIds.includes(f.resource_id));
-    const pendingReq = store.pendingRequests[session.key];
+    const sending = store.sending.has(session.key);
+    const pendingReq = !sending && store.pendingRequests[session.key];
 
     const caps = session.capabilities || {};
     const triggersPendingRestore = !isReadOnly && (caps.commands === false || caps.files === false);
@@ -1612,6 +1612,7 @@ export function createConversationView(rootEl, callbacks) {
               id: 'queue-send-btn',
               class: 'btn-secondary composer-queue-send-btn',
               type: 'button',
+              disabled: sending,
               title: '加入队列 / 引导',
               onclick: () => callbacks.onSend?.(),
             },
@@ -1642,7 +1643,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || isReadOnly || store.uploading,
+            disabled: !hostOnline || isReadOnly || store.uploading || sending,
             title: store.claimedCommand ? '执行命令' : '发送 (Enter)',
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -1678,7 +1679,7 @@ export function createConversationView(rootEl, callbacks) {
               id: 'lookup-btn',
               class: 'btn-ghost compact',
               type: 'button',
-              text: `查回执 (${pendingReq.requestId.slice(0, 6)})`,
+              text: '查回执',
               onclick: () => callbacks.onLookupPending?.(),
             })
           : null
@@ -1789,6 +1790,7 @@ export function createConversationView(rootEl, callbacks) {
     if (stageMounted) return;
     headerHostEl = el('div', { class: 'chat-header-host' });
     historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
+    outgoingHostEl = el('div', { class: 'timeline-outgoing' });
     liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
     scrollEl = el(
       'div',
@@ -1797,7 +1799,7 @@ export function createConversationView(rootEl, callbacks) {
         class: 'timeline-scroll',
         onscroll: () => updateBackToBottomVisibility(),
       },
-      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, liveHostEl)
+      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl)
     );
     backToBottomEl = el(
       'button',
@@ -1847,27 +1849,50 @@ export function createConversationView(rootEl, callbacks) {
       return;
     }
 
-    const liveEntry = store.liveDrafts.get(session.key);
-    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
-    const { segments, unmatchedLiveTools } = buildTimelineSegments(session.rows || [], session.commands || [], {
-      isRunning: Boolean(session.running),
-      liveTools,
-    });
-    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
+    updateTimeline(session, store, true);
+  }
 
-    const historySig = computeHistorySignature(session, store, segments, live.visible);
-    if (historySig !== lastHistorySig) {
-      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
-      lastHistorySig = historySig;
+  function updateTimeline(session, store, liveOnly = false) {
+    const liveTools = session.liveTools ?? [];
+    const toolsKey = JSON.stringify(liveTools);
+    // Deltas contain cumulative text. Only re-project history when its inputs
+    // change, not for every token in the active stream.
+    const rebuild = !projection || projection.session !== session || projection.rows !== session.rows ||
+      projection.commands !== session.commands || projection.running !== session.running || projection.toolsKey !== toolsKey;
+    if (rebuild) {
+      if (projection?.rows !== session.rows) lastHistorySig = '';
+      projection = {
+        session, rows: session.rows, commands: session.commands, running: session.running, toolsKey,
+        ...buildTimelineSegments(session.rows, session.commands, { isRunning: session.running, liveTools }),
+      };
     }
-
+    const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools);
+    const send = store.outgoing.get(session.key);
+    const occupied = live.visible || Boolean(send);
+    if (!liveOnly || rebuild || projection.occupied !== occupied) {
+      const historySig = computeHistorySignature(session, store, projection.segments, occupied);
+      if (historySig !== lastHistorySig) {
+        historyHostEl.replaceChildren(...renderHistoryNodes(session, store, projection.segments, occupied));
+        lastHistorySig = historySig;
+      }
+      projection.occupied = occupied;
+      if (send) {
+        const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
+          : store.pendingRequests[session.key] ? '等待确认' : '已受理';
+        outgoingHostEl.replaceChildren(userBubble(send.text, send.files.map(() => ({ type: 'file' })), status));
+      } else {
+        outgoingHostEl.replaceChildren();
+      }
+    }
     const liveSig = computeLiveSignature(live);
     if (liveSig !== lastLiveSig) {
       liveHostEl.replaceChildren(...renderLiveNodes(live));
       lastLiveSig = liveSig;
+      if (liveOnly) applyScrollAfterTimelineUpdate(false);
+    } else if (liveOnly && rebuild) {
+      applyScrollAfterTimelineUpdate(false);
     }
-
-    applyScrollAfterTimelineUpdate(false);
+    return projection.diagnosticsGaps.length;
   }
 
   function render(store) {
@@ -1881,6 +1906,8 @@ export function createConversationView(rootEl, callbacks) {
       scrollEl = null;
       historyHostEl = null;
       liveHostEl = null;
+      outgoingHostEl = null;
+      projection = null;
       backToBottomEl = null;
       dockCardsHostEl = null;
       composerHostEl = null;
@@ -1903,31 +1930,8 @@ export function createConversationView(rootEl, callbacks) {
 
     ensureStageMounted();
 
-    const liveEntry = store.liveDrafts.get(session.key);
-    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
-    const { segments, unmatchedLiveTools, diagnosticsGaps } = buildTimelineSegments(
-      session.rows || [],
-      session.commands || [],
-      {
-        isRunning: Boolean(session.running),
-        liveTools,
-      }
-    );
-    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
-
-    headerHostEl.replaceChildren(renderHeader(session, store, diagnosticsGaps.length));
-
-    const historySig = computeHistorySignature(session, store, segments, live.visible);
-    if (historySig !== lastHistorySig) {
-      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
-      lastHistorySig = historySig;
-    }
-
-    const liveSig = computeLiveSignature(live);
-    if (liveSig !== lastLiveSig) {
-      liveHostEl.replaceChildren(...renderLiveNodes(live));
-      lastLiveSig = liveSig;
-    }
+    const gapCount = updateTimeline(session, store);
+    headerHostEl.replaceChildren(renderHeader(session, store, gapCount));
 
     const dockNodes = [
       renderQueueBar(session),
