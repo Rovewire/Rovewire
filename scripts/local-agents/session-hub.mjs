@@ -117,13 +117,16 @@ export function renderHistoryRecords(records) {
         (!rec.turn_id || rec.turn_id === p.turn_id) && ['completed','failed','interrupted','unknown'].includes(p.status)) {
       rows.push({ kind:'turn', cursor, occurredAt, turnId:p.turn_id, attemptId:rec.attempt_id, status:p.status });
     } else if (rec.kind === 'gap.recorded') {
+      const assistantFailure = p.path === '/assistant' && p.disposition === 'not_recorded' && p.required === false &&
+        (rec.turn_id === undefined || rec.turn_id === rec.entity_id) &&
+        ((p.code === 'authentication' && p.recoverable === true) ||
+         (p.code === 'provider_ineligible' && p.recoverable === false));
       rows.push({
         kind: 'gap',
         cursor,
         occurredAt,
         code: String(p.code ?? 'gap'),
-        ...(p.code === 'authentication' && p.path === '/assistant' && p.disposition === 'not_recorded' &&
-          {authTurnId:rec.entity_id, attemptId:rec.attempt_id}),
+        ...(assistantFailure && {failureTurnId:rec.entity_id, attemptId:rec.attempt_id}),
       });
     }
   }
