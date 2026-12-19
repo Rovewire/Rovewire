@@ -19,6 +19,8 @@ fn config(key: SecretKey, peer: EndpointId) -> GatewayConfig {
     }
 }
 
+#[path = "fixtures/media.rs"]
+mod media;
 #[path = "fixtures/profile.rs"]
 mod profile;
 fn exchange(n: u32, op: &str, target: Value, body: Value) -> Exchange {
@@ -256,4 +258,193 @@ async fn r3_on_paired_link_scopes_bindings_and_never_replays_admission() {
         "grant_denied"
     );
     task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_framed_media_obeys_limits_and_replays_without_redispatch() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use rovewire_core::exchange::{Binding, Journal};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Semaphore;
+
+    let a = SecretKey::generate();
+    let b = SecretKey::generate();
+    let owner = b.public().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r3.db");
+    let mut journal = Journal::open(&path).unwrap();
+    let mut profile = profile::profile("dsh:local", "queue");
+    profile["content"] = json!(["text", "image"]);
+    profile["operations"]["resource.begin"]["kinds"] = json!(["image"]);
+    let mut binding = Binding::new("dsh:local", "w", "native", "local", "adapter", "continue");
+    binding.generation = profile["profile_id"].as_str().unwrap().into();
+    let binding = journal.bind(&owner, &binding).unwrap();
+    let target = json!({"session_id":binding.session, "binding_id":binding.binding});
+    let profile = Arc::new(Mutex::new(profile));
+    let mut upload = |data: &[u8]| media::stage(&mut journal, &owner, &binding, data);
+    const LARGE: usize = 8 * 1024 * 1024 - 16384;
+    let large = upload(&media::png(LARGE));
+    let exact = upload(&media::png(32768));
+    let over = upload(&media::png(32769));
+    let corrupt = upload(b"invalid");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge = DshHost::new(
+        listener.local_addr().unwrap(),
+        "a".repeat(64),
+        HashMap::new(),
+    )
+    .unwrap();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let controller = {
+        let signals = (
+            sent.clone(),
+            waiting.clone(),
+            release.clone(),
+            profile.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (sent, waiting, release, profile) = signals.clone();
+                tokio::spawn(async move {
+                    let n = socket.read_u32().await.unwrap() as usize;
+                    assert!(n <= 24 * 1024 * 1024);
+                    let mut frame = vec![0; n];
+                    socket.read_exact(&mut frame).await.unwrap();
+                    let request: Value = serde_json::from_slice(&frame).unwrap();
+                    let x = &request["command"]["exchange"];
+                    let response = if request["command"]["op"] == "hello" {
+                        json!({"revision":3,"capability":"host_session_v1_r3","method":"host_exchange"})
+                    } else {
+                        let result = match x["op"].as_str().unwrap() {
+                            "host.describe" => {
+                                json!({"hosts":[profile.lock().unwrap().clone()],"failures":[]})
+                            }
+                            "message.submit" => {
+                                sent.fetch_add(1, Ordering::SeqCst);
+                                let client = x["body"]["client_message_id"].as_str().unwrap();
+                                if client == "budget" {
+                                    assert_eq!(x["resources"].as_object().unwrap().len(), 3);
+                                    for (id, len) in
+                                        [("part-0", LARGE), ("part-1", LARGE), ("part-2", 32768)]
+                                    {
+                                        let part = &x["resources"][id];
+                                        assert_eq!(part["media_type"], "image/png");
+                                        assert_eq!(
+                                            STANDARD
+                                                .decode(part["data"].as_str().unwrap())
+                                                .unwrap()
+                                                .len(),
+                                            len
+                                        );
+                                    }
+                                } else if client.starts_with("hold") {
+                                    waiting.add_permits(1);
+                                    release.acquire().await.unwrap().forget();
+                                }
+                                json!({"receipt":{"state":"queued","effect":"admitted","receipt_id":x["request_id"],"client_message_id":client},"queue_revision":"q","queue_id":"q1","placement":"next_turn","persistence":"ephemeral"})
+                            }
+                            unexpected => panic!("unexpected operation {unexpected}"),
+                        };
+                        json!({"revision":3,"op":x["op"],"request_id":x["request_id"],"result":result})
+                    };
+                    let bytes =
+                        serde_json::to_vec(&json!({"status":"ok","body":response})).unwrap();
+                    socket.write_u32(bytes.len() as u32).await.unwrap();
+                    socket.write_all(&bytes).await.unwrap();
+                });
+            }
+        })
+    };
+
+    let server = Gateway::bind(config(a.clone(), b.public()))
+        .await
+        .unwrap()
+        .with_dsh_host(bridge)
+        .unwrap()
+        .with_r3(&path)
+        .unwrap();
+    let client = Gateway::bind(config(b, a.public())).await.unwrap();
+    let (srv, cli) = (server.attach(), client.attach());
+    let (p, q) = tokio::join!(
+        cli.dial_with_offer(srv.addr(), HelloOffer::with_r3()),
+        srv.accept()
+    );
+    let (peer, _remote) = (p.unwrap(), q.unwrap());
+    let submit = |n, client: &str, ids: &[&str]| {
+        let mut content = vec![json!({"type":"text","id":"p","text":"check"})];
+        for (i, id) in ids.iter().enumerate() {
+            content.push(json!({"type":"image","id":format!("part-{i}"),"resource_id":id}));
+        }
+        exchange(
+            n,
+            "message.submit",
+            target.clone(),
+            json!({"mode":"queue","client_message_id":client,"content":content}),
+        )
+    };
+    let reject = async |x: Exchange, code: &str| {
+        let id = x.request_id.clone();
+        let err = peer.exchange(x).await.unwrap().unwrap_err();
+        assert_eq!(err["code"], code);
+        assert_eq!(err["effect"], "none");
+        assert!(journal.lookup(&owner, &id).unwrap().is_none());
+    };
+    profile.lock().unwrap()["content"] = json!(["text"]);
+    reject(submit(20, "text-only", &[&exact]), "unsupported_semantics").await;
+    profile.lock().unwrap()["content"] = json!(["text", "image"]);
+    profile.lock().unwrap()["limits"]["transfer_bytes"] = json!(32768);
+    reject(submit(21, "narrow", &[&over]), "payload_too_large").await;
+    profile.lock().unwrap()["limits"]["transfer_bytes"] = json!(8388608);
+    reject(submit(22, "bad", &[&corrupt]), "invalid_request").await;
+    reject(
+        submit(23, "nine", &[exact.as_str(); 9]),
+        "payload_too_large",
+    )
+    .await;
+    reject(
+        submit(24, "budget", &[&large, &large, &over]),
+        "payload_too_large",
+    )
+    .await;
+    let mut duplicate = submit(25, "duplicate", &[&exact, &over]);
+    duplicate.body["content"][2]["id"] = json!("part-0");
+    assert_eq!(duplicate.validate(), Err("invalid_request"));
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+
+    let request = submit(24, "budget", &[&large, &large, &exact]);
+    let response = peer.exchange(request.clone()).await.unwrap().unwrap();
+    assert_eq!(response["result"]["receipt"]["state"], "queued");
+    assert_eq!(peer.exchange(request).await.unwrap().unwrap(), response);
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+
+    let third = submit(28, "third", &[exact.as_str(); 8]);
+    let (left, right, ()) = tokio::join!(
+        peer.exchange(submit(26, "hold-a", &[&exact])),
+        peer.exchange(submit(27, "hold-b", &[&over])),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), waiting.acquire_many(2))
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+            reject(third.clone(), "backpressure").await;
+            peer.exchange(submit(29, "plain", &[]))
+                .await
+                .unwrap()
+                .unwrap();
+            release.add_permits(2);
+        }
+    );
+    left.unwrap().unwrap();
+    right.unwrap().unwrap();
+    peer.exchange(third).await.unwrap().unwrap();
+    assert_eq!(sent.load(Ordering::SeqCst), 5);
+    controller.abort();
 }

@@ -275,8 +275,17 @@ impl State {
             );
         }
         if request["op"] == "host_exchange" && request["exchange"]["op"] == "host.describe" {
+            let mut profile = profile::profile(&self.host_ref(), "start");
+            if self.scenario == "media" {
+                profile["content"] = json!(["text", "image", "file"]);
+                profile["operations"]["resource.begin"]["kinds"] = json!(["image", "file"]);
+                profile["limits"]["transfer_bytes"] = json!(6 * 1024 * 1024);
+                let send = &mut profile["operations"]["message.submit"];
+                send["modes"] = json!(["start", "steer"]);
+                send["placements"] = json!([{"mode":"steer","placement":"next_step","persistence":"ephemeral","requires_turn":true,"requires_queue_revision":false}]);
+            }
             return Ok(
-                json!({"revision":3,"request_id":request["exchange"]["request_id"],"op":"host.describe","result":{"hosts":[profile::profile(&self.host_ref(),"start")],"failures":[]}}),
+                json!({"revision":3,"request_id":request["exchange"]["request_id"],"op":"host.describe","result":{"hosts":[profile],"failures":[]}}),
             );
         }
         let op = request["op"].as_str().unwrap_or("");

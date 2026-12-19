@@ -8,6 +8,8 @@ pub fn profile(host: &str, mode: &str) -> Value {
     m["host_ref"] = json!(host);
     m["profile_epoch"] = json!("p");
     m["content"] = json!(["text", "file"]);
+    m["limits"]["transfer_bytes"] = json!(8 * 1024 * 1024);
+    m["limits"]["transfer_count"] = json!(2);
     for op in [
         "host.describe",
         "catalog.list",
