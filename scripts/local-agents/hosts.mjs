@@ -95,7 +95,14 @@ export function modelProfiles({ provider, model, imageInput }, baseURL) {
   return { dsh, pi };
 }
 function identityForBridge() {
-  return execFileSync(gateway, ['bridge','--config',config,'--print-identity'], { encoding: 'utf8' }).trim();
+  return execFileSync(gateway, ['bridge','--config',config,'--print-identity'], { encoding: 'utf8', windowsHide: true }).trim();
+}
+
+export function stopHost(label, child) {
+  if (child.exitCode !== null || child.signalCode) return;
+  // Closing IPC gives the CLI host time to settle its writer before the kill deadline.
+  if (label.cli && child.connected) child.disconnect();
+  else child.kill('SIGTERM');
 }
 
 export function hostSpec(host, identity, claudeEnvironment) {

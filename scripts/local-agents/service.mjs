@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSy
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { here, root, packages, gateway, model, provider, ip, credential, repoRoot, webAppDir, uiPackageDir } from './paths.mjs';
-import { labels, credentials, bridge, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
+import { labels, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
@@ -118,7 +118,7 @@ async function launch(host, identity) {
   const child = spawn(process.execPath, args, {
     cwd: spec.cwd ?? root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
-    stdio: ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe'],
+    stdio: spec.stdio ?? (ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe']),
     detached: !(labels[host].cli && process.platform === 'win32'),
     windowsHide: true,
   });
@@ -201,9 +201,7 @@ async function stop() {
   hub.close();
   web.close();
   await transport?.close().catch(() => {});
-  for (const child of children.values()) {
-    if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
-  }
+  for (const [host, child] of children) stopHost(labels[host], child);
   if (!await waitFor(() => !children.size, 8000)) {
     for (const child of children.values()) child.kill('SIGKILL');
     await Promise.all([...children.values()].map((child) => once(child, 'exit')));
