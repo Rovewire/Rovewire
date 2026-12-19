@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readHistoryWindow } from './history-window.mjs';
 import { root, packages } from './paths.mjs';
 
 const { SessionPreview } = await import(packages + '/dsh/dist/session-preview.js');
@@ -207,7 +208,9 @@ export class SessionHub {
   addSseClient(res) {
     this.clients.add(res);
     res.on('close', () => this.clients.delete(res));
-    this.sendEvent(res, 'status', this.statusPayload());
+    const status = this.statusPayload();
+    if (this.clients.size === 1) this.lastStatus = JSON.stringify(status);
+    this.sendEvent(res, 'status', status);
   }
 
   sendEvent(res, type, payload) {
@@ -220,6 +223,13 @@ export class SessionHub {
   }
 
   broadcast(type, payload) {
+    if (!this.clients.size) return;
+    // Keep health probes and SSE keepalives independent of UI invalidation.
+    if (type === 'status') {
+      const signature = JSON.stringify(payload);
+      if (this.lastStatus === signature) return;
+      this.lastStatus = signature;
+    }
     const data = JSON.stringify({ seq: ++this.eventSeq, at: Date.now(), type, ...payload });
     const frame = `event: ${type}\ndata: ${data}\n\n`;
     for (const res of [...this.clients]) {
@@ -674,6 +684,9 @@ export class SessionHub {
       await this.pullLive(entry);
       entry.preview.pause();
       entry.liveTools.clear();
+      // An in-flight poll can predate the final commit. Drain it before
+      // reading the settled tail, even when the session is about to go idle.
+      if (entry.refreshHistoryJob) await entry.refreshHistoryJob;
       await this.refreshHistory(entry);
       this.finalizeTelemetry(entry, 'idle');
     }
@@ -733,17 +746,19 @@ export class SessionHub {
         if (!accepted.length) break;
         totalFrames += accepted.length;
         const now = Date.now();
+        let batchEnded = false;
         for (const { frame, chars } of accepted) {
           if (frame.kind === 'tool.execution') {
             entry.liveTools.set(frame.payload.call_id, frame.payload);
             if (entry.liveTools.size > 64) entry.liveTools.delete(entry.liveTools.keys().next().value);
           }
-          if (frame.kind === 'stream.ended') ended = true;
+          if (frame.kind === 'stream.ended') batchEnded = true;
           this.recordFrameTelemetry(entry, frame, now, chars);
         }
         // Commit the preceding assistant message before displaying a tool
         // or the next stream from the same pull batch.
-        if (accepted.some(({ frame }) => frame.kind === 'stream.ended')) {
+        if (batchEnded) {
+          ended = true;
           await this.refreshHistory(entry);
         }
         const drafts = entry.preview.drafts();
@@ -847,7 +862,11 @@ export class SessionHub {
 
   async _refreshHistory(entry) {
     try {
-      const data = await this.call('history.page', entry.target, { limit: 50 });
+      const data = await readHistoryWindow(entry, this.call);
+      if (data === entry.historyWindow) {
+        entry.lastHistoryAt = Date.now();
+        return;
+      }
       if (BigInt(data.cut) < BigInt(entry.cut)) return;
       const records = Array.isArray(data.records) ? data.records : [];
       for (const rec of records) {
@@ -858,6 +877,7 @@ export class SessionHub {
       const rows = renderHistoryRecords(records);
       const changed = rows.length !== entry.rows.length || String(data.cut) !== entry.cut ||
         rows.at(-1)?.text !== entry.rows.at(-1)?.text;
+      entry.historyWindow = data;
       entry.rows = rows;
       if (!entry.thinkingLevel && entry.host !== 'dsh') {
         entry.thinkingLevel = records.findLast(r => r.kind === 'projection.changed' &&
@@ -891,7 +911,7 @@ export class SessionHub {
       }
     } catch (err) {
       if (errCode(err) !== 'execution_failed') {
-        this.log(entry.host, 'history.page', errCode(err));
+        this.log(entry.host, 'history.refresh', errCode(err));
       }
     }
   }
