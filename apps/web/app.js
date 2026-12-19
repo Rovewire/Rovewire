@@ -624,7 +624,7 @@ async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRe
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
   const mode = sendMode(session, interrupt);
-  if (interrupt && session.running && !mode) return setNotice('warn', '当前会话不支持插话，按 Enter 可发送后续消息。');
+  if (interrupt && session.running && !mode) return setNotice('warn', '当前会话不支持插话，草稿已保留。');
   if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
@@ -800,8 +800,10 @@ async function handleQueueAction(key, action, itemId) {
   try {
     const res = await transport.updateQueue(key, { action, itemId, requestId:crypto.randomUUID(), queueRevision:store.sessions.get(key)?.queueRevision });
     installSnapshot(res.snapshot);
-    setNotice('good', action === 'remove' ? '已移除队列项' : '已切换为引导');
-    renderAll();
+    if (store.activeKey === key) {
+      store.notice = null;
+      renderAll();
+    }
   } catch (err) {
     setNotice('error', `队列操作失败（${err.code}）：${err.message}`);
   }
@@ -818,7 +820,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
     });
     store.answeredInteractions.add(item.interaction_id);
     installSnapshot(res.snapshot);
-    setNotice('good', `已提交答复（状态：${res.result?.receipt?.state || 'completed'}）`);
+    if (store.activeKey === key) store.notice = { kind: 'good', text: '答复已提交' };
     renderAll();
   } catch (err) {
     if (err.code === 'interaction_expired') {
@@ -827,7 +829,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
       void syncActiveSession();
     } else {
       if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-      setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
+      if (store.activeKey === key) setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
     }
   }
 }

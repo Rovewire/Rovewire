@@ -705,7 +705,7 @@ export function createConversationView(rootEl, callbacks) {
         el(
           'div',
           { class: 'timeline-empty' },
-          agentIcon(session.host, 28),
+          agentIcon(hostLabel(session.host, store.status), 28, { announce: true }),
           el('p', { text: '对话已就绪，输入内容即可开始交流。' })
         )
       );
@@ -806,7 +806,7 @@ export function createConversationView(rootEl, callbacks) {
       nodes.push(bubble);
     }
     const pending = store.pendingRequests[session.key];
-    if (pending?.mode === 'steer' && !hasUserEcho(session.rows, pending)) {
+    if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
       nodes.push(userBubble(pending.text, [], store.sending.has(session.key) ? '发送中…' : '等待确认'));
     }
     steeringHostEl.replaceChildren(...nodes);
@@ -1356,10 +1356,11 @@ export function createConversationView(rootEl, callbacks) {
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
 
     const level = session.thinkingLevel?.trim();
-    const canSetEffort = session.mode !== 'read' && session.features?.includes('reasoning.select');
+    const canSetEffort = session.mode !== 'read' && session.features?.includes('reasoning.select') &&
+      session.capabilities?.operations?.['reasoning.select']?.enabled !== false;
     if (!canInteractiveSelect && !canSetEffort && !resolved?.modelId && !level) return null;
     const label = resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
-    const canSwitch = canInteractiveSelect && !session.running;
+    const canSwitch = canInteractiveSelect && !session.running && session.capabilities?.operations?.['model.select']?.enabled !== false;
     const models = modelState?.models || [];
     const model = models.find(m => m.model_id === session.model?.model_id &&
       m.provider_id === session.model?.provider_id);
@@ -1416,7 +1417,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'model-popover',
             class: 'popover-panel model-popover',
             role: 'menu',
-            'aria-label': '切换模型',
+            'aria-label': '模型与思考等级',
             onclick: (e) => e.stopPropagation(),
           },
           el('div', { class: 'popover-label', text: canSwitch
@@ -1620,7 +1621,7 @@ export function createConversationView(rootEl, callbacks) {
       class: 'composer-textarea',
       'aria-label': '输入消息',
       rows: 1,
-      disabled: isReadOnly || store.selectingSession,
+      disabled: store.selectingSession,
       dataset: { hint: session.occupancy === 'external_unknown'
         ? '外部状态未知，发送以尝试续聊'
         : store.claimedCommand
@@ -1682,7 +1683,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || isReadOnly || !sendModes(session).length || uploadingHere || store.selectingSession || sending,
+            disabled: !hostOnline || !mode || uploadingHere || store.selectingSession || sending,
             title: store.claimedCommand ? '执行命令' : session.occupancy === 'external_unknown' ? '尝试续聊' : '发送 (Enter)',
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -1704,7 +1705,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'attach-btn',
             class: 'btn-ghost icon-only compact',
             type: 'button',
-            disabled: isReadOnly || store.selectingSession || store.uploading || !attachments,
+            disabled: store.selectingSession || store.uploading || !attachments,
             title: session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
               : !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
@@ -1735,7 +1736,7 @@ export function createConversationView(rootEl, callbacks) {
       renderTriggerMenu(store),
       el(
         'div',
-        { inert: store.selectingSession, class: `composer-box${isReadOnly ? ' is-readonly' : ''}` },
+        { inert: store.selectingSession, class: 'composer-box' },
         surface,
         chipRow,
         textareaEl,

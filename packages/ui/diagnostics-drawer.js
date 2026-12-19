@@ -60,6 +60,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
 
     const hostCards = hostEntries.map((h) => {
       const key = h.host;
+      const label = h.label || hostLabel(key, s);
       const proof = h.proof;
       const managed = h.credentials === null;
       const proofText = managed ? '在会话中验证' : proof?.verified
@@ -76,7 +77,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
         el(
           'div',
           { class: 'diag-card-head' },
-          el('span', { class: 'diag-host-title' }, agentIcon(key, 16), el('strong', { text: `${h.label || hostLabel(key, s)} ${h.version || ''}`.trim() })),
+          el('span', { class: 'diag-host-title' }, agentIcon(label, 16), el('strong', { text: `${label} ${h.version || ''}`.trim() })),
           el('span', {
             class: `diag-state ${h.connected ? 'is-good' : 'is-danger'}`,
             text: h.connected ? '已连接' : (h.status || '离线'),

@@ -13,8 +13,8 @@ use rovewire_core::authority::Authority;
 use rovewire_core::host::{AttemptContext, CanonicalEvent, Projection};
 use rovewire_gateway::{
     ALPN, CoreAction, CoreClient, CoreConfig, CoreResult, DeliveryIngress, DirectMode, EndpointId,
-    ErrorCode, Executor, Gateway, GatewayConfig, GatewayHandle, HelloOffer, Lookup,
-    OwnedGatewayProcess, RelayMode, SecretKey,
+    ErrorCode, Executor, Gateway, GatewayConfig, GatewayHandle, HelloOffer, Lookup, RelayMode,
+    SecretKey,
 };
 use rovewire_protocol::session::AgentTaskState;
 use serde::de::DeserializeOwned;
@@ -442,6 +442,7 @@ fn error_code(reply: &Value) -> &str {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn owned_startup_reaps_a_child_with_truncated_or_oversized_readiness() {
+    use rovewire_gateway::OwnedGatewayProcess;
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();

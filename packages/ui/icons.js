@@ -44,23 +44,42 @@ const agentMarks = new Map([
   ['pi', { tone: 'pi', path: 'M4.3 7Q5 5.7 6.9 5.7H16M8 6Q8 12 6.2 15M13 6v6.8q0 2.4 2.2 2.1' }],
 ]);
 
-export function agentIcon(host, size = 18) {
-  const label = String(host || '').trim() || 'Agent';
-  const id = label.toLowerCase().replace(/[ _]/g, '-');
-  const mark = agentMarks.get(({ claude: 'claude-code', deepseek: 'dsh' })[id] || id);
-  const initials = label.split(/[ _-]+/).filter(Boolean).map(word => Array.from(word)[0]);
-  const fallback = (initials.length > 1 ? initials : Array.from(label)).slice(0, 2).join('').toUpperCase();
-  const glyph = mark
-    ? svgEl('path', { d: mark.path, fill: 'none', stroke: 'currentColor',
-        'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
-    : svgEl('text', { x: 10, y: 13.4, 'text-anchor': 'middle', 'font-size': 10, fill: 'currentColor' });
-  if (!mark) glyph.textContent = fallback;
-  const title = svgEl('title');
-  title.textContent = label;
-  return svgEl('svg', {
-    class: 'rw-agent-icon', 'data-agent': mark?.tone, viewBox: '0 0 20 20',
-    width: size, height: size, role: 'img', 'aria-label': label,
-  }, title, glyph);
+export function agentMark(label) {
+  const words = String(label || '').normalize().match(/\p{L}[\p{L}\p{M}]*|\p{N}+/gu) || [];
+  const initials = words.slice(0, 2).map(word => [...word.toUpperCase()][0]).join('');
+  // Use the full label for the tint so similarly named hosts can share initials.
+  let hash = 0;
+  for (const char of words.join(' ').toLowerCase()) {
+    hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  }
+  return { initials, hue: (hash + 151) % 360 };
+}
+
+export function agentIcon(label, size = 18, { announce = false } = {}) {
+  const id = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
+  const mark = agentMarks.get(id === 'claude' ? 'claude-code' : id === 'deepseek' ? 'dsh' : id);
+  const { initials, hue } = agentMark(label);
+  const badge = svgEl('svg', {
+    viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
+    class: !mark && initials ? 'rw-agent-icon has-initials' : 'rw-agent-icon',
+    'data-agent': mark?.tone,
+    ...(announce ? { role: 'img', 'aria-label': String(label || 'Agent') } : { 'aria-hidden': 'true' }),
+  }, svgEl('title', {}, String(label || 'Agent')));
+  if (mark) {
+    badge.append(svgEl('path', { d: mark.path, fill: 'none', stroke: 'currentColor',
+      'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  } else if (initials) {
+    const pair = [...initials].length === 2;
+    badge.style.setProperty('--host-hue', String(hue));
+    badge.append(svgEl('text', {
+      x: '10', y: '10.25', 'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'font-size': pair ? 10.5 : 12, 'font-weight': '700',
+      ...(pair ? { textLength: '14.5', lengthAdjust: 'spacingAndGlyphs' } : {}),
+    }, initials));
+  } else {
+    badge.append(svgEl('circle', { cx: '10', cy: '10', r: '3.5' }));
+  }
+  return badge;
 }
 
 export function searchIcon(size = 15) {

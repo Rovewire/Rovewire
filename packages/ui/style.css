@@ -251,6 +251,7 @@ a:focus-visible {
   vertical-align: middle;
 }
 .rw-agent-icon {
+  font-family: var(--font-sans);
   color: var(--text-secondary);
   background: var(--surface-hover);
   border-radius: 32%;
@@ -258,6 +259,9 @@ a:focus-visible {
 .rw-agent-icon[data-agent="deepseek"] { color: #c7d9ff; background: #213e7d; }
 .rw-agent-icon[data-agent="codex"] { color: #bdeaff; background: #214d63; }
 .rw-agent-icon[data-agent="claude"] { color: #ffd1b5; background: #693c2d; }
+.rw-agent-icon.has-initials {
+  color: light-dark(hsl(var(--host-hue) 60% 24%), hsl(var(--host-hue) 55% 78%));
+}
 .rw-chevron {
   transition: transform var(--dur-tier1-in) var(--ease-tier1);
 }
@@ -2537,7 +2541,6 @@ button:disabled {
    R3-alpha Additions: Permissions, Model Scope Confirmation, Thinking Level,
    Three-State Tool Details, Unified Diff, Turn File Changes & Expired Queue
    ========================================================================== */
-
 .model-thinking-group {
   display: inline-flex;
   align-items: center;

@@ -130,7 +130,7 @@ export function createSidebarView(rootEl, callbacks) {
             'aria-pressed': String(store.hostFilter === opt.id),
             onclick: () => callbacks.onFilterChange?.({ hostFilter: opt.id }),
           },
-          opt.id ? agentIcon(opt.id, 15) : null,
+          opt.id ? agentIcon(opt.label, 15) : null,
           el('span', { class: 'popover-option-title', text: opt.label })
         )
       ),
@@ -180,7 +180,7 @@ export function createSidebarView(rootEl, callbacks) {
         title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : ''}`,
         onclick: () => callbacks.onSelectSession?.(item),
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(item.host, 19)),
+      el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 19, { announce: true })),
       el(
         'span',
         { class: 'session-row-main' },
@@ -299,7 +299,7 @@ export function createSidebarView(rootEl, callbacks) {
         type: 'button',
         'aria-label': `清除 ${label} 筛选`,
         onclick: () => callbacks.onFilterChange?.({ hostFilter: '' }),
-      }, agentIcon(store.hostFilter, 16), el('span', { text: label }), closeIcon(14)));
+      }, agentIcon(label, 16), el('span', { text: label }), closeIcon(14)));
     }
     if (store.notice && store.narrowView === 'list') {
       listChildren.unshift(el('div', {
