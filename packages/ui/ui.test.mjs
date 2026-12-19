@@ -360,7 +360,7 @@ test('architectural invariants: only packages/ui/transport.js uses fetch/EventSo
 
   for (const file of frontendFiles) {
     const src = readFileSync(file, 'utf8');
-    const isTransport = file.endsWith('/transport.js');
+    const isTransport = file === resolve(uiDir, 'transport.js');
     if (!isTransport) {
       assert.doesNotMatch(src, /\bfetch\s*\(/, `Non-transport file must not call fetch(): ${file}`);
       assert.doesNotMatch(src, /\bnew\s+EventSource\b/, `Non-transport file must not use EventSource: ${file}`);
