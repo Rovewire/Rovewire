@@ -69,8 +69,8 @@ test('inline markdown rejects javascript: URLs and formats file references clean
   assert.equal(ref1.lineLabel, '42');
   assert.equal(ref1.fileKind, 'code');
 
-  const ref2 = formatFileReference('file:///workspace/Rovewire/.docs/guide/ui-design-guide.md#L10-L25');
-  assert.equal(ref2.shortName, 'ui-design-guide.md');
+  const ref2 = formatFileReference('file:///workspace/Rovewire/docs/design/host-session-r3.md#L10-L25');
+  assert.equal(ref2.shortName, 'host-session-r3.md');
   assert.equal(ref2.lineLabel, '10-25');
   assert.equal(ref2.fileKind, 'doc');
 
