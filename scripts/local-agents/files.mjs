@@ -8,6 +8,7 @@ const fail = message => { throw Object.assign(Error(message), { code: 'invalid_r
 
 export async function deliver(transport, meta, bytes) {
   if (typeof meta.name !== 'string' || !meta.name || meta.sha256 !== digest(bytes)) fail('文件校验失败');
+  if (bytes.length > 8 * 1024 * 1024) fail('单文件超过上限');
   const { upload_id, offset } = await transport.transfer('begin', {
     name: meta.name, transfer_id: meta.transfer_id, bytes: String(bytes.length),
     sha256: meta.sha256, kind: 'file', media_type: 'application/octet-stream',
@@ -64,4 +65,17 @@ export async function saveCopy(transport, id) {
     }
     fail('重名副本过多');
   } finally { await unlink(tmp); }
+}
+
+export async function checkAttachments(transport, manifest, ids) {
+  if (!ids.length) return;
+  if (!manifest.content.includes('file')) fail('当前绑定不支持文件');
+  let total = 0;
+  for (const id of ids) {
+    const meta = await transport.transfer('finish', {upload_id:id});
+    const size = Number(meta.bytes);
+    if (meta.resource_id !== id || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024) fail('文件引用无效');
+    total += size;
+    if (total > 16 * 1024 * 1024) fail('附件总量超过上限');
+  }
 }

@@ -1,5 +1,6 @@
+import { sendModes, occupancyLabels } from './session-stream.js';
 /**
- * Decoupled Conversation Detail & Floating Composer View (R3-alpha).
+ * Decoupled Conversation Detail & Floating Composer View (R3).
  *
  * Strictly decoupled from `sidebar-view.js` so narrow/mobile viewports can drill
  * down from full-screen list <-> full-screen conversation via `onBackToList`.
@@ -87,7 +88,7 @@ function formatHunksAsUnifiedDiff(diffData) {
 }
 
 /**
- * Pure reusable turn file-change summary card component (R3-alpha).
+ * Pure reusable turn file-change summary card component (R3).
  * Supports interactive per-file diff expansion and honest unavailable fallback.
  */
 export function renderFileChangesCard(summary) {
@@ -402,7 +403,8 @@ export function createConversationView(rootEl, callbacks) {
     const changeKey = `${session.key}:${seg.seq}`;
     const entry = store.changesCache.get(changeKey);
 
-    if (!entry && session.capabilities?.changes !== false && session.mode !== 'read') {
+    if (!session.features.includes('changes.summary')) return el('span',{text:'未授权查看变更'});
+    if (!entry) {
       queueMicrotask(() => callbacks.onFetchChangesSummary?.(session.key, seg.seq));
     }
 
@@ -498,7 +500,7 @@ export function createConversationView(rootEl, callbacks) {
         } else if (diffEntry.error) {
           diffPanel = el('div', { class: 'file-diff-note is-error', text: diffEntry.error });
         } else {
-          const unified = formatHunksAsUnifiedDiff(diffEntry.data);
+          const unified = diffEntry.data?.diff || formatHunksAsUnifiedDiff(diffEntry.data);
           diffPanel = unified
             ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified))
             : el('div', { class: 'file-diff-note', text: '该文件无可展示的文本 diff（可能为空变更或二进制文件）' });
@@ -888,46 +890,46 @@ export function createConversationView(rootEl, callbacks) {
     const cards = pending.map((item) => {
       const id = item.interaction_id;
 
-      if (item.kind === 'approval') {
-        return el(
-          'div',
-          { class: 'interaction-card', 'data-interaction-id': id },
-          el(
-            'div',
-            { class: 'interaction-head' },
-            el('span', { class: 'status-dot is-warn' }),
-            el('span', { class: 'interaction-title', text: `工具授权请求 · ${item.scope?.tool || 'Tool'}` }),
-            el('span', { class: 'interaction-badge', text: '仅本次生效' })
-          ),
-          item.display_reason || item.reason
-            ? el('div', { class: 'interaction-body', text: item.display_reason || item.reason })
-            : null,
-          el(
-            'div',
-            { class: 'interaction-actions' },
-            el('button', {
-              class: 'btn-primary',
-              type: 'button',
-              text: '允许一次',
-              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'allow_once' }, e.currentTarget),
-            }),
-            el('button', {
-              class: 'btn-secondary is-danger-text',
-              type: 'button',
-              text: '拒绝',
-              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'reject' }, e.currentTarget),
-            }),
-            el('button', {
-              class: 'btn-ghost',
-              type: 'button',
-              text: '取消',
-              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
-            })
-          )
-        );
+      if (['approval','command_approval','file_approval','permissions','elicitation'].includes(item.kind)) {
+        const selected = new Set();
+        const fields = Object.create(null);
+        const labels = {allow_once:'允许一次', allow_session:'本会话允许', decline:'拒绝', cancel:'取消'};
+        const action = (text, decision, rule) => el('button', {
+          class:'btn-secondary', type:'button', text,
+          onclick:event => {
+            const answer = {decision};
+            if (rule) answer.rule_id = rule.id;
+            if (item.permissions && decision.startsWith('allow')) answer.grant_ids = [...selected];
+            if (item.form?.fields && decision === 'allow_once') answer.fields = fields;
+            callbacks.onRespondInteraction?.(session.key,item,answer,event.currentTarget);
+          },
+        });
+        return el('div',{class:'interaction-card','data-interaction-id':id},
+          el('strong',{text:item.form?.message || item.prompt || '等待授权'}),
+          item.form?.url && el('p',{text:item.form.url}),
+          ...(item.permissions || []).map(g => el('label',{},
+            el('input',{type:'checkbox',onchange:ev => ev.target.checked ? selected.add(g.id) : selected.delete(g.id)}),
+            g.display)),
+          ...(item.form?.fields || []).map(f => {
+            const change = ev => {
+              const input = ev.target;
+              if (!input.value) delete fields[f.id];
+              else fields[f.id] = f.type === 'boolean' ? input.value === 'true'
+                : ['number','integer'].includes(f.type) ? input.valueAsNumber : input.value;
+            };
+            const choices = f.type === 'boolean' ? [{id:'true',label:'是'},{id:'false',label:'否'}] : f.choices;
+            return el('label',{}, f.label, f.required ? ' *' : '',
+              choices ? el('select',{onchange:change},el('option',{value:'',text:'请选择'}),
+                ...choices.map(o => el('option',{value:o.id,text:o.label}))) :
+              el('input',{class:'interaction-input',type:f.type === 'string' ? 'text' : 'number',
+                min:f.min,max:f.max,oninput:change}));
+          }),
+          el('div',{class:'interaction-actions'}, ...item.available_decisions.flatMap(d =>
+            d === 'allow_rule' ? (item.rules || []).map(r => action('应用规则 '+r.display,d,r))
+              : labels[d] ? [action(labels[d],d)] : [])));
       }
-
-      if (item.kind === 'question') {
+      if (item.kind === 'question' || item.kind === 'request_user_input') {
+        if (item.questions.some(q => q.is_secret)) return el('p',{text:'含敏感问题，请在原应用中作答。'});
         const formState = new Map();
         const blocks = (item.questions || []).map((q) => {
           const st = { selected: new Set(), custom: '' };
@@ -1167,7 +1169,7 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   /**
-   * Dynamic Permissions Popover (DSH only; hidden completely when `session.permissions === null`).
+   * Dynamic Permissions Popover (hidden completely when `session.permissions === null`).
    * Zero hardcoded presets — rendered strictly from live `items[]`.
    */
   function renderPermissionsControl(session, store) {
@@ -1274,8 +1276,8 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   /**
-   * Model Selector (DSH + Pi) + Separate `thinkingLevel` Indicator.
-   * DSH shows explicit `session_and_host_default` warning and requires inline confirmation.
+   * Model Selector + Separate `thinkingLevel` Indicator.
+   * Show explicit `session_and_host_default` warning and requires inline confirmation.
    */
   function renderModelControl(session, store) {
     const hostStatus = store.status?.hosts?.[session.host];
@@ -1283,7 +1285,7 @@ export function createConversationView(rootEl, callbacks) {
     const resolved = resolveSessionModel(session, modelState, hostStatus);
     const canSelectCap = session.capabilities?.modelSelect ?? (Array.isArray(session.features) && session.features.includes('model.select'));
     const canInteractiveSelect = Boolean(canSelectCap) && session.mode !== 'read';
-    const scopeEffect = session.scopeEffect || (session.host === 'dsh' ? 'session_and_host_default' : 'session');
+    const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
 
     const thinkingChip = typeof session.thinkingLevel === 'string' && session.thinkingLevel.trim()
@@ -1342,7 +1344,7 @@ export function createConversationView(rootEl, callbacks) {
             { class: 'popover-warn-banner' },
             alertIcon(13),
             el('span', {
-              text: `切换为 ${targetModel.name || targetModel.model_id} 将同时修改宿主默认模型（session_and_host_default），影响本机 DSH 新会话默认配置。`,
+              text: `切换为 ${targetModel.name || targetModel.model_id} 将同时修改宿主默认模型（session_and_host_default），影响本机该宿主的新会话默认配置。`,
             })
           ),
           el(
@@ -1471,7 +1473,7 @@ export function createConversationView(rootEl, callbacks) {
     const isReadOnly = session.mode === 'read';
     const isRunning = Boolean(session.running);
     const isCancelling = store.cancelling.has(session.key);
-    const canCancel = isRunning && session.features?.includes('attempt.cancel');
+    const canCancel = isRunning && session.controls?.can_cancel && session.features?.includes('attempt.cancel');
 
     const selectedIds = store.selectedFiles[session.key] || [];
     const attachedFiles = store.inbox.filter((f) => selectedIds.includes(f.resource_id));
@@ -1539,16 +1541,10 @@ export function createConversationView(rootEl, callbacks) {
     const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
 
     let modePill = null;
-    if (isRunning && !isReadOnly) {
-      const modeOptions = session.host === 'dsh'
-        ? [
-            { value: 'queue', label: '排队' },
-            { value: 'steer', label: '引导' },
-          ]
-        : [
-            { value: 'follow_up', label: '后续' },
-            { value: 'steer', label: '引导' },
-          ];
+    if (isRunning && !isReadOnly && sendModes(session).length) {
+      const modeOptions = sendModes(session).map(value => ({
+        value, label:({queue:'排队',steer:'引导',follow_up:'后续'})[value],
+      }));
       const currentMode = modeOptions.some((o) => o.value === store.submitMode)
         ? store.submitMode
         : modeOptions[0].value;
@@ -1630,8 +1626,8 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || isReadOnly || store.uploading || store.selectingSession || sending,
-            title: store.claimedCommand ? '执行命令' : '发送 (Enter)',
+            disabled: !hostOnline || isReadOnly || !sendModes(session).length || store.uploading || store.selectingSession || sending,
+            title: store.claimedCommand ? '执行命令' : session.occupancy === 'external_unknown' ? '尝试续聊' : '发送 (Enter)',
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
           },
@@ -1652,7 +1648,7 @@ export function createConversationView(rootEl, callbacks) {
             id: 'attach-btn',
             class: 'btn-ghost icon-only compact',
             type: 'button',
-            disabled: isReadOnly || store.uploading,
+            disabled: isReadOnly || store.uploading || !session.capabilities?.content.includes('file'),
             title: store.uploading ? '文件送达中…' : '添加本地文件附件',
             onclick: () => callbacks.onPickFiles?.(),
           },
@@ -1926,7 +1922,29 @@ export function createConversationView(rootEl, callbacks) {
     const gapCount = updateTimeline(session, store);
     headerHostEl.replaceChildren(renderHeader(session, store, gapCount));
 
+    const control = (op, body) => callbacks.onControl?.(session.key,op,body);
+    const model = store.modelCatalog.get(session.key)?.models?.find(m =>
+      m.model_id === session.model?.model_id && m.provider_id === session.model?.provider_id);
+    const summary = session.summary;
+    const canRead = session.mode !== 'read' && (summary?.claimable || session.controls?.can_respond);
     const dockNodes = [
+      el('div',{class:'session-ownership'},
+        el('span',{role:'status',text:[occupancyLabels[session.occupancy],session.notice].filter(Boolean).join(' · ')}),
+        session.controls?.can_release && session.features.includes('session.release') &&
+          el('button',{class:'btn-secondary',type:'button',text:'立即交回桌面版',onclick:() => control('release')}),
+        session.occupancy === 'external_unknown' && session.controls.can_submit &&
+          el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
+        session.occupancy?.startsWith('external_') &&
+          el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
+        summary?.count > 0 && !session.pending?.length &&
+          el('button',{class:'btn-secondary',type:'button',disabled:!canRead,
+            text:(canRead ? summary.claimable ? '接手作答' : '查看待答' : '只读待答')+' · '+summary.count,
+            onclick:() => control('pending')}),
+        session.mode !== 'read' && session.features.includes('reasoning.select') && model?.efforts.length > 0 &&
+          el('select',{'aria-label':'推理档位',onchange:ev => control('reasoning',{
+            action:'select',model,confirm:true,effort:ev.target.value,
+          })},el('option',{text:'选择推理档位',disabled:true,selected:true}),
+          ...model.efforts.map(level => el('option',{value:level,text:level})))),
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
       renderInteractions(session, store),

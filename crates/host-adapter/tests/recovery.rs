@@ -8,9 +8,13 @@ fn request(files: bool, preview: bool) -> Exchange {
     } else {
         ("history.revert", "turn")
     };
-    serde_json::from_value(json!({"revision":2,"request_id":"5e5572e4-e8b6-480e-87b8-679375e8394f",
-        "op":op,"target":{"session_id":"s","binding_id":"b"},"if_match":{"head":"h"},
-        "body":{"anchor":{"kind":kind,"ref":"second","revision":"1","boundary":"before"},"preview":preview}})).unwrap()
+    let mut value = json!({"revision":3,"request_id":"5e5572e4-e8b6-480e-87b8-679375e8394f",
+        "op":op,"target":{"session_id":"s","binding_id":"b"},"if_match":{"head":"h","profile_epoch":"p"},
+        "body":{"anchor":{"kind":kind,"ref":"second","revision":"1","boundary":"before"},"preview":preview}});
+    if !files {
+        value["body"]["history_only"] = json!(true)
+    }
+    serde_json::from_value(value).unwrap()
 }
 fn state(grant: &str) -> Snapshot<'_> {
     Snapshot {

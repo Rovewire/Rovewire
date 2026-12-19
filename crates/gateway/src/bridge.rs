@@ -53,7 +53,9 @@ pub struct BridgeOptions {
 ///
 /// The file holds only the secret key JSON. It is created with owner-only
 /// permissions where the platform supports them.
-pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey, Box<dyn std::error::Error + Send + Sync>> {
+pub fn load_or_create_key(
+    data_dir: &Path,
+) -> Result<SecretKey, Box<dyn std::error::Error + Send + Sync>> {
     load_or_create_endpoint_key(&data_dir.join(KEY_FILE))
 }
 
@@ -96,7 +98,9 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
     let endpoint_addr = match running_endpoint(&options.data_dir)? {
         Some(addr) => addr,
         None if options.attach_only => {
-            return Err("no running Gateway to attach to; start it with `rovewire-gateway start`".into());
+            return Err(
+                "no running Gateway to attach to; start it with `rovewire-gateway start`".into(),
+            );
         }
         None => {
             let mut child = spawn_gateway(&options.config_path)?;
@@ -211,11 +215,15 @@ fn running_endpoint(
     let Some(record) = active_instance(data_dir)? else {
         return Ok(None);
     };
-    let endpoint = record.status()?.endpoint.ok_or("Gateway is still starting")?;
+    let endpoint = record
+        .status()?
+        .endpoint
+        .ok_or("Gateway is still starting")?;
     Ok(Some(serde_json::from_str(&endpoint)?))
 }
 
-fn stdin_frames() -> (mpsc::Receiver<Vec<u8>>, oneshot::Receiver<Result<(), Box<dyn std::error::Error + Send + Sync>>>) {
+type FrameCompletion = oneshot::Receiver<Result<(), Box<dyn std::error::Error + Send + Sync>>>;
+fn stdin_frames() -> (mpsc::Receiver<Vec<u8>>, FrameCompletion) {
     let (frames, requests) = mpsc::channel(8);
     let (done, eof) = oneshot::channel();
     std::thread::spawn(move || {
@@ -236,7 +244,9 @@ fn stdin_frames() -> (mpsc::Receiver<Vec<u8>>, oneshot::Receiver<Result<(), Box<
             }
             Ok(())
         })();
-        let _ = done.send(result.map_err(|error: io::Error| -> Box<dyn std::error::Error + Send + Sync> { error.into() }));
+        let _ = done.send(result.map_err(
+            |error: io::Error| -> Box<dyn std::error::Error + Send + Sync> { error.into() },
+        ));
     });
     (requests, eof)
 }
@@ -268,10 +278,7 @@ async fn relay(
     Ok(())
 }
 
-async fn read_frame(
-    reader: &mut (impl AsyncRead + Unpin),
-    limit: usize,
-) -> io::Result<Vec<u8>> {
+async fn read_frame(reader: &mut (impl AsyncRead + Unpin), limit: usize) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     reader.read_exact(&mut length).await?;
     let size = u32::from_be_bytes(length) as usize;

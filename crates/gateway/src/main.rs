@@ -84,6 +84,8 @@ struct Configuration {
     #[serde(default)]
     relay: bool,
     dsh_host: Option<DshConfiguration>,
+    #[serde(default)]
+    session_hosts: std::collections::BTreeMap<String, FramedConfiguration>,
     pi_host: Option<PiHostConfiguration>,
     #[serde(default)]
     pi_hosts: Vec<Installation>,
@@ -92,6 +94,15 @@ struct Configuration {
     #[cfg(feature = "node-core")]
     #[serde(default)]
     workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FramedConfiguration {
+    address: SocketAddr,
+    token_file: PathBuf,
+    workspaces: std::collections::HashMap<String, Vec<EndpointId>>,
+    creation_grants: std::collections::HashMap<String, Vec<EndpointId>>,
 }
 
 #[derive(Deserialize)]
@@ -555,7 +566,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
-    let dsh_enabled = configuration.dsh_host.is_some();
+    let configured = configuration.dsh_host.is_some() || !configuration.session_hosts.is_empty();
     let gateway = if let Some(dsh) = configuration.dsh_host {
         let token = std::fs::read_to_string(dsh.token_file)?;
         gateway.with_dsh_host(DshHost::new(
@@ -574,8 +585,18 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
 
     #[cfg(feature = "node-core")]
-    let gateway = if dsh_enabled || pi_enabled {
-        gateway.with_r2(&data_dir.join("sessions-r2.db"), dsh_enabled, pi_enabled)?
+    let mut gateway = gateway;
+    for (key, cfg) in configuration.session_hosts {
+        let token = std::fs::read_to_string(config_dir.join(cfg.token_file))?;
+        gateway = gateway.with_framed_host(
+            key,
+            DshHost::new(cfg.address, token.trim().to_owned(), cfg.creation_grants)?
+                .scoped(cfg.workspaces),
+        )?;
+    }
+    #[cfg(feature = "node-core")]
+    let gateway = if configured || pi_enabled {
+        gateway.with_r3(&data_dir.join("sessions-r3.db"))?
     } else {
         gateway
     };

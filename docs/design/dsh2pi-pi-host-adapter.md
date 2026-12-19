@@ -1,6 +1,6 @@
 # dsh2pi: Pi Agent as a Rovewire Host (Design and Minimal Interface Request)
 
-> Superseded for session integration on 2026-12-18. Use [the R2 handshake and file service](host-session-r2.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
+> Superseded for session integration on 2026-12-18. Use [the R3 handshake and file service](host-session-r3.md) and [local launch instructions](../../scripts/local-agents/README.md). Earlier negotiation, session methods, feature switches and acceptance examples below have no runtime support.
 
 <details><summary>Historical design record</summary>
 
@@ -69,7 +69,7 @@ implemented in runtime PR [#253](https://github.com/Rovewire/Rovewire/pull/253).
 | Pi CLI | `pi --version` -> `1.8.0` |
 | Pi package | `@earendil-works/pi-coding-agent@1.8.0` |
 | Pi bin | `dist/bundle/cli.js` |
-| Git baselines | Rovewire `5960ecb6090254c0a16d3072aaec20b4c0f348b2`; dsh-Rovewire `08a603733bef0c68c36eff9f5b9c4c64fc51b356`; Rovewire-plan `4e183bad25899439c78db94ca3acd025b633d9a3` |
+| Git baselines | Rovewire `5960ecb6090254c0a16d3072aaec20b4c0f348b2`; dsh-Rovewire `08a603733bef0c68c36eff9f5b9c4c64fc51b356` |
 | Isolated probe | `.probe/pi-rpc-20261206` (synthetic workspace, agent dir, session dir, mock OpenAI provider) |
 
 The probe ran with `--agent-dir`, `--session-dir`, `--no-extensions`, `--no-mcp`, `--no-skills`, `--no-prompt-templates`, `--no-context-files`, `--no-themes`, `--no-approve`, `--offline`, and a local mock provider. It did not read real Pi configuration, credentials, extensions, or user history.

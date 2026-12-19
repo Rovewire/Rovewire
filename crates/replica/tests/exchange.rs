@@ -5,7 +5,7 @@ fn stage_reopen_install_and_reject_holes() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("view");
     let mut j = ViewStore::open(&path).unwrap();
-    let row = |n: u32| json!({"kind":"projection.changed","version":1,"entity_id":"state","entity_revision":n.to_string(),"occurred_at":"0","payload":{},"session_id":"s","view_id":"v","event_id":n.to_string(),"cursor":n.to_string()});
+    let row = |n: u32| json!({"kind":"turn.changed","time_source":"host","version":1,"entity_id":"state","entity_revision":n.to_string(),"occurred_at":"0","payload":{"turn_id":"t","status":"running"},"session_id":"s","view_id":"v","event_id":n.to_string(),"cursor":n.to_string()});
     let page = |n| json!({"snapshot_id":"snap","view_id":"v","snapshot_cursor":"2","records":[row(n)],"has_more":n==1});
     assert_eq!(j.apply("peer", "s", "v", &page(1), true), Ok(None));
     assert!(j.head("peer").unwrap().is_none());
@@ -20,7 +20,7 @@ fn stage_reopen_install_and_reject_holes() {
         Err("integrity_failure")
     );
     assert_eq!(j.records("peer", 0, 1).unwrap()[0], row(1));
-    let pull = |n: u32| json!({"latest_cursor":n.to_string(),"events":[row(n)],"has_more":false});
+    let pull = |n: u32| json!({"view_id":"v","latest_cursor":n.to_string(),"events":[row(n)],"has_more":false});
     assert_eq!(
         j.apply("peer", "s", "v", &pull(4), false),
         Err("stale_cursor")
@@ -51,7 +51,18 @@ fn stage_reopen_install_and_reject_holes() {
         Err("unsupported_capability")
     );
     assert_eq!(j.head("peer").unwrap().unwrap().1, 3);
-    assert_eq!(j.apply("peer", "s", "v", &unknown, false), Ok(Some(4)));
-    assert!(j.blocked("peer").unwrap().is_none());
-    assert_eq!(j.records("peer", 3, 1).unwrap()[0], unknown["events"][0]);
+    assert_eq!(
+        j.apply("peer", "s", "v", &unknown, false),
+        Err("adaptation_incomplete")
+    );
+    let reset = json!({"resync_required":true,"reason":"history_reverted","view_id":"new","head":"0","restart":"history.page"});
+    assert_eq!(j.apply("peer", "s", "v", &reset, false), Ok(None));
+    assert!(j.records("peer", 0, 256).unwrap().is_empty());
+    assert_eq!(
+        j.apply("peer", "s", "v", &page(1), true),
+        Err("stale_cursor")
+    );
+    let short = json!({"view_id":"new","snapshot_id":"empty","snapshot_cursor":"0","records":[],"has_more":false});
+    assert_eq!(j.apply("peer", "s", "new", &short, true), Ok(Some(0)));
+    assert_eq!(j.head("peer").unwrap(), Some(("new".into(), 0)));
 }

@@ -178,8 +178,12 @@ async fn run(url: RelayUrl) -> Result<()> {
                 ensure!(reply.read_to_end(8).await? == b"stopped");
                 Ok((issued, issued.elapsed(), before, progress.load(order)))
             };
-            let (observed, (issued, confirmed, before, after)) = tokio::try_join!(cancel_sender, cancel_receiver)?;
-            ensure!(!loaded || after < CHUNKS, "cancel confirmed after background transfer");
+            let (observed, (issued, confirmed, before, after)) =
+                tokio::try_join!(cancel_sender, cancel_receiver)?;
+            ensure!(
+                !loaded || after < CHUNKS,
+                "cancel confirmed after background transfer"
+            );
             println!(
                 "bulk_active={loaded} chunks_before={before} chunks_after={after} cancel_prefix_bytes={CHUNK} stop_code={CANCEL} sender_observed_us={} confirmed_us={}",
                 observed.duration_since(issued).as_micros(),

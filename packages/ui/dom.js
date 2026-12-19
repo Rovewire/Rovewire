@@ -42,7 +42,7 @@ export function svgEl(tag, attrs = {}, ...children) {
 }
 
 /**
- * Restrained Micro-Ripple per `.docs/guide/ui-design-guide.md` §4.2:
+ * Restrained Micro-Ripple interaction:
  * - Only attached to Primary, Secondary buttons, and clickable session rows.
  * - Originates from actual pointer coordinates, clipped inside `overflow: hidden`.
  * - Respects `prefers-reduced-motion: reduce`.

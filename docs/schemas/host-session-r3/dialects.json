@@ -100,7 +100,57 @@
           }
         ]
       }
-    }
+    },
+    "rejected": [
+      "0.141.0"
+    ],
+    "flat": {
+      "turns": [
+        {
+          "id": "t1",
+          "items": [
+            {
+              "id": "a",
+              "type": "agentMessage",
+              "text": "example"
+            }
+          ]
+        }
+      ]
+    },
+    "wrapped": {
+      "turnId": "t1",
+      "item": {
+        "id": "a",
+        "type": "agentMessage",
+        "text": "example"
+      },
+      "startedAtMs": 0,
+      "completedAtMs": 1
+    },
+    "server_requests": [
+      "item/commandExecution/requestApproval",
+      "item/fileChange/requestApproval",
+      "item/permissions/requestApproval",
+      "item/tool/requestUserInput",
+      "mcpServer/elicitation/request"
+    ],
+    "availableDecisions": [
+      "accept",
+      "decline",
+      "cancel"
+    ],
+    "cold": {
+      "status": "interrupted",
+      "completedAt": null,
+      "occupancy": "external_unknown",
+      "projected": "unknown"
+    },
+    "cursors": [
+      "nextCursor",
+      "backwardsCursor",
+      "itemsRevision"
+    ]
   },
   "claude": {
     "text": {

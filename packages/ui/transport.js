@@ -1,5 +1,5 @@
 /**
- * Thin Transport Layer for Rovewire Local Multi-Agent Workbench (R3-alpha).
+ * Thin Transport Layer for Rovewire Local Multi-Agent Workbench (R3).
  *
  * All HTTP (`/status`, `/api/*`) and SSE (`/api/events`) calls are strictly
  * encapsulated here so UI views and state controllers never depend on `fetch`
@@ -10,10 +10,22 @@
 export function createHttpTransport({ baseUrl = '' } = {}) {
   const prefix = baseUrl.replace(/\/+$/, '');
 
-  async function requestJson(method, path, body) {
+  let client, desired, subscribed;
+  let updates = Promise.resolve();
+  function subscribe(binding) {
+    desired = binding;
+    updates = updates.then(async () => {
+      if (!client || subscribed === desired) return;
+      const next = desired;
+      await requestJson('POST','/api/subscriptions',{binding_id:next || subscribed,visible:Boolean(next)});
+      subscribed = next;
+    }).catch(() => { subscribed = null; });
+    return updates;
+  }
+  async function requestJson(method, path, body, signal) {
     const init = {
       method,
-      headers: { Accept: 'application/json' },
+      signal, headers: { Accept: 'application/json', ...(client && {'X-Rovewire-Client':client}) },
     };
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
@@ -22,8 +34,8 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     const res = await fetch(prefix + path, init);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.message || `HTTP ${res.status}`);
-      err.code = data.code || (res.status === 404 ? 'not_found' : 'http_error');
+      const err = new Error(data.body?.message || data.message || `HTTP ${res.status}`);
+      err.code = data.body?.code || data.code || (res.status === 404 ? 'not_found' : 'http_error');
       err.effect = data.effect;
       err.status = res.status;
       err.data = data;
@@ -36,8 +48,23 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
   const post = (path, body = {}) => requestJson('POST', path, body);
 
   return {
-    getStatus() {
-      return get('/status');
+    subscribe,
+    async getStatus() {
+      const status = await get('/status');
+      if (status.revision !== 3 || status.method !== 'host_exchange' || status.capability !== 'host_session_v1_r3')
+        throw Error('本机服务版本不兼容');
+      return status;
+    },
+    async exchange(request, signal) {
+      const reply = await requestJson('POST','/api/exchange',request,signal);
+      const data = reply.body?.data;
+      if (reply.body?.method !== request.method || data?.revision !== 3 || data.request_id !== request.request_id ||
+          data.op !== request.op) throw Error('请求与回执不匹配');
+      if (data.error) throw Object.assign(Error(data.error.message),data.error);
+      return data.result;
+    },
+    control(key, op, body = {}) {
+      return post('/api/sessions/'+encodeURIComponent(key)+'/'+op,{requestId:crypto.randomUUID(), ...body});
     },
 
     getCatalog({ host = '', workspace = '', query = '', page = '', limit } = {}) {
@@ -52,13 +79,13 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     },
 
     createSession({ host, workspaceId }) {
-      const body = { host };
+      const body = { host, requestId:crypto.randomUUID() };
       if (workspaceId) body.workspaceId = workspaceId;
       return post('/api/sessions/create', body);
     },
 
     bindSession({ host, workspaceId, nativeHandle, title, mode }) {
-      return post('/api/sessions/bind', { host, workspaceId, nativeHandle, title, mode });
+      return post('/api/sessions/bind', { requestId:crypto.randomUUID(), host, workspaceId, nativeHandle, title, mode });
     },
 
     getSnapshot(sessionKey) {
@@ -86,7 +113,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     },
 
     cancelTurn(sessionKey, { attemptId } = {}) {
-      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/cancel`, { attemptId });
+      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/cancel`, { attemptId, requestId:crypto.randomUUID() });
     },
 
     updateQueue(sessionKey, payload) {
@@ -158,17 +185,16 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
 
     connectEvents(handlers = {}) {
       const es = new EventSource(prefix + '/api/events');
-      es.onopen = () => handlers.onOpen?.();
-      es.onerror = () => handlers.onError?.();
-
-      const eventNames = [
-        'status',
-        'session.state',
-        'live.delta',
-        'live.reset',
-        'history.update',
-        'command.update',
-      ];
+      es.addEventListener('hello', event => {
+        const hello = JSON.parse(event.data);
+        if (hello.revision !== 3 || !hello.id) { es.close(); return; }
+        client = hello.id;
+        subscribed = null;
+        void subscribe(desired);
+        handlers.onOpen?.();
+      });
+      es.onerror = () => { client = null; handlers.onError?.(); };
+      const eventNames = ['changed', 'status.changed'];
       for (const name of eventNames) {
         es.addEventListener(name, (event) => {
           try {

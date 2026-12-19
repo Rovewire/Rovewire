@@ -1,5 +1,5 @@
 import { createSocket } from 'node:dgram';
-import { deliver, saveCopy } from './files.mjs';
+import { checkAttachments, deliver, saveCopy } from './files.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -9,30 +9,31 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSy
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { here, root, packages, gateway, model, provider, ip, credential, repoRoot, webAppDir, uiPackageDir } from './paths.mjs';
-import { installations, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
+import { labels, credentials, bridge, hostSpec, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 
 process.umask(0o077);
-const control = root + '/control.sock';
+const control = process.platform === 'win32' ? '\\\\.\\pipe\\rovewire-agents-r3' : root + '/control.sock';
 const action = process.argv[2];
 if (action === 'serve') {
   // The launcher holds the exclusive flock for the lifetime of this process.
   mkdirSync(root, { recursive: true });
-  if (lstatSync(control, { throwIfNoEntry: false })?.isSocket()) unlinkSync(control);
+  if (process.platform !== "win32" && lstatSync(control, { throwIfNoEntry: false })?.isSocket()) unlinkSync(control);
 }
-const names = ['dsh', ...installations.map(i => i.host)];
-const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: 'starting', model, dsh: {}, pi: {}, pi2: {} };
+const names = Object.keys(labels);
+const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: 'starting', model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
-  state[h].credentials = existsSync(credential(h));
+  state[h].credentials = credentials(h);
   const file = root + '/' + h + '.proof';
   if (existsSync(file)) state[h].proof = JSON.parse(readFileSync(file, 'utf8'));
 }
 const children = new Map();
-const refs = { dsh: 'dsh:local', ...Object.fromEntries(installations.map(i => [i.host, i.ref])) };
+const refs = Object.fromEntries(names.map(h => [h,labels[h].ref]));
+let validRequest;
 let transport, targets, closing, verifying;
 let finishStartup;
 const startup = new Promise(resolve => { finishStartup = resolve; });
-const code = (err) => (/^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
+const code = (err) => (typeof err?.code === 'string' && /^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
 const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 
@@ -77,7 +78,7 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
-  refs,
+  refs, labels,
   state,
   getTargets: () => targets ?? {},
   log,
@@ -101,22 +102,31 @@ function reachable(port) {
   });
 }
 async function launch(host, identity) {
-  const ports = host === 'dsh' ? [17861, 17862] : [installations.find(i => i.host === host).port];
+  const {ports, ipc} = labels[host];
   const row = state[host];
-  row.credentials = existsSync(credential(host));
+  row.credentials = credentials(host);
   for (const port of ports) {
     if (await reachable(port)) { row.status = 'port_busy_' + port; return false; }
   }
-  const { args, env } = hostSpec(host, identity);
+  let spec;
+  try { spec = hostSpec(host,identity); }
+  catch (e) { row.status = code(e); return false; }
+  const {args,env} = spec;
   const child = spawn(process.execPath, args, {
     cwd: root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
-    stdio: host === 'dsh' ? ['ignore','ignore','ignore','ipc'] : 'ignore',
+    stdio: ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe'],
     detached: true,
+  });
+  child.stderr?.on('data', chunk => {
+    try {
+      const err = JSON.parse(String(chunk));
+      if (labels[host].isolated) row.failure = {code:code(err), remedy:err.remedy, detected_version:err.detected_version};
+    } catch { /* Unstructured native output may contain private data. */ }
   });
   children.set(host, child);
   child.on('message', msg => {
-    if (host === 'dsh' && msg?.action === 'disabled') row.status = 'disabled';
+    if (ipc && msg?.action === 'disabled') row.status = 'disabled';
   });
   row.pid = child.pid;
   child.once('exit', (n, signal) => {
@@ -133,35 +143,14 @@ async function launch(host, identity) {
   return ready && children.has(host);
 }
 
-// Pi persists a native session only after its first turn. Use an ephemeral
-// binding until an explicit verification has produced a durable session.
-const probes = new Map();
-async function probeModel(host) {
-  const path = root + (host !== 'dsh' ? '/' + host + '.probe-session' : '/dsh.binding');
-  const target = { host_ref: refs[host], workspace_id: targets[host] };
-  let bound = probes.get(host);
-  if (!bound && existsSync(path)) bound = JSON.parse(readFileSync(path, 'utf8'));
-  if (!bound) {
-    const { binding: { session_id, binding_id } } = await call('session.create', target, { profile: {} });
-    bound = { session_id, binding_id };
-    if (host === 'dsh') writeFileSync(path, JSON.stringify(bound), { flag: 'wx' });
-  }
-  probes.set(host, bound);
-  const { models } = await call('model.list', bound);
-  const selected = models.find((m) => m.model_id === model && m.provider === provider);
-  return selected?.model_id;
-}
 async function check(host) {
-  const row = state[host];
-  if (closing || row.status === 'disabled' || !children.has(host) || !targets?.[host]) return;
+  const row = state[host], host_ref = refs[host];
+  if (closing || !children.has(host)) return;
   try {
-    const { workspaces } = await call('catalog.list', { host_ref: refs[host] });
-    const found = workspaces.find((w) => w.workspace_id === targets[host]);
-    if (!found?.directions.includes('create')) { row.status = 'workspace_unavailable'; return; }
-    row.catalogModel = await probeModel(host);
-    if (row.status === 'disabled') return;
-    row.status = row.catalogModel ? 'connected' : 'model_unavailable';
-  } catch (error) { if (row.status !== 'disabled') row.status = code(error); }
+    if (!hub.manifests.has(host_ref)) { row.status = 'handshake_failed'; return; }
+    const {workspaces} = await call('catalog.list', {host_ref});
+    row.status = workspaces.some(w => w.workspace_id === targets[host]) ? 'connected' : 'workspace_unavailable';
+  } catch (err) { row.status = code(err); }
 }
 async function start() {
   const probe = createSocket('udp4');
@@ -169,19 +158,21 @@ async function start() {
   try { await once(probe, 'listening'); }
   catch { throw Object.assign(Error('UDP conflict'), { code: 'port_busy_17864' }); }
   finally { probe.close(); }
+  if (!names.length) throw Object.assign(Error(),{code:'missing_installation'});
   const identity = prepare();
   const results = await Promise.all(names.map((h) => launch(h, identity)));
   const hosts = names.filter((_, i) => results[i]);
   if (closing) return;
   if (!hosts.length) throw Error('no hosts');
   targets = configure(identity, hosts);
-  const { GatewayTransport } = await import(packages + '/dsh/dist/gateway-transport.js');
+  const { GatewayTransport, validRequest:validate } = await bridge();
+  validRequest = validate;
   transport = new GatewayTransport({
     gatewayCommand: gateway,
     gatewayArgs: ['bridge', '--config', config],
     identity,
     env: {
-      ROVEWIRE_R2_CONTROL_GRANTS: controlGrants(identity, refs, targets),
+      ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
     },
     connectTimeoutMs: 20000,
     requestTimeoutMs: 45000,
@@ -190,23 +181,12 @@ async function start() {
   });
   await transport.connect();
   state.gateway = 'connected';
+  await hub.describe();
   for (const h of hosts) await check(h);
+  if (!hosts.some(h => state[h].status === 'connected')) throw Object.assign(Error(),{code:'handshake_failed'});
   state.ready = true;
   hub.broadcast('status', hub.statusPayload());
   log('ready', JSON.stringify(state));
-  async function poll() {
-    if (closing) return;
-    if (!verifying) {
-      try {
-        await transport.connect();
-        state.gateway = 'connected';
-      } catch (e) { state.gateway = code(e); }
-      for (const h of hosts) await check(h);
-      hub.broadcast('status', hub.statusPayload());
-    }
-    if (!closing) setTimeout(poll, 5000).unref();
-  }
-  setTimeout(poll, 5000).unref();
 }
 
 async function stop() {
@@ -306,7 +286,7 @@ const web = http.createServer(async (req, res) => {
     res.flushHeaders?.();
     hub.addSseClient(res);
     const keepalive = setInterval(() => {
-      try { res.write(': ping\n\n'); } catch { clearInterval(keepalive); }
+      try { if (!res.write(': ping\n\n')) res.destroy(); } catch { clearInterval(keepalive); }
     }, 20000);
     keepalive.unref?.();
     res.on('close', () => clearInterval(keepalive));
@@ -339,6 +319,28 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (req.method === 'POST' && pathname === '/api/subscriptions') {
+      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
+      return sendJson(res,200,{status:'ok'});
+    }
+    if (req.method === 'POST' && pathname === '/api/exchange') {
+      const x = await readJsonBody(req, 1048576);
+      const {method, revision, ...request} = x;
+      try {
+        if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
+        if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
+          throw Object.assign(Error(),{code:'grant_denied'});
+        const data = await transport.hostExchange(request);
+        if (['session.bind','session.create'].includes(x.op)) hub.register(x.target,data.result);
+        return sendJson(res,200,{status:'ok',body:{method,data}});
+      } catch (err) {
+        if (err.stage && err.effect) {
+          const error = {code:code(err), message:code(err), stage:err.stage, retryable:err.retryable, effect:err.effect};
+          return sendJson(res,200,{status:'ok',body:{method,data:{op:x.op,revision,request_id:x.request_id,error}}});
+        }
+        return sendJson(res,400,{status:'error',body:{code:code(err),message:code(err)}});
+      }
+    }
     if (req.method === 'POST' && pathname === '/api/files') {
       const { data, ...meta } = await readJsonBody(req, 12 * 1024 * 1024);
       return sendJson(res, 200, await deliver(transport, meta, Buffer.from(data, 'base64')));
@@ -385,11 +387,12 @@ const web = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
-        if (['models', 'permissions', 'changes'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
+        if (['models', 'permissions', 'changes','pending','release','reasoning'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
         if (op === 'submit') {
           const ids = body.files ?? [];
           if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length) throw Object.assign(Error('每轮最多 8 个不同附件'), { code: 'invalid_request' });
           const entry = hub.requireSession(sessionKey);
+          await checkAttachments(transport, entry.state.capabilities, ids);
           for (const resource_id of ids) await transport.transfer('grant', { ...entry.target, resource_id });
           return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
         }
@@ -426,9 +429,9 @@ const server = net.createServer((socket) => {
       const child = children.get(host);
       if (child && !closing) {
         const exited = once(child, 'exit');
-        if (host === 'dsh') {
+        if (labels[host].ipc) {
           child.send({ action: 'disable' });
-          await waitFor(() => state.dsh.status === 'disabled', 10000);
+          await waitFor(() => state[host].status === 'disabled', 10000);
         } else {
           child.kill('SIGTERM');
           await exited;
@@ -438,8 +441,8 @@ const server = net.createServer((socket) => {
       }
     }
     let attempted;
-    if (['verify', 'verify-dsh', 'verify-pi'].includes(cmd) && state.ready && !verifying && !closing) {
-      const requested = names.filter((h) => cmd === 'verify' || cmd === 'verify-' + h);
+    if ((cmd === 'verify' || names.some(h => cmd === 'verify-'+h)) && state.ready && !verifying && !closing) {
+      const requested = names.filter(h => !labels[h].isolated && (cmd === 'verify' || cmd === 'verify-' + h));
       attempted = requested.filter((h) => state[h].status === 'connected');
       verifying = true;
       try {

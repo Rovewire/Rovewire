@@ -1,0 +1,5690 @@
+[
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "host.describe",
+      "target": {},
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "host.describe",
+      "result": {
+        "hosts": [],
+        "failures": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "catalog.list",
+      "target": {
+        "host_ref": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "catalog.list",
+      "result": {
+        "has_more": false,
+        "workspaces": [],
+        "sessions": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "catalog.search",
+      "target": {
+        "host_ref": "x"
+      },
+      "body": {
+        "query": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "catalog.search",
+      "result": {
+        "has_more": false,
+        "workspaces": [],
+        "sessions": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.create",
+      "target": {
+        "host_ref": "x",
+        "workspace_id": "x"
+      },
+      "body": {
+        "profile": {}
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.create",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "session_id": "x",
+        "binding_id": "x",
+        "mode": "read",
+        "session": {
+          "native_handle": "x",
+          "workspace_id": "x",
+          "title": "text",
+          "read_only": false,
+          "occupancy": "managed_active",
+          "state": "busy",
+          "pending_interactions_summary": {
+            "count": 0,
+            "kinds": [],
+            "blocking": false,
+            "claimable": false,
+            "unclaimed": false
+          }
+        },
+        "manifest": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "view_id": "x",
+        "head": "x",
+        "persisted": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.bind",
+      "target": {
+        "host_ref": "x",
+        "workspace_id": "x"
+      },
+      "body": {
+        "native_handle": "x",
+        "mode": "read"
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.bind",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "session_id": "x",
+        "binding_id": "x",
+        "mode": "read",
+        "session": {
+          "native_handle": "x",
+          "workspace_id": "x",
+          "title": "text",
+          "read_only": false,
+          "occupancy": "managed_active",
+          "state": "busy",
+          "pending_interactions_summary": {
+            "count": 0,
+            "kinds": [],
+            "blocking": false,
+            "claimable": false,
+            "unclaimed": false
+          }
+        },
+        "manifest": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "view_id": "x",
+        "head": "x",
+        "persisted": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.resume",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {},
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.resume",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "session": {
+          "native_handle": "x",
+          "workspace_id": "x",
+          "title": "text",
+          "read_only": false,
+          "occupancy": "managed_active",
+          "state": "busy",
+          "pending_interactions_summary": {
+            "count": 0,
+            "kinds": [],
+            "blocking": false,
+            "claimable": false,
+            "unclaimed": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.release",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {},
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.release",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied",
+          "evidence": {
+            "kind": "process_exit",
+            "entity_id": "x",
+            "revision": "x"
+          }
+        },
+        "occupancy": "detached_idle"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.rename",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "title": "text"
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.rename",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "title": "text"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.archive",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "archived": false
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.archive",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "archived": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "history.page",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "history.page",
+      "result": {
+        "view_id": "x",
+        "head": "x",
+        "cut": "0",
+        "records": [],
+        "has_more": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.snapshot",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.snapshot",
+      "result": {
+        "snapshot_id": "x",
+        "view_id": "x",
+        "snapshot_cursor": "0",
+        "records": [],
+        "has_more": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.pull",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "view_id": "x",
+        "after": "0"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.pull",
+      "result": {
+        "view_id": "x",
+        "events": [],
+        "latest_cursor": "0",
+        "has_more": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.ack",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "view_id": "x",
+        "cursor": "0"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "sync.ack",
+      "result": {
+        "acknowledged": "0"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "live.baseline",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "live.baseline",
+      "result": {
+        "active": false,
+        "epoch": "x",
+        "after": "0",
+        "blocks": [],
+        "pending_interactions_summary": {
+          "count": 0,
+          "kinds": [],
+          "blocking": false,
+          "claimable": false,
+          "unclaimed": false
+        },
+        "pending_ids": [],
+        "truncated": false,
+        "gaps": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "live.pull",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "epoch": "x",
+        "after": "0"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "live.pull",
+      "result": {
+        "epoch": "x",
+        "frames": [],
+        "next": "0",
+        "has_more": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "state.read",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "state.read",
+      "result": {
+        "revision": "x",
+        "head": "x",
+        "profile_epoch": "x",
+        "occupancy": "managed_active",
+        "state": "busy",
+        "pending_interactions_summary": {
+          "count": 0,
+          "kinds": [],
+          "blocking": false,
+          "claimable": false,
+          "unclaimed": false
+        },
+        "controls": {
+          "source": "panel",
+          "can_submit": false,
+          "can_cancel": false,
+          "can_steer": false,
+          "can_respond": false,
+          "can_release": false
+        },
+        "capabilities": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "truncated": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "state.wait",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "after": "x",
+        "timeout_ms": 0
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "state.wait",
+      "result": {
+        "revision": "x",
+        "head": "x",
+        "profile_epoch": "x",
+        "occupancy": "managed_active",
+        "state": "busy",
+        "pending_interactions_summary": {
+          "count": 0,
+          "kinds": [],
+          "blocking": false,
+          "claimable": false,
+          "unclaimed": false
+        },
+        "controls": {
+          "source": "panel",
+          "can_submit": false,
+          "can_cancel": false,
+          "can_steer": false,
+          "can_respond": false,
+          "can_release": false
+        },
+        "capabilities": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "truncated": false,
+        "reason": "changed"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "message.submit",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "client_message_id": "x",
+        "mode": "start",
+        "content": [
+          {
+            "id": "x",
+            "type": "text",
+            "text": "text"
+          }
+        ]
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "message.submit",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted",
+          "client_message_id": "x",
+          "attempt_id": "x",
+          "turn_id": "x"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "attempt.retry",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "attempt_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "attempt_id": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "attempt.retry",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "queued",
+          "effect": "admitted"
+        },
+        "predecessor_attempt_id": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "attempt.cancel",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "attempt_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "attempt_id": "x",
+        "turn_id": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "attempt.cancel",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted",
+          "attempt_id": "x",
+          "turn_id": "x"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "request.lookup",
+      "target": {},
+      "body": {
+        "original_request_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "request.lookup",
+      "result": {
+        "found": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "queue.update",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "action": "remove",
+        "item_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "queue_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "queue.update",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "queue_revision": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.claim",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {},
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.claim",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "claim_id": "x",
+        "expires_at": "0"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.read",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.read",
+      "result": {
+        "pending": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.respond",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "interaction_id": "x",
+        "revision": "x",
+        "answer": {
+          "decision": "allow_once"
+        }
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "interaction_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "interaction.respond",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "input.candidates",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "kind": "command",
+        "query": "text"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "input.candidates",
+      "result": {
+        "has_more": false,
+        "items": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "command.invoke",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "command_id": "x",
+        "arguments": "text"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "command.invoke",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "command_id": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "model.list",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "model.list",
+      "result": {
+        "has_more": false,
+        "providers": [],
+        "models": [],
+        "failures": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "model.select",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "provider_id": "x",
+        "model_id": "x",
+        "scope": "session"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "model.select",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "scope_effect": "session",
+        "current": {
+          "revision": "x",
+          "provider_id": "x",
+          "model_id": "x",
+          "thinking_level": "x",
+          "reasoning_effort": "x",
+          "source": "effective"
+        },
+        "revision": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "reasoning.select",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "provider_id": "x",
+        "model_id": "x",
+        "scope": "session",
+        "thinking_level": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "reasoning.select",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "scope_effect": "session",
+        "current": {
+          "revision": "x",
+          "provider_id": "x",
+          "model_id": "x",
+          "thinking_level": "x",
+          "reasoning_effort": "x",
+          "source": "effective"
+        },
+        "revision": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "permission.list",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "permission.list",
+      "result": {
+        "has_more": false,
+        "items": [],
+        "current": {
+          "revision": "x",
+          "preset_id": "x",
+          "sandbox": "x",
+          "approval_policy": "untrusted",
+          "approvals_reviewer": "user",
+          "live": false,
+          "source": "effective"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "permission.select",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "scope": "session",
+        "selection": {
+          "preset_id": "x"
+        }
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "permission.select",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "scope_effect": "session",
+        "current": {
+          "revision": "x",
+          "preset_id": "x",
+          "sandbox": "x",
+          "approval_policy": "untrusted",
+          "approvals_reviewer": "user",
+          "live": false,
+          "source": "effective"
+        },
+        "revision": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "changes.summary",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "turn_id": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "changes.summary",
+      "result": {
+        "turn_id": "x",
+        "change_id": "x",
+        "revision": "x",
+        "lifetime": "session",
+        "availability": "available",
+        "has_more": false,
+        "files": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "changes.diff",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "turn_id": "x",
+        "change_id": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "changes.diff",
+      "result": {
+        "turn_id": "x",
+        "change_id": "x",
+        "revision": "x",
+        "lifetime": "session",
+        "availability": "available",
+        "truncated": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "context.compact",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {},
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "context.compact",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.fork",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "anchor": {
+          "kind": "message",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "through"
+        },
+        "allow_migration": false
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.fork",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "session_id": "x",
+        "binding_id": "x",
+        "mode": "read",
+        "session": {
+          "native_handle": "x",
+          "workspace_id": "x",
+          "title": "text",
+          "read_only": false,
+          "occupancy": "managed_active",
+          "state": "busy",
+          "pending_interactions_summary": {
+            "count": 0,
+            "kinds": [],
+            "blocking": false,
+            "claimable": false,
+            "unclaimed": false
+          }
+        },
+        "manifest": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "view_id": "x",
+        "head": "x",
+        "persisted": false,
+        "parent_session_id": "x",
+        "anchor": {
+          "kind": "message",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "through"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.clone",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "anchor": {
+          "kind": "head",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "at-head"
+        },
+        "allow_migration": false
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "session.clone",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "session_id": "x",
+        "binding_id": "x",
+        "mode": "read",
+        "session": {
+          "native_handle": "x",
+          "workspace_id": "x",
+          "title": "text",
+          "read_only": false,
+          "occupancy": "managed_active",
+          "state": "busy",
+          "pending_interactions_summary": {
+            "count": 0,
+            "kinds": [],
+            "blocking": false,
+            "claimable": false,
+            "unclaimed": false
+          }
+        },
+        "manifest": {
+          "host_ref": "x",
+          "profile_id": "x",
+          "profile_epoch": "x",
+          "adapter_version": "x",
+          "native_version": "x",
+          "operations": {
+            "host.describe": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "catalog.search": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.create": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.bind": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.resume": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.release": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.rename": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.archive": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.page": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.snapshot": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "sync.ack": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.baseline": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "live.pull": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "state.wait": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "message.submit": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.retry": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "attempt.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "request.lookup": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "queue.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.claim": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "interaction.respond": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "input.candidates": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "command.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "model.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "reasoning.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "permission.select": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.summary": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "changes.diff": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "context.compact": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.fork": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "session.clone": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "history.revert": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "workspace.restore": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.start": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.send": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "agent.interrupt": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.list": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "job.cancel": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "plan.update": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.begin": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.write": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.finish": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "resource.read": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            },
+            "extension.invoke": {
+              "enabled": false,
+              "version": 1,
+              "directions": [],
+              "modes": [],
+              "kinds": [],
+              "scopes": [],
+              "requires": [],
+              "preconditions": [],
+              "receipts": [],
+              "placements": []
+            }
+          },
+          "content": [],
+          "external_probe": "verified",
+          "release_mode": "process_exit",
+          "claim_mode": "explicit",
+          "limits": {
+            "hello_bytes": 0,
+            "request_bytes": 0,
+            "reply_bytes": 0,
+            "block_bytes": 0,
+            "tool_bytes": 0,
+            "baseline_bytes": 0,
+            "block_count": 0,
+            "ring_bytes": 0,
+            "ring_count": 0,
+            "pending_bytes": 0,
+            "pending_count": 0,
+            "queue_bytes": 0,
+            "queue_count": 0,
+            "turn_slots": 0,
+            "retained_bytes": 0,
+            "live_batch_bytes": 0,
+            "batch_count": 0,
+            "history_bytes": 0,
+            "history_count": 0,
+            "transfer_count": 0,
+            "transfer_bytes": 0,
+            "rpc_count": 0,
+            "scratch_bytes": 0,
+            "watch_count": 0,
+            "watcher_bytes": 0,
+            "writer_soft": 0,
+            "writer_hard": 0
+          },
+          "extensions": []
+        },
+        "view_id": "x",
+        "head": "x",
+        "persisted": false,
+        "parent_session_id": "x",
+        "anchor": {
+          "kind": "message",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "through"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "history.revert",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "anchor": {
+          "kind": "turn",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "before"
+        },
+        "preview": true,
+        "history_only": true
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "history.revert",
+      "result": {
+        "impact": {
+          "head": "x",
+          "anchor": {
+            "kind": "message",
+            "ref": "x",
+            "revision": "x",
+            "boundary": "through"
+          },
+          "affected": 0
+        },
+        "history_only": true
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "workspace.restore",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "anchor": {
+          "kind": "message",
+          "ref": "x",
+          "revision": "x",
+          "boundary": "through"
+        },
+        "preview": true
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "workspace.restore",
+      "result": {
+        "impact": {
+          "head": "x",
+          "anchor": {
+            "kind": "message",
+            "ref": "x",
+            "revision": "x",
+            "boundary": "through"
+          },
+          "affected": 0
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.list",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.list",
+      "result": {
+        "has_more": false,
+        "agents": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.start",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "profile": {
+          "label": "text"
+        },
+        "content": [
+          {
+            "id": "x",
+            "type": "text",
+            "text": "text"
+          }
+        ]
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "head": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.start",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "agent": {
+          "agent_id": "x",
+          "state": "accepted",
+          "revision": "x"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.send",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "agent_id": "x",
+        "content": [
+          {
+            "id": "x",
+            "type": "text",
+            "text": "text"
+          }
+        ]
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.send",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "queued",
+          "effect": "admitted"
+        },
+        "message_id": "x"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.interrupt",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "agent_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "agent.interrupt",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "job.list",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "job.list",
+      "result": {
+        "has_more": false,
+        "jobs": []
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "job.cancel",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "job_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "job.cancel",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "accepted",
+          "effect": "admitted"
+        },
+        "outcome": "requested"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "plan.update",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "plan": {
+          "plan_id": "x",
+          "items": [
+            {
+              "text": "text",
+              "state": "pending"
+            }
+          ]
+        },
+        "revision": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "plan.update",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "plan": {
+          "plan_id": "x",
+          "items": [],
+          "revision": "x"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.begin",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "kind": "image",
+        "media_type": "text",
+        "bytes": "0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.begin",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "upload_id": "x",
+        "offset": "0"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.write",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "upload_id": "x",
+        "offset": "0",
+        "data": "text",
+        "chunk_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.write",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "next_offset": "0"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.finish",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "upload_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.finish",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "resource_id": "x",
+        "bytes": "0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.read",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "resource_id": "x",
+        "offset": "0",
+        "max_bytes": 1,
+        "expected_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "resource.read",
+      "result": {
+        "data": "text",
+        "offset": "0",
+        "next_offset": "0",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "eof": false
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "extension.invoke",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "namespace": "rovewire.pi.stats",
+        "version": 1,
+        "action": "read",
+        "value": {}
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "extension.invoke",
+      "result": {
+        "value": {
+          "user_messages": "0",
+          "assistant_messages": "0",
+          "tool_calls": "0",
+          "tool_results": "0",
+          "total_messages": "0",
+          "tokens": {
+            "input": "0",
+            "output": "0",
+            "cache_read": "0",
+            "cache_write": "0",
+            "total": "0"
+          }
+        }
+      }
+    }
+  }
+]

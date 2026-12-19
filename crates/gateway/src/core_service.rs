@@ -23,9 +23,8 @@ use crate::host_bridge::{AdapterEntry, HostRuntime, OpenData, import_page_within
 use crate::ingress::DeliveryIngress;
 use crate::wire::{EncodedReply, MAX_RESPONSE_BYTES, Reply, encode};
 use crate::{
-    EndpointId, ErrorCode, GatewayError, HostAccessMode, HostBindResponse, HostCancelResponse,
-    HostCatalog, HostCatalogBinding, HostCatalogSession, HostCreated, HostDescription,
-    HostDescriptionList, HostImportWindow, HostWorkspaceAccess,
+    EndpointId, ErrorCode, GatewayError, HostAccessMode, HostBindResponse, HostCatalog,
+    HostCatalogBinding, HostCatalogSession, HostCreated, HostImportWindow, HostWorkspaceAccess,
 };
 
 const CORE_QUEUE_DEPTH: usize = 8;
@@ -89,15 +88,8 @@ enum Job {
     Stop,
 }
 
-/// Only the in-process exchange route can supply a catalog selection.
-/// Native-ID requests must resolve their own workspace on the Core worker.
-enum BindTarget<'a> {
-    NativeId(&'a str),
-    Catalog(&'a HostCatalogSession),
-}
-
 struct ClientJob {
-    r2_origin: Option<String>,
+    r3_origin: Option<String>,
     requester: String,
     selected: Vec<String>,
     request: Command,
@@ -294,7 +286,7 @@ impl CoreService {
     ) -> Result<EncodedReply, GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::Client(ClientJob {
-            r2_origin: None,
+            r3_origin: None,
             requester,
             selected,
             request,
@@ -320,7 +312,7 @@ impl CoreService {
                     &requester,
                     &request_id,
                     &session.host_ref,
-                    BindTarget::Catalog(&session),
+                    &session,
                     mode,
                     None,
                     max_entries,
@@ -332,7 +324,7 @@ impl CoreService {
         rx.await.map_err(|_| GatewayError::unavailable())?
     }
 
-    pub(crate) async fn r2_receipt(
+    pub(crate) async fn r3_receipt(
         &self,
         requester: String,
         request_id: String,
@@ -353,7 +345,7 @@ impl CoreService {
         Ok(rx.await.map_err(|_| GatewayError::unavailable())??)
     }
 
-    pub(crate) async fn r2_admit(
+    pub(crate) async fn r3_admit(
         &self,
         requester: String,
         selected: Vec<String>,
@@ -365,13 +357,13 @@ impl CoreService {
             requester,
             request,
             reply,
-            r2_origin: Some(origin),
+            r3_origin: Some(origin),
             selected,
             windows: Arc::default(),
         }))?;
         response.await.map_err(|_| GatewayError::unavailable())?
     }
-    pub(crate) async fn check_r2(&self, peer: String) -> Result<(), GatewayError> {
+    pub(crate) async fn check_r3(&self, peer: String) -> Result<(), GatewayError> {
         let (tx, rx) = oneshot::channel();
         self.enqueue(Job::Ingress(Box::new(move |node| {
             let _ = tx.send(
@@ -440,7 +432,7 @@ struct Node {
 impl Node {
     fn dispatch_job(&self, job: ClientJob) {
         let ClientJob {
-            r2_origin,
+            r3_origin,
             requester,
             selected,
             request,
@@ -477,7 +469,7 @@ impl Node {
                     &prompt,
                     true,
                     Some(&files),
-                    r2_origin.as_deref(),
+                    r3_origin.as_deref(),
                     reply,
                 );
             }
@@ -497,7 +489,7 @@ impl Node {
         prompt: &str,
         admit_only: bool,
         attachments: Option<&[rovewire_core::host::AttemptAttachment]>,
-        r2_origin: Option<&str>,
+        r3_origin: Option<&str>,
         reply: JobReply,
     ) {
         let admission = (|| {
@@ -558,7 +550,7 @@ impl Node {
                 .map(|items| serde_json::to_vec(items).map(|data| sha256_hex(&data)))
                 .transpose()
                 .map_err(|_| CoreError::Integrity)?;
-            let admission = if let Some(origin) = r2_origin {
+            let admission = if let Some(origin) = r3_origin {
                 self.core.admit_correlated_host_turn(
                     &requester,
                     request_id,
@@ -651,32 +643,6 @@ impl Node {
         requester
             .parse::<EndpointId>()
             .map_err(|_| GatewayError::new(ErrorCode::Authentication, "invalid requester identity"))
-    }
-
-    fn host_describe(&self, requester: &str) -> Result<Output, GatewayError> {
-        let mut hosts = Vec::new();
-        for host in self.host()?.instances() {
-            if !host
-                .settings()
-                .authorized_peers()
-                .iter()
-                .any(|p| p == requester)
-            {
-                continue;
-            }
-            let Ok(info) = host.bridge().describe(requester) else {
-                continue;
-            };
-            if info.instance_id == host.settings().instance_id()
-                && info.host_ref == host.expected_ref()
-            {
-                hosts.push(HostDescription {
-                    host_ref: info.host_ref,
-                    display_name: info.display_name,
-                });
-            }
-        }
-        Ok(Output::Describe(HostDescriptionList { hosts }))
     }
 
     fn host_catalog(
@@ -780,7 +746,7 @@ impl Node {
         requester: &str,
         request_id: &str,
         host_ref: &str,
-        target: BindTarget<'_>,
+        session: &HostCatalogSession,
         mode: HostAccessMode,
         import_after: Option<&str>,
         max_entries: Option<u32>,
@@ -795,36 +761,17 @@ impl Node {
             ));
         }
         let settings = host.settings();
-        let (native_session_id, workspace_id) = match target {
-            BindTarget::NativeId(id) => {
-                let catalog = host
-                    .bridge()
-                    .catalog(requester)
-                    .map_err(|error| error.gateway())?;
-                let native = catalog
-                    .sessions
-                    .into_iter()
-                    .find(|session| {
-                        session.native_session_id == id
-                            && session.host_ref.as_deref().is_none_or(|h| h == host_ref)
-                    })
-                    .ok_or_else(|| {
-                        GatewayError::new(ErrorCode::NotFound, "native session is not registered")
-                    })?;
-                (id, native.workspace_id)
+        let (native_session_id, workspace_id) = {
+            if !settings.can_read(&session.workspace_id, peer) {
+                return Err(GatewayError::new(
+                    ErrorCode::GrantDenied,
+                    "workspace no longer allows catalog access",
+                ));
             }
-            BindTarget::Catalog(session) => {
-                if !settings.can_read(&session.workspace_id, peer) {
-                    return Err(GatewayError::new(
-                        ErrorCode::GrantDenied,
-                        "workspace no longer allows catalog access",
-                    ));
-                }
-                (
-                    session.native_session_id.as_str(),
-                    session.workspace_id.clone(),
-                )
-            }
+            (
+                session.native_session_id.as_str(),
+                session.workspace_id.clone(),
+            )
         };
         if settings.workspace_root(&workspace_id).is_none() {
             return Err(GatewayError::new(
@@ -1085,100 +1032,6 @@ impl Node {
         ))
     }
 
-    fn host_input_candidates(
-        &self,
-        requester: &str,
-        session_id: &str,
-        kind: crate::HostInputKind,
-        query: &str,
-    ) -> Result<Output, GatewayError> {
-        if query.len() > 512 || query.chars().any(char::is_control) {
-            return Err(GatewayError::new(
-                ErrorCode::InvalidRequest,
-                "invalid input query",
-            ));
-        }
-        let peer = Self::host_peer(requester)?;
-        let binding = self
-            .core
-            .host_binding_checked(requester, session_id, &self.authority)?;
-        let host = self.host()?.select(&binding.host_ref)?;
-        if !host.settings().can_read(&binding.workspace_id, peer)
-            || !host.settings().can_continue(&binding.workspace_id, peer)
-        {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow input discovery",
-            ));
-        }
-        let adapter_session = host
-            .adapter_binding(session_id)
-            .map(|binding| binding.adapter_session)
-            .unwrap_or(binding.binding_id);
-        let candidates = host
-            .bridge()
-            .input_candidates(requester, &adapter_session, kind, query)
-            .map_err(|error| error.gateway())?;
-        Ok(Output::Candidates(candidates))
-    }
-
-    fn host_cancel(
-        &self,
-        requester: &str,
-        session_id: &str,
-        attempt_id: &str,
-        request_id: &str,
-    ) -> Result<Output, GatewayError> {
-        let peer = Self::host_peer(requester)?;
-        let binding = self
-            .core
-            .host_binding_checked(requester, session_id, &self.authority)?;
-        let host = self.host()?.select(&binding.host_ref)?;
-        if binding.mode != HostBindMode::Continue {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "host binding is read-only",
-            ));
-        }
-        if !host.settings().can_continue(&binding.workspace_id, peer) {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow continuation",
-            ));
-        }
-        self.core
-            .check_active_attempt(requester, session_id, attempt_id, &self.authority)?;
-        let adapter_session = host
-            .adapter_binding(session_id)
-            .map(|binding| binding.adapter_session)
-            .unwrap_or_else(|| binding.binding_id.clone());
-        let data = host
-            .bridge()
-            .cancel(requester, &adapter_session, attempt_id, request_id)
-            .map_err(|error| error.gateway())?;
-        let aborted = data
-            .evidence
-            .get("agent_settled_aborted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !data.cancelled
-            || !aborted
-            || data
-                .evidence
-                .get("attempt_id")
-                .is_some_and(|v| v != attempt_id)
-        {
-            return Err(GatewayError::new(
-                ErrorCode::Conflict,
-                "adapter did not prove the run aborted",
-            ));
-        }
-        Ok(Output::Cancel(HostCancelResponse {
-            cancelled: true,
-            evidence: data.evidence,
-        }))
-    }
-
     fn dispatch(
         &self,
         requester: &str,
@@ -1335,27 +1188,10 @@ impl Node {
                         .into(),
                 ),
             }),
-            Command::Describe => self.host_describe(requester)?,
             Command::Catalog {
                 host_refs,
                 workspace_ids,
             } => self.host_catalog(requester, &host_refs, &workspace_ids)?,
-            Command::Bind {
-                request_id,
-                host_ref,
-                native_session_id,
-                mode,
-                import_after,
-                max_entries,
-            } => self.host_bind(
-                requester,
-                &request_id,
-                &host_ref,
-                BindTarget::NativeId(&native_session_id),
-                mode,
-                import_after.as_deref(),
-                max_entries,
-            )?,
             Command::Create {
                 request_id,
                 host_ref,
@@ -1368,22 +1204,7 @@ impl Node {
                 &workspace_id,
                 &profile_json,
             )?,
-            Command::Candidates {
-                session_id,
-                kind,
-                query,
-            } => self.host_input_candidates(requester, &session_id, kind, &query)?,
-            Command::Cancel {
-                session_id,
-                attempt_id,
-                request_id,
-            } => self.host_cancel(requester, &session_id, &attempt_id, &request_id)?,
             Command::Submit { .. } => unreachable!(),
-            Command::Lookup { request_id } => Output::Lookup(
-                self.core
-                    .lookup(requester, &request_id, &self.authority)?
-                    .into(),
-            ),
         };
         encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)
     }

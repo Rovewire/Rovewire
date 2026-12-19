@@ -5,7 +5,8 @@ use rovewire_protocol::session::{AgentAttemptOutcome, HostEventEnvelope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, Serialize)]
+/// Private persistence format. Adapter input always passes through from_adapter.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum NativeEvent {
     Input(String),
     Reasoning(String),
@@ -100,59 +101,6 @@ impl NativeEvent {
                 required: None,
             }),
         }
-    }
-
-    /// Parse the legacy externally-tagged Rust shape used by in-process test
-    /// fixtures. The wire never carries this shape.
-    fn from_legacy(value: &Value) -> Option<Self> {
-        let object = value.as_object()?;
-        if object.len() != 1 {
-            return None;
-        }
-        let (tag, payload) = object.iter().next()?;
-        match tag.as_str() {
-            "Input" => Some(Self::Input(payload.as_str()?.to_owned())),
-            "Reasoning" => Some(Self::Reasoning(payload.as_str()?.to_owned())),
-            "Output" => Some(Self::Output(payload.as_str()?.to_owned())),
-            "StepStarted" => Some(Self::StepStarted(payload.as_str()?.to_owned())),
-            "StepCompleted" => Some(Self::StepCompleted(payload.as_str()?.to_owned())),
-            "ToolCall" => serde_json::from_value(payload.clone())
-                .ok()
-                .map(Self::ToolCall),
-            "Optional" => Some(Self::Optional {
-                name: payload.get("name")?.as_str()?.to_owned(),
-            }),
-            "Internal" => Some(Self::Internal {
-                name: payload.get("name")?.as_str()?.to_owned(),
-            }),
-            "Unknown" => Some(Self::Unknown {
-                name: payload.get("name")?.as_str()?.to_owned(),
-                payload: payload.get("payload")?.clone(),
-                required: payload
-                    .get("required")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
-            }),
-            "Terminal" => {
-                let outcome = payload.as_str()?;
-                Some(Self::Terminal(match outcome {
-                    "Completed" => NativeOutcome::Completed,
-                    "Failed" => NativeOutcome::Failed,
-                    "Cancelled" => NativeOutcome::Cancelled,
-                    "OutcomeUnknown" => NativeOutcome::OutcomeUnknown,
-                    _ => return None,
-                }))
-            }
-            _ => None,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for NativeEvent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        NativeEvent::from_adapter(&value)
-            .or_else(|| NativeEvent::from_legacy(&value))
-            .ok_or_else(|| serde::de::Error::custom("unknown native event shape"))
     }
 }
 

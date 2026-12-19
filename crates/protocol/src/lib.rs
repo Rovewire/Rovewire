@@ -1,5 +1,6 @@
 pub mod events;
 pub mod exchange;
+pub mod manifest;
 pub mod receipt;
 pub mod report;
 pub mod session;

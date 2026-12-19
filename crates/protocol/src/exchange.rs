@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::OnceLock};
 
-pub const CAPABILITY: &str = "host_session_v1_r2";
+pub const CAPABILITY: &str = "host_session_v1_r3";
 pub const REQUEST_SCHEMA: &str =
-    include_str!("../../../docs/schemas/host-session-r2-request.schema.json");
+    include_str!("../../../docs/schemas/host-session-r3-request.schema.json");
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -17,16 +17,16 @@ pub struct Exchange {
     pub body: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[serde(
+        default,
+        deserialize_with = "nonnull",
+        skip_serializing_if = "Value::is_null"
+    )]
     pub if_match: Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub accept_loss: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extensions: Vec<Value>,
 }
 
 pub fn id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 256
+    !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
 }
 fn uuid(s: &str) -> bool {
     s.len() == 36
@@ -41,7 +41,7 @@ fn uuid(s: &str) -> bool {
 pub fn decimal(v: &Value) -> Option<u64> {
     let s = v.as_str()?;
     let n = s.parse::<u64>().ok()?;
-    (n.to_string() == s).then_some(n)
+    (n <= i64::MAX as u64 && n.to_string() == s).then_some(n)
 }
 
 /// Envelope validation is independent of registry support. Unknown critical
@@ -117,29 +117,7 @@ pub fn durable(event: &Value) -> Result<(), &'static str> {
     if let Some(list) = event.get("extensions") {
         extensions(list.as_array().ok_or("invalid_request")?)?;
     }
-    let known = matches!(
-        event["kind"].as_str(),
-        Some(
-            "message.committed"
-                | "message.withdrawn"
-                | "history.replaced"
-                | "task.changed"
-                | "attempt.changed"
-                | "step.changed"
-                | "tool.changed"
-                | "tool.result"
-                | "interaction.changed"
-                | "queue.changed"
-                | "resource.changed"
-                | "usage.reported"
-                | "lineage.changed"
-                | "job.changed"
-                | "projection.changed"
-                | "receipt.changed"
-                | "gap.recorded"
-        )
-    );
-    if (!known || event["version"] != 1) && event["required"] != false
+    if !valid_record("Event", event)
         || event["kind"] == "gap.recorded" && event["payload"]["required"] == true
     {
         return Err("adaptation_incomplete");
@@ -147,159 +125,286 @@ pub fn durable(event: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn valid(s: &Value, v: &Value) -> bool {
+fn request_schema() -> &'static Value {
+    static REQUEST: OnceLock<Value> = OnceLock::new();
+    REQUEST.get_or_init(|| serde_json::from_str(REQUEST_SCHEMA).expect("embedded request schema"))
+}
+fn response_schema() -> &'static Value {
+    static RESPONSE: OnceLock<Value> = OnceLock::new();
+    RESPONSE.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../docs/schemas/host-session-r3-response.schema.json"
+        ))
+        .expect("embedded response schema")
+    })
+}
+pub fn valid_record(name: &str, value: &Value) -> bool {
+    let doc = response_schema();
+    valid(doc, &doc["$defs"][name], value)
+}
+
+// The compiler in schema.py emits only these keywords. Unknown forms fail closed.
+fn valid(doc: &Value, s: &Value, v: &Value) -> bool {
+    if let Some(path) = s["$ref"].as_str() {
+        return match path {
+            "#/$defs/I" => v.as_str().is_some_and(id),
+            "#/$defs/U" => v.as_str().is_some_and(uuid),
+            "#/$defs/D" => decimal(v).is_some(),
+            _ => path
+                .strip_prefix('#')
+                .and_then(|p| doc.pointer(p))
+                .is_some_and(|r| valid(doc, r, v)),
+        };
+    }
+    if let Some(c) = s.get("const") {
+        return c == v;
+    }
+    if let Some(opts) = s["enum"].as_array() {
+        return opts.contains(v);
+    }
+    if let Some(opts) = s["oneOf"].as_array() {
+        return opts.iter().filter(|p| valid(doc, p, v)).take(2).count() == 1;
+    }
+    if let Some(opts) = s["anyOf"].as_array() {
+        return opts.iter().any(|p| valid(doc, p, v));
+    }
+    let bounds = |k: &str, d: u64| s[k].as_u64().unwrap_or(d);
     match s["type"].as_str() {
-        Some("string") => v.as_str().is_some_and(|t| {
-            if let Some(p) = s["pattern"].as_str() {
-                return if p.contains("a-f") {
-                    uuid(t)
-                } else {
-                    decimal(v).is_some()
-                };
-            }
-            s.get("maxLength").is_none() || id(t)
-        }),
         Some("object") => v.as_object().is_some_and(|o| {
-            if let Some(p) = s["properties"].as_object() {
-                o.iter()
-                    .all(|(k, f)| p.get(k).is_some_and(|spec| valid(spec, f)))
-                    && s["required"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .all(|k| o.contains_key(k.as_str().unwrap()))
-            } else {
-                true
+            s["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|k| o.contains_key(k.as_str().unwrap()))
+                && o.iter().all(|(key, value)| {
+                    let spec = s["properties"]
+                        .get(key)
+                        .unwrap_or(&s["additionalProperties"]);
+                    (s.get("propertyNames").is_none() || id(key)) && valid(doc, spec, value)
+                })
+        }),
+        Some("array") => v.as_array().is_some_and(|a| {
+            let mut set = HashSet::new();
+            (bounds("minItems", 0)..=bounds("maxItems", u64::MAX)).contains(&(a.len() as u64))
+                && a.iter().all(|item| {
+                    valid(doc, &s["items"], item) && (s["uniqueItems"] != true || set.insert(item))
+                })
+        }),
+        Some("string") => v.as_str().is_some_and(|text| match s["pattern"].as_str() {
+            None => true,
+            Some("^[a-f0-9]{64}$") => {
+                text.len() == 64
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             }
+            _ => false,
         }),
-        Some("array") => v
-            .as_array()
-            .is_some_and(|a| a.iter().all(|x| valid(&s["items"], x))),
-        Some("boolean") => v.is_boolean(),
+        Some("integer") if s.get("minimum").is_none() => v
+            .as_i64()
+            .is_some_and(|n| n.unsigned_abs() <= 9007199254740991),
         Some("integer") => v.as_u64().is_some_and(|n| {
-            n >= s["minimum"].as_u64().unwrap_or(0)
-                && n <= s["maximum"].as_u64().unwrap_or(u64::MAX)
+            (bounds("minimum", 0)..=bounds("maximum", 9007199254740991)).contains(&n)
         }),
-        _ => true,
+        Some("number") => v.is_number(),
+        Some("boolean") => v.is_boolean(),
+        _ => false,
     }
 }
+
+fn nonnull<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    let value = Value::deserialize(d)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom("null match"));
+    }
+    Ok(value)
+}
 impl Exchange {
+    pub fn is_mutation(&self) -> bool {
+        self.if_match.is_object() && self.body["preview"] != true
+    }
     pub fn validate(&self) -> Result<(), &'static str> {
-        static SPEC: OnceLock<Value> = OnceLock::new();
-        let spec =
-            SPEC.get_or_init(|| serde_json::from_str(REQUEST_SCHEMA).expect("embedded R2 schema"));
-        let fields = &spec["properties"];
-        extensions(&self.extensions)?;
-        if self.revision != 2
-            || !uuid(&self.request_id)
-            || !valid(&fields["target"], &self.target)
-            || (!self.if_match.is_null() && !valid(&fields["if_match"], &self.if_match))
-            || self.requires.iter().any(|s| !id(s))
-            || self.requires.iter().collect::<HashSet<_>>().len() != self.requires.len()
-            || self.accept_loss.iter().any(|v| !v.is_object())
-        {
-            return Err("invalid_request");
+        if self.revision != 3 {
+            return Err("unsupported_capability");
         }
-        let variant = spec["oneOf"]
+        let doc = request_schema();
+        let rule = doc["oneOf"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|v| v["properties"]["op"]["const"] == self.op)
+            .find(|s| s["properties"]["op"]["const"] == self.op)
             .ok_or("unsupported_capability")?;
-        if !valid(&variant["properties"]["body"], &self.body) {
+        let mut data = serde_json::to_value(self).map_err(|_| "invalid_request")?;
+        data["method"] = json!("host_exchange");
+        if !valid(doc, rule, &data) {
             return Err("invalid_request");
         }
-        let t = &self.target;
-        let has = |k: &str| t.get(k).is_some();
-        let bound = has("binding_id") && has("session_id");
-        let unbound = !has("binding_id") && !has("session_id");
+        if data.to_string().len() > 65536 {
+            return Err("payload_too_large");
+        }
+        let m = &self.if_match;
         let b = &self.body;
-        let correct = match self.op.as_str() {
-            "host.describe" => t == &json!({}),
-            "catalog.list" | "catalog.search" | "session.bind" => unbound && has("host_ref"),
-            "session.create" => unbound && has("host_ref") && has("workspace_id"),
-            "request.lookup" => bound || unbound,
-            "interaction.respond" => {
-                bound
-                    && ["decision", "answers", "value"]
-                        .iter()
-                        .filter(|k| b.get(**k).is_some())
-                        .count()
-                        == 1
+        let has = |s: &str| m.get(s).is_some();
+        let turn = has("turn_id") && has("attempt_id");
+        let same = |a: &str, c: &str| b[a] == m[c];
+        let ok = match self.op.as_str() {
+            "session.create" => b.get("model_id").is_none() || b.get("provider_id").is_some(),
+            "history.page" => {
+                b.get("before").is_some() == b.get("through").is_some()
+                    && b.get("before").is_some() == b.get("view_id").is_some()
             }
             "message.submit" => {
-                bound
-                    && matches!(
-                        b["mode"].as_str(),
-                        Some("start" | "steer" | "follow_up" | "queue")
-                    )
-                    && b["content"].as_array().is_some_and(|a| {
-                        let mut ids = HashSet::new();
-                        !a.is_empty()
-                            && a.iter().all(|x| {
-                                x["id"].as_str().is_some_and(|s| id(s) && ids.insert(s))
-                                    && x["type"].as_str().is_some_and(id)
-                            })
+                let mut seen = HashSet::new();
+                let mode = b["mode"].as_str().unwrap();
+                b["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|p| seen.insert(&p["id"]))
+                    && has("turn_id") == has("attempt_id")
+                    && match mode {
+                        "start" => !turn && !has("queue_revision"),
+                        "queue" => has("queue_revision"),
+                        _ => turn,
+                    }
+            }
+            "attempt.retry" | "attempt.cancel" => same("attempt_id", "attempt_id"),
+            "interaction.respond" => same("revision", "interaction_revision"),
+            "queue.update" => {
+                has("attempt_id") == has("turn_id")
+                    && turn == (b["action"] == "steer")
+                    && (b["action"] == "edit") == b.get("content").is_some()
+                    && b["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .all(|p| p["type"] == "text")
+            }
+            "model.select" | "reasoning.select" | "permission.select" => {
+                has("attempt_id") == has("turn_id") && turn == (b["scope"] == "current_turn")
+            }
+            "plan.update" => {
+                let mut seen = HashSet::new();
+                let items = b["plan"]["items"].as_array().unwrap();
+                same("revision", "entity_revision")
+                    && items.iter().filter(|p| p["state"] == "in_progress").count() <= 1
+                    && items.iter().all(|p| {
+                        let t = p["text"].as_str().unwrap();
+                        !t.trim().is_empty() && t.len() <= 4096 && seen.insert(t)
                     })
             }
-            "resource.read" => {
-                bound
-                    && b["max_bytes"]
-                        .as_u64()
-                        .is_some_and(|n| (1..=262144).contains(&n))
-            }
-            _ => bound,
+            "input.candidates" => b["query"].as_str().is_some_and(|q| {
+                q.len() <= 512
+                    && !q.chars().any(char::is_control)
+                    && !q.split(['/', '\\']).any(|s| s == "..")
+            }),
+            "command.invoke" => !b["arguments"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .any(char::is_control),
+            _ => true,
         };
-        if !correct
-            || (self.op == "session.bind"
-                && !matches!(b["mode"].as_str(), Some("read" | "continue")))
-        {
-            return Err("invalid_request");
-        }
-        Ok(())
+        ok.then_some(()).ok_or("invalid_request")
     }
     pub fn reply(&self, result: Result<Value, &str>) -> Value {
-        let mut v = json!({"revision":2,"request_id":self.request_id,"op":self.op});
+        let mut v = json!({"revision":3,"request_id":self.request_id,"op":self.op});
         match result {
-            Ok(body) => v["result"] = body,
+            Ok(r) => v["result"] = r,
             Err(code) => {
-                v["error"] = json!({"code":code,"stage":"exchange","message":code,"effect":if code=="outcome_unknown"{"unknown"}else{"none"},"retryable":matches!(code,"backpressure"|"rate_limited")})
+                let unknown = matches!(code, "outcome_unknown" | "release_pending");
+                let stage = match code {
+                    "grant_denied" | "stale_binding" => "authorization",
+                    "unsupported_capability" => "negotiation",
+                    "invalid_request" | "unsupported_semantics" | "payload_too_large" => {
+                        "validation"
+                    }
+                    "outcome_unknown" | "release_pending" => "recovery",
+                    "execution_failed" => "dispatch",
+                    _ => "admission",
+                };
+                v["error"] = json!({"code":code,"stage":stage,"message":code,"effect":if unknown{"unknown"}else{"none"},"retryable":matches!(code,"backpressure"|"rate_limited")})
             }
         }
         v
     }
     pub fn matches(&self, v: &Value) -> bool {
-        v.as_object().is_some_and(|fields| {
-            fields.keys().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "revision" | "op" | "request_id" | "result" | "error" | "gaps" | "extensions"
-                )
-            })
-        }) && v
-            .get("extensions")
-            .is_none_or(|items| items.as_array().is_some_and(|a| extensions(a).is_ok()))
-            && v.get("gaps").is_none_or(Value::is_array)
-            && v["revision"] == 2
-            && v["request_id"] == self.request_id
-            && v["op"] == self.op
-            && match (v.get("result"), v.get("error")) {
-                (Some(r), None) => r.is_object(),
-                (None, Some(e)) => {
-                    ["code", "message", "stage", "effect"]
-                        .iter()
-                        .all(|k| e[k].is_string())
-                        && e["retryable"].is_boolean()
-                        && matches!(
-                            e["effect"].as_str(),
-                            Some("none" | "unknown" | "admitted" | "applied")
-                        )
-                }
-                _ => false,
+        if v["op"] != self.op || v["request_id"] != self.request_id {
+            return false;
+        }
+        let doc = response_schema();
+        let options = doc["$defs"]["Data"]["oneOf"].as_array().unwrap();
+        if v.get("error").is_some() {
+            let e = &v["error"];
+            return valid(doc, options.last().unwrap(), v)
+                && (e["retryable"] != true || e["effect"] == "none")
+                && (!matches!(
+                    e["code"].as_str(),
+                    Some("outcome_unknown" | "release_pending")
+                ) || e["effect"] == "unknown");
+        }
+        if !options
+            .iter()
+            .any(|p| p["properties"]["op"]["const"] == self.op && valid(doc, p, v))
+        {
+            return false;
+        }
+        let result = &v["result"];
+        if self.op == "request.lookup" {
+            return result.get("receipt").is_none_or(|r| {
+                r["receipt_id"] == self.body["original_request_id"] && receipt_valid(r)
+            });
+        }
+        if result.get("has_more").is_some()
+            && result.get("records").is_some()
+            && (result["has_more"] == true) != result.get("next").is_some()
+        {
+            return false;
+        }
+        if !self.is_mutation() {
+            return result.get("receipt").is_none();
+        }
+        let r = &result["receipt"];
+        let state = r["state"].as_str().unwrap_or("");
+        if r["receipt_id"] != self.request_id
+            || !receipt_valid(r)
+            || !crate::manifest::includes(
+                &crate::manifest::operations()[&self.op]["receipts"],
+                state,
+            )
+        {
+            return false;
+        }
+        match self.op.as_str() {
+            "message.submit" => r["client_message_id"] == self.body["client_message_id"],
+            "attempt.cancel" => {
+                ["attempt_id", "turn_id"].iter().all(|k| {
+                    r[k] == self.if_match[k] && (state != "completed" || r["evidence"][k] == r[k])
+                }) && (state != "completed"
+                    || matches!(
+                        r["evidence"]["kind"].as_str(),
+                        Some("interrupted" | "aborted_by_user")
+                    ))
             }
+            "model.select" | "permission.select" | "reasoning.select" => {
+                result["scope_effect"] == self.body["scope"]
+                    && result["revision"] == result["current"]["revision"]
+            }
+            "session.release" => state != "completed" || r["evidence"]["kind"] == "process_exit",
+            _ => true,
+        }
     }
 }
-
+fn receipt_valid(r: &Value) -> bool {
+    matches!(
+        (r["state"].as_str(), r["effect"].as_str()),
+        (Some("accepted" | "queued"), Some("admitted"))
+            | (Some("completed"), Some("applied"))
+            | (Some("outcome_unknown"), Some("unknown"))
+            | (Some("expired"), Some("none" | "unknown"))
+            | (Some("failed"), Some("none" | "admitted" | "applied"))
+    )
+}
 // Check raw object members before serde_json::Value can collapse a duplicate.
 pub fn strict_json(bytes: &[u8]) -> bool {
     use serde::de::{self, DeserializeSeed, Visitor};

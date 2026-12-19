@@ -1,4 +1,5 @@
-"""Verify every pinned R2 field graph. Run with --require-complete to gate rollout."""
+"""Verify every pinned R3 field graph. Run with --require-complete to gate rollout."""
+from schema import OPS, documents
 import argparse
 import hashlib
 import json
@@ -45,6 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-complete", action="store_true")
     parser.add_argument("--paired-logs", nargs="+", type=Path, help="Check paired Gateway test logs against every executable direction")
+    parser.add_argument("--require-r3-core", action="store_true")
     args = parser.parse_args()
     totals = Counter()
     print("snapshot roots edges restricted candidates unresolved")
@@ -54,52 +56,35 @@ def main():
         print(source, meta["roots"], meta["edges"], counts["restricted"],
               sum(v for k, v in counts.items() if k.startswith("Usage.tokens.")), counts["unresolved"])
     n = sum(meta["roots"] for meta in INDEX.values())
-    if (len(INDEX), n, sum(totals.values())) != (10, 5461, 38178):
+    expected = json.loads((ROOT / "inventory.json").read_text())
+    actual = {k: [v["version"], v["roots"], v["edges"], v["source_snapshot_digest"]]
+              for k, v in INDEX.items()}
+    if actual != expected:
         raise ValueError("Pinned inventory mismatch")
     print(f"{n} roots, {sum(totals.values())} edges (audit only)")
-    operations(args.require_complete, args.paired_logs)
-
-
-def operations(complete, logs):
-    spec = json.loads((ROOT.parent / "host-session-r2-request.schema.json").read_text())
-    routes = json.loads((ROOT / "operations.json").read_text())
-    inputs = {v["properties"]["op"]["const"]: list(v["properties"]["body"]["properties"])
-              for v in spec["oneOf"]}
-    if set(routes) != set(inputs) or set(routes) != set(spec["properties"]["op"]["enum"]):
-        raise ValueError("Operation registry differs from the request schema")
-    gateway = (ROOT.parents[2] / 'crates/gateway/src/transport/exchange.rs').read_text(encoding='utf8')
-    features = gateway.split("fn features(", 1)[1].split("fn profile(", 1)[0]
-    common, separate = features.split("if dsh {", 1)
-    dsh, pi = separate.split("if !dsh {", 1)
-    for host, segment in (("pi", pi), ("dsh", dsh)):
-        enabled = {op for op in routes if f'"{op}"' in common + segment}
-        declared = {op for op in routes if routes[op][host]}
-        if enabled != declared:
-            raise ValueError(f"Update the {host} operation index for {enabled ^ declared}")
-    missing = []
-    pending = []
-    for op, route in routes.items():
-        if route["input"] != inputs[op] or not route["output"]:
-            raise ValueError(f"Invalid route contract for {op}")
-        if not (route["dsh"] or route["pi"]):
-            missing.append(op)
-        for host in ("dsh", "pi"):
-            if not route[host]:
-                continue
-            proof = route["evidence"].get(host, {})
-            if not all(proof.get(k) for k in ("versions", "input", "output", "errors", "correlation", "effects", "run")):
-                pending.append((op, host))
-    print(f"{len(routes)-len(missing)}/{len(routes)} operations routed, {len(pending)} routed paths missing evidence entries")
-    print("No route for " + ", ".join(missing))
-    if logs:
-        paired(routes, logs)
-    if complete and (missing or pending):
-        raise SystemExit("R2 rollout blocked by missing operation paths or evidence")
+    for path, expected in documents():
+        if json.loads(path.read_text()) != expected:
+            raise ValueError(f"Schema drift in {path.name}")
+    from fixtures import examples
+    if json.loads((ROOT / "contract-fixtures.json").read_text()) != list(examples()):
+        raise ValueError("Stale cross-language vector corpus")
+    if len(OPS) != 51 or {k for k in OPS if OPS[k]["kind"] == "P"} != {"history.revert", "workspace.restore"}:
+        raise ValueError("Unexpected operation set")
+    required = {(op, h) for op, row in OPS.items() for h, v in row["hosts"].items() if v in ("1", "S")}
+    missing = [op for op, row in OPS.items() if not any(v != "0" for v in row["hosts"].values())]
+    print(f"{len(OPS)} contracts, {len(required)} required directions, deferred: {missing}")
+    if args.paired_logs:
+        paired(OPS, args.paired_logs)
+    elif args.require_r3_core or args.require_complete:
+        raise SystemExit("Missing paired Gateway evidence")
+    if args.require_complete and (missing or totals["unresolved"]):
+        raise SystemExit("Unimplemented operations or unresolved field dispositions")
 
 
 def paired(routes, logs):
     expected = {(host, INDEX[source]["version"]) for host, sources in
-                (("pi", ("pi18", "pi110")), ("dsh", ("dsh3", "dsh5"))) for source in sources}
+                (("pi", ("pi18", "pi110")), ("dsh", ("dsh3", "dsh5")),
+                 ("codex", ("codex179",))) for source in sources}
     seen = set()
     for path in logs:
         log = path.read_text(encoding="utf-8-sig")
@@ -111,22 +96,29 @@ def paired(routes, logs):
             if len(counts) != 1:
                 raise ValueError(f"Expected one Node summary in {path.name} ({field})")
             summary[field] = int(counts[0])
-        rows = re.findall(r"^(?:# )?R2 paths (pi|dsh) (\S+) (\S+)$", log, re.M)
+        rows = re.findall(r"^(?:# )?R3 paths (pi|dsh|codex) (\S+) (\S+)$", log, re.M)
         if not rows or len({host for host, _, _ in rows}) != len(rows):
             raise ValueError(f"Missing or duplicate paired coverage in {path.name}")
-        if (summary["fail"] or summary["cancelled"] or summary["todo"]
+        if (summary["skipped"] or summary["fail"] or summary["cancelled"] or summary["todo"]
                 or summary["pass"] < len(rows)
                 or summary["tests"] != summary["pass"] + summary["skipped"]):
             raise ValueError(f"Missing clean test summary in {path.name}")
         for host, version, paths in rows:
-            target = "Pi" if host == "pi" else "DSH controller"
-            title = f"R2 paired DSH requester to {target} through real Gateway"
+            target = {"pi": "Pi", "dsh": "DSH controller", "codex": "Codex"}[host]
+            title = f"R3 paired requester to {target} through real Gateway"
             if not re.search(rf"^(?:✔ |ok \d+ - ){title}(?: \([^)]+\))?$", log, re.M):
                 raise ValueError(f"No passing {host} paired test in {path.name}")
-            want = {op for op, item in routes.items() if item[host]}
+            want = {op for op, item in routes.items() if item["hosts"][host] in ("1", "S")}
             got = set(paths.split(","))
             if want != got:
                 raise ValueError(f"Missing or extra paths for {host} {version}: {want ^ got}")
+            if (host, version) in seen:
+                raise ValueError("Duplicate paired version")
+            effects = re.findall(rf"^(?:# )?R3 evidence {host} (\S+) (\S+) (\S+)$", log, re.M)
+            observed = {op for op, correlation, effect in effects
+                        if correlation == "matched" and effect in ("read", "admitted", "applied")}
+            if observed != want:
+                raise ValueError(f"Missing correlated effects for {host}: {want ^ observed}")
             seen.add((host, version))
             print(f"Paired {host} {version} exercised {len(got)} paths")
     if seen != expected:

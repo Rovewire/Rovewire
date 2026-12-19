@@ -19,12 +19,25 @@ fn config(key: SecretKey, peer: EndpointId) -> GatewayConfig {
     }
 }
 
+#[path = "fixtures/profile.rs"]
+mod profile;
 fn exchange(n: u32, op: &str, target: Value, body: Value) -> Exchange {
-    serde_json::from_value(json!({"revision":2,"op":op,"request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),"target":target,"body":body})).unwrap()
+    let mut target = target;
+    if op == "session.bind" {
+        target["workspace_id"] = json!("w")
+    }
+    let mut data = json!({"revision":3,"op":op,"request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),"target":target,"body":body});
+    if op == "session.bind" {
+        data["if_match"] = json!({"profile_epoch":"p"})
+    }
+    if op == "message.submit" {
+        data["if_match"] = json!({"profile_epoch":"p","head":"0","queue_revision":"q"})
+    }
+    serde_json::from_value(data).unwrap()
 }
 
 #[tokio::test]
-async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
+async fn r3_on_paired_link_scopes_bindings_and_never_replays_admission() {
     let a = SecretKey::generate();
     let b = SecretKey::generate();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -46,45 +59,49 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
             assert_eq!(frame["peer"], id);
             let req = &frame["command"];
             let response = match req["op"].as_str().unwrap() {
-                "hello" => json!({"revision":2,"capability":"host_session_v1_r2"}),
-                "catalog" => {
-                    json!({"workspaces":[{"id":"w","path":"private"}],"sessions":[{"id":"native-private","workspace_id":"w","title":"test"}]})
+                "hello" => {
+                    json!({"revision":3,"capability":"host_session_v1_r3","method":"host_exchange"})
                 }
-                "read" => json!({"events":[],"cursor":-1,"more":false,"running":false}),
                 "host_exchange" => {
                     let x = &req["exchange"];
-                    assert_eq!(x["target"]["session_id"], "native-private");
-                    assert_eq!(x["target"]["workspace_id"], "w");
+                    let entry = json!({"native_handle":"opaque","workspace_id":"w","title":"test","read_only":false,"occupancy":"detached_idle","state":"idle","pending_interactions_summary":{"count":0,"blocking":false,"claimable":false,"unclaimed":false,"kinds":[]}});
+                    let queued = |id: &Value| json!({"receipt":{"state":"queued","effect":"admitted","receipt_id":id,"client_message_id":"e1"},"queue_revision":"q","queue_id":"q1","placement":"next_turn","persistence":"ephemeral"});
                     let result = match x["op"].as_str().unwrap() {
+                        "host.describe" => {
+                            json!({"hosts":[profile::profile("dsh:local","queue")],"failures":[]})
+                        }
+                        "catalog.list" => {
+                            json!({"workspaces":[{"workspace_id":"w","label":"workspace"}],"sessions":[entry],"has_more":false})
+                        }
+                        "session.bind" => {
+                            json!({"receipt":{"state":"completed","effect":"applied","receipt_id":x["request_id"]},"session_id":"private","binding_id":"native-private","session":entry,"mode":x["body"]["mode"],"manifest":profile::profile("dsh:local","queue"),"head":"0","view_id":"v","persisted":true})
+                        }
                         "message.submit" => {
                             calls += 1;
-                            let body = &x["body"];
-                            assert_eq!(body["mode"], "queue");
-                            assert_eq!(body["content"][0]["text"], "hello");
+                            assert_eq!(x["route"]["session"], "native-private");
+                            assert_eq!(x["body"]["mode"], "queue");
+                            assert_eq!(x["body"]["content"][0]["text"], "hello");
                             assert_eq!(
-                                body["client_message_id"],
+                                x["body"]["client_message_id"],
                                 if calls == 1 { "e1" } else { "bad-echo" }
                             );
                             assert!(calls <= 2);
-                            json!({"state":"queued","receipt_id":x["request_id"],"client_message_id":"e1"})
+                            queued(&x["request_id"])
                         }
                         "request.lookup" => {
-                            if x["body"]["client_message_id"] == "e1" {
-                                assert_eq!(calls, 1);
-                                assert_eq!(x["body"]["intent_digest"].as_str().unwrap().len(), 64);
-                                json!({"state":"queued","mode":"queue","receipt_id":x["body"]["original_request_id"],"client_message_id":"e1"})
+                            assert_eq!(x["route"]["digest"].as_str().unwrap().len(), 64);
+                            if calls == 1 {
+                                json!({"found":true,"result":queued(&x["body"]["original_request_id"])})
                             } else {
-                                assert_eq!(x["body"]["client_message_id"], "bad-echo");
-                                assert_eq!(calls, 2);
                                 json!({"found":false})
                             }
                         }
-                        "sync.pull" => {
-                            json!({"next":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m"}}],"has_more":false})
+                        "sync.snapshot" | "sync.pull" => {
+                            json!({"checkpoint":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m","role":"assistant","blocks":[]}}],"has_more":false})
                         }
                         _ => panic!(),
                     };
-                    json!({"revision":2,"op":x["op"],"request_id":x["request_id"],"result":result})
+                    json!({"revision":3,"op":x["op"],"request_id":x["request_id"],"result":result})
                 }
                 _ => panic!(),
             };
@@ -99,13 +116,13 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
         .unwrap()
         .with_dsh_host(bridge)
         .unwrap()
-        .with_r2(&tmp.path().join("r2.db"), true, false)
+        .with_r3(&tmp.path().join("r3.db"))
         .unwrap();
     let client = Gateway::bind(config(b, a.public())).await.unwrap();
     let srv = server.attach();
     let cli = client.attach();
     let (p, q) = tokio::join!(
-        cli.dial_with_offer(srv.addr(), HelloOffer::with_r2()),
+        cli.dial_with_offer(srv.addr(), HelloOffer::with_r3()),
         srv.accept()
     );
     let peer = p.unwrap();
@@ -113,7 +130,7 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     assert!(
         peer.capabilities()
             .iter()
-            .any(|s| s == "host_session_v1_r2")
+            .any(|s| s == "host_session_v1_r3")
     );
     let request = |n, op: &str, t, b| peer.exchange(exchange(n, op, t, b));
     let cat = request(
@@ -145,7 +162,7 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(lookup["result"]["outcome"], open);
+    assert_eq!(lookup["result"]["result"], open["result"]);
     let again = request(
         9,
         "session.bind",
@@ -155,11 +172,11 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(again["result"]["binding"], open["result"]["binding"]);
-    let binding = &open["result"]["binding"];
+    assert_eq!(again["result"]["binding_id"], open["result"]["binding_id"]);
+    let binding = &open["result"];
     let t = json!({"binding_id":binding["binding_id"],"session_id":binding["session_id"]});
     let body = json!({"mode":"queue","client_message_id":"e1","content":[{"id":"1","type":"text","text":"hello"}]});
-    let sql = rovewire_core::sqlite::Connection::open(tmp.path().join("r2.db").to_str().unwrap())
+    let sql = rovewire_core::sqlite::Connection::open(tmp.path().join("r3.db").to_str().unwrap())
         .unwrap();
     sql.execute_batch("CREATE TRIGGER fail_finish BEFORE UPDATE OF reply ON ledger BEGIN SELECT RAISE(ABORT,'fault'); END;").unwrap();
     assert_eq!(
@@ -174,7 +191,7 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result["result"]["state"], "queued");
+    assert_eq!(result["result"]["receipt"]["state"], "queued");
     assert_eq!(
         request(3, "message.submit", t.clone(), body.clone())
             .await
@@ -225,7 +242,7 @@ async fn r2_on_paired_link_scopes_bindings_and_never_replays_admission() {
     .await
     .unwrap()
     .unwrap();
-    let r = &read["result"]["binding"];
+    let r = &read["result"];
     assert_eq!(
         request(
             7,
