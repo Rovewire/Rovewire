@@ -101,7 +101,7 @@ test('isolated CLI launch profiles', async t => {
     await rm(dir, { recursive:true, force:true });
   });
   const { cliLabels, takeClaudeEnvironment } = await import('./cli-hosts.mjs');
-  const { labels, configure, credentials, hostSpec, controlGrants, config } = await import('./hosts.mjs');
+  const { labels, configure, credentials, hostSpec, stopHost, controlGrants, config } = await import('./hosts.mjs');
   const settings = {
     ANTHROPIC_BASE_URL:'https://example.invalid', ANTHROPIC_MODEL:'model-marker',
     ANTHROPIC_API_KEY:'key-marker', ANTHROPIC_AUTH_TOKEN:'token-marker',
@@ -133,6 +133,19 @@ test('isolated CLI launch profiles', async t => {
     assert.deepEqual(takeClaudeEnvironment(environment),settings);
     assert.deepEqual(environment,{ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'});
   });
+  await t.test('only running CLI hosts receive shutdown via their parent channel', () => {
+    const events = [];
+    const child = {exitCode:null,signalCode:null,connected:true,
+      disconnect:() => events.push('disconnect'),kill:signal => events.push(signal)};
+    for (const host of hosts) stopHost(labels[host],child);
+    assert.deepEqual(events,['disconnect','disconnect']);
+    stopHost(labels.antigravity,{...child,exitCode:0});
+    stopHost(labels.antigravity,{...child,signalCode:'SIGINT'});
+    assert.equal(events.length,2);
+    stopHost(labels.antigravity,{...child,connected:false});
+    stopHost({ipc:true},child);
+    assert.deepEqual(events.slice(2),['SIGTERM','SIGTERM']);
+  });
   await t.test('each launch has its own profile, workspace authority, token and child environment', async () => {
     const targets = configure('peer',hosts);
     const data = JSON.parse(await readFile(config,'utf8'));
@@ -142,11 +155,12 @@ test('isolated CLI launch profiles', async t => {
       peer:'peer',host:refs[h],workspace:'local',operations:['attempt.cancel'],
     })));
     for (const [index, host] of hosts.entries()) {
-      const {args, env, cwd} = hostSpec(host,'peer',{...settings,UNRELATED:'not-forwarded',GEMINI_API_KEY:'ambient-key'});
+      const {args, env, cwd, stdio} = hostSpec(host,'peer',{...settings,UNRELATED:'not-forwarded',GEMINI_API_KEY:'ambient-key'});
       assert.equal(args[0],join(packages,host,'dist','cli.js'));
       const json = await readFile(args[1],'utf8');
       assert.doesNotMatch(json + JSON.stringify(data) + JSON.stringify(args),/key-marker|token-marker|model-marker|Git Bash|ambient-key/);
       const profile = JSON.parse(json);
+      assert.deepEqual(stdio,['ignore','ignore','pipe','ipc']);
       assert.equal(profile.host,host+':local');
       assert.equal(profile.exe,process.execPath);
       assert.equal(profile.port,17867+index);

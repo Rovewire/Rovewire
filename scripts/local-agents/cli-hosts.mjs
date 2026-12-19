@@ -79,5 +79,5 @@ export function cliHostSpec(host, identity, claudeEnvironment) {
     env.CLAUDE_CONFIG_DIR = join(home, '.claude');
     for (const key of claudeKeys) if (claudeEnvironment?.[key]) env[key] = claudeEnvironment[key];
   }
-  return { args: [entry, file], env, cwd: workspace };
+  return { args: [entry, file], env, cwd: workspace, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] };
 }
