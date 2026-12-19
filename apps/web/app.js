@@ -7,6 +7,7 @@ import { sendModes } from '../../packages/ui/session-stream.js';
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
+import { createSessionRecovery } from '../../packages/ui/session-recovery.js';
 import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
 import {
@@ -49,6 +50,7 @@ function getLocalCommands() {
 
 const narrow = matchMedia('(max-width: 780px)');
 function visibility() {
+  if (!store.sseConnected || !store.bindingReady) return;
   const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation');
   void transport.subscribe(active ? store.activeKey || null : null);
 }
@@ -57,6 +59,7 @@ narrow.addEventListener('change', visibility);
 
 function renderAll() {
   visibility();
+  conversationRoot.inert = Boolean(store.activeKey && !store.bindingReady);
   shellRoot.dataset.view = store.narrowView;
   sidebarView.render(store);
   conversationView.render(store);
@@ -100,34 +103,43 @@ function closeTriggerMenu() {
   conversationView.render(store);
 }
 
-async function fetchCatalog() {
-  const request = ++catalogRequest;
-  try {
-    // Session filters must not narrow the launcher's list of available workspaces.
-    const catalog = await transport.getCatalog();
-    if (request !== catalogRequest) return;
-    store.catalog = catalog;
-    store.catalogError = false;
-    if (!store.newWorkspaceKey) {
-      const dirs = workspaceChoices(catalog.workspaces);
-      const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
-      store.newWorkspaceKey = first?.key || '';
-    }
-  } catch {
-    if (request !== catalogRequest) return;
-    store.catalogError = true;
+function applyCatalog(catalog) {
+  store.catalog = catalog;
+  store.catalogError = false;
+  if (!store.newWorkspaceKey) {
+    const dirs = workspaceChoices(catalog.workspaces);
+    const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
+    store.newWorkspaceKey = first?.key || '';
   }
   renderSidebarAndDrawer();
   if (!store.activeKey) conversationView.render(store);
 }
 
+async function fetchCatalog() {
+  if (!store.bindingReady) return recovery.check();
+  const request = ++catalogRequest;
+  try {
+    // Session filters must not narrow the launcher's list of available workspaces.
+    const catalog = await transport.getCatalog();
+    if (request !== catalogRequest) return;
+    applyCatalog(catalog);
+  } catch {
+    if (request !== catalogRequest) return;
+    store.catalogError = true;
+    renderSidebarAndDrawer();
+    if (!store.activeKey) conversationView.render(store);
+  }
+}
+
 async function loadMoreCatalog(hostKey, pageToken) {
+  if (!store.bindingReady) return;
+  const request = catalogRequest;
   try {
     const nextData = await transport.getCatalog({
       host: hostKey,
       page: pageToken,
     });
-    if (store.catalog) {
+    if (request === catalogRequest && store.catalog) {
       store.catalog.hosts[hostKey] = nextData.hosts[hostKey];
       const existingIds = new Set(
         store.catalog.sessions.map((s) => `${s.host}:${s.nativeHandle || s.boundKey}`)
@@ -139,7 +151,7 @@ async function loadMoreCatalog(hostKey, pageToken) {
       renderSidebarAndDrawer();
     }
   } catch (err) {
-    setNotice('error', `加载更多失败：${err.message}`);
+    if (request === catalogRequest) setNotice('error', `加载更多失败：${err.message}`);
   }
 }
 
@@ -317,10 +329,10 @@ function installSnapshot(session) {
   store.notice = reconcileCancelNotice(store.notice, session);
 }
 
-function activateSession(session) {
+function activateSession(session, view = 'conversation') {
   installSnapshot(session);
   store.activeKey = session.key;
-  store.narrowView = 'conversation';
+  store.narrowView = view;
   store.claimedCommand = null;
   store.submitMode = '';
   store.modelPopoverOpen = false;
@@ -335,6 +347,8 @@ function activateSession(session) {
 }
 
 async function selectSession(host, action, request) {
+  if (!store.sseConnected || !store.status?.ready || !store.catalog) return;
+  recovery.select();
   const gen = ++store.selectionGen;
   store.selectingSession = true;
   closeAllPopovers();
@@ -378,7 +392,7 @@ function openCatalogSession(item) {
 }
 
 async function syncActiveSession() {
-  if (!store.activeKey) return;
+  if (!store.activeKey || !store.bindingReady || store.selectingSession) return;
   const key = store.activeKey;
   const gen = store.selectionGen;
   try {
@@ -391,6 +405,8 @@ async function syncActiveSession() {
     }
     renderAll();
   } catch (err) {
+    if (gen !== store.selectionGen || store.activeKey !== key) return;
+    if (err.code === 'stale_binding') return recovery.open(true);
     setNotice('error', `同步失败（${err.code}）：${err.message}`);
   }
 }
@@ -410,6 +426,7 @@ async function loadOlderHistory() {
     session.next = res.next;
     renderConversationAndDrawer();
   } catch (err) {
+    if (gen !== store.selectionGen || store.activeKey !== key) return;
     setNotice('error', `加载更早历史失败（${err.code}）：${err.message}`);
   }
 }
@@ -459,7 +476,7 @@ async function handleSend(options) {
 }
 async function dispatchSend({ confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || store.selectingSession) return;
+  if (!session || !store.bindingReady || store.selectingSession) return;
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
@@ -1035,6 +1052,7 @@ function toggleAttachment(key, resourceId, attach) {
 }
 
 async function handleFilesPicked(files, key) {
+  const instance = store.status?.instance;
   const session = key ? store.sessions.get(key) : null;
   const report = (kind, text) => {
     store.deliveryStatus = text;
@@ -1056,6 +1074,9 @@ async function handleFilesPicked(files, key) {
       const blocks = [];
       for (let n = 0; n < bytes.length; n += 24576) {
         blocks.push(btoa(String.fromCharCode(...bytes.subarray(n, n + 24576))));
+      }
+      if (!store.sseConnected || !store.status?.ready || store.status.instance !== instance) {
+        throw Error('本机服务已断开或重启，请重新选择文件。');
       }
       const meta = await transport.deliverFile({
         name: file.name,
@@ -1354,61 +1375,23 @@ filePicker.addEventListener('change', (event) => {
 });
 
 // --- SSE Event Stream via Thin Transport ---
-function connectEvents() {
-  transport.connectEvents({
-    onOpen: () => {
-      store.sseConnected = true;
-      renderAll();
-      if (store.catalog || store.catalogError) void fetchCatalog();
-      if (store.activeKey) void syncActiveSession();
-    },
-    onError: () => {
-      store.sseConnected = false;
-      renderAll();
-    },
-    onEvent: (type, msg) => {
-      if (type === 'status.changed') {
-        void transport.getStatus().then(s => { store.status = s; renderAll(); }).catch(() => {});
-      } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
-        void syncActiveSession();
-      }
-    },
-  });
-}
+const recovery = createSessionRecovery({
+  store, transport, applyCatalog, activate: activateSession, render: renderAll,
+  invalidate() {
+    catalogRequest++;
+    triggerReqId++;
+  },
+});
 
-async function restorePreviousSession(catalogReady) {
-  const saved = store.loadActivePointer();
-  if (!saved || store.selectionGen) return;
-  try {
-    const res = await transport.getSnapshot(saved.key);
-    if (!store.selectionGen) activateSession(res.session);
-    return;
-  } catch {
-    // Backend may have restarted without index entry; fall back to nativeHandle re-bind.
-  }
-  await catalogReady;
-  const binding = store.restoreBinding(saved);
-  if (!store.selectionGen && binding) {
-    try {
-      const res = await transport.bindSession(binding);
-      if (!store.selectionGen) activateSession(res.session);
-    } catch {
-      // Ignore if session no longer exists.
+renderAll();
+transport.connectEvents({
+  onOpen: () => void recovery.open(),
+  onError: recovery.disconnect,
+  onEvent: (type, msg) => {
+    if (type === 'status.changed') {
+      void recovery.check();
+    } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
+      void syncActiveSession();
     }
-  }
-}
-
-async function init() {
-  renderAll();
-  try {
-    store.status = await transport.getStatus();
-    renderAll();
-  } catch {
-    renderAll();
-  }
-  connectEvents();
-  const catalogReady = fetchCatalog();
-  await Promise.all([catalogReady, restorePreviousSession(catalogReady)]);
-}
-
-void init();
+  },
+});
