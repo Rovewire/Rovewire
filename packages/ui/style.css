@@ -62,9 +62,6 @@
   --accent-soft: rgba(13, 148, 136, 0.10);
 
   /* Agent Icon Accents */
-  --agent-dsh: #0d9488;
-  --agent-pi: #6d4aff;
-  --agent-pi2: #3b6fd8;
 
   /* Functional Status Colors (Restrained) */
   --good: #127345;
@@ -116,9 +113,6 @@
     --accent-ink: #04201d;
     --accent-soft: rgba(45, 212, 191, 0.13);
 
-    --agent-dsh: #2dd4bf;
-    --agent-pi: #a78bfa;
-    --agent-pi2: #7aa2f7;
 
     --good: #34d399;
     --good-soft: rgba(52, 211, 153, 0.13);
@@ -169,9 +163,6 @@
   --accent-ink: #04201d;
   --accent-soft: rgba(45, 212, 191, 0.13);
 
-  --agent-dsh: #2dd4bf;
-  --agent-pi: #a78bfa;
-  --agent-pi2: #7aa2f7;
 
   --good: #34d399;
   --good-soft: rgba(52, 211, 153, 0.13);
@@ -263,9 +254,6 @@ a:focus-visible {
 .rw-chevron.is-open {
   transform: rotate(90deg);
 }
-.agent-dsh { color: var(--agent-dsh); }
-.agent-pi { color: var(--agent-pi); }
-.agent-pi2 { color: var(--agent-pi2); }
 
 /* Status Dots */
 .status-dot {
@@ -2784,4 +2772,22 @@ button:disabled {
 }
 .queue-card-row.is-expired {
   opacity: 0.72;
+}
+
+.session-ownership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding-block: 4px;
+}
+.session-ownership select {
+  color: var(--text-primary);
+  background: var(--surface-l1);
+  min-height: 36px;
+  border: 1px solid var(--border-l2);
+  border-radius: 10px;
 }

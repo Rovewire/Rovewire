@@ -477,3 +477,13 @@ test('parallel calls use block order, preserve prose and leave unrelated tools a
   assert.equal(segments[2].steps[1].name, 'read');
   assert.deepEqual(unmatchedLiveTools, []);
 });
+
+test('all browser modules parse as standard JavaScript without type stripping', async () => {
+  const {spawnSync} = await import('node:child_process');
+  const {readdirSync, readFileSync} = await import('node:fs');
+  const root = new URL('.',import.meta.url);
+  for (const name of [...readdirSync(root).filter(n=>n.endsWith('.js')),'../../apps/web/app.js']) {
+    const r = spawnSync(process.execPath,['--input-type=module','--check'],{input:readFileSync(new URL(name,root))});
+    assert.equal(r.status,0,name+' '+r.stderr);
+  }
+});

@@ -1,3 +1,4 @@
+import { occupancyLabels } from './session-stream.js';
 /**
  * Decoupled State Store, Dynamic Host Helpers & Path-Safe Workspace Grouping.
  */
@@ -72,10 +73,6 @@ export function hostLabel(host, status = null) {
   if (!raw) return 'Agent';
   const fromStatus = status?.hosts?.[raw]?.label;
   if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim();
-  const key = raw.toLowerCase();
-  if (key === 'dsh') return 'DSH';
-  if (key === 'pi2') return 'Pi 2';
-  if (key === 'pi') return 'Pi';
   return raw.toUpperCase();
 }
 
@@ -103,7 +100,7 @@ function splitPathParts(normalizedPath) {
  *   so different directories sharing the same basename (e.g. `/a/app` vs `/b/app`)
  *   NEVER falsely merge.
  * - Falls back to readable workspace name (`name:` key) when the host catalog does not
- *   expose filesystem paths (e.g. `DSH / Rovewire` & `PI / Rovewire` -> `Rovewire`).
+ *   expose filesystem paths (e.g. `First / Rovewire` & `Second / Rovewire` -> `Rovewire`).
  * - NEVER returns a raw UUID hash as display name.
  */
 export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
@@ -218,14 +215,15 @@ export function formatRelativeTime(timestamp, now = Date.now()) {
 
 export function getSessionStatus(item, boundSession) {
   const running = boundSession ? Boolean(boundSession.running) : Boolean(item.running);
-  const pendingCount = boundSession ? (boundSession.pending?.length || 0) : (item.pendingCount || 0);
+  const pendingCount = boundSession ? (boundSession.summary?.count ?? boundSession.pending?.length ?? 0) : (item.pendingCount || 0);
   const awaiting = boundSession
     ? (boundSession.pending?.length > 0 || boundSession.pendingKinds?.length > 0)
     : Boolean(item.awaiting);
   const queueCount = boundSession ? (boundSession.queue?.length || 0) : (item.queueCount || 0);
   const mode = boundSession?.mode || item.mode || 'continue';
   const isReadOnly = mode === 'read';
-  const externalRunning = isReadOnly && (item.catalogState === 'busy' || item.host !== 'dsh');
+  const occupancy = boundSession?.occupancy ?? item.occupancy;
+  const externalRunning = occupancy === 'external_locked' || (isReadOnly && item.catalogState === 'busy');
   const lastActivity = boundSession?.lastActivity || item.lastActivity || 0;
 
   return {
@@ -235,7 +233,7 @@ export function getSessionStatus(item, boundSession) {
     queueCount,
     mode,
     isReadOnly,
-    externalLabel: isReadOnly ? (item.catalogState === 'busy' ? '外部运行中' : '只读') : '',
+    externalLabel: occupancyLabels[occupancy] ?? (isReadOnly ? (item.catalogState === 'busy' ? '外部运行中' : '只读') : ''),
     externalRunning,
     lastActivity,
   };

@@ -49,3 +49,14 @@ test('read failure, corruption and a collision leave only verified downloads', a
   assert.equal(await readFile(original, 'utf8'), 'existing');
   assert.equal((await readdir(dir)).length, 2);
 });
+
+import { checkAttachments } from './files.mjs';
+test('attachment grants require support, matching resources and an aggregate budget', async () => {
+  const api = {transfer:async (_,x) => ({resource_id:x.upload_id, bytes:'8388608'})};
+  const profile = {content:['file']};
+  await checkAttachments(api, profile, ['a']);
+  await checkAttachments(api,profile,['a','b']);
+  await assert.rejects(checkAttachments(api,profile,['a','b','c']));
+  await assert.rejects(checkAttachments(api,{content:['text']},['a']));
+  await assert.rejects(checkAttachments({transfer:async () => ({resource_id:'other',bytes:'1'})},profile,['a']));
+});

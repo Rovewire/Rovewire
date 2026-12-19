@@ -459,10 +459,13 @@ impl Route<'_> {
             (r.session_id, r.binding_id, native, title)
         };
         let b = Binding::new(h, w, &native, &local, &adapter, mode.as_str());
-        Ok((b, self.entry(h, w, &native, &title)))
+        Ok((
+            b,
+            self.entry(h, w, &native, &title, mode != HostAccessMode::Continue),
+        ))
     }
-    fn entry(&self, h: &str, w: &str, native: &str, title: &str) -> Value {
-        json!({"workspace_id":w,"native_handle":handle(&self.link.requester,h,w,native),"title":title,"read_only":true,"state":"unknown","occupancy":"external_unknown","pending_interactions_summary":{"count":null,"kinds":[],"blocking":null,"claimable":false,"unclaimed":false}})
+    fn entry(&self, h: &str, w: &str, native: &str, title: &str, read_only: bool) -> Value {
+        json!({"workspace_id":w,"native_handle":handle(&self.link.requester,h,w,native),"title":title,"read_only":read_only,"state":"unknown","occupancy":"external_unknown","pending_interactions_summary":{"count":null,"kinds":[],"blocking":null,"claimable":false,"unclaimed":false}})
     }
     async fn start(&self, x: &Exchange, b: &Binding, digest: &str) -> R<Value> {
         let body = &x.body;
@@ -811,7 +814,9 @@ impl Route<'_> {
                     })
                     .skip(offset)
                     .take(limit + 1)
-                    .map(|v| self.entry(h, &v.workspace_id, &v.native_session_id, &v.title))
+                    .map(|v| {
+                        self.entry(h, &v.workspace_id, &v.native_session_id, &v.title, !v.owned)
+                    })
                     .collect::<Vec<_>>();
                 let more = sessions.len() > limit;
                 sessions.truncate(limit);
@@ -825,7 +830,7 @@ impl Route<'_> {
             "session.create" | "session.bind" if executor => {
                 let (binding, entry) = self.executor_open(h, w, x).await?;
                 return self
-                    .publish(x, binding, profile, entry, true, "0".into())
+                    .publish(x, binding, profile, entry, op == "session.bind", "0".into())
                     .await;
             }
             "message.submit" if executor && x.body["mode"] == "start" => {

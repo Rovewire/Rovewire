@@ -3,7 +3,7 @@
  *
  * Keeps all protocol internals (Features, session/binding IDs, cursors,
  * streaming telemetry table, isolated `gap.recorded` / `adaptation_incomplete`
- * records, DSH native homepage link, and Stage 3 file inbox/save controls)
+ * records, Host native homepage link, and Stage 3 file inbox/save controls)
  * neatly organized and strictly OUT of the main conversation canvas.
  */
 import { el } from './dom.js';
@@ -123,7 +123,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     const metaCard = el(
       'div',
       { class: 'diag-card' },
-      el('div', { class: 'diag-card-head' }, el('strong', { text: '会话协议标识 (R3-alpha)' })),
+      el('div', { class: 'diag-card-head' }, el('strong', { text: '会话协议标识 (R3)' })),
       el(
         'dl',
         { class: 'diag-kv' },
@@ -158,7 +158,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       ),
       el('p', {
         class: 'diag-note',
-        text: '说明：已对接 R3-alpha 动态模型、权限预设、turn 文件变更汇总与三态工具详情；history.revert 与 workspace.restore 因两宿主原生缺失保持隐藏。',
+        text: '说明：已对接 R3 动态模型、权限预设、turn 文件变更汇总与三态工具详情；history.revert 与 workspace.restore 未获授权时保持隐藏。',
       })
     );
 

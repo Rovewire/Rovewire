@@ -24,3 +24,14 @@ test('host versions follow the installed CLI package including prerelease identi
     assert.equal(runtimeVersion(entry, name), '');
   }
 });
+
+import { validatePi } from './paths.mjs';
+test('an unrelated pi cannot serve as a coding agent', async t => {
+  const root = await mkdtemp(join(tmpdir(),'rw-impostor-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const path = join(root,'dist','index.js');
+  await mkdir(join(root,'dist'));
+  await writeFile(path,'');
+  await writeFile(join(root,'package.json'),JSON.stringify({name:'pi',version:'1.8.0'}));
+  assert.throws(() => validatePi(path), {code:'invalid_host_binary'});
+});

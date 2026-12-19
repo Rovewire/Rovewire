@@ -1,12 +1,12 @@
 /**
- * Pure Timeline Model (R3-alpha Fidelity):
+ * Pure Timeline Model (R3 Fidelity):
  * 1. Null/undefined text guard (eliminates literal "null" / "undefined").
  * 2. Gap isolation (`adaptation_incomplete` / `gap.recorded` moved out of chat flow).
  * 3. Formal prose vs. borderless process-step layering (formal prose NEVER collapsed/reordered).
  * 4. Auto-collapse of contiguous completed process steps once subsequent prose appears or turn settles.
- * 5. R3 three-state tool details (`available` | `restricted` | `not_recorded`) with DSH JSON parsing,
- *    Pi object formatting, Pi `details.diff/patch`, DSH `error {name,code,reason}`, and `liveTools` dedup.
- * 6. DSH `workspace.changes` events promoted to dedicated Turn File Changes segments.
+ * 5. R3 three-state tool details (`available` | `restricted` | `not_recorded`) with JSON parsing,
+ *    Object formatting, `details.diff/patch`, `error {name,code,reason}`, and `liveTools` dedup.
+ * 6. `workspace.changes` events promoted to dedicated Turn File Changes segments.
  * 7. Controlled reasoning (`reasoningState`: `available` | `restricted` | `not_recorded`).
  */
 
@@ -96,8 +96,8 @@ export function partitionTimelineRows(rows) {
 
 /**
  * Parses and formats tool arguments:
- * - DSH sends JSON strings (parsed & pretty-printed; extracts command/path headline when present).
- * - Pi sends plain objects (pretty-printed JSON; extracts command/path headline when present).
+ * - Some producers send JSON strings (parsed & pretty-printed; extracts command/path headline when present).
+ * - Others send plain objects (pretty-printed JSON; extracts command/path headline when present).
  */
 export function formatToolArguments(rawArgs) {
   if (rawArgs === undefined || rawArgs === null) {
@@ -237,7 +237,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
 
   const argInfo = formatToolArguments(row.arguments);
 
-  // Determine exact three-state argumentsState & availability per R3-alpha contract
+  // Determine exact three-state argumentsState & availability per R3 contract
   const argumentsState = ['available', 'restricted', 'not_recorded'].includes(row.argumentsState)
     ? row.argumentsState
     : (argInfo.formatted ? 'available' : (row.restricted ? 'restricted' : 'not_recorded'));
@@ -352,7 +352,7 @@ function buildEventStep(row, index) {
   };
 }
 
-// Pi can publish a tool before its parent message. DSH may report it later.
+// A tool may arrive before or after its parent message.
 // Place each call at the parent's content block, keeping unlinked calls in place.
 function orderedRows(rows, liveByCallId) {
   const tools = new Map();
@@ -412,7 +412,7 @@ function orderedRows(rows, liveByCallId) {
  *   - `{ type: 'user', ... }`
  *   - `{ type: 'assistant', ... }` (formal prose — NEVER collapsed or reordered)
  *   - `{ type: 'process-group', id, steps, summary, autoCollapsed, hasError, isActive }`
- *   - `{ type: 'file-changes', id, seq, turn, lifetime, cursor }` (DSH R3 turn file changes)
+ *   - `{ type: 'file-changes', id, seq, turn, lifetime, cursor }` (R3 turn file changes)
  */
 export function buildTimelineSegments(rows, commands = [], { isRunning = false, liveTools = [] } = {}) {
   const { visibleRows, diagnosticsGaps } = partitionTimelineRows(rows);
@@ -484,11 +484,11 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       if (row.eventKey === 'workspace.changes') {
         const val = row.value && typeof row.value === 'object' ? row.value : {};
         const seq = val.seq ?? Number(row.cursor);
-        if (seq !== undefined && seq !== null && !Number.isNaN(Number(seq))) {
+        if (seq !== undefined && seq !== null && String(seq).length > 0) {
           rawItems.push({
             type: 'file-changes',
             id: `changes:${seq}:${safeString(row.cursor) || i}`,
-            seq: Number(seq),
+            seq,
             turn: val.turn ?? null,
             lifetime: safeString(val.lifetime) || 'session',
             cursor: safeString(row.cursor),

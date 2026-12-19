@@ -1,5 +1,5 @@
 /**
- * Refined monochrome UI icons and distinct Agent badges (DSH / Pi / Pi 2 / generic).
+ * Refined monochrome UI icons and distinct Agent badges.
  */
 import { svgEl } from './dom.js';
 
@@ -37,60 +37,9 @@ function icon(viewBox, size, className, ...paths) {
 
 /**
  * Distinct Agent icon for sidebar rows, chat header, and new-session picker.
- * - DSH: crisp diamond-node emblem in brand teal family
- * - Pi: clean geometric Pi (π) emblem in muted violet-indigo
- * - Pi 2: geometric Pi emblem with crisp corner "2" indicator
  * - Other dynamic hosts: clean neutral hexagon-node emblem
  */
 export function agentIcon(host, size = 18) {
-  const key = String(host || 'dsh').toLowerCase();
-  if (key === 'dsh') {
-    return svgEl(
-      'svg',
-      {
-        viewBox: '0 0 20 20',
-        width: size,
-        height: size,
-        fill: 'none',
-        class: 'rw-agent-icon agent-dsh',
-        'aria-label': 'DSH',
-      },
-      svgEl('rect', { x: '1.5', y: '1.5', width: '17', height: '17', rx: '5', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-opacity': '0.35', 'stroke-width': '1.1' }),
-      svgEl('path', { d: 'M10 4.8L14.8 10L10 15.2L5.2 10L10 4.8Z', stroke: 'currentColor', 'stroke-width': '1.55', 'stroke-linejoin': 'round' }),
-      svgEl('circle', { cx: '10', cy: '10', r: '1.7', fill: 'currentColor' })
-    );
-  }
-  if (key === 'pi2') {
-    return svgEl(
-      'svg',
-      {
-        viewBox: '0 0 20 20',
-        width: size,
-        height: size,
-        fill: 'none',
-        class: 'rw-agent-icon agent-pi2',
-        'aria-label': 'Pi 2',
-      },
-      svgEl('rect', { x: '1.5', y: '1.5', width: '17', height: '17', rx: '5', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-opacity': '0.35', 'stroke-width': '1.1' }),
-      svgEl('path', { d: 'M5.2 7.2H13.4M7.6 7.2V13.8M11.2 7.2V12.8C11.2 13.4 11.6 13.8 12.2 13.8', stroke: 'currentColor', 'stroke-width': '1.55', 'stroke-linecap': 'round' }),
-      svgEl('path', { d: 'M13.5 11.5C13.5 10.9 14 10.5 14.6 10.5C15.2 10.5 15.7 10.9 15.7 11.4C15.7 12 15.1 12.4 14.4 13L13.5 13.8H15.8', stroke: 'currentColor', 'stroke-width': '1.25', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
-    );
-  }
-  if (key === 'pi') {
-    return svgEl(
-      'svg',
-      {
-        viewBox: '0 0 20 20',
-        width: size,
-        height: size,
-        fill: 'none',
-        class: 'rw-agent-icon agent-pi',
-        'aria-label': 'Pi',
-      },
-      svgEl('rect', { x: '1.5', y: '1.5', width: '17', height: '17', rx: '5', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-opacity': '0.35', 'stroke-width': '1.1' }),
-      svgEl('path', { d: 'M5.5 7.2H14.5M8.2 7.2V13.8M12 7.2V12.8C12 13.5 12.4 13.9 13.1 13.9', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' })
-    );
-  }
   // Generic dynamic agent host emblem
   return svgEl(
     'svg',

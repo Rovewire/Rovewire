@@ -6,7 +6,7 @@ import { root, packages, model, baseURL, credential } from './paths.mjs';
 const host = process.env.RW_HOST;
 const placeholder = process.env.RW_LOCAL_AUTH;
 // Pi preserves an explicit fetch implementation installed after dispatcher import.
-if (host !== 'dsh') await import(packages + '/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js');
+if (process.env.RW_PI_DISPATCHER === '1') await import(packages + '/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js');
 const send = globalThis.fetch;
 const record = fields => appendFileSync(root + '/' + host + '.events',
   JSON.stringify({ at: Date.now(), ...fields }) + '\n');
