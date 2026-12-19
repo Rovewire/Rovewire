@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { root, packages } from './paths.mjs';
+import { root, packages, dshBin, piDist, runtimeVersion } from './paths.mjs';
 
 const { SessionPreview } = await import(packages + '/dsh/dist/session-preview.js');
+
+const dshVersion = runtimeVersion(dshBin, '@deepseek-ai/dsh');
+const piVersion = runtimeVersion(piDist + '/cli.js', '@earendil-works/pi-coding-agent');
 
 const TRACE_FILE = root + '/stream-trace.jsonl';
 
@@ -230,7 +233,7 @@ export class SessionHub {
         dsh: {
           host: 'dsh',
           label: 'DSH',
-          version: '0.3.0-rc.2',
+          version: dshVersion,
           hostRef: this.refs.dsh,
           workspaceId: targets.dsh ?? null,
           connected: this.state.dsh?.status === 'connected',
@@ -241,7 +244,7 @@ export class SessionHub {
           nativeUrl: 'http://127.0.0.1:17861/',
         },
         ...Object.fromEntries(['pi', 'pi2'].map(host => [host, {
-          host, label: host === 'pi' ? 'Pi' : 'Pi 2', version: '1.8.0', hostRef: this.refs[host],
+          host, label: host === 'pi' ? 'Pi' : 'Pi 2', version: piVersion, hostRef: this.refs[host],
           workspaceId: targets[host] ?? null, connected: this.state[host]?.status === 'connected',
           status: this.state[host]?.status ?? 'starting', credentials: this.state[host]?.credentials,
           catalogModel: this.state[host]?.catalogModel ?? null, proof: this.state[host]?.proof ?? null, nativeUrl: null,

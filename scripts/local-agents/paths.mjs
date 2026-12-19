@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 export const here = fileURLToPath(new URL('.', import.meta.url));
 export const repoRoot = resolve(here, '../..');
@@ -33,6 +33,20 @@ export const artifacts = process.env.ROVEWIRE_LOCAL_ARTIFACTS
 export const dshBin = process.env.ROVEWIRE_DSH_BIN
   || profileCfg.dshBin
   || (artifacts + '/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
+
+export const piDist = packages + '/pi/node_modules/@earendil-works/pi-coding-agent/dist';
+
+// Both runtimes ship their CLI one directory below the package manifest.
+// A custom launcher may have no matching package. Omit its version in that case.
+export function runtimeVersion(entry, expectedName) {
+  try {
+    const manifest = resolve(dirname(realpathSync(entry)), '..', 'package.json');
+    const { name, version } = JSON.parse(readFileSync(manifest, 'utf8'));
+    return name === expectedName && typeof version === 'string' ? version.trim() : '';
+  } catch {
+    return '';
+  }
+}
 
 export const gateway = process.env.ROVEWIRE_GATEWAY_BIN
   || profileCfg.gateway
