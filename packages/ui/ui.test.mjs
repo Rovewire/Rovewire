@@ -18,6 +18,8 @@ import {
 import {
   getHostEntries,
   groupSessionsByWorkspace,
+  launchTarget,
+  workspaceChoices,
   resolveSessionModel,
   resolveWorkspaceGroupKey,
   resolveWorkspaceName,
@@ -314,6 +316,36 @@ test('getHostEntries dynamically enumerates hosts without hardcoding dsh/pi/pi2'
   assert.equal(hosts[0].connected, true);
   assert.equal(hosts[1].host, 'codex');
   assert.equal(hosts[1].connected, false);
+});
+
+test('session launch resolves the selected directory for each connected host', () => {
+  const [shared, limited] = workspaceChoices([
+    { host: 'a', workspaceId: 'a1', path: '/team/build', canCreate: true },
+    { host: 'b', workspaceId: 'b1', path: '/team/build/', canCreate: true },
+    { host: 'a', workspaceId: 'a2', path: '/local/build', canCreate: true },
+  ]);
+  const a = { host: 'a', workspaceId: 'default-a', connected: true };
+  const b = { host: 'b', workspaceId: 'default-b', connected: true };
+  assert.notEqual(shared.label, limited.label);
+  assert.equal(launchTarget(shared, a).workspaceId, 'a1');
+  assert.equal(launchTarget(shared, b).workspaceId, 'b1');
+  assert.equal(launchTarget(limited, a).workspaceId, 'a2');
+  assert.equal(launchTarget(limited, b).workspaceId, undefined);
+  assert.equal(launchTarget(shared, { ...a, connected: false }).workspaceId, undefined);
+});
+
+test('session launch rejects missing, ambiguous and non-creatable targets even with a host default', () => {
+  const host = { host: 'a', workspaceId: 'default-a', connected: true };
+  const entry = { host: 'a', workspaceId: 'a1', label: 'Work' };
+  for (const catalog of [
+    undefined, [], [entry], [{ ...entry, canCreate: false }], [{ ...entry, workspaceId: '', canCreate: true }],
+    [{ ...entry, canCreate: true }, { ...entry, workspaceId: 'a2', canCreate: true }],
+  ]) {
+    const [directory] = workspaceChoices(catalog);
+    const target = launchTarget(directory, host);
+    assert.equal(target.workspaceId, undefined);
+    assert.ok(target.reason);
+  }
 });
 
 test('resolveSessionModel prefers authoritative R3 session.model and never guesses first model', () => {

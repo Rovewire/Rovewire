@@ -152,6 +152,46 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
   };
 }
 
+// A directory shared by several hosts can have a different ID on each one.
+// Keep non-creatable directories visible, but never substitute a host default.
+export function workspaceChoices(workspaces = []) {
+  const groups = new Map();
+  for (const workspace of workspaces) {
+    const { host, workspaceId, canCreate } = workspace;
+    const info = resolveWorkspaceGroupKey(workspaceId, host, [workspace]);
+    if (!host || !info) continue;
+    if (!groups.has(info.key)) {
+      groups.set(info.key, { ...info, byHost: new Map() });
+    }
+    const { byHost } = groups.get(info.key);
+    // A repeated host with two distinct IDs needs an unambiguous catalog entry.
+    if (byHost.has(host) && byHost.get(host) !== workspaceId) {
+      byHost.set(host, null);
+    } else {
+      byHost.set(host, canCreate === true ? workspaceId : null);
+    }
+  }
+
+  const directories = [...groups.values()];
+  const names = new Map();
+  for (const { baseName } of directories) {
+    names.set(baseName, (names.get(baseName) || 0) + 1);
+  }
+  return directories.map((dir) => ({
+    ...dir,
+    label: names.get(dir.baseName) > 1 && dir.fullPath ? dir.fullPath : dir.baseName,
+  }));
+}
+
+export function launchTarget(directory, host) {
+  if (!host?.connected) return { reason: '未连接' };
+  if (!directory) return { reason: '请先选择工作目录' };
+  if (!directory.byHost.has(host.host)) return { reason: '此目录不可用' };
+  const workspaceId = directory.byHost.get(host.host);
+  if (!workspaceId) return { reason: '此目录不允许新建会话' };
+  return { workspaceId };
+}
+
 /**
  * Resolves a human-readable working directory name from catalog workspace metadata.
  * NEVER returns a raw UUID hash.
@@ -362,6 +402,9 @@ export function createStore() {
     status: null,
     sseConnected: false,
     catalog: null,
+    catalogError: false,
+    newWorkspaceKey: '',
+    selectingSession: false,
     theme: getThemePreference(),
     // Responsive view mode ('split' on desktop, 'list' / 'conversation' on narrow screens)
     narrowView: 'list',

@@ -3,6 +3,19 @@
  */
 import { svgEl } from './dom.js';
 
+// The compact view box removes the app-icon margin from the brand mark.
+export function rovewireMark(width = 28) {
+  return svgEl('svg', {
+    viewBox: '24 50 208 157',
+    width,
+    height: Math.round(width * 157 / 208),
+    fill: 'currentColor',
+    'aria-hidden': 'true',
+  }, svgEl('path', {
+    d: 'M24 50C76 56 110 82 134 118C158 92 189 76 232 72C215 123 181 159 137 173L101 207L108 168C66 150 39 111 24 50Z',
+  }));
+}
+
 function icon(viewBox, size, className, ...paths) {
   return svgEl(
     'svg',
