@@ -462,13 +462,14 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
+  const attachments = selectedAttachments(files);
 
   if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '请等待文件送达完成');
   if (files.length && (store.claimedCommand || trimmed.startsWith('/'))) {
     return setNotice('warn', '命令不接受附件，请先取消勾选文件');
   }
   try {
-    checkAttachments(session, selectedAttachments(files));
+    checkAttachments(session, attachments);
   } catch (err) {
     return setNotice('warn', err.message);
   }
@@ -590,7 +591,8 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   const mode = modes.includes(store.submitMode) ? store.submitMode : modes[0];
   if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
 
-  const send = { requestId: reqId, text: raw, files, cut: session.cut, at: Date.now(), queued: session.running };
+  const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
+    cut: session.cut, at: Date.now(), queued: session.running };
   store.sending.add(key);
   store.pendingRequests[key] = send;
   store.savePendingRequests();

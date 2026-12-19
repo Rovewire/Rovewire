@@ -5,6 +5,43 @@ import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
 import {grantAttachments} from './files.mjs';
 import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
+import {hasUserEcho} from '../../packages/ui/state.js';
+import {buildTimelineSegments} from '../../packages/ui/timeline-model.js';
+
+test('restricted image projections retire only the matching optimistic send and keep repeated turns', () => {
+  const prompt = 'read the screenshot';
+  const send = {requestId:'new',text:prompt,cut:'10',files:['capture'],fileKinds:['image']};
+  const text = {kind:'text',text:prompt,availability:'available',truncated:false};
+  const hidden = {kind:'text',availability:'restricted',truncated:false};
+  const committed = (cursor,role,blocks) => ({cursor,kind:'message.committed',payload:{message_id:cursor,role,blocks}});
+  const user = committed('11','user',[text,hidden]);
+  const reply = committed('12','assistant',[{...text,text:'received'}]);
+  const rows = renderHistoryRecords([user,reply]);
+  assert.equal(hasUserEcho(rows,send),true);
+  assert.equal(rows[0].text,prompt+'[内容受限]');
+  assert.equal(hasUserEcho(rows,{...send,cut:'11'}),false);
+  assert.equal(hasUserEcho(rows,{...send,text:prompt+'!'}),false);
+  assert.equal(hasUserEcho(rows,{...send,fileKinds:['file']}),false);
+  assert.equal(hasUserEcho(rows,{...send,files:[],fileKinds:[]}),false);
+  assert.equal(hasUserEcho([{...rows[0],clientMessageId:'unrelated'}],send),false);
+  const pair = {...send,files:['capture','next'],fileKinds:['image','image']};
+  assert.equal(hasUserEcho(rows,pair),false);
+  assert.equal(hasUserEcho(rows,{...pair,fileKinds:['file','image']}),true);
+  const two = renderHistoryRecords([committed('11','user',[text,hidden,hidden])]);
+  assert.equal(hasUserEcho(two,pair),true);
+  const native = renderHistoryRecords([committed('11','user',[text,{kind:'image',availability:'restricted'}])]);
+  assert.equal(hasUserEcho(native,send),true);
+  for (const blocks of [
+    [text],
+    [{...text,text:prompt+'[内容受限]'}],
+    [{...text,truncated:true},hidden],
+    [text,{...hidden,availability:'unknown'}],
+    [text,hidden,{...text,text:'later'}],
+  ]) assert.equal(hasUserEcho(renderHistoryRecords([committed('11','user',blocks)]),send),false);
+  const repeated = renderHistoryRecords([user,reply,committed('13','user',user.payload.blocks),
+    committed('14','assistant',reply.payload.blocks)]);
+  assert.deepEqual(buildTimelineSegments(repeated).segments.map(s => s.type),['user','assistant','user','assistant']);
+});
 
 test('generated model restrictions block images before upload and grant without disabling files', async () => {
   const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
