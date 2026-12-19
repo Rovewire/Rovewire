@@ -1779,6 +1779,15 @@ button:disabled {
 .composer-notice.is-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
 .composer-notice.is-error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
 
+/* History can repaint on every snapshot. Keep settled results legible from the first frame. */
+.composer-notice[data-turn-status] {
+  animation: none;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* Floating Rounded Input Box (L2 Surface · --radius-lg) */
 .composer-box {
   background: var(--surface-l2);
