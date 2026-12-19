@@ -18,6 +18,9 @@ use tokio::time::{sleep, timeout};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
+#[path = "fixtures/media.rs"]
+mod media;
+
 fn client_config(key: SecretKey, server: EndpointId) -> GatewayConfig {
     GatewayConfig {
         secret_key: Some(key),
@@ -221,6 +224,95 @@ fn r3_exchange(
         request["if_match"]["head"] = json!("0")
     }
     serde_json::from_value(request).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_pi_checks_all_media_before_materializing_or_starting_a_turn() {
+    use rovewire_core::exchange::Journal;
+
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let (adapter, address) = spawn_fake(&dir, "media");
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let owner = key.public().to_string();
+    let (server, client, peer, _remote) =
+        start_r3_pair(&dir, address, &key, &SecretKey::generate()).await;
+    let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
+    let list = r3_exchange(1, "catalog.list", host.clone(), json!({}));
+    let catalog = peer.exchange(list).await.unwrap().unwrap();
+    let handle = &catalog["result"]["sessions"][0]["native_handle"];
+    let open = r3_exchange(
+        2,
+        "session.bind",
+        host,
+        json!({"mode":"continue","native_handle":handle}),
+    );
+    let opened = peer.exchange(open).await.unwrap().unwrap();
+    let bound = &opened["result"];
+    let target = json!({"session_id":bound["session_id"],"binding_id":bound["binding_id"]});
+    let mut journal = Journal::open(&dir.path().join("r3.sqlite")).unwrap();
+    let binding = journal
+        .binding(&owner, bound["session_id"].as_str().unwrap())
+        .unwrap();
+    let mut upload = |data: &[u8]| media::stage(&mut journal, &owner, &binding, data);
+    let large = upload(&media::png((16 * 1024 * 1024 - 32770) / 3));
+    let exact = upload(&media::png(32770));
+    let over = upload(&media::png(32771));
+    let oversized = upload(&media::png(6 * 1024 * 1024 + 1));
+    let corrupt = upload(b"invalid");
+    let submit = |n, ids: &[&str]| {
+        let mut content = vec![json!({"type":"text","id":"prompt","text":"inspect"})];
+        for (i, id) in ids.iter().enumerate() {
+            content.push(json!({"type":"image","id":format!("image-{i}"),"resource_id":id}));
+        }
+        r3_exchange(
+            n,
+            "message.submit",
+            target.clone(),
+            json!({"mode":"start","client_message_id":"media","content":content}),
+        )
+    };
+    let reject = async |request: rovewire_protocol::exchange::Exchange, code: &str| {
+        let id = request.request_id.clone();
+        let failure = peer.exchange(request).await.unwrap().unwrap_err();
+        assert_eq!(failure["code"], code);
+        assert_eq!(failure["effect"], "none");
+        assert!(journal.lookup(&owner, &id).unwrap().is_none());
+    };
+    reject(r3_exchange(3, "resource.begin", target.clone(), json!({
+        "kind":"image", "media_type":"image/png", "bytes":(6 * 1024 * 1024 + 1).to_string(), "sha256":"a".repeat(64)
+    })), "payload_too_large").await;
+    let mut steer = submit(4, &[&exact]);
+    steer.body["mode"] = json!("steer");
+    steer.if_match["turn_id"] = json!("turn");
+    steer.if_match["attempt_id"] = json!("attempt");
+    reject(steer, "unsupported_semantics").await;
+    reject(submit(5, &[&oversized]), "payload_too_large").await;
+    reject(submit(6, &[&exact, &corrupt]), "invalid_request").await;
+    reject(submit(7, &[exact.as_str(); 9]), "payload_too_large").await;
+    reject(
+        submit(8, &[&large, &large, &large, &over]),
+        "payload_too_large",
+    )
+    .await;
+    let files = dir.path().join("data/turn-attachments");
+    assert!(!files.exists());
+    for operation in ["host_exchange", "submit", "submit_attached"] {
+        assert_eq!(fake_op_count(&dir, operation), 0);
+    }
+    let accepted = submit(8, &[&large, &large, &large, &exact]);
+    let reply = peer.exchange(accepted.clone()).await.unwrap().unwrap();
+    assert_eq!(reply["result"]["receipt"]["state"], "accepted");
+    assert_eq!(peer.exchange(accepted).await.unwrap().unwrap(), reply);
+    assert_eq!(files.read_dir().unwrap().count(), 2);
+    client.dispose().await.unwrap();
+    server.dispose().await.unwrap();
+    assert_eq!(
+        fake_op_count(&dir, "submit") + fake_op_count(&dir, "submit_attached"),
+        1
+    );
+    stop_adapter(adapter).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
