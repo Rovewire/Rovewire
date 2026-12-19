@@ -278,9 +278,7 @@ a:focus-visible {
   flex: none;
   background: var(--text-muted);
 }
-.status-dot.is-good { background: var(--good); }
 .status-dot.is-warn { background: var(--warn); }
-.status-dot.is-danger { background: var(--danger); }
 .status-dot.is-running {
   background: var(--accent-bright);
   animation: rw-pulse 1.6s ease-in-out infinite;
@@ -288,7 +286,6 @@ a:focus-visible {
 @keyframes rw-pulse {
   50% { opacity: 0.5; transform: scale(0.8); }
 }
-.status-dot.is-muted { background: var(--text-muted); opacity: 0.65; }
 
 .status-dot.inline {
   margin-left: 4px;
@@ -421,11 +418,13 @@ button:disabled {
 }
 
 /* ==========================================================================
-   Two-Pane Minimalist Shell (Ready for Future Narrow-Screen IM Drill-Down)
+   Workbench layout
    ========================================================================== */
 .app-shell {
+  position: relative;
   display: grid;
-  --sidebar-width: clamp(264px, 21vw, 312px);
+  --default-width: clamp(264px, 21vw, 312px);
+  --sidebar-width: clamp(224px, var(--drag-width, var(--default-width)), min(480px, 100vw - 480px));
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
@@ -435,8 +434,27 @@ button:disabled {
 }
 
 /* ==========================================================================
-   Left Sidebar (L1 Surface · Antigravity Skeleton)
+   Sidebar
    ========================================================================== */
+#sidebar-divider {
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--sidebar-width) - 3px);
+  width: 9px;
+  cursor: col-resize;
+  z-index: 11;
+}
+#sidebar-divider::before {
+  content: "";
+  display: block;
+  height: 100%;
+  width: 2px;
+  margin-left: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--dur-tier1-in) var(--ease-tier1);
+}
+#sidebar-divider:hover::before, #sidebar-divider:active::before { opacity: 1; }
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -1573,13 +1591,6 @@ button:disabled {
   padding: 8px 12px;
   font-size: 12.5px;
 }
-.file-changes-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  cursor: pointer;
-  font-weight: 550;
-}
 .file-changes-diff {
   display: inline-flex;
   gap: 6px;
@@ -1596,16 +1607,6 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.file-changes-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.file-changes-path {
-  font-family: var(--font-mono);
-  color: var(--text-secondary);
 }
 
 /* ==========================================================================
@@ -2378,9 +2379,10 @@ button:disabled {
 }
 
 /* ==========================================================================
-   Narrow Viewport Drill-Down Hook (Future Mobile / IM Full-Screen List <-> Chat)
+   Single-pane navigation
    ========================================================================== */
 @media (max-width: 780px) {
+  #sidebar-divider { display: none; }
   .app-shell {
     --sidebar-width: 0px;
     grid-template-columns: minmax(0, 1fr);
@@ -2899,7 +2901,7 @@ button, input, select, textarea { accent-color: var(--accent); }
   .composer-dock .composer-bar .model-chip-text { max-width: 18vw; }
 }
 @media (min-width: 781px) and (max-width: 980px) {
-  .app-shell { --sidebar-width: 244px; }
+  .app-shell { --default-width: 244px; }
   .timeline-scroll { padding: 16px; }
   .composer-dock { padding-inline: 16px; }
   .sidebar-top { padding-inline: 10px; }

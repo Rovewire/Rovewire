@@ -49,6 +49,18 @@ function getLocalCommands() {
 }
 
 const narrow = matchMedia('(max-width: 780px)');
+const divider = document.querySelector('#sidebar-divider');
+divider.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || event.pointerType !== 'mouse') return;
+  event.preventDefault();
+  const offset = event.clientX - sidebarRoot.offsetWidth;
+  divider.setPointerCapture(event.pointerId);
+  divider.onpointermove = move => {
+    shellRoot.style.setProperty('--drag-width', (move.clientX - offset) + 'px');
+  };
+});
+divider.addEventListener('lostpointercapture', () => { divider.onpointermove = null; });
+
 function visibility() {
   if (!store.sseConnected || !store.bindingReady) return;
   const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation');

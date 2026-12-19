@@ -158,12 +158,6 @@ export function setThemePreference(pref) {
   return safe;
 }
 
-export function cycleThemePreference(current) {
-  const order = ['system', 'dark', 'light'];
-  const idx = order.indexOf(current);
-  return setThemePreference(order[(idx + 1) % order.length]);
-}
-
 export function applyTheme(pref = getThemePreference()) {
   const root = document.documentElement;
   if (pref === 'dark' || pref === 'light') {
@@ -171,14 +165,6 @@ export function applyTheme(pref = getThemePreference()) {
   } else {
     delete root.dataset.theme;
   }
-}
-
-export function getEffectiveTheme(pref = getThemePreference()) {
-  if (pref === 'dark' || pref === 'light') return pref;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
 }
 
 export function loadStorageJson(key, fallback) {

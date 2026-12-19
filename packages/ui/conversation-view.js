@@ -88,50 +88,6 @@ function formatHunksAsUnifiedDiff(diffData) {
   return '';
 }
 
-/**
- * Pure reusable turn file-change summary card component (R3).
- * Supports interactive per-file diff expansion and honest unavailable fallback.
- */
-export function renderFileChangesCard(summary) {
-  if (!summary || !Array.isArray(summary.files) || !summary.files.length) return null;
-  const totalAdded = Number(summary.added || 0);
-  const totalDeleted = Number(summary.deleted || 0);
-  return el(
-    'details',
-    { class: 'file-changes-card' },
-    el(
-      'summary',
-      { class: 'file-changes-head' },
-      el('span', { text: `${summary.files.length} 个文件有改动` }),
-      el(
-        'span',
-        { class: 'file-changes-diff' },
-        el('span', { class: 'diff-add', text: `+${totalAdded}` }),
-        el('span', { class: 'diff-del', text: `-${totalDeleted}` })
-      )
-    ),
-    el(
-      'ul',
-      { class: 'file-changes-list' },
-      ...summary.files.map((f) =>
-        el(
-          'li',
-          { class: 'file-changes-item' },
-          el('span', { class: 'file-changes-path', text: f.display || f.path }),
-          f.binary
-            ? el('span', { class: 'file-changes-meta', text: 'binary' })
-            : el(
-                'span',
-                { class: 'file-changes-diff' },
-                el('span', { class: 'diff-add', text: `+${f.added || 0}` }),
-                el('span', { class: 'diff-del', text: `-${f.deleted || 0}` })
-              )
-        )
-      )
-    )
-  );
-}
-
 export function createConversationView(rootEl, callbacks) {
   let stageMounted = false;
   let headerHostEl = null;
