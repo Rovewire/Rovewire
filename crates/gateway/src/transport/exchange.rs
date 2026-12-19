@@ -544,7 +544,7 @@ impl Route<'_> {
                     .map_err(code)?
                     .map(|r| start_receipt(id, client, r))
             } else {
-                let lookup = json!({"method":"host_exchange","revision":3,"request_id":x.request_id,"op":"request.lookup","target":{},"body":{"original_request_id":id},"route":{"session":b.adapter,"digest":digest}});
+                let lookup = json!({"method":"host_exchange","revision":3,"request_id":x.request_id,"op":"request.lookup","target":{},"body":{"original_request_id":id},"route":{"session":b.adapter,"digest":digest,"client_message_id":client}});
                 let r = conn
                     .exchange(self.link.conn.remote_id(), lookup)
                     .await
@@ -757,7 +757,7 @@ impl Route<'_> {
                     let (owner, item, key) = (peer.clone(), b.clone(), s(part, "resource_id"));
                     let (meta, bytes) = self.rt.db(move |j| j.blob(&owner, &item, &key)).await?;
                     total += bytes.len();
-                    if total > 32768 {
+                    if total > 16 * 1024 * 1024 {
                         return Err("payload_too_large");
                     }
                     if part["type"] != "image" || meta["kind"] != "image" {
@@ -1017,43 +1017,53 @@ impl Route<'_> {
             && x.body.get("through").is_none()
             && x.body.get("view_id").is_none_or(|v| v == &b.view)
         {
-            let item = b.clone();
-            let prior = self.rt.db(move |j| j.checkpoint(&item)).await?;
-            local["route"]["checkpoint"] = prior.clone();
-            local["route"]["import"] = json!(true);
-            let v = self
-                .connection(&b.host)?
-                .exchange(self.link.conn.remote_id(), local)
-                .await
-                .map_err(code)?;
-            if v["revision"] != 3 || v["request_id"] != x.request_id || v["op"] != x.op {
-                return Err("adaptation_incomplete");
+            // Import the entire fixed native cut before serving its latest page.
+            for batch in 0..128 {
+                let item = b.clone();
+                let prior = self.rt.db(move |j| j.checkpoint(&item)).await?;
+                local["route"]["checkpoint"] = prior.clone();
+                local["route"]["import"] = json!(true);
+                let v = self
+                    .connection(&b.host)?
+                    .exchange(self.link.conn.remote_id(), local.clone())
+                    .await
+                    .map_err(code)?;
+                if v["revision"] != 3 || v["request_id"] != x.request_id || v["op"] != x.op {
+                    return Err("adaptation_incomplete");
+                }
+                if v.get("error").is_some() && x.matches(&v) {
+                    return Ok(v);
+                }
+                let r = &v["result"];
+                if r["resync_required"] == true {
+                    let (peer, reason) = (self.link.requester.clone(), s(r, "reason"));
+                    let next = self.rt.db(move |j| j.reset(&peer, &b, &reason)).await?;
+                    return Ok(x.reply(Ok(json!({"resync_required":true,"reason":r["reason"],"view_id":next.view,"head":r["head"],"restart":"history.page"}))));
+                }
+                if r["has_more"] == true && r["checkpoint"] == prior {
+                    return Err("stale_cursor");
+                }
+                let next = r["checkpoint"].clone();
+                let records = r["records"]
+                    .as_array()
+                    .filter(|a| a.len() <= 256)
+                    .ok_or("adaptation_incomplete")?
+                    .clone();
+                if next.is_null() {
+                    return Err("adaptation_incomplete");
+                }
+                let item = b.clone();
+                self.rt
+                    .db(move |j| j.ingest(&item, &prior, &next, &records))
+                    .await?;
+
+                if r["has_more"] != true {
+                    break;
+                }
+                if batch == 127 {
+                    return Err("backpressure");
+                }
             }
-            if v.get("error").is_some() && x.matches(&v) {
-                return Ok(v);
-            }
-            let r = &v["result"];
-            if r["resync_required"] == true {
-                let (peer, reason) = (self.link.requester.clone(), s(r, "reason"));
-                let next = self.rt.db(move |j| j.reset(&peer, &b, &reason)).await?;
-                return Ok(x.reply(Ok(json!({"resync_required":true,"reason":r["reason"],"view_id":next.view,"head":r["head"],"restart":"history.page"}))));
-            }
-            if r["has_more"] == true && r["checkpoint"] == prior {
-                return Err("stale_cursor");
-            }
-            let next = r["checkpoint"].clone();
-            let records = r["records"]
-                .as_array()
-                .filter(|a| a.len() <= 256)
-                .ok_or("adaptation_incomplete")?
-                .clone();
-            if next.is_null() {
-                return Err("adaptation_incomplete");
-            }
-            let item = b.clone();
-            self.rt
-                .db(move |j| j.ingest(&item, &prior, &next, &records))
-                .await?;
         }
         let (body, op) = (x.body.clone(), x.op.clone());
         self.rt

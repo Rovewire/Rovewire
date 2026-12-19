@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::wire::{MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Reply, decode, encode, write_frame};
+use crate::wire::{MAX_RESPONSE_BYTES, Reply, decode, encode, write_frame};
 use crate::{EndpointId, ErrorCode, GatewayError};
 pub(crate) const DSH_HOST_REF: &str = "dsh:local";
 /// Bridge from the authenticated Gateway to the executor's local DSH adapter.
@@ -83,7 +83,7 @@ impl DshHost {
                 revision: 3,
                 command: request,
             },
-            MAX_REQUEST_BYTES + 256,
+            24 * 1024 * 1024,
         )?;
         let mut stream = TcpStream::connect(self.address)
             .await
