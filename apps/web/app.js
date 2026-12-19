@@ -132,26 +132,27 @@ async function fetchCatalog() {
 }
 
 async function loadMoreCatalog(hostKey, pageToken) {
-  if (!store.bindingReady) return;
+  if (!store.sseConnected || !store.status?.ready || !store.catalog) return;
+  const catalog = store.catalog;
   const request = catalogRequest;
   try {
     const nextData = await transport.getCatalog({
       host: hostKey,
       page: pageToken,
     });
-    if (request === catalogRequest && store.catalog) {
-      store.catalog.hosts[hostKey] = nextData.hosts[hostKey];
-      const existingIds = new Set(
-        store.catalog.sessions.map((s) => `${s.host}:${s.nativeHandle || s.boundKey}`)
-      );
+    if (request === catalogRequest && store.catalog === catalog) {
+      catalog.hosts[hostKey] = nextData.hosts[hostKey];
+      const identity = s => JSON.stringify([s.host, s.workspaceId, s.nativeHandle || s.boundKey]);
+      const existingIds = new Set(catalog.sessions.map(identity));
       for (const s of nextData.sessions || []) {
-        const id = `${s.host}:${s.nativeHandle || s.boundKey}`;
-        if (!existingIds.has(id)) store.catalog.sessions.push(s);
+        const id = identity(s);
+        if (!existingIds.has(id)) catalog.sessions.push(s);
+        existingIds.add(id);
       }
       renderSidebarAndDrawer();
     }
   } catch (err) {
-    if (request === catalogRequest) setNotice('error', `加载更多失败：${err.message}`);
+    if (request === catalogRequest && store.catalog === catalog) setNotice('error', `加载更多失败：${err.message}`);
   }
 }
 

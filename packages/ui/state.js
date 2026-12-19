@@ -424,6 +424,11 @@ export function reconcileCancelNotice(notice, session) {
   return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
 }
 
+export function catalogSession(catalog, saved) {
+  return catalog.sessions.find(item => item?.host === saved.host && item.workspaceId === saved.workspaceId &&
+    item.nativeHandle && item.nativeHandle === saved.nativeHandle);
+}
+
 export function createStore() {
   return {
     status: null,
@@ -521,12 +526,15 @@ export function createStore() {
       if (!saved?.nativeHandle || !saved.host || !saved.workspaceId) return null;
       const host = this.catalog?.hosts?.[saved.host];
       if (!host || host.state !== 'ready' || (saved.hostRef && host.hostRef !== saved.hostRef)) return null;
-      const entry = this.catalog.sessions.find(item => item.host === saved.host &&
-        item.workspaceId === saved.workspaceId && item.nativeHandle === saved.nativeHandle);
+      const workspace = this.catalog.workspaces?.find(item => item.host === saved.host &&
+        item.workspaceId === saved.workspaceId && item.hostRef === host.hostRef);
+      if (workspace?.canRead === false) return null;
+      const entry = catalogSession(this.catalog, saved);
       if (entry?.hostRef && entry.hostRef !== host.hostRef) return null;
       if (!entry && !host.hasMore) return null;
       // An older pointer without a recorded mode cannot authorize a continuation.
-      const mode = saved.mode === 'continue' && entry?.mode === 'continue' ? 'continue' : 'read';
+      const mode = saved.mode === 'continue' && entry?.mode === 'continue' && workspace?.canContinue !== false
+        ? 'continue' : 'read';
       return { host: saved.host, workspaceId: saved.workspaceId, nativeHandle: saved.nativeHandle, mode };
     },
   };
