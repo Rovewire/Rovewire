@@ -352,6 +352,61 @@ function buildEventStep(row, index) {
   };
 }
 
+// Pi can publish a tool before its parent message. DSH may report it later.
+// Place each call at the parent's content block, keeping unlinked calls in place.
+function orderedRows(rows, liveByCallId) {
+  const tools = new Map();
+  const linked = new Set();
+  for (const row of rows) {
+    if (row.kind === 'tool' && row.callId) {
+      const prior = tools.get(row.callId);
+      tools.set(row.callId, prior ? { ...prior, ...row, name: prior.name || row.name } : row);
+    }
+    if (row.kind === 'assistant') {
+      for (const id of row.toolCalls || []) linked.add(id);
+    }
+  }
+  const result = [];
+  const emitted = new Set();
+  function emitTool(id) {
+    if (emitted.has(id)) return;
+    const tool = tools.get(id);
+    if (tool) result.push(tool);
+    else if (liveByCallId.has(id)) result.push({ kind: 'tool', callId: id });
+    emitted.add(id);
+  }
+  for (const row of rows) {
+    if (row.kind === 'tool' && row.callId) {
+      if (!linked.has(row.callId)) emitTool(row.callId);
+      continue;
+    }
+    if (row.kind !== 'assistant' || !row.blocks?.length) {
+      result.push(row);
+      if (row.kind === 'assistant') for (const id of row.toolCalls || []) emitTool(id);
+      continue;
+    }
+    let media = row.media;
+    for (const [index, block] of row.blocks.entries()) {
+      if (block.kind === 'tool') {
+        emitTool(block.callId);
+        continue;
+      }
+      const prose = block.kind === 'text';
+      result.push({
+        ...row,
+        messageId: `${row.messageId || row.cursor}:${index}`,
+        text: prose ? block.text : '',
+        reasoning: prose ? '' : block.text,
+        reasoningState: prose ? 'not_recorded' : row.reasoningState,
+        media: prose ? media : [],
+      });
+      if (prose) media = [];
+    }
+    if (media?.length) result.push({ ...row, text: '', reasoningState: 'not_recorded' });
+  }
+  return result;
+}
+
 /**
  * Transforms history rows + backend command records + SSE `liveTools` into ordered render segments:
  *   - `{ type: 'user', ... }`
@@ -371,8 +426,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   }
   const persistedToolCallIds = new Set();
 
-  for (let i = 0; i < visibleRows.length; i += 1) {
-    const row = visibleRows[i];
+  for (const [i, row] of orderedRows(visibleRows, liveByCallId).entries()) {
 
     if (row.kind === 'user') {
       const text = safeString(row.text);

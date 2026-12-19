@@ -1132,6 +1132,7 @@ button:disabled {
 .timeline-live {
   overflow-anchor: none;
 }
+.timeline-outgoing:empty,
 .timeline-history:empty,
 .timeline-live:empty {
   display: none;
@@ -1158,6 +1159,11 @@ button:disabled {
 }
 
 /* User Message Bubble (--radius-lg) */
+.send-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
 .turn-user {
   display: flex;
   justify-content: flex-end;

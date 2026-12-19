@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readHistoryWindow } from './history-window.mjs';
 import { root, packages, dshBin, piDist, runtimeVersion } from './paths.mjs';
 
 const { SessionPreview } = await import(packages + '/dsh/dist/session-preview.js');
@@ -56,15 +57,22 @@ export function renderHistoryRecords(records) {
       const textParts = [];
       const reasoningParts = [];
       const toolCalls = [];
+      // Preserve block order without copying raw tool arguments or private metadata.
+      const blocks = [];
       const media = [];
 
       for (const part of parts) {
         if (!part || typeof part !== 'object') continue;
-        if (part.type === 'text' && typeof part.text === 'string') textParts.push(part.text);
-        else if (part.type === 'reasoning') {
-          reasoningParts.push(typeof part.text === 'string' ? part.text : '[思考内容受限]');
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textParts.push(part.text);
+          blocks.push({ kind: 'text', text: part.text });
+        } else if (part.type === 'reasoning') {
+          const text = typeof part.text === 'string' ? part.text : '[思考内容受限]';
+          reasoningParts.push(text);
+          blocks.push({ kind: 'reasoning', text });
         } else if (part.type === 'tool_call' && typeof part.call_id === 'string') {
           toolCalls.push(part.call_id);
+          blocks.push({ kind: 'tool', callId: part.call_id });
         } else if (part.type === 'image' || part.type === 'file') {
           media.push({ type: part.type, resourceId: part.resource_id ?? '', availability: part.availability });
         }
@@ -85,6 +93,8 @@ export function renderHistoryRecords(records) {
         reasoningState: !reasoningParts.length ? 'not_recorded' :
           parts.some(part => part?.type === 'reasoning' && typeof part.text !== 'string') ? 'restricted' : 'available',
         toolCalls,
+        blocks: p.role === 'assistant' && toolCalls.length ? blocks : undefined,
+        clientMessageId: p.role === 'user' ? p.client_message_id : undefined,
         media,
         model: p.model && typeof p.model === 'object' ? p.model : undefined,
         finish: typeof p.finish === 'string' ? p.finish : undefined,
@@ -201,7 +211,11 @@ export class SessionHub {
   addSseClient(res) {
     this.clients.add(res);
     res.on('close', () => this.clients.delete(res));
-    this.sendEvent(res, 'status', this.statusPayload());
+    const status = this.statusPayload();
+    const signature = JSON.stringify(status);
+    if (this.clients.size === 1) this.lastStatus = signature;
+    if (this.lastStatus !== signature) this.broadcast('status', status);
+    else this.sendEvent(res, 'status', status);
   }
 
   sendEvent(res, type, payload) {
@@ -214,6 +228,13 @@ export class SessionHub {
   }
 
   broadcast(type, payload) {
+    if (!this.clients.size) return;
+    // Keep health probes and SSE keepalives independent of UI invalidation.
+    if (type === 'status') {
+      const signature = JSON.stringify(payload);
+      if (this.lastStatus === signature) return;
+      this.lastStatus = signature;
+    }
     const data = JSON.stringify({ seq: ++this.eventSeq, at: Date.now(), type, ...payload });
     const frame = `event: ${type}\ndata: ${data}\n\n`;
     for (const res of [...this.clients]) {
@@ -668,6 +689,9 @@ export class SessionHub {
       await this.pullLive(entry);
       entry.preview.pause();
       entry.liveTools.clear();
+      // An in-flight poll can predate the final commit. Drain it before
+      // reading the settled tail, even when the session is about to go idle.
+      if (entry.refreshHistoryJob) await entry.refreshHistoryJob;
       await this.refreshHistory(entry);
       this.finalizeTelemetry(entry, 'idle');
     }
@@ -692,7 +716,9 @@ export class SessionHub {
       pending: entry.pending,
       pendingKinds: entry.pendingKinds,
     };
-    const sig = JSON.stringify(statePayload);
+    // The live cursor is already carried by live.delta. Its movement alone
+    // should not invalidate the header, composer and controls.
+    const sig = JSON.stringify({ ...statePayload, live: undefined });
     if (sig !== entry.lastStateSig) {
       entry.lastStateSig = sig;
       this.broadcast('session.state', statePayload);
@@ -725,13 +751,20 @@ export class SessionHub {
         if (!accepted.length) break;
         totalFrames += accepted.length;
         const now = Date.now();
+        let batchEnded = false;
         for (const { frame, chars } of accepted) {
           if (frame.kind === 'tool.execution') {
             entry.liveTools.set(frame.payload.call_id, frame.payload);
             if (entry.liveTools.size > 64) entry.liveTools.delete(entry.liveTools.keys().next().value);
           }
-          if (frame.kind === 'stream.ended') ended = true;
+          if (frame.kind === 'stream.ended') batchEnded = true;
           this.recordFrameTelemetry(entry, frame, now, chars);
+        }
+        // Commit the preceding assistant message before displaying a tool
+        // or the next stream from the same pull batch.
+        if (batchEnded) {
+          ended = true;
+          await this.refreshHistory(entry);
         }
         const drafts = entry.preview.drafts();
         const active = entry.telemetry.active;
@@ -756,7 +789,6 @@ export class SessionHub {
       }
       if (ended) {
         entry.lastActivity = Date.now();
-        await this.refreshHistory(entry);
         this.finalizeTelemetry(entry, 'stream.ended');
       }
       return { frames: totalFrames, ended };
@@ -835,7 +867,11 @@ export class SessionHub {
 
   async _refreshHistory(entry) {
     try {
-      const data = await this.call('history.page', entry.target, { limit: 50 });
+      const data = await readHistoryWindow(entry, this.call);
+      if (data === entry.historyWindow) {
+        entry.lastHistoryAt = Date.now();
+        return;
+      }
       if (BigInt(data.cut) < BigInt(entry.cut)) return;
       const records = Array.isArray(data.records) ? data.records : [];
       for (const rec of records) {
@@ -846,6 +882,7 @@ export class SessionHub {
       const rows = renderHistoryRecords(records);
       const changed = rows.length !== entry.rows.length || String(data.cut) !== entry.cut ||
         rows.at(-1)?.text !== entry.rows.at(-1)?.text;
+      entry.historyWindow = data;
       entry.rows = rows;
       if (!entry.thinkingLevel && entry.host !== 'dsh') {
         entry.thinkingLevel = records.findLast(r => r.kind === 'projection.changed' &&
@@ -879,7 +916,7 @@ export class SessionHub {
       }
     } catch (err) {
       if (errCode(err) !== 'execution_failed') {
-        this.log(entry.host, 'history.page', errCode(err));
+        this.log(entry.host, 'history.refresh', errCode(err));
       }
     }
   }
@@ -1047,7 +1084,9 @@ export class SessionHub {
       if (entry.host !== 'dsh' && effectiveMode === 'start') {
         entry.pendingStartRequestId = reqId;
       }
-      this.scheduleWatch(entry, 80);
+      // Start polling immediately. Do not hold the HTTP receipt for history I/O.
+      this.scheduleWatch(entry, 0);
+      void this.refreshHistory(entry);
       return {
         status: 'ok',
         requestId: reqId,

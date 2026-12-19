@@ -17,6 +17,7 @@ import {
 } from './timeline-model.js';
 import {
   getHostEntries,
+  hasUserEcho,
   groupSessionsByWorkspace,
   launchTarget,
   workspaceChoices,
@@ -405,4 +406,58 @@ test('architectural invariants: only packages/ui/transport.js uses fetch/EventSo
       `Frontend file must not hardcode ['dsh','pi','pi2']: ${file}`
     );
   }
+});
+
+test('a local bubble survives repeated prompts until the matching new user record', () => {
+  const send = { requestId: 'new', cut: '9007199254740992', text: 'again' };
+  const row = { kind: 'user', text: 'again', cursor: '9007199254740993' };
+  assert.equal(hasUserEcho([{ ...row, cursor: send.cut }], send), false);
+  assert.equal(hasUserEcho([{ ...row, kind: 'assistant' }], send), false);
+  assert.equal(hasUserEcho([{ ...row, clientMessageId: 'other' }], send), false);
+  assert.equal(hasUserEcho([{ ...row, text: 'different' }], send), false);
+  assert.equal(hasUserEcho([row], send), true);
+  assert.equal(hasUserEcho([{ ...row, clientMessageId: 'new', text: 'normalized' }], send), true);
+});
+
+test('tool records follow assistant content positions across host order and late results', () => {
+  const tool = { kind: 'tool', callId: 'x', name: 'bash', status: 'proposed', arguments: { command: 'pwd' } };
+  const parent = {
+    kind: 'assistant', messageId: 'a', reasoning: 'A', toolCalls: ['x'],
+    blocks: [{ kind: 'reasoning', text: 'A' }, { kind: 'tool', callId: 'x' }],
+  };
+  const answer = { kind: 'assistant', messageId: 'b', reasoning: 'B', text: 'answer' };
+  const result = { kind: 'tool', callId: 'x', status: 'completed', output: 'ok' };
+  for (const rows of [[tool, parent, result, answer], [parent, tool, result, answer]]) {
+    const { segments, unmatchedLiveTools } = buildTimelineSegments(rows, [], {
+      liveTools: [{ call_id: 'x', phase: 'tool_execution_end' }],
+    });
+    const [group, prose] = segments;
+    assert.equal(group.autoCollapsed, true);
+    assert.deepEqual(group.steps.map(s => s.detail || s.name), ['A', 'bash', 'B']);
+    assert.equal(group.steps[1].commandLine, 'pwd');
+    assert.equal(group.steps[1].output, 'ok');
+    assert.equal(prose.text, 'answer');
+    assert.deepEqual(unmatchedLiveTools, []);
+  }
+});
+
+test('parallel calls use block order, preserve prose and leave unrelated tools alone', () => {
+  const tool = callId => ({ kind: 'tool', callId, name: callId });
+  const parent = {
+    kind: 'assistant', messageId: 'm', toolCalls: ['a', 'b'], reasoningState: 'restricted',
+    blocks: [
+      { kind: 'text', text: 'before' },
+      { kind: 'reasoning', text: 'hidden' },
+      tool('a'), tool('b'),
+      { kind: 'text', text: 'after' },
+    ],
+  };
+  const { segments, unmatchedLiveTools } = buildTimelineSegments(
+    [tool('outside'), tool('b'), parent], [], { liveTools: [{ call_id: 'a', name: 'read', status: 'running' }] }
+  );
+  assert.deepEqual(segments.map(s => s.text || s.steps.map(t => t.kind === 'thinking' ? t.detail : t.callId)),
+    [['outside'], 'before', ['', 'a', 'b'], 'after']);
+  assert.equal(segments[2].steps[0].restricted, true);
+  assert.equal(segments[2].steps[1].name, 'read');
+  assert.deepEqual(unmatchedLiveTools, []);
 });
