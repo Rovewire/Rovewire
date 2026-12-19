@@ -61,18 +61,18 @@ test('streaming markdown parses headings, lists, tables, and unclosed code fence
 });
 
 test('inline markdown rejects javascript: URLs and formats file references cleanly', () => {
-  const ref1 = formatFileReference('[rovewire-ref:/home/17765/Rovewire/apps/web/app.js:42]');
+  const ref1 = formatFileReference('[rovewire-ref:/workspace/Rovewire/apps/web/app.js:42]');
   assert.equal(ref1.shortName, 'app.js');
   assert.equal(ref1.lineLabel, '42');
   assert.equal(ref1.fileKind, 'code');
 
-  const ref2 = formatFileReference('file:///home/17765/Rovewire/.docs/guide/ui-design-guide.md#L10-L25');
+  const ref2 = formatFileReference('file:///workspace/Rovewire/.docs/guide/ui-design-guide.md#L10-L25');
   assert.equal(ref2.shortName, 'ui-design-guide.md');
   assert.equal(ref2.lineLabel, '10-25');
   assert.equal(ref2.fileKind, 'doc');
 
   const tokens = parseInlineTokens(
-    '查看 [rovewire-ref:/home/17765/Rovewire/packages/ui/transport.js:18] 与 [危险](javascript:alert(1)) 以及 @packages/ui/style.css:9'
+    '查看 [rovewire-ref:/workspace/Rovewire/packages/ui/transport.js:18] 与 [危险](javascript:alert(1)) 以及 @packages/ui/style.css:9'
   );
   const fileRefs = tokens.filter((t) => t.type === 'file-ref');
   assert.equal(fileRefs.length, 2);
@@ -321,12 +321,34 @@ test('resolveSessionModel prefers authoritative R3 session.model and never guess
   assert.equal(unknown, null);
 
   const fromSnapshot = resolveSessionModel(
-    { rows: [], model: { provider: 'rw-local', model_id: 'deepseek-v4.1-flash-1214', source: 'effective' } },
+    { rows: [], model: { provider: 'rw-local', model_id: 'demo-model', source: 'effective' } },
     { models: [{ provider: 'other', model_id: 'other-model' }] },
     {}
   );
-  assert.equal(fromSnapshot.modelId, 'deepseek-v4.1-flash-1214');
+  assert.equal(fromSnapshot.modelId, 'demo-model');
   assert.equal(fromSnapshot.source, 'effective');
+});
+
+test('available reasoning renders as expandable thinking step with full text', () => {
+  const rows = [
+    { kind: 'user', cursor: '1', text: '解释原因' },
+    {
+      kind: 'assistant',
+      cursor: '2',
+      text: '这是正式结论。',
+      reasoning: '第一步：检查输入边界。\n第二步：确认状态流转。',
+      reasoningState: 'available',
+    },
+  ];
+  const { segments } = buildTimelineSegments(rows, [], { isRunning: false });
+  assert.equal(segments[1].type, 'process-group');
+  const thinking = segments[1].steps[0];
+  assert.equal(thinking.kind, 'thinking');
+  assert.equal(thinking.hasDetail, true);
+  assert.equal(thinking.restricted, false);
+  assert.match(thinking.detail, /检查输入边界/);
+  assert.equal(segments[2].type, 'assistant');
+  assert.equal(segments[2].text, '这是正式结论。');
 });
 
 test('architectural invariants: only packages/ui/transport.js uses fetch/EventSource and no view hardcodes host lists', () => {

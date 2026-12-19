@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { here, root, dshBin, ip, packages, gateway, model, baseURL, provider } from './paths.mjs';
+import { here, root, dshBin, ip, packages, gateway, model, baseURL, provider, runtimeEnvOverrides } from './paths.mjs';
 
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
 const secret = () => randomBytes(32).toString('hex');
@@ -66,7 +66,7 @@ export function prepare() {
 }
 
 export function hostSpec(host, identity) {
-  const env = { HOME: root + '/' + host + '-home', TMPDIR: root + '/tmp', RW_HOST: host,
+  const env = { ...runtimeEnvOverrides, HOME: root + '/' + host + '-home', TMPDIR: root + '/tmp', RW_HOST: host,
     RW_LOCAL_AUTH: secret(), NODE_OPTIONS: '--import=' + here + 'provider.mjs' };
   if (host === 'dsh') return {
     env: { ...env, DSH_HOME: root + '/dsh', DSH_TELEMETRY_DISABLED: '1', ROVEWIRE_LOCAL_ROOT: root },

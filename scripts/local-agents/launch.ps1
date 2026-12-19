@@ -1,8 +1,18 @@
 param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start')
 $ErrorActionPreference = 'Stop'
 $address = 'http://127.0.0.1:17860/'
-$script = '/home/17765/Rovewire/.worktree/local-agents-04/Rovewire/scripts/local-agents/run.sh'
-$arguments = @('-d','Ubuntu','--exec','/bin/bash',$script)
+$distro = if ($env:ROVEWIRE_WSL_DISTRO) { $env:ROVEWIRE_WSL_DISTRO } else { 'Ubuntu' }
+$script = $env:ROVEWIRE_WSL_SCRIPT
+if (-not $script) {
+    $here = $PSScriptRoot
+    if ($here -match '^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\(.+)$') {
+        $distro = $Matches[1]
+        $script = '/' + ($Matches[2] -replace '\\', '/') + '/run.sh'
+    } else {
+        throw 'Cannot derive WSL path for scripts/local-agents/run.sh. Run from the WSL share or set ROVEWIRE_WSL_SCRIPT.'
+    }
+}
+$arguments = @('-d',$distro,'--exec','/bin/bash',$script)
 $wsl = "$env:SystemRoot\System32\wsl.exe"
 
 if ($Action -ne 'start') {

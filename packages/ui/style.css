@@ -1091,6 +1091,19 @@ button:disabled {
   flex-direction: column;
   gap: 16px;
 }
+.timeline-history,
+.timeline-live {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.timeline-live {
+  overflow-anchor: none;
+}
+.timeline-history:empty,
+.timeline-live:empty {
+  display: none;
+}
 
 .older-history-bar {
   display: flex;
@@ -1569,6 +1582,14 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.composer-dock-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.composer-dock-cards:empty {
+  display: none;
 }
 
 /* Queue Card (L2 · --radius-md) */

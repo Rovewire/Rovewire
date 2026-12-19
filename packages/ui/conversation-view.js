@@ -129,16 +129,24 @@ export function renderFileChangesCard(summary) {
 }
 
 export function createConversationView(rootEl, callbacks) {
+  let stageMounted = false;
+  let headerHostEl = null;
   let scrollEl = null;
+  let historyHostEl = null;
+  let liveHostEl = null;
   let backToBottomEl = null;
+  let dockCardsHostEl = null;
+  let composerHostEl = null;
   let textareaEl = null;
   let stickyBottom = true;
   let lastRenderedSessionKey = null;
+  let lastHistorySig = '';
+  let lastLiveSig = '';
 
   function updateBackToBottomVisibility() {
     if (!scrollEl || !backToBottomEl) return;
     const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-    stickyBottom = distance < 72;
+    stickyBottom = distance < 48;
     backToBottomEl.classList.toggle('is-visible', !stickyBottom && scrollEl.scrollHeight > scrollEl.clientHeight + 120);
   }
 
@@ -365,17 +373,17 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function renderProcessGroup(group, store, sessionKey) {
-    const groupKey = `${sessionKey}:${group.id}`;
-    const manual = store.expandedGroups.get(groupKey);
-    const collapsed = manual !== undefined ? !manual : group.autoCollapsed;
-
-    if (group.steps.length === 1 && !collapsed && !group.autoCollapsed) {
+    if (group.steps.length === 1) {
       return el(
         'div',
         { class: 'process-layer' },
         renderStepRow(group.steps[0], store, sessionKey)
       );
     }
+
+    const groupKey = `${sessionKey}:${group.id}`;
+    const manual = store.expandedGroups.get(groupKey);
+    const collapsed = manual !== undefined ? !manual : group.autoCollapsed;
 
     const summaryBtn = el(
       'button',
@@ -551,15 +559,65 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
-  function renderTimeline(session, store) {
-    const liveEntry = store.liveDrafts.get(session.key);
-    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
-
-    const { segments, unmatchedLiveTools } = buildTimelineSegments(session.rows || [], session.commands || [], {
-      isRunning: Boolean(session.running),
-      liveTools,
+  function computeHistorySignature(session, store, segments, hasLiveVisible) {
+    const key = session.key;
+    const prefix = `${key}:`;
+    const segParts = segments.map((seg) => {
+      if (seg.type === 'user') return `u:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'assistant') return `a:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
+      if (seg.type === 'file-changes') {
+        const changeKey = `${key}:${seg.seq}`;
+        const entry = store.changesCache.get(changeKey);
+        const diffSig = entry?.diffs
+          ? [...entry.diffs.entries()].map(([i, d]) => `${i}:${d.loading ? 1 : 0}:${d.availability || ''}:${d.error || ''}`).join(',')
+          : '';
+        return `c:${seg.seq}:${entry?.loading ? 1 : 0}:${entry?.availability || ''}:${entry?.data?.files?.length || 0}:${entry?.error || ''}:${diffSig}`;
+      }
+      if (seg.type === 'process-group') {
+        const stepsSig = seg.steps
+          .map((s) => `${s.id}:${s.status}:${s.hasDetail ? 1 : 0}:${s.output?.length || 0}:${s.detail?.length || 0}:${s.durationMs ?? ''}`)
+          .join(',');
+        return `g:${seg.id}:${seg.autoCollapsed ? 1 : 0}:${seg.isActive ? 1 : 0}:${stepsSig}`;
+      }
+      return seg.type;
     });
 
+    const expParts = [];
+    for (const [k, v] of store.expandedSteps) if (k.startsWith(prefix) && v) expParts.push(`s:${k}`);
+    for (const [k, v] of store.expandedGroups) if (k.startsWith(prefix)) expParts.push(`g:${k}=${v ? 1 : 0}`);
+    for (const [k, v] of store.expandedChanges) if (k.startsWith(prefix) && v) expParts.push(`c:${k}`);
+    for (const [k, v] of store.expandedChangeFiles) if (k.startsWith(prefix) && v) expParts.push(`f:${k}`);
+
+    const emptyFlag = !segments.length && !hasLiveVisible ? 'empty' : 'nonempty';
+    return [
+      key,
+      session.hasMore ? 1 : 0,
+      session.mode || '',
+      session.capabilities?.changes === false ? 0 : 1,
+      emptyFlag,
+      segParts.join('|'),
+      expParts.join('|'),
+    ].join('#');
+  }
+
+  function computeLiveSignature(live) {
+    if (!live.visible) return 'hidden';
+    const toolsSig = live.liveTools
+      .map((t) => `${t.callId}:${t.name}:${t.phase}:${t.status}:${t.durationMs ?? ''}`)
+      .join(',');
+    const phSig = live.toolPlaceholders
+      .map((p) => `${p.callId}:${p.name}:${p.status}`)
+      .join(',');
+    return [
+      live.waitingForFirstChunk ? 'wait' : 'data',
+      live.reasoning,
+      live.text,
+      toolsSig,
+      phSig,
+    ].join('\x1f');
+  }
+
+  function renderHistoryNodes(session, store, segments, hasLiveVisible) {
     const nodes = [];
 
     if (session.hasMore) {
@@ -618,84 +676,7 @@ export function createConversationView(rootEl, callbacks) {
       }
     }
 
-    // Live streaming slot (fixed real streaming, zero literal null/undefined, liveTools deduped!)
-    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
-
-    if (live.visible) {
-      const liveChildren = [];
-      if (live.reasoning) {
-        liveChildren.push(
-          el(
-            'div',
-            { class: 'process-layer live-thinking' },
-            el(
-              'div',
-              { class: 'process-step is-static is-running' },
-              el('span', { class: 'process-step-icon' }, sparkIcon(13)),
-              el('span', { class: 'process-step-label', text: '正在思考…' })
-            ),
-            el('div', { class: 'live-thinking-text', text: live.reasoning })
-          )
-        );
-      }
-
-      // Render deduplicated SSE liveTools
-      for (const lt of live.liveTools) {
-        const isDone = lt.phase === 'tool_execution_end' || lt.status === 'completed' || lt.status === 'error' || lt.status === 'failed';
-        const isErr = lt.status === 'error' || lt.status === 'failed';
-        liveChildren.push(
-          el(
-            'div',
-            { class: 'process-layer', 'data-live-call-id': lt.callId },
-            el(
-              'div',
-              { class: `process-step is-static ${isErr ? 'is-error' : isDone ? 'is-done' : 'is-running'}` },
-              el('span', { class: 'process-step-icon' }, terminalIcon(13)),
-              el('span', { class: 'process-step-label', text: `${isDone ? '已执行' : '正在执行'} · ${lt.name}` }),
-              lt.durationMs != null ? el('span', { class: 'process-step-duration', text: `${lt.durationMs}ms` }) : null,
-              !isDone ? el('span', { class: 'running-pulse-dot inline' }) : null
-            )
-          )
-        );
-      }
-
-      if (!live.liveTools.length && live.toolPlaceholders.length) {
-        for (const tp of live.toolPlaceholders) {
-          liveChildren.push(
-            el(
-              'div',
-              { class: 'process-layer' },
-              el(
-                'div',
-                { class: 'process-step is-static is-running' },
-                el('span', { class: 'process-step-icon' }, terminalIcon(13)),
-                el('span', { class: 'process-step-label', text: `调用工具 · ${tp.name}` }),
-                el('span', { class: 'running-pulse-dot inline' })
-              )
-            )
-          );
-        }
-      }
-
-      if (live.text) {
-        const mdHost = el('div', { class: 'assistant-prose md-body is-streaming' });
-        mdHost.append(renderMarkdown(live.text));
-        mdHost.append(el('span', { class: 'stream-caret', 'aria-hidden': 'true' }));
-        liveChildren.push(mdHost);
-      } else if (live.waitingForFirstChunk) {
-        liveChildren.push(
-          el(
-            'div',
-            { class: 'live-waiting', role: 'status' },
-            el('span', { class: 'waiting-dots' }, el('i'), el('i'), el('i')),
-            el('span', { text: '正在思考并等待回复…' })
-          )
-        );
-      }
-      nodes.push(el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren));
-    }
-
-    if (!nodes.length) {
+    if (!nodes.length && !hasLiveVisible) {
       nodes.push(
         el(
           'div',
@@ -707,6 +688,81 @@ export function createConversationView(rootEl, callbacks) {
     }
 
     return nodes;
+  }
+
+  function renderLiveNodes(live) {
+    if (!live.visible) return [];
+    const liveChildren = [];
+    if (live.reasoning) {
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'process-layer live-thinking' },
+          el(
+            'div',
+            { class: 'process-step is-static is-running' },
+            el('span', { class: 'process-step-icon' }, sparkIcon(13)),
+            el('span', { class: 'process-step-label', text: '正在思考…' })
+          ),
+          el('div', { class: 'live-thinking-text', text: live.reasoning })
+        )
+      );
+    }
+
+    // Render deduplicated SSE liveTools
+    for (const lt of live.liveTools) {
+      const isDone = lt.phase === 'tool_execution_end' || lt.status === 'completed' || lt.status === 'error' || lt.status === 'failed';
+      const isErr = lt.status === 'error' || lt.status === 'failed';
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'process-layer', 'data-live-call-id': lt.callId },
+          el(
+            'div',
+            { class: `process-step is-static ${isErr ? 'is-error' : isDone ? 'is-done' : 'is-running'}` },
+            el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+            el('span', { class: 'process-step-label', text: `${isDone ? '已执行' : '正在执行'} · ${lt.name}` }),
+            lt.durationMs != null ? el('span', { class: 'process-step-duration', text: `${lt.durationMs}ms` }) : null,
+            !isDone ? el('span', { class: 'running-pulse-dot inline' }) : null
+          )
+        )
+      );
+    }
+
+    if (!live.liveTools.length && live.toolPlaceholders.length) {
+      for (const tp of live.toolPlaceholders) {
+        liveChildren.push(
+          el(
+            'div',
+            { class: 'process-layer' },
+            el(
+              'div',
+              { class: 'process-step is-static is-running' },
+              el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+              el('span', { class: 'process-step-label', text: `调用工具 · ${tp.name}` }),
+              el('span', { class: 'running-pulse-dot inline' })
+            )
+          )
+        );
+      }
+    }
+
+    if (live.text) {
+      const mdHost = el('div', { class: 'assistant-prose md-body is-streaming' });
+      mdHost.append(renderMarkdown(live.text));
+      mdHost.append(el('span', { class: 'stream-caret', 'aria-hidden': 'true' }));
+      liveChildren.push(mdHost);
+    } else if (live.waitingForFirstChunk) {
+      liveChildren.push(
+        el(
+          'div',
+          { class: 'live-waiting', role: 'status' },
+          el('span', { class: 'waiting-dots' }, el('i'), el('i'), el('i')),
+          el('span', { text: '正在思考并等待回复…' })
+        )
+      );
+    }
+    return [el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren)];
   }
 
   function renderQueueBar(session) {
@@ -1729,41 +1785,11 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
-  function render(store) {
-    const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-    if (!session) {
-      lastRenderedSessionKey = null;
-      textareaEl = null;
-      scrollEl = null;
-      backToBottomEl = null;
-      rootEl.replaceChildren(renderEmptyStage(store));
-      return;
-    }
-
-    const switchingSession = lastRenderedSessionKey !== session.key;
-    const prevScrollTop = scrollEl && !switchingSession ? scrollEl.scrollTop : 0;
-    const prevScrollHeight = scrollEl && !switchingSession ? scrollEl.scrollHeight : 0;
-    const prevClientHeight = scrollEl && !switchingSession ? scrollEl.clientHeight : 0;
-    if (scrollEl && !switchingSession) {
-      stickyBottom = (prevScrollHeight - prevScrollTop - prevClientHeight) < 72;
-    }
-    const wasInputFocused = textareaEl && document.activeElement === textareaEl;
-    const selStart = wasInputFocused ? textareaEl.selectionStart : null;
-    const selEnd = wasInputFocused ? textareaEl.selectionEnd : null;
-
-    if (switchingSession) {
-      stickyBottom = true;
-      lastRenderedSessionKey = session.key;
-    }
-
-    const { diagnosticsGaps } = buildTimelineSegments(session.rows || [], session.commands || [], {
-      isRunning: Boolean(session.running),
-      liveTools: session.liveTools || [],
-    });
-
-    const headerEl = renderHeader(session, store, diagnosticsGaps.length);
-    const timelineNodes = renderTimeline(session, store);
-
+  function ensureStageMounted() {
+    if (stageMounted) return;
+    headerHostEl = el('div', { class: 'chat-header-host' });
+    historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
+    liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
     scrollEl = el(
       'div',
       {
@@ -1771,9 +1797,8 @@ export function createConversationView(rootEl, callbacks) {
         class: 'timeline-scroll',
         onscroll: () => updateBackToBottomVisibility(),
       },
-      el('div', { id: 'timeline', class: 'timeline-column' }, ...timelineNodes)
+      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, liveHostEl)
     );
-
     backToBottomEl = el(
       'button',
       {
@@ -1786,32 +1811,132 @@ export function createConversationView(rootEl, callbacks) {
       arrowDownIcon(13),
       el('span', { text: '回到底部' })
     );
-
-    const queueBar = renderQueueBar(session);
-    const queueConfirm = renderQueueConfirmCard(session, store);
-    const interactions = renderInteractions(session, store);
-    const composer = renderComposer(session, store);
+    dockCardsHostEl = el('div', { class: 'composer-dock-cards' });
+    composerHostEl = el('div', { class: 'composer-host' });
 
     const stage = el(
       'div',
       { class: 'chat-stage' },
-      headerEl,
+      headerHostEl,
       el('div', { class: 'timeline-region' }, scrollEl, backToBottomEl),
       el(
         'div',
         { class: 'composer-dock' },
-        el(
-          'div',
-          { class: 'composer-column' },
-          queueBar,
-          queueConfirm,
-          interactions,
-          composer
-        )
+        el('div', { class: 'composer-column' }, dockCardsHostEl, composerHostEl)
       )
     );
-
     rootEl.replaceChildren(stage);
+    stageMounted = true;
+  }
+
+  function applyScrollAfterTimelineUpdate(forceBottom = false) {
+    if (!scrollEl) return;
+    if (forceBottom || stickyBottom) {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
+    } else {
+      // User is scrolled up reading history: NEVER mutate scrollTop!
+      updateBackToBottomVisibility();
+    }
+  }
+
+  function renderLive(store) {
+    const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
+    if (!session || !stageMounted || lastRenderedSessionKey !== session.key) {
+      render(store);
+      return;
+    }
+
+    const liveEntry = store.liveDrafts.get(session.key);
+    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
+    const { segments, unmatchedLiveTools } = buildTimelineSegments(session.rows || [], session.commands || [], {
+      isRunning: Boolean(session.running),
+      liveTools,
+    });
+    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
+
+    const historySig = computeHistorySignature(session, store, segments, live.visible);
+    if (historySig !== lastHistorySig) {
+      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
+      lastHistorySig = historySig;
+    }
+
+    const liveSig = computeLiveSignature(live);
+    if (liveSig !== lastLiveSig) {
+      liveHostEl.replaceChildren(...renderLiveNodes(live));
+      lastLiveSig = liveSig;
+    }
+
+    applyScrollAfterTimelineUpdate(false);
+  }
+
+  function render(store) {
+    const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
+    if (!session) {
+      stageMounted = false;
+      lastRenderedSessionKey = null;
+      lastHistorySig = '';
+      lastLiveSig = '';
+      headerHostEl = null;
+      scrollEl = null;
+      historyHostEl = null;
+      liveHostEl = null;
+      backToBottomEl = null;
+      dockCardsHostEl = null;
+      composerHostEl = null;
+      textareaEl = null;
+      rootEl.replaceChildren(renderEmptyStage(store));
+      return;
+    }
+
+    const switchingSession = lastRenderedSessionKey !== session.key;
+    if (switchingSession) {
+      stickyBottom = true;
+      lastRenderedSessionKey = session.key;
+      lastHistorySig = '';
+      lastLiveSig = '';
+    }
+
+    const wasInputFocused = Boolean(textareaEl && document.activeElement === textareaEl);
+    const selStart = wasInputFocused ? textareaEl.selectionStart : null;
+    const selEnd = wasInputFocused ? textareaEl.selectionEnd : null;
+
+    ensureStageMounted();
+
+    const liveEntry = store.liveDrafts.get(session.key);
+    const liveTools = liveEntry?.liveTools ?? session.liveTools ?? [];
+    const { segments, unmatchedLiveTools, diagnosticsGaps } = buildTimelineSegments(
+      session.rows || [],
+      session.commands || [],
+      {
+        isRunning: Boolean(session.running),
+        liveTools,
+      }
+    );
+    const live = extractLiveDrafts(liveEntry?.drafts ?? session.drafts ?? [], session.running, unmatchedLiveTools);
+
+    headerHostEl.replaceChildren(renderHeader(session, store, diagnosticsGaps.length));
+
+    const historySig = computeHistorySignature(session, store, segments, live.visible);
+    if (historySig !== lastHistorySig) {
+      historyHostEl.replaceChildren(...renderHistoryNodes(session, store, segments, live.visible));
+      lastHistorySig = historySig;
+    }
+
+    const liveSig = computeLiveSignature(live);
+    if (liveSig !== lastLiveSig) {
+      liveHostEl.replaceChildren(...renderLiveNodes(live));
+      lastLiveSig = liveSig;
+    }
+
+    const dockNodes = [
+      renderQueueBar(session),
+      renderQueueConfirmCard(session, store),
+      renderInteractions(session, store),
+    ].filter(Boolean);
+    dockCardsHostEl.replaceChildren(...dockNodes);
+
+    composerHostEl.replaceChildren(renderComposer(session, store));
 
     if (textareaEl) {
       autoResizeTextarea(textareaEl);
@@ -1823,12 +1948,7 @@ export function createConversationView(rootEl, callbacks) {
       }
     }
 
-    if (stickyBottom) {
-      scrollEl.scrollTop = scrollEl.scrollHeight;
-    } else {
-      scrollEl.scrollTop = prevScrollTop;
-      updateBackToBottomVisibility();
-    }
+    applyScrollAfterTimelineUpdate(switchingSession);
   }
 
   function focusComposer() {
@@ -1839,5 +1959,5 @@ export function createConversationView(rootEl, callbacks) {
     return textareaEl;
   }
 
-  return { render, focusComposer, getTextarea, scrollToBottom };
+  return { render, renderLive, focusComposer, getTextarea, scrollToBottom };
 }

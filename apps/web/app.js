@@ -1239,7 +1239,10 @@ function connectEvents() {
           frameCount: msg.frameCount || 0,
         });
         if (msg.ended) store.liveDrafts.delete(msg.sessionKey);
-        if (msg.sessionKey === store.activeKey) renderConversationAndDrawer();
+        if (msg.sessionKey === store.activeKey) {
+          conversationView.renderLive(store);
+          if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+        }
         return;
       }
       if (type === 'live.reset') {
@@ -1249,7 +1252,10 @@ function connectEvents() {
           telemetry: null,
           frameCount: 0,
         });
-        if (msg.sessionKey === store.activeKey) renderConversationAndDrawer();
+        if (msg.sessionKey === store.activeKey) {
+          conversationView.renderLive(store);
+          if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+        }
         return;
       }
       if (type === 'history.update') {

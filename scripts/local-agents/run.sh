@@ -2,9 +2,14 @@
 set -eu
 umask 077
 cd -- "$(dirname "$0")"
-runtime=/home/17765/Rovewire/.temp/local-agents-final
+repo_root=$(cd -- ../.. && pwd)
+runtime="${ROVEWIRE_LOCAL_STATE:-$repo_root/.local-agents}"
 mkdir -p "$runtime/home" "$runtime/tmp"
-run=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" /usr/bin/node service.mjs)
+env_args=(PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" ROVEWIRE_LOCAL_STATE="$runtime")
+for var in ROVEWIRE_LOCAL_ARTIFACTS ROVEWIRE_ADAPTER_PACKAGES ROVEWIRE_GATEWAY_BIN ROVEWIRE_DSH_BIN ROVEWIRE_LOCAL_PROVIDER ROVEWIRE_LOCAL_MODEL ROVEWIRE_LOCAL_BASE_URL; do
+  if [[ -n "${!var:-}" ]]; then env_args+=("$var=${!var}"); fi
+done
+run=(/usr/bin/env -i "${env_args[@]}" /usr/bin/node service.mjs)
 case "${1:-status}" in
   serve) exec flock --nonblock --conflict-exit-code 75 --close "$runtime/service.lock" "${run[@]}" serve ;;
   start|status|stop|verify|verify-dsh|verify-pi|disable-pi|disable-pi2|disable-dsh) exec "${run[@]}" "${1:-status}" ;;
