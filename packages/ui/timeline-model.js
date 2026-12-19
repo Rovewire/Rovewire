@@ -11,6 +11,10 @@
  */
 
 const RESTRICTED_REASONING_MARKERS = new Set(['[思考内容受限]', 'restricted']);
+const FAILURE_GUIDANCE = new Map([
+  ['authentication', '本轮认证失败。请在当前宿主的独立环境中登录或更新凭据，然后重试。'],
+  ['provider_ineligible', '当前账号或所在地区暂不支持这项服务。请在宿主中确认服务可用性。'],
+]);
 
 export function safeString(value) {
   return typeof value === 'string' ? value : '';
@@ -421,10 +425,10 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   for (const [index, row] of (rows || []).entries()) {
     if (row?.kind !== 'turn') continue;
     const previous = rows[index - 1];
-    const auth = previous?.kind === 'gap' && previous.authTurnId === row.turnId &&
-      (!previous.attemptId || !row.attemptId || previous.attemptId === row.attemptId) &&
+    const matches = previous?.kind === 'gap' && row.turnId && previous.failureTurnId === row.turnId &&
+      previous.attemptId === row.attemptId &&
       /^\d+$/.test(previous.cursor) && String(BigInt(previous.cursor) + 1n) === row.cursor;
-    outcomes.set(row.turnId, { row, auth });
+    outcomes.set(row.turnId, { row, guidance: matches ? FAILURE_GUIDANCE.get(previous.code) : undefined });
   }
 
   const liveByCallId = new Map();
@@ -441,9 +445,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       const latest = outcomes.get(row.turnId);
       if (latest?.row !== row || row.status === 'completed') continue;
       const text = {
-        failed: latest.auth
-          ? '本轮认证失败。请在当前宿主的独立环境中登录或更新凭据，然后重试。'
-          : '本轮执行失败，请在宿主中查看执行记录。',
+        failed: latest.guidance ?? '本轮执行失败，请在宿主中查看执行记录。',
         interrupted: '本轮已中断。',
         unknown: '本轮结果未确认，请先核对宿主记录，避免重复执行。',
       }[row.status];

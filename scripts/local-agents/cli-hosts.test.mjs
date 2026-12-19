@@ -29,6 +29,44 @@ test('durable outcomes render once with authentication guidance only for the mat
   assert.match(project(gap,outcome('unknown')).segments[0].text,/结果未确认/);
 });
 
+test('provider eligibility guidance is scoped to a single failed turn and remains separate from sign-in', () => {
+  const payload = {code:'provider_ineligible',path:'/assistant',disposition:'not_recorded',required:false,recoverable:false};
+  const gap = {kind:'gap.recorded',entity_id:'turn',cursor:'41',payload};
+  const failed = {kind:'turn.changed',cursor:'42',payload:{turn_id:'turn',status:'failed'}};
+  const project = (...records) => buildTimelineSegments(renderHistoryRecords(records));
+  for (const ids of [{},{turn_id:'turn',attempt_id:'attempt'}]) {
+    const result = project({...gap,...ids},{...failed,...ids});
+    assert.equal(result.segments.length,1);
+    assert.equal(result.diagnosticsGaps.length,1);
+    assert.equal(result.segments[0].status,'failed');
+    assert.match(result.segments[0].text,/账号或所在地区.*宿主中确认服务可用性/);
+    assert.doesNotMatch(result.segments[0].text,/认证失败|登录/);
+  }
+  for (const status of ['completed','interrupted','unknown']) {
+    const result = project(gap,{...failed,payload:{turn_id:'turn',status}});
+    assert.ok(result.segments.every(item => !item.text.includes('所在地区')));
+  }
+  const retry = project(gap,failed,{...failed,cursor:'43'});
+  assert.equal(retry.segments.length,1);
+  assert.match(retry.segments[0].text,/执行失败/);
+});
+
+test('incomplete or mismatched assistant gaps leave generic failure guidance intact', () => {
+  const payload = {code:'provider_ineligible',path:'/assistant',disposition:'not_recorded',required:false,recoverable:false};
+  const gap = {kind:'gap.recorded',entity_id:'turn',cursor:'41',attempt_id:'attempt',payload};
+  const failed = {kind:'turn.changed',cursor:'42',attempt_id:'attempt',payload:{turn_id:'turn',status:'failed'}};
+  for (const change of [
+    {entity_id:'other'}, {turn_id:'other'}, {cursor:'40'}, {attempt_id:'other'}, {attempt_id:undefined},
+    {payload:{...payload,required:true}}, {payload:{...payload,recoverable:true}},
+    {payload:{...payload,path:'/tool'}}, {payload:{...payload,disposition:'restricted'}},
+    {payload:{...payload,code:'authentication'}}, {payload:{...payload,code:'another_error'}},
+  ]) {
+    const result = buildTimelineSegments(renderHistoryRecords([{...gap,...change},failed]));
+    assert.equal(result.segments.length,1);
+    assert.match(result.segments[0].text,/执行失败/);
+  }
+});
+
 test('cancellation waits for a new committed outcome for its binding, view and matching turn or attempt', () => {
   const cancelTarget = {key:'key',viewId:'view',cut:'7',turnId:'turn',attemptId:'attempt'};
   const pending = {kind:'warn',text:'pending',cancelTarget};
