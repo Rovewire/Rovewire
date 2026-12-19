@@ -1874,7 +1874,8 @@ export function createConversationView(rootEl, callbacks) {
       if (send) {
         const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
           : store.pendingRequests[session.key] ? '等待确认' : '已受理';
-        outgoingHostEl.replaceChildren(userBubble(send.text, send.files.map(() => ({ type: 'file' })), status));
+        const media = send.files.map((_, index) => ({ type: send.fileKinds?.[index] === 'image' ? 'image' : 'file' }));
+        outgoingHostEl.replaceChildren(userBubble(send.text, media, status));
       } else {
         outgoingHostEl.replaceChildren();
       }

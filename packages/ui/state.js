@@ -401,8 +401,13 @@ export function hasUserEcho(rows, send) {
   return rows.some((row) => {
     if (row.kind !== 'user') return false;
     if (row.clientMessageId) return row.clientMessageId === send.requestId;
-    return /^\d+$/.test(row.cursor) && /^\d+$/.test(send.cut) &&
-      BigInt(row.cursor) > BigInt(send.cut) && row.text?.trim() === send.text.trim();
+    if (!/^\d+$/.test(row.cursor) || !/^\d+$/.test(send.cut) || BigInt(row.cursor) <= BigInt(send.cut)) return false;
+    const images = send.fileKinds?.filter(kind => kind === 'image').length ?? 0;
+    if (row.restrictedTail) {
+      return images === row.restrictedTail.count && row.text.slice(0, row.restrictedTail.textLength).trim() === send.text.trim();
+    }
+    if (images && row.media?.filter(item => item.type === 'image').length !== images) return false;
+    return row.text?.trim() === send.text.trim();
   });
 }
 
