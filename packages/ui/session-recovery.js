@@ -1,3 +1,44 @@
+import { catalogSession } from './state.js';
+
+const RECOVERY_PAGES = 8;
+const RECOVERY_TIMEOUT_MS = 5000;
+
+// Workspace filtering changes cursor scope. Start a separate search without
+// advancing the sidebar or importing unrelated rows into its visible page.
+async function findPagedSession(transport, saved, catalog, current) {
+  const workspace = data => data.workspaces?.find(item => item?.host === saved.host &&
+    item.hostRef === saved.hostRef && item.workspaceId === saved.workspaceId && item.canRead === true);
+  const original = workspace(catalog);
+  if (!saved.hostRef || !original) return null;
+  let writable = original.canContinue === true;
+  const signal = AbortSignal.timeout(RECOVERY_TIMEOUT_MS);
+  const seen = new Set();
+  let page;
+  for (let n = 0; n < RECOVERY_PAGES && !signal.aborted; n++) {
+    let data;
+    try {
+      data = await transport.getCatalog({ host: saved.host, workspace: saved.workspaceId, page, limit: 50, signal });
+    } catch {
+      // A failed lookup must not restart the page scan or change the saved mode.
+      return null;
+    }
+    if (!current() || signal.aborted || !Array.isArray(data?.sessions) || !Array.isArray(data.workspaces)) return null;
+    const host = data.hosts?.[saved.host];
+    const scope = workspace(data);
+    if (host?.state !== 'ready' || host.hostRef !== saved.hostRef || !scope) return null;
+    writable &&= scope.canContinue === true;
+    const entry = catalogSession(data, saved);
+    if (entry) {
+      if (entry.hostRef !== saved.hostRef) return null;
+      return { ...entry, mode: writable && entry.mode === 'continue' ? 'continue' : 'read' };
+    }
+    page = host.next;
+    if (host.hasMore !== true || typeof page !== 'string' || !page || seen.has(page)) return null;
+    seen.add(page);
+  }
+  return null;
+}
+
 // A binding belongs to a single service instance. Only a native session identity
 // and its original access ceiling survive a service restart.
 function matches(session, saved, mode) {
@@ -99,6 +140,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       }
 
       let session;
+      let paged;
       let mode = saved.mode;
       if (saved.instance && saved.instance === status.instance) {
         try {
@@ -112,6 +154,12 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       if (!session) {
         const target = store.restoreBinding(saved);
         if (!target) return unavailable('原会话暂不可用。请检查工作目录与访问权限后刷新列表，草稿仍保存在本机。');
+        if (saved.mode === 'continue' && !catalogSession(catalog, saved)) {
+          paged = await findPagedSession(transport, saved, catalog, current);
+          if (!current()) return;
+          if (!paged) return unavailable('未能确认原会话的访问权限。请在列表中加载更多会话后重新打开，草稿仍保存在本机。');
+          target.mode = paged.mode;
+        }
         mode = target.mode;
         binding = true;
         ({ session } = await transport.bindSession(target));
@@ -123,9 +171,9 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         return unavailable('新连接已有未处理的内容，无法自动合并。请重新打开会话，原草稿仍保存在本机。');
       }
       if (binding) store.sessions.delete(saved.key);
-      const entry = catalog.sessions.find(item => item.host === saved.host && item.workspaceId === saved.workspaceId &&
-        item.nativeHandle && item.nativeHandle === saved.nativeHandle);
+      const entry = catalogSession(catalog, saved);
       if (entry) entry.boundKey = session.key;
+      else if (paged) catalog.sessions.push({ ...paged, mode: session.mode, boundKey: session.key });
 
       // A new binding may inherit only unsent text. Keep requests and file
       // resources tied to their original keys, even if their outcome is unknown.

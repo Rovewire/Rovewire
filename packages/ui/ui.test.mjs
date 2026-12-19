@@ -100,6 +100,134 @@ test('a restarted workbench waits for readiness and rebinds only the original na
   assert.deepEqual(store.selectedFiles, { before: ['previous-resource'] });
 });
 
+function pagedFixture(mode = 'continue') {
+  const fixture = recoveryFixture(mode);
+  const { catalog, original, transport } = fixture;
+  const [target] = catalog.sessions;
+  const workspace = {host: original.host, hostRef: original.hostRef, workspaceId: original.workspaceId,
+    canRead: true, canContinue: true};
+  catalog.workspaces = [workspace];
+  catalog.sessions = Array.from({length: 50}, (_, i) => ({...target, nativeHandle: 'earlier-' + i}));
+  Object.assign(catalog.hosts.agent, {hasMore: true, next: 'all-50'});
+  const page = (sessions, next) => ({
+    hosts: {agent: {hostRef: original.hostRef, state: 'ready', hasMore: Boolean(next), next}},
+    workspaces: [{...workspace}], sessions,
+  });
+  const requests = [];
+  transport.getCatalog = async options => {
+    if (!options) return catalog;
+    requests.push(options);
+    return options.page ? page([target]) : page(catalog.sessions.slice(0, 50), 'local-50');
+  };
+  return {...fixture, requests, target, page};
+}
+
+test('the 51st session keeps continuation access after a restart without consuming the sidebar cursor', async () => {
+  const { store, recovery, requests, calls, catalog } = pagedFixture();
+  await recovery.open();
+  assert.equal(store.sessions.get('after')?.mode, 'continue');
+  assert.deepEqual(requests.map(({host, workspace, page}) => [host, workspace, page]),
+    [['agent', 'local', undefined], ['agent', 'local', 'local-50']]);
+  assert.deepEqual(calls.at(-1), ['bind', {host: 'agent', workspaceId: 'local', nativeHandle: 'native', mode: 'continue'}]);
+  assert.equal(catalog.hosts.agent.next, 'all-50');
+  assert.equal(catalog.sessions.length, 51);
+  assert.equal(catalog.sessions.at(-1).boundKey, 'after');
+  assert.equal(store.drafts.after, 'unsent text');
+  assert.deepEqual(store.pendingRequests, {before: {requestId: 'unsettled'}});
+});
+
+test('paged recovery honors both the saved ceiling and a stricter current entry or workspace', async () => {
+  for (const mode of ['read', 'legacy', 'entry', 'workspace', 'changed']) {
+    const { original, catalog, calls, store, transport, target, requests, recovery } = pagedFixture();
+    if (mode === 'read') original.mode = 'read';
+    if (mode === 'legacy') delete original.mode;
+    if (mode === 'entry') target.mode = 'read';
+    if (mode === 'workspace') catalog.workspaces[0].canContinue = false;
+    if (mode === 'changed') {
+      const getCatalog = transport.getCatalog;
+      transport.getCatalog = async options => {
+        const data = await getCatalog(options);
+        if (options && !options.page) data.workspaces[0].canContinue = false;
+        return data;
+      };
+    }
+    await recovery.open();
+    assert.equal(calls.at(-1)[1].mode, 'read');
+    assert.equal(store.sessions.get('after').mode, 'read');
+    if (mode === 'read' || mode === 'legacy') assert.equal(requests.length, 0);
+  }
+});
+
+test('a scoped search rejects missing sessions, changed installations and inaccessible or incomplete pages', async () => {
+  for (const scenario of ['removed', 'denied', 'replaced', 'wrong-workspace', 'foreign-handle',
+    'entry-host', 'error', 'offline', 'incomplete', 'missing-cursor', 'repeated-cursor', 'large']) {
+    const { transport, calls, catalog, target, recovery, timers, store, page } = pagedFixture();
+    if (scenario === 'denied') catalog.workspaces[0].canRead = false;
+    let reads = 0;
+    transport.getCatalog = async options => {
+      if (!options) return catalog;
+      if (++reads > 8) throw Error('Exceeded lookup budget');
+      if (scenario === 'error') throw Object.assign(Error(), {status: 503});
+      if (scenario === 'incomplete') return {};
+      if (scenario === 'large') return page([], String(reads));
+      if (scenario === 'repeated-cursor') return page([], 'repeat');
+      const data = page(scenario === 'removed' ? [] : [target]);
+      if (scenario === 'offline') data.hosts.agent.state = 'error';
+      if (scenario === 'missing-cursor') {
+        data.sessions = [];
+        data.hosts.agent.hasMore = true;
+      }
+      if (scenario === 'replaced') data.hosts.agent.hostRef = 'agent:other';
+      if (scenario === 'wrong-workspace') data.workspaces[0].workspaceId = 'other';
+      if (scenario === 'foreign-handle') target.workspaceId = 'other';
+      if (scenario === 'entry-host') target.hostRef = 'agent:other';
+      return data;
+    };
+    await recovery.open();
+    assert.equal(reads, ({denied: 0, 'repeated-cursor': 2, large: 8})[scenario] ?? 1, scenario);
+    assert.deepEqual(calls, ['status'], scenario);
+    assert.equal(store.activeKey, null, scenario);
+    assert.equal(store.notice.kind, 'warn', scenario);
+    assert.equal(store.drafts.before, 'unsent text', scenario);
+    assert.equal(timers.size, 0, scenario);
+  }
+});
+
+test('an expired catalog lookup preserves the continuation pointer and unsent draft', async t => {
+  const { original, recovery, store, timers, requests, calls } = pagedFixture();
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => controller.signal);
+  const lookup = recovery.open();
+  controller.abort();
+  await lookup;
+  assert.equal(requests.length, 0);
+  assert.deepEqual(calls, ['status']);
+  assert.equal(store.drafts.before, 'unsent text');
+  assert.equal(original.mode, 'continue');
+  assert.equal(timers.size, 0);
+});
+
+test('switching sessions while loading an older page prevents a late bind or draft migration', async () => {
+  const { recovery, store, transport, catalog, calls, page, target } = pagedFixture();
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  transport.getCatalog = async options => {
+    if (!options) return catalog;
+    started.resolve();
+    return pending.promise;
+  };
+  const loading = recovery.open();
+  await started.promise;
+  recovery.select();
+  store.activeKey = 'new-selection';
+  pending.resolve(page([target]));
+  await loading;
+  assert.deepEqual(calls, ['status']);
+  assert.equal(store.activeKey, 'new-selection');
+  assert.deepEqual(store.drafts, {before: 'unsent text'});
+  assert.equal(catalog.sessions.length, 50);
+});
+
 test('a transient disconnect reuses a live binding and recovers an evicted binding without gaining access', async () => {
   const { recovery, status, store, transport, calls } = recoveryFixture('read');
   status.instance = 'original';

@@ -7,6 +7,36 @@ import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
 import {hasUserEcho} from '../../packages/ui/state.js';
 import {buildTimelineSegments} from '../../packages/ui/timeline-model.js';
+import {createHttpTransport} from '../../packages/ui/transport.js';
+
+test('catalog paging preserves the original host, workspace, opaque cursor and read-only status', async t => {
+  const operations = {'session.create':{enabled:true},'message.submit':{enabled:true}};
+  const catalogCalls = [];
+  const hub = new SessionHub({refs:{agent:'agent:local',other:'other:local'},state:{gateway:'connected'},
+    call:async (op,target,body) => {
+      if (op === 'host.describe') return {hosts:[{host_ref:'agent:local',operations}],failures:[]};
+      catalogCalls.push([op,target,body]);
+      return {has_more:false,workspaces:[{workspace_id:'local+docs'}],sessions:[
+        {workspace_id:'local+docs',native_handle:'saved',read_only:true,pending_interactions_summary:{count:0}},
+      ]};
+    }});
+  const signal = AbortSignal.timeout(5000);
+  t.mock.method(globalThis,'fetch',async (path,options) => {
+    assert.equal(options.method,'GET');
+    assert.equal(options.signal,signal);
+    const url = new URL(path,'http://localhost');
+    assert.equal(url.pathname,'/api/catalog');
+    const {host,workspace,page,limit} = Object.fromEntries(url.searchParams);
+    return Response.json(await hub.catalog({hostFilter:host,workspaceFilter:workspace,page,limit:Number(limit)}));
+  });
+  const data = await createHttpTransport().getCatalog({
+    host:'agent',workspace:'local+docs',page:'a/b?c&d=e',limit:50,signal,
+  });
+  assert.deepEqual(catalogCalls,[['catalog.list',{host_ref:'agent:local'},
+    {workspace_ids:['local+docs'],page:'a/b?c&d=e',limit:50}]]);
+  assert.deepEqual(Object.keys(data.hosts),['agent']);
+  assert.equal(data.sessions[0].mode,'read');
+});
 
 test('restricted image projections retire only the matching optimistic send and keep repeated turns', () => {
   const prompt = 'read the screenshot';

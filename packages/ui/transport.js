@@ -77,7 +77,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post('/api/sessions/'+encodeURIComponent(key)+'/'+op,{requestId:crypto.randomUUID(), ...body});
     },
 
-    getCatalog({ host = '', workspace = '', query = '', page = '', limit } = {}) {
+    getCatalog({ host = '', workspace = '', query = '', page = '', limit, signal } = {}) {
       const params = new URLSearchParams();
       if (host) params.set('host', host);
       if (workspace) params.set('workspace', workspace);
@@ -85,7 +85,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       if (page) params.set('page', page);
       if (limit) params.set('limit', String(limit));
       const qs = params.toString();
-      return get('/api/catalog' + (qs ? `?${qs}` : ''));
+      return requestJson('GET', '/api/catalog' + (qs ? `?${qs}` : ''), undefined, signal);
     },
 
     createSession({ host, workspaceId }) {
