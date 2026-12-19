@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { here, root, dshBin, ip, packages, gateway, model, baseURL, provider, runtimeEnvOverrides } from './paths.mjs';
+import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, runtimeEnvOverrides } from './paths.mjs';
 
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
 const secret = () => randomBytes(32).toString('hex');
@@ -74,14 +74,13 @@ export function hostSpec(host, identity) {
       '--profile','local','--host',ip,'--port','17861','--no-open']
   };
   const { port, auth, instance, data } = installations.find(i => i.host === host);
-  const dist = pi + '/node_modules/@earendil-works/pi-coding-agent/dist';
   return {
     env: { ...env, PI_CODING_AGENT_DIR: agent, PI_CODING_AGENT_SESSION_DIR: root + '/sessions',
       ROVEWIRE_PI_LOG: piExtLog },
     args: [pi + '/dist/cli.js','serve','--address',ip + ':' + port,'--token-file',auth,
       '--instance-id',instance,'--data-dir',data,'--agent-dir',agent,'--session-dir',root + '/sessions',
       '--workspaces-json', JSON.stringify([{ id: 'local-pi', title: 'Rovewire', path: workspace, ...grants(identity) }]),
-      '--pi-cli',dist + '/cli.js','--pi-package',dist + '/index.js','--provider',provider,'--model',model,
+      '--pi-cli',piDist + '/cli.js','--pi-package',piDist + '/index.js','--provider',provider,'--model',model,
       '--tools','read,bash,grep,find,ls,write,edit','--extensions-json', JSON.stringify([piExtension])]
   };
 }
