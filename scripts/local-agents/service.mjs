@@ -333,8 +333,9 @@ const web = http.createServer(async (req, res) => {
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
         if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
           throw Object.assign(Error(),{code:'grant_denied'});
-        const data = await transport.hostExchange(request);
-        if (['session.bind','session.create'].includes(x.op)) hub.register(x.target,data.result);
+        const exchange = () => transport.hostExchange(request);
+        const data = ['session.bind','session.create'].includes(x.op)
+          ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});
       } catch (err) {
         if (err.stage && err.effect) {
