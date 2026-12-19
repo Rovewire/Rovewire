@@ -234,6 +234,132 @@ test('tool completion updates the original call before trailing prose', () => {
   assert.equal(rows[0].blocks[0].kind,'tool');
 });
 
+function capacityFixture() {
+  const target = {host_ref:'host',workspace_id:'workspace'};
+  const manifest = {profile_epoch:'1',content:['text'],operations:{
+    'message.submit':{enabled:true,modes:['start'],placements:[]},'model.select':{enabled:false,scopes:[]},
+  }};
+  const opened = key => ({binding_id:key,session_id:key,session:{native_handle:key},manifest,
+    mode:'continue',persisted:false});
+  const writes = [];
+  const hub = new SessionHub({refs:{agent:'host'},call:async (op,target,body,id) => {
+    if (op === 'state.read') return {profile_epoch:'1',state:'idle',capabilities:manifest,controls:{},
+      pending_interactions_summary:{count:0}};
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    writes.push([op,id]);
+    return opened(body.native_handle ?? id);
+  }});
+  hub.manifests.set('host',manifest);
+  const create = requestId => hub.createSession({host:'agent',workspaceId:'workspace',requestId});
+  return {hub,target,create,opened,writes};
+}
+
+test('a full non-evictable workbench rejects creation before the host writes but can reopen a binding', async () => {
+  const {hub,create,writes} = capacityFixture();
+  for (let i=0;i<16;i++) await create(String(i));
+  await assert.rejects(create('extra'),{code:'backpressure'});
+  assert.equal(writes.length,16);
+  const bound = await hub.bindSession({host:'agent',workspaceId:'workspace',nativeHandle:'0',mode:'continue',requestId:'again'});
+  assert.equal(bound.key,'0');
+  assert.equal(hub.sessions.size,16);
+});
+
+test('raw exchange and workbench opens contend for the same final slot without blocking reads', async () => {
+  const {hub,target,create,opened,writes} = capacityFixture();
+  for (let i=0;i<15;i++) hub.register(target,opened(String(i)));
+  const pending = Promise.withResolvers();
+  const request = {op:'session.create',target,body:{profile:{}}};
+  const opening = hub.openExchange(request,() => pending.promise);
+  await assert.rejects(create('extra'),{code:'backpressure'});
+  await assert.rejects(hub.bindSession({host:'agent',workspaceId:'workspace',nativeHandle:'0',mode:'read'}),
+    {code:'backpressure'});
+  assert.throws(() => hub.register(target,opened('racing')), {code:'backpressure'});
+  await hub.syncSession(hub.requireSession('0'));
+  assert.deepEqual(writes,[]);
+  const data = {result:opened('last'),request_id:'one'};
+  pending.resolve(data);
+  const accepted = await opening;
+  assert.equal(accepted.data,data);
+  assert.equal(accepted.entry,hub.requireSession('last'));
+  assert.equal(hub.sessions.size,16);
+});
+
+test('a failed exchange releases its empty slot, while an accepted open survives a subsequent read failure', async () => {
+  const {hub,target,opened,create,writes} = capacityFixture();
+  for (let i=0;i<15;i++) hub.register(target,opened(String(i)));
+  await assert.rejects(hub.openExchange({op:'session.create',target},async () => { throw Error('denied'); }),/denied/);
+  const call = hub.call;
+  hub.call = async (...args) => {
+    if (args[0] === 'state.read') throw Error('offline');
+    return call(...args);
+  };
+  await assert.rejects(create('accepted'),/offline/);
+  assert.equal(hub.requireSession('accepted').key,'accepted');
+  assert.equal(hub.sessions.size,16);
+  await assert.rejects(create('overflow'),{code:'backpressure'});
+  assert.deepEqual(writes,[['session.create','accepted']]);
+});
+
+test('only an idle persisted window can be retired and a rejected open puts it back without retrying', async () => {
+  const {hub,target,opened,create,writes} = capacityFixture();
+  for (let i=0;i<16;i++) hub.register(target,{...opened(String(i)),persisted:i<4});
+  hub.sessions.get('0').controller = new AbortController();
+  hub.sessions.get('1').flight = Promise.resolve();
+  hub.sessions.get('2').running = true;
+  const idle = hub.sessions.get('3');
+  const pending = Promise.withResolvers();
+  const call = hub.call;
+  hub.call = (...args) => {
+    if (args[0] !== 'session.create') return call(...args);
+    writes.push([args[0],args[3]]);
+    return pending.promise;
+  };
+  const opening = create('request');
+  assert.equal(hub.sessions.has('3'),false);
+  await assert.rejects(hub.openExchange({op:'session.create',target},() => assert.fail('Unexpected write')),
+    {code:'backpressure'});
+  pending.reject(Error('lost reply'));
+  await assert.rejects(opening,/lost reply/);
+  assert.equal(hub.sessions.size,16);
+  assert.equal(hub.requireSession('3'),idle);
+  assert.deepEqual(writes,[['session.create','request']]);
+  hub.call = call;
+  await create('next');
+  assert.equal(hub.sessions.has('3'),false);
+  assert.equal(hub.sessions.size,16);
+});
+
+test('reopening a binding protects its slot until the host settles access', async () => {
+  const {hub,target,opened,create,writes} = capacityFixture();
+  for (let i=0;i<16;i++) hub.register(target,{...opened(String(i)),persisted:i===0});
+  const pending = Promise.withResolvers();
+  const request = {op:'session.bind',target,body:{native_handle:'0',mode:'continue'}};
+  const first = hub.openExchange(request,() => pending.promise);
+  const second = await hub.openExchange(request,async () => ({result:opened('0')}));
+  assert.equal(second.entry,hub.requireSession('0'));
+  await assert.rejects(create('extra'),{code:'backpressure'});
+  assert.deepEqual(writes,[]);
+  pending.reject(Error('access denied'));
+  await assert.rejects(first,/access denied/);
+  await create('next');
+  assert.equal(hub.sessions.size,16);
+});
+
+test('a failed registration or an idempotent response does not discard another window', async () => {
+  const {hub,target,opened} = capacityFixture();
+  for (let i=0;i<16;i++) hub.register(target,{...opened(String(i)),persisted:i===0});
+  const request = {op:'session.create',target,body:{profile:{}}};
+  const idle = hub.sessions.get('0');
+  await assert.rejects(hub.openExchange(request,async () => ({result:{...opened('bad'),manifest:null}})));
+  for (const key of ['1','0']) {
+    const entry = hub.sessions.get(key);
+    const replay = await hub.openExchange(request,async () => ({result:opened(key)}));
+    assert.equal(replay.entry,entry);
+    assert.equal(hub.sessions.get('0'),idle);
+    assert.equal(hub.sessions.size,16);
+  }
+});
+
 test('seventeenth binding retires the least recently used inactive window', () => {
   const hub = new SessionHub({refs:{alternate:'host'}});
   const open = i => hub.register({host_ref:'host'}, {binding_id:String(i),manifest:{operations:{}},session:{},persisted:true});

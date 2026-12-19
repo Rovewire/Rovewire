@@ -5,6 +5,7 @@ import { mergeLive } from '../../packages/ui/session-stream.js';
 import { attachmentPolicy } from '../../packages/ui/attachments.js';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
+const SESSION_LIMIT = 16;
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
 const toolRow = b => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
@@ -135,6 +136,7 @@ export function renderHistoryRecords(records) {
 }
 
 export class SessionHub {
+  #reserved = 0;
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
@@ -205,20 +207,56 @@ export class SessionHub {
     return {environment:'本机 · ' + process.platform, gateway:this.state.gateway, hosts, sessions, workspaces};
   }
 
+  #makeRoom() {
+    if (this.sessions.size + this.#reserved < SESSION_LIMIT) return;
+    const victim = [...this.sessions.values()].find(v =>
+      v.persisted && !v.controller && !v.flight && !v.running && !v.reopening);
+    if (!victim) fail('backpressure');
+    this.sessions.delete(victim.key);
+    return victim;
+  }
+
+  async openExchange({op, target, body}, exchange, {sync = false} = {}) {
+    // A bind can reuse a slot, but the host must still check current access.
+    const existing = op === 'session.bind' && body.native_handle && [...this.sessions.values()].find(e =>
+      e.hostRef === target.host_ref && e.workspaceId === target.workspace_id &&
+      e.nativeHandle === body.native_handle && e.mode === body.mode);
+    let retired, data, entry;
+    if (existing) existing.reopening = (existing.reopening ?? 0) + 1;
+    else {
+      retired = this.#makeRoom();
+      this.#reserved++;
+    }
+    try {
+      try {
+        data = await exchange();
+      } finally {
+        // Consume the reservation synchronously in register, without another await.
+        if (existing) existing.reopening--;
+        else this.#reserved--;
+      }
+      const key = data.result.binding_id;
+      const known = this.sessions.has(key);
+      if (!known && retired && retired.key === key) this.sessions.set(key, retired);
+      entry = this.register(target, data.result);
+      if (!known) retired = undefined;
+    } finally {
+      if (retired && !this.sessions.has(retired.key)) this.sessions.set(retired.key, retired);
+    }
+    if (sync) await this.syncSession(entry);
+    return {data, entry};
+  }
+
   register(target, opened) {
     const host = Object.keys(this.refs).find(h => this.refs[h] === target.host_ref);
     if (!host) fail('grant_denied');
     const key = opened.binding_id;
     if (this.sessions.has(key)) return this.requireSession(key);
-    if (this.sessions.size >= 16) {
-      const victim = [...this.sessions.values()].find(v => !v.controller && !v.flight && !v.running && v.persisted);
-      if (!victim) fail('backpressure');
-      this.sessions.delete(victim.key);
-    }
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
       title:opened.session.title || "新会话", nativeHandle:opened.session.native_handle, persisted:opened.persisted,
       target:{binding_id:key, session_id:opened.session_id}, features:enabled(opened.manifest), pending:[],
       changes:new Map(), generation:0};
+    this.#makeRoom();
     this.sessions.set(key, e);
     return e;
   }
@@ -228,9 +266,9 @@ export class SessionHub {
     const manifest = this.manifests.get(host_ref);
     if (!manifest || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
-    const opened = await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch});
-    const e = this.register(target, opened);
-    await this.syncSession(e);
+    const {entry:e} = await this.openExchange({op, target, body}, async () => ({
+      result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch}),
+    }), {sync:true});
     return this.snapshot(e);
   }
   createSession(input) { return this.open(input, 'session.create', {profile:{}}); }
