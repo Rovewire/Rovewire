@@ -108,8 +108,9 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
   if (!wsId) return null;
 
   const list = Array.isArray(workspaces) ? workspaces : [];
+  // Host-local IDs such as "local" can overlap while a catalog is refreshing.
   const exact = list.find((w) => w.workspaceId === wsId && (!host || w.host === host))
-    || list.find((w) => w.workspaceId === wsId);
+    || list.find((w) => w.workspaceId === wsId && !w.host);
 
   const rawPath =
     (typeof exact?.path === 'string' && exact.path.trim()) ? exact.path.trim()

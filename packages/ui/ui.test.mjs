@@ -630,6 +630,16 @@ test('buildTimelineSegments handles R3 three-state tools, DSH JSON args, Pi diff
   assert.equal(formatToolError({ code: 'E1', name: 'Err', reason: 'boom' }), '[E1] Err: boom');
 });
 
+test('workspace names remain scoped to the active host while its catalog reloads', () => {
+  const other = { host: 'antigravity', workspaceId: 'local', label: 'local · Antigravity' };
+  const shared = { workspaceId: 'local', name: 'Shared project' };
+  const current = { host: 'claude-code', workspaceId: 'local', label: 'local · Claude Code' };
+  assert.equal(resolveWorkspaceName('local', current.host, [other]), 'local');
+  assert.equal(resolveWorkspaceName('local', current.host, [other, shared]), 'Shared project');
+  assert.equal(resolveWorkspaceName('local', current.host, [other, shared, current]), current.label);
+  assert.equal(resolveWorkspaceName('local', other.host, [current, other]), other.label);
+});
+
 test('workspace grouping keys by normalized full path, disambiguates colliding basenames, and avoids UUIDs', () => {
   const workspaces = [
     { host: 'dsh', workspaceId: 'ws-a', path: '/work/frontend/app/' },

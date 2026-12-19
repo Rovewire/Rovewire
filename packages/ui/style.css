@@ -1080,6 +1080,7 @@ button:disabled {
   background: var(--surface-l0);
 }
 .chat-topbar-left {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1088,6 +1089,20 @@ button:disabled {
 }
 .mobile-back-btn {
   display: none;
+}
+.chat-workspace {
+  flex: none;
+  max-width: 34%;
+  padding-inline-end: 8px;
+  border-inline-end: 1px solid var(--border-l2);
+  color: var(--text-secondary);
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@container (max-width: 330px) {
+  .chat-workspace { display: none; }
 }
 .chat-title {
   margin: 0;
@@ -2412,7 +2427,6 @@ button:disabled {
     gap: 4px;
     padding: 0 10px;
   }
-  .chat-topbar-left,
   .chat-topbar-right {
     gap: 3px;
   }
@@ -2937,7 +2951,6 @@ button, input, select, textarea { accent-color: var(--accent); }
   .composer-dock .composer-bar .model-chip-text { max-width: 112px; }
 }
 @media (max-height: 320px) {
-  .chat-topbar { height: 36px; }
   .composer-dock { padding-top: 0; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
   .composer-column { max-height: calc(100dvh - 90px); }
   .composer-textarea { max-height: 54px; }

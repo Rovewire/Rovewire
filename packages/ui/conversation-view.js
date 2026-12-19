@@ -1710,6 +1710,7 @@ export function createConversationView(rootEl, callbacks) {
     const connection = !store.sseConnected ? '正在重连'
       : !store.status?.hosts?.[session.host]?.connected ? '未连接' : '';
     const indicator = connection || statusTitle;
+    const context = dirName?.endsWith(` · ${host}`) ? dirName : [host, dirName].filter(Boolean).join(' / ');
 
     return el(
       'header',
@@ -1727,9 +1728,11 @@ export function createConversationView(rootEl, callbacks) {
           },
           backIcon(19)
         ),
+        agentIcon(host, 20, { announce: true }),
+        dirName && el('span', { class: 'chat-workspace', text: dirName, title: dirName }),
         el('h1', {
           class: 'chat-title', text: session.title || '会话',
-          title: [host, dirName, session.title].filter(Boolean).join(' / '),
+          title: [context, session.title].filter(Boolean).join(' / '),
         })
       ),
       el(
