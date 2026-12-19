@@ -56,7 +56,7 @@ pub struct InstanceLock {
     path: PathBuf,
     record: InstanceLockRecord,
     // Never unlink the guard: another process may already have its file open.
-    _guard: fs::File,
+    guard: fs::File,
 }
 
 impl InstanceLock {
@@ -125,7 +125,7 @@ impl InstanceLock {
         Ok(LockAcquisition::Acquired(Self {
             path,
             record,
-            _guard: guard,
+            guard,
         }))
     }
 
@@ -141,9 +141,30 @@ impl InstanceLock {
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        // The guard is still held until after this cleanup.
-        if read_lock_record(&self.path).as_ref() == Some(&self.record) {
-            let _ = fs::remove_file(&self.path);
+        // Remove only our own record while the guard still excludes a successor.
+        let cleanup = if read_lock_record(&self.path).as_ref() == Some(&self.record) {
+            fs::remove_file(&self.path)
+        } else {
+            Ok(())
+        };
+        // Closing this handle alone can leave the lock held by an inherited duplicate.
+        let release = self.guard.unlock();
+
+        if let Err(error) = cleanup
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "rovewire-gateway: could not remove instance record: {:?}",
+                error.kind()
+            );
+        }
+        if let Err(error) = release {
+            let _ = writeln!(
+                std::io::stderr(),
+                "rovewire-gateway: could not unlock instance guard: {:?}",
+                error.kind()
+            );
         }
     }
 }
@@ -658,4 +679,44 @@ fn pid_is_alive(pid: u32) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn pid_is_alive(_pid: u32) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn dropping_instance_releases_guard_while_duplicate_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let acquire = || {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            match InstanceLock::acquire(
+                dir.path(),
+                "test".into(),
+                "gateway.json".into(),
+                address,
+                None,
+            )
+            .expect("the data directory should be available")
+            {
+                LockAcquisition::Acquired(owner) => owner,
+                LockAcquisition::AlreadyRunning(_) => panic!("unexpected existing owner"),
+            }
+        };
+
+        let first = acquire();
+        // Model a descriptor inherited by a concurrent child before exec.
+        let duplicate = first.guard.try_clone().unwrap();
+        drop(first);
+        assert!(!dir.path().join(LOCK_FILE).try_exists().unwrap());
+        assert!(dir.path().join(GUARD_FILE).is_file());
+
+        let second = acquire();
+        drop(duplicate);
+        assert_eq!(
+            read_instance_lock(dir.path()).as_ref(),
+            Some(second.record())
+        );
+    }
 }
