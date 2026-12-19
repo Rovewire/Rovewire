@@ -383,7 +383,7 @@ export function createConversationView(rootEl, callbacks) {
       },
       chevronIcon(12, collapsed ? '' : 'is-open'),
       el('span', { class: 'process-group-text', text: group.summary }),
-      group.isActive ? el('span', { class: 'running-pulse-dot inline' }) : null,
+      group.isActive ? el('span', { class: 'status-dot is-running inline' }) : null,
       group.hasError ? el('span', { class: 'process-step-status is-error', text: '含失败步骤' }) : null
     );
 
@@ -708,7 +708,7 @@ export function createConversationView(rootEl, callbacks) {
             el('span', { class: 'process-step-icon' }, terminalIcon(13)),
             el('span', { class: 'process-step-label', text: `${isDone ? '已执行' : '正在执行'} · ${lt.name}` }),
             lt.durationMs != null ? el('span', { class: 'process-step-duration', text: `${lt.durationMs}ms` }) : null,
-            !isDone ? el('span', { class: 'running-pulse-dot inline' }) : null
+            !isDone ? el('span', { class: 'status-dot is-running inline' }) : null
           )
         )
       );
@@ -725,7 +725,7 @@ export function createConversationView(rootEl, callbacks) {
               { class: 'process-step is-static is-running' },
               el('span', { class: 'process-step-icon' }, terminalIcon(13)),
               el('span', { class: 'process-step-label', text: `调用工具 · ${tp.name}` }),
-              el('span', { class: 'running-pulse-dot inline' })
+              el('span', { class: 'status-dot is-running inline' })
             )
           )
         );
@@ -1567,9 +1567,11 @@ export function createConversationView(rootEl, callbacks) {
     }
 
     const draftValue = store.drafts[session.key] ?? '';
+    let queueButton;
     textareaEl = el('textarea', {
       id: 'composer-input',
       class: 'composer-textarea',
+      'aria-label': '输入消息',
       rows: 1,
       disabled: isReadOnly || store.selectingSession,
       placeholder: isReadOnly
@@ -1577,10 +1579,11 @@ export function createConversationView(rootEl, callbacks) {
         : store.claimedCommand
           ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
           : triggersPendingRestore
-            ? '发送首条消息恢复会话后，即可启用 @ 文件与 / 命令候选…'
-            : '发送消息，输入 @ 引用文件，行首输入 / 查命令…',
+            ? '发送首条消息后可用 @ 和 /'
+            : '输入消息，@ 引用文件，/ 查看命令',
       oninput: (e) => {
         autoResizeTextarea(e.target);
+        if (queueButton) queueButton.hidden = !e.target.value.trim();
         callbacks.onInputDraft?.(e.target.value, e.target.selectionStart);
       },
       onclick: (e) => callbacks.onCursorMove?.(e.target.selectionStart),
@@ -1590,21 +1593,19 @@ export function createConversationView(rootEl, callbacks) {
 
     const rightActions = [];
     if (canCancel || isCancelling) {
-      if (draftValue.trim() && !isReadOnly && hostOnline) {
-        rightActions.push(
-          el(
-            'button',
-            {
-              id: 'queue-send-btn',
-              disabled: store.selectingSession || sending,
-              class: 'btn-secondary composer-queue-send-btn',
-              type: 'button',
-              title: '加入队列 / 引导',
-              onclick: () => callbacks.onSend?.(),
-            },
-            sendIcon(14)
-          )
-        );
+      if (!isReadOnly && hostOnline) {
+        // Keep the same textarea mounted while composing, including during IME input.
+        queueButton = el('button', {
+          id: 'queue-send-btn',
+          class: 'btn-secondary composer-queue-send-btn',
+          type: 'button',
+          hidden: !draftValue.trim(),
+          disabled: store.selectingSession || store.uploading || sending,
+          title: '发送后续消息',
+          'aria-label': '发送后续消息',
+          onclick: () => callbacks.onSend?.(),
+        }, sendIcon(16));
+        rightActions.push(queueButton);
       }
       rightActions.push(
         el(
@@ -1634,7 +1635,7 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
           },
-          sendIcon(16)
+          sendIcon(18)
         )
       );
     }
@@ -1701,13 +1702,13 @@ export function createConversationView(rootEl, callbacks) {
     const isCancelling = store.cancelling.has(session.key);
 
     let statusDotClass = 'is-good';
-    let statusTitle = '空闲';
+    let statusTitle = '就绪';
     if (isCancelling) {
       statusDotClass = 'is-warn';
       statusTitle = '正在停止';
     } else if (session.pending?.length > 0 || session.pendingKinds?.length > 0) {
       statusDotClass = 'is-warn';
-      statusTitle = '等我处理';
+      statusTitle = '待处理';
     } else if (session.running) {
       statusDotClass = 'is-running';
       statusTitle = '运行中';
@@ -1715,6 +1716,11 @@ export function createConversationView(rootEl, callbacks) {
       statusDotClass = 'is-muted';
       statusTitle = '只读';
     }
+
+    const host = hostLabel(session.host, store.status);
+    const connection = !store.sseConnected ? '正在重连'
+      : !store.status?.hosts?.[session.host]?.connected ? '未连接' : '';
+    const indicator = connection ? `${connection} · 上次状态：${statusTitle}` : statusTitle;
 
     return el(
       'header',
@@ -1730,21 +1736,22 @@ export function createConversationView(rootEl, callbacks) {
             title: '返回会话列表',
             onclick: () => callbacks.onBackToList?.(),
           },
-          backIcon(16)
+          backIcon(19)
         ),
-        dirName ? el('span', { class: 'chat-dir-crumb', text: dirName }) : null,
+        dirName ? el('span', { class: 'chat-dir-crumb', text: dirName, title: dirName }) : null,
         dirName ? el('span', { class: 'chat-crumb-sep', text: '/' }) : null,
-        el('h1', { class: 'chat-title', text: session.title || '会话' })
+        el('h1', { class: 'chat-title', text: session.title || '会话', title: session.title })
       ),
       el(
         'div',
         { class: 'chat-topbar-right' },
         el(
           'div',
-          { class: 'chat-host-indicator', title: `${hostLabel(session.host, store.status)} · ${statusTitle}` },
-          agentIcon(session.host, 16),
-          el('span', { class: 'chat-host-name', text: hostLabel(session.host, store.status) }),
-          el('span', { class: `status-dot ${statusDotClass}` })
+          { class: 'chat-host-indicator', 'aria-label': `${host} · ${indicator}`, title: `${host} · ${indicator}`, role: 'status' },
+          agentIcon(session.host, 18),
+          el('span', { class: 'chat-host-name', text: host }),
+          el('span', { class: `status-dot ${connection ? 'is-warn' : statusDotClass}` }),
+          el('span', { class: 'chat-host-status', text: connection || statusTitle })
         ),
         el(
           'button',
@@ -1755,7 +1762,7 @@ export function createConversationView(rootEl, callbacks) {
             title: '同步当前会话状态与历史',
             onclick: () => callbacks.onSyncSession?.(),
           },
-          refreshIcon(14)
+          refreshIcon(17)
         ),
         el(
           'button',
@@ -1766,7 +1773,7 @@ export function createConversationView(rootEl, callbacks) {
             title: gapCount > 0 ? `诊断与文件抽屉（含 ${gapCount} 条已隔离适配记录）` : '诊断与文件抽屉',
             onclick: () => callbacks.onToggleDiagnostics?.('session'),
           },
-          pulseIcon(14)
+          pulseIcon(17)
         )
       )
     );

@@ -269,17 +269,8 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
     };
   });
 
-  const counts = {
-    all: enriched.length,
-    awaiting: enriched.filter((s) => s.awaiting).length,
-    running: enriched.filter((s) => s.running).length,
-  };
-
   let filtered = enriched;
   if (hostFilter) filtered = filtered.filter((s) => s.host === hostFilter);
-  if (statusFilter === 'awaiting') filtered = filtered.filter((s) => s.awaiting);
-  else if (statusFilter === 'running') filtered = filtered.filter((s) => s.running);
-
   const q = String(searchQuery || '').trim().toLowerCase();
   if (q) {
     filtered = filtered.filter((s) =>
@@ -290,6 +281,15 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
       String(s.sessionId || '').toLowerCase().includes(q)
     );
   }
+
+  // The counters describe the current search and host, before selecting a state.
+  const counts = {
+    all: filtered.length,
+    awaiting: filtered.filter((s) => s.awaiting).length,
+    running: filtered.filter((s) => s.running).length,
+  };
+  if (statusFilter === 'awaiting') filtered = filtered.filter((s) => s.awaiting);
+  else if (statusFilter === 'running') filtered = filtered.filter((s) => s.running);
 
   // Sort within groups: awaiting -> running -> controllable before read-only -> recent
   filtered.sort((a, b) => {

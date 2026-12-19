@@ -1049,12 +1049,16 @@ const sidebarView = createSidebarView(sidebarRoot, {
     store.pendingModelConfirm = null;
     store.filterPopoverOpen = !store.filterPopoverOpen;
     sidebarView.render(store);
+    const selector = store.filterPopoverOpen ? '.filter-popover [aria-pressed="true"]' : '#sidebar-filter-btn';
+    sidebarRoot.querySelector(selector)?.focus({ preventScroll: true });
   },
   onFilterChange: ({ statusFilter, hostFilter }) => {
     if (statusFilter !== undefined) store.statusFilter = statusFilter;
     if (hostFilter !== undefined) store.hostFilter = hostFilter;
     store.filterPopoverOpen = false;
     sidebarView.render(store);
+    const selector = statusFilter ? `[data-filter="${statusFilter}"]` : '#sidebar-filter-btn';
+    sidebarRoot.querySelector(selector)?.focus({ preventScroll: true });
   },
   onToggleGroup: (groupId) => {
     if (store.collapsedGroups.has(groupId)) store.collapsedGroups.delete(groupId);
@@ -1132,6 +1136,7 @@ const conversationView = createConversationView(conversationRoot, {
     void updateTriggerMenu(store.drafts[store.activeKey] ?? '', cursorPos);
   },
   onComposerKeyDown: (e) => {
+    if (e.isComposing) return;
     if (store.trigger.open && store.trigger.items.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1160,7 +1165,7 @@ const conversationView = createConversationView(conversationRoot, {
       closeTriggerMenu();
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
     }
@@ -1252,7 +1257,10 @@ document.addEventListener('keydown', (e) => {
       store.diagnosticsOpen = false;
       renderAll();
     } else {
+      const returnFocus = store.filterPopoverOpen ? '#sidebar-filter-btn'
+        : store.newSessionPopoverOpen ? '#new-session-btn' : null;
       closeAllPopovers();
+      if (returnFocus) sidebarRoot.querySelector(returnFocus)?.focus({ preventScroll: true });
     }
   }
 });
@@ -1266,13 +1274,13 @@ function connectEvents() {
   transport.connectEvents({
     onOpen: () => {
       store.sseConnected = true;
-      renderSidebarAndDrawer();
+      renderAll();
       if (store.catalog || store.catalogError) void fetchCatalog();
       if (store.activeKey) void syncActiveSession();
     },
     onError: () => {
       store.sseConnected = false;
-      renderSidebarAndDrawer();
+      renderAll();
     },
     onEvent: (type, msg) => {
       if (type === 'status') {

@@ -319,6 +319,22 @@ test('getHostEntries dynamically enumerates hosts without hardcoding dsh/pi/pi2'
   assert.equal(hosts[1].connected, false);
 });
 
+test('session counters respect the search and host across status changes', () => {
+  const items = [
+    { host: 'a', title: 'Build API', running: true },
+    { host: 'a', title: 'Build UI', pendingCount: 1, awaiting: true },
+    { host: 'b', title: 'Build CLI', running: true },
+    { host: 'a', title: 'Release', running: true },
+  ];
+  for (const statusFilter of ['all', 'awaiting', 'running']) {
+    const { counts, groups } = groupSessionsByWorkspace(items, [], {
+      hostFilter: 'a', searchQuery: 'build', statusFilter,
+    });
+    assert.deepEqual(counts, { all: 2, awaiting: 1, running: 1 });
+    assert.equal(groups.flatMap((g) => g.items).length, counts[statusFilter]);
+  }
+});
+
 test('session launch resolves the selected directory for each connected host', () => {
   const [shared, limited] = workspaceChoices([
     { host: 'a', workspaceId: 'a1', path: '/team/build', canCreate: true },
