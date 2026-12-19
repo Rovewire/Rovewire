@@ -35,6 +35,15 @@ function icon(viewBox, size, className, ...paths) {
   );
 }
 
+// All host badges share a 20-unit view box. Unknown adapters get a text
+// monogram without loading or interpreting markup from the host.
+const agentMarks = new Map([
+  ['dsh', { tone: 'deepseek', path: 'M6 4.5h3.4a5.5 5.5 0 0 1 0 11H6Z' }],
+  ['codex', { tone: 'codex', path: 'M14.1 6a5.5 5.5 0 1 0 0 8' }],
+  ['claude-code', { tone: 'claude', path: 'M10 3.8v12.4M3.8 10h12.4M5.6 5.6l8.8 8.8M5.6 14.4l8.8-8.8' }],
+  ['pi', { tone: 'pi', path: 'M4.3 7Q5 5.7 6.9 5.7H16M8 6Q8 12 6.2 15M13 6v6.8q0 2.4 2.2 2.1' }],
+]);
+
 export function agentMark(label) {
   const words = String(label || '').normalize().match(/\p{L}[\p{L}\p{M}]*|\p{N}+/gu) || [];
   const initials = words.slice(0, 2).map(word => [...word.toUpperCase()][0]).join('');
@@ -47,13 +56,19 @@ export function agentMark(label) {
 }
 
 export function agentIcon(label, size = 18, { announce = false } = {}) {
+  const id = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
+  const mark = agentMarks.get(id === 'claude' ? 'claude-code' : id === 'deepseek' ? 'dsh' : id);
   const { initials, hue } = agentMark(label);
   const badge = svgEl('svg', {
     viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
-    class: initials ? 'rw-agent-icon has-initials' : 'rw-agent-icon',
+    class: !mark && initials ? 'rw-agent-icon has-initials' : 'rw-agent-icon',
+    'data-agent': mark?.tone,
     ...(announce ? { role: 'img', 'aria-label': String(label || 'Agent') } : { 'aria-hidden': 'true' }),
-  }, svgEl('rect', { x: '0.5', y: '0.5', width: '19', height: '19', rx: '5.5', 'fill-opacity': '0.11' }));
-  if (initials) {
+  }, svgEl('title', {}, String(label || 'Agent')));
+  if (mark) {
+    badge.append(svgEl('path', { d: mark.path, fill: 'none', stroke: 'currentColor',
+      'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  } else if (initials) {
     const pair = [...initials].length === 2;
     badge.style.setProperty('--host-hue', String(hue));
     badge.append(svgEl('text', {
@@ -107,7 +122,7 @@ export function chevronIcon(size = 13, className = '') {
 
 export function sendIcon(size = 16) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M10 15.5V4.8M5.2 9.4L10 4.5L14.8 9.4', 'stroke-width': '2' })
+    svgEl('path', { d: 'M10 17V3M3.7 9.3L10 3L16.3 9.3', 'stroke-width': '1.75' })
   );
 }
 

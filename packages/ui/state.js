@@ -468,7 +468,7 @@ export function createStore() {
     trigger: { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' },
     claimedCommand: null,
     commandCache: new Map(),
-    submitMode: '', // explicit override while running
+    sendPopoverOpen: false,
     pendingModelConfirm: null, // { sessionKey, model, scopeEffect }
     queueConfirm: null, // { sessionKey, text, files, queueCount, queueRevision }
     notice: null, // { kind, text }
@@ -483,7 +483,9 @@ export function createStore() {
     diagnosticsTab: 'overview', // 'overview' | 'session' | 'files'
     newSessionPopoverOpen: false,
     filterPopoverOpen: false,
+    settingsOpen: false,
     modelPopoverOpen: false,
+    effortModel: null,
     permissionsPopoverOpen: false,
 
     saveDraft(key, text) {
@@ -515,7 +517,9 @@ export function createStore() {
     },
 
     saveActivePointer(session) {
-      if (session) saveStorageJson(STORAGE_KEYS.ACTIVE, this.sessionPointer(session));
+      if (session) saveStorageJson(STORAGE_KEYS.ACTIVE, {
+        ...this.sessionPointer(session), narrowView: this.narrowView,
+      });
     },
 
     loadActivePointer() {

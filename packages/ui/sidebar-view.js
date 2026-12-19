@@ -1,5 +1,5 @@
 import { renderSessionLauncher } from './session-launcher.js';
-import { el } from './dom.js';
+import { el, reveal, toggleDisclosure, retirePanel } from './dom.js';
 import {
   agentIcon,
   chevronIcon,
@@ -26,7 +26,64 @@ const THEME_LABELS = {
 };
 
 export function createSidebarView(rootEl, callbacks) {
-  let searchInputEl = null;
+  let searchOpen = false;
+  let previousQuery = '';
+  let listPosition = 0;
+  const searchInput = el('input', {
+    id: 'sidebar-search', class: 'sidebar-search-input', type: 'search',
+    placeholder: '搜索会话或目录', 'aria-label': '搜索会话或工作目录', autocomplete: 'off',
+    oninput: e => callbacks.onSearchChange?.(e.target.value),
+  });
+  const searchButton = el('button', {
+    id: 'search-btn', class: 'btn-ghost icon-only compact', type: 'button',
+    title: '搜索会话 (Ctrl / ⌘ K)', 'aria-label': '搜索会话', 'aria-expanded': 'false',
+    'aria-controls': 'sidebar-search', onclick: () => toggleSearch(true),
+  }, searchIcon(18));
+  const brand = el('div', { class: 'sidebar-brand-content' },
+    el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 122, height: 32 }),
+    searchButton);
+  const searchBox = el('div', { class: 'sidebar-search-box', inert: true },
+    searchIcon(16), searchInput, el('button', {
+      class: 'btn-ghost icon-only compact', type: 'button', title: '关闭搜索', 'aria-label': '关闭搜索',
+      onclick: () => toggleSearch(false),
+    }, closeIcon(16)));
+  const brandRow = el('div', { class: 'sidebar-brand-row' }, brand, searchBox);
+  const filterWrap = el('div', { class: 'sidebar-filter-wrap' });
+  const header = el('div', { class: 'sidebar-top' },
+    el('div', { class: 'sidebar-header-tools' }, brandRow, filterWrap));
+
+  function toggleSearch(open) {
+    if (open !== searchOpen) {
+      searchOpen = open;
+      brand.inert = open;
+      searchBox.inert = !open;
+      searchButton.setAttribute('aria-expanded', String(open));
+      brandRow.classList.toggle('is-searching', open);
+      if (open) listPosition = listScrollEl?.scrollTop || 0;
+      else previousQuery = searchInput.value;
+      searchInput.value = open ? previousQuery : '';
+      callbacks.onSearchChange?.(searchInput.value);
+      if (!open) listScrollEl.scrollTop = listPosition;
+    }
+    if (open) {
+      searchInput.focus({ preventScroll: true });
+      searchInput.select();
+    } else searchButton.focus({ preventScroll: true });
+  }
+
+  header.addEventListener('keydown', e => {
+    if (!searchOpen || e.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSearch(false);
+    } else if (e.target === searchInput && ['ArrowDown', 'Enter'].includes(e.key)) {
+      e.preventDefault();
+      const first = listScrollEl.querySelector('.session-row');
+      if (e.key === 'Enter') first?.click();
+      else first?.focus();
+    }
+  });
   let listScrollEl = null;
 
   function renderNewSessionPopover(store) {
@@ -39,7 +96,8 @@ export function createSidebarView(rootEl, callbacks) {
     }, renderSessionLauncher(store, callbacks));
   }
 
-  function renderFilterPopover(store, hostEntries) {
+  const statusLabels = { all: '全部', running: '运行中', awaiting: '待处理' };
+  function renderFilterPopover(store, hostEntries, counts) {
     if (!store.filterPopoverOpen) return null;
 
     const hostOptions = [
@@ -52,9 +110,17 @@ export function createSidebarView(rootEl, callbacks) {
       {
         class: 'popover-panel filter-popover',
         role: 'group',
-        'aria-label': '按 Agent 筛选',
+        'aria-label': '筛选会话',
         onclick: (e) => e.stopPropagation(),
       },
+      el('div', { class: 'popover-label', text: '会话状态' }),
+      ...Object.entries(statusLabels).map(([id, label]) => el('button', {
+        type: 'button', class: 'popover-option' + (store.statusFilter === id ? ' is-selected' : ''),
+        'data-filter': id, 'aria-pressed': String(store.statusFilter === id),
+        onclick: () => callbacks.onFilterChange?.({ statusFilter: id }),
+      }, el('span', { class: 'popover-option-title', text: label }),
+      el('span', { class: 'filter-count', text: String(counts[id]) }))),
+      el('div', { class: 'popover-label', text: 'Agent' }),
       ...hostOptions.map((opt) =>
         el(
           'button',
@@ -67,7 +133,9 @@ export function createSidebarView(rootEl, callbacks) {
           opt.id ? agentIcon(opt.label, 15) : null,
           el('span', { class: 'popover-option-title', text: opt.label })
         )
-      )
+      ),
+      el('button', { id: 'refresh-catalog-btn', class: 'popover-option',
+        type: 'button', onclick: () => callbacks.onRefresh?.() }, refreshIcon(16), '刷新会话目录')
     );
   }
 
@@ -112,7 +180,7 @@ export function createSidebarView(rootEl, callbacks) {
         title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : ''}`,
         onclick: () => callbacks.onSelectSession?.(item),
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 19, { announce: true })),
+      el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 16, { announce: true })),
       el(
         'span',
         { class: 'session-row-main' },
@@ -142,12 +210,41 @@ export function createSidebarView(rootEl, callbacks) {
     return notices;
   }
 
-  function render(store) {
-    const prevScroll = listScrollEl ? listScrollEl.scrollTop : 0;
-    const wasSearchFocused = searchInputEl && document.activeElement === searchInputEl;
-    const selStart = wasSearchFocused ? searchInputEl.selectionStart : null;
-    const selEnd = wasSearchFocused ? searchInputEl.selectionEnd : null;
+  function renderSettings(store, hosts) {
+    const online = hosts.filter(h => h.connected).length;
+    const warning = !store.sseConnected ? '正在重连' : online < hosts.length ? '部分 Agent 离线' : '';
+    const toggle = el('button', {
+      id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
+      'aria-expanded': String(store.settingsOpen),
+      onclick: event => {
+        event.stopPropagation();
+        callbacks.onToggleSettings?.();
+      },
+    }, el('span', { class: 'settings-gear', 'aria-hidden': 'true', text: '⚙︎' }), '设置',
+    warning && el('span', { class: 'status-dot is-warn', role: 'status', title: warning, 'aria-label': warning }));
 
+    const panel = store.settingsOpen && el('div', {
+      class: 'popover-panel settings-panel', role: 'group', 'aria-label': '设置',
+      onclick: event => event.stopPropagation(),
+    },
+    el('label', { class: 'settings-row' },
+      themeIcon(store.theme, 18), '外观',
+      el('select', {
+        id: 'theme-select', 'aria-label': '外观', onchange: e => callbacks.onThemeChange?.(e.target.value),
+      }, ...Object.entries(THEME_LABELS).map(([value, text]) =>
+        el('option', { value, text, selected: value === store.theme })))),
+    el('div', { class: 'settings-environment', text: store.catalog?.environment || '本机' }),
+    el('button', {
+      id: 'sidebar-diag-btn', class: 'btn-ghost settings-row', type: 'button',
+      title: hosts.map(h => `${h.label} · ${h.connected ? '已连接' : '离线'}`).join('\n'),
+      onclick: () => callbacks.onToggleDiagnostics?.('overview'),
+    }, pulseIcon(18), '连接与诊断',
+    el('span', { class: 'footer-host-count', text: warning || `${online}/${hosts.length}` })));
+    return el('div', { class: 'sidebar-footer' }, toggle, panel);
+  }
+
+  function render(store) {
+    const prevScroll = listScrollEl?.scrollTop || 0;
     const hostEntries = getHostEntries(store.status, store.catalog);
     const { groups, counts } = groupSessionsByWorkspace(
       store.catalog?.sessions || [],
@@ -165,7 +262,7 @@ export function createSidebarView(rootEl, callbacks) {
       'button',
       {
         id: 'new-session-btn',
-        class: 'btn-primary sidebar-new-btn',
+        class: 'btn-secondary sidebar-new-btn',
         type: 'button',
         disabled: store.selectingSession,
         'aria-expanded': String(store.newSessionPopoverOpen),
@@ -178,97 +275,23 @@ export function createSidebarView(rootEl, callbacks) {
       el('span', { text: '新建会话' })
     );
 
-    searchInputEl = el('input', {
-      id: 'sidebar-search',
-      class: 'sidebar-search-input',
-      type: 'search',
-      placeholder: '搜索会话或目录',
-      'aria-label': '搜索会话或工作目录',
-      value: store.searchQuery,
-      autocomplete: 'off',
-      oninput: (e) => callbacks.onSearchChange?.(e.target.value),
-    });
+    const actionRow = el('div', { class: 'sidebar-action-wrap' }, newBtn, renderNewSessionPopover(store));
 
-    const header = el(
-      'div',
-      { class: 'sidebar-top' },
-      el(
-        'div',
-        { class: 'sidebar-brand-row' },
-        el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 142, height: 36 }),
-        el(
-          'button',
-          {
-            id: 'refresh-catalog-btn',
-            class: 'btn-ghost icon-only',
-            type: 'button',
-            title: '刷新会话目录',
-            onclick: () => callbacks.onRefresh?.(),
-          },
-          refreshIcon(17)
-        )
-      ),
-      el(
-        'div',
-        { class: 'sidebar-action-wrap' },
-        newBtn,
-        renderNewSessionPopover(store)
-      ),
-      el(
-        'div',
-        { class: 'sidebar-search-box' },
-        searchIcon(16),
-        searchInputEl
-      )
-    );
-
-    const filters = [
-      { id: 'all', label: '全部' },
-      { id: 'running', label: '运行中' },
-      { id: 'awaiting', label: '待处理' },
-    ];
-    const filterHeader = el(
-      'div',
-      { class: 'sidebar-section-head' },
-      el('div', { class: 'session-filters', role: 'group', 'aria-label': '按会话状态筛选' },
-        ...filters.map(({ id, label }) => el(
-          'button',
-          {
-            type: 'button',
-            'data-filter': id,
-            'aria-pressed': String(store.statusFilter === id),
-            onclick: () => callbacks.onFilterChange?.({ statusFilter: id }),
-          },
-          label,
-          id !== 'all' && counts[id] > 0 && el('span', {
-            class: 'filter-count',
-            text: counts[id] > 99 ? '99+' : String(counts[id]),
-          })
-        ))
-      ),
-      el(
-        'div',
-        { class: 'sidebar-filter-wrap' },
-        el(
-          'button',
-          {
-            id: 'sidebar-filter-btn',
-            class: `btn-ghost icon-only compact${store.hostFilter ? ' is-accent' : ''}`,
-            type: 'button',
-            title: '按 Agent 筛选',
-            'aria-expanded': String(store.filterPopoverOpen),
-            onclick: (e) => {
-              e.stopPropagation();
-              callbacks.onToggleFilterPopover?.();
-            },
-          },
-          filterIcon(17)
-        ),
-        renderFilterPopover(store, hostEntries)
-      )
-    );
-
+    const filtered = store.statusFilter !== 'all' || store.hostFilter;
+    const filterButton = el('button', {
+      id: 'sidebar-filter-btn', type: 'button', title: '筛选会话', 'aria-label': '筛选会话',
+      class: 'btn-ghost icon-only compact' + (filtered ? ' is-accent' : ''),
+      'aria-expanded': String(store.filterPopoverOpen),
+      onclick: e => { e.stopPropagation(); callbacks.onToggleFilterPopover?.(); },
+    }, filterIcon(18));
     const listChildren = [...renderHostOfflineNotices(store)];
+    if (store.statusFilter !== 'all') {
+      const label = statusLabels[store.statusFilter];
+      listChildren.unshift(el('button', {
+        class: 'active-host-filter', type: 'button', 'aria-label': '清除' + label + '筛选',
+        onclick: () => callbacks.onFilterChange?.({ statusFilter: 'all' }),
+      }, label, closeIcon(14)));
+    }
     if (store.hostFilter) {
       const label = hostLabel(store.hostFilter, store.status);
       listChildren.unshift(el('button', {
@@ -310,7 +333,7 @@ export function createSidebarView(rootEl, callbacks) {
             type: 'button',
             title: group.fullPath || group.name,
             'aria-expanded': String(!collapsed),
-            onclick: () => callbacks.onToggleGroup?.(group.id),
+            onclick: e => toggleDisclosure(e.currentTarget, listScrollEl, () => callbacks.onToggleGroup?.(group.id)),
           },
           chevronIcon(14, collapsed ? '' : 'is-open'),
           folderIcon(15),
@@ -350,63 +373,32 @@ export function createSidebarView(rootEl, callbacks) {
 
     listScrollEl = el('div', { class: 'sidebar-scroll' }, ...listChildren);
 
-    const online = hostEntries.filter((h) => h.connected).length;
-    const summary = hostEntries.map((h) => `${h.label} · ${h.connected ? '已连接' : '离线'}`).join('\n');
-    const environment = store.catalog?.environment || '本机';
-
-    const footer = el(
-      'div',
-      { class: 'sidebar-footer' },
-      el(
-        'div',
-        { class: 'env-badge', title: store.sseConnected ? '实时通道已连接' : '实时通道重连中' },
-        el('span', { class: `status-dot ${store.sseConnected ? 'is-good' : 'is-warn'}` }),
-        el('span', { class: 'env-badge-text', text: store.sseConnected ? environment : '正在重连' })
-      ),
-      el(
-        'div',
-        { class: 'sidebar-footer-actions' },
-        el(
-          'button',
-          {
-            id: 'theme-toggle-btn',
-            class: 'btn-ghost icon-only compact',
-            type: 'button',
-            title: `主题：${THEME_LABELS[store.theme] || '跟随系统'}（点击切换）`,
-            onclick: () => callbacks.onCycleTheme?.(),
-          },
-          themeIcon(store.theme, 17)
-        ),
-        el(
-          'button',
-          {
-            id: 'sidebar-diag-btn',
-            class: `btn-ghost compact footer-diag-btn${store.diagnosticsOpen ? ' is-active' : ''}`,
-            type: 'button',
-            title: summary || '查看连接状态',
-            onclick: () => callbacks.onToggleDiagnostics?.('overview'),
-          },
-          pulseIcon(16),
-          el('span', { text: '诊断' }),
-          hostEntries.length > 0 && el('span', {
-            class: 'footer-host-count',
-            text: `${online}/${hostEntries.length}`,
-            'aria-label': `${hostEntries.length} 个 Agent 中 ${online} 个已连接`,
-          })
-        )
-      )
-    );
-
-    rootEl.replaceChildren(header, filterHeader, listScrollEl, footer);
+    const footer = renderSettings(store, hostEntries);
+    if (!store.settingsOpen && !store.newSessionPopoverOpen && !store.filterPopoverOpen) {
+      retirePanel(rootEl.querySelector('.popover-panel'), document.body);
+    }
+    const active = rootEl.querySelector('.session-row.is-active')?.title;
+    // Preserve the search field and IME composition while the results change.
+    if (!header.isConnected) rootEl.append(header);
+    header.querySelector('.sidebar-action-wrap')?.remove();
+    header.append(actionRow);
+    while (header.nextElementSibling) header.nextElementSibling.remove();
+    filterWrap.replaceChildren(filterButton);
+    if (store.filterPopoverOpen) filterWrap.append(renderFilterPopover(store, hostEntries, counts));
+    rootEl.append(listScrollEl, footer);
+    const selected = rootEl.querySelector('.session-row.is-active');
+    if (selected && selected.title !== active) reveal(selected, 'translateX(-4px)', true);
     listScrollEl.scrollTop = prevScroll;
 
-    if (wasSearchFocused && searchInputEl) {
-      searchInputEl.focus({ preventScroll: true });
-      if (selStart !== null && selEnd !== null) {
-        try { searchInputEl.setSelectionRange(selStart, selEnd); } catch {}
-      }
-    }
+    if (searchOpen) listScrollEl.onkeydown = e => {
+      if (e.key === 'Escape') return toggleSearch(false);
+      if (!['ArrowUp', 'ArrowDown'].includes(e.key) || !e.target.matches('.session-row')) return;
+      e.preventDefault();
+      const rows = [...listScrollEl.querySelectorAll('.session-row')];
+      const index = rows.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1);
+      (index < 0 ? searchInput : rows[index])?.focus();
+    };
   }
 
-  return { render };
+  return { render, toggleSearch };
 }
