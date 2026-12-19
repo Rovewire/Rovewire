@@ -12,10 +12,13 @@ use rovewire_protocol::manifest::{self, enabled, includes};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
 
+mod media;
+
 pub(super) struct Runtime {
     store: Arc<Mutex<Journal>>,
     registry: Registry,
     pulls: Mutex<HashSet<String>>,
+    media_slots: Arc<Semaphore>,
     grants: Vec<ControlGrant>,
 }
 
@@ -131,6 +134,7 @@ impl Runtime {
             )),
             registry,
             pulls: Mutex::default(),
+            media_slots: Arc::new(Semaphore::new(media::MAX_BATCHES)),
             grants: match std::env::var("ROVEWIRE_R3_CONTROL_GRANTS") {
                 Ok(raw) => serde_json::from_str(&raw).map_err(|_| {
                     GatewayError::new(ErrorCode::InvalidRequest, "invalid R3 control grant list")
@@ -312,72 +316,6 @@ impl Route<'_> {
             .and_then(Reply::into_result)
             .map_err(code)
     }
-    async fn attachments(
-        &self,
-        b: &Binding,
-        items: &[Value],
-    ) -> R<Vec<rovewire_core::host::AttemptAttachment>> {
-        let mut refs = Vec::new();
-        let mut total = 0;
-        let mut files = false;
-        for item in items {
-            let (peer, binding, id) = (
-                self.link.requester.clone(),
-                b.clone(),
-                s(item, "resource_id"),
-            );
-            let (meta, bytes) = self.rt.db(move |j| j.blob(&peer, &binding, &id)).await?;
-            total += bytes.len();
-            if total > 16777216 {
-                return Err("payload_too_large");
-            }
-            let media_type = s(&meta, "media_type");
-            if item["type"] != meta["kind"]
-                || match s(item, "type").as_str() {
-                    "file" => {
-                        files = true;
-                        media_type != "application/octet-stream"
-                    }
-                    "image" => {
-                        files
-                            || !matches!(
-                                media_type.as_str(),
-                                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                            )
-                    }
-                    _ => true,
-                }
-            {
-                return Err("unsupported_semantics");
-            }
-            crate::attachments::validate_image(&media_type, &bytes).map_err(code)?;
-            let root = self
-                .state
-                .host
-                .as_ref()
-                .ok_or("gateway_unavailable")?
-                .select(&b.host)
-                .map_err(code)?
-                .settings()
-                .data_dir()
-                .to_owned();
-            let size = bytes.len() as u64;
-            let path =
-                tokio::task::spawn_blocking(move || crate::attachments::materialize(&root, &bytes))
-                    .await
-                    .map_err(|_| "gateway_unavailable")??;
-            let attachment = rovewire_core::host::AttemptAttachment {
-                path,
-                sha256: s(&meta, "sha256"),
-                bytes: size,
-                media_type,
-                name: meta["name"].as_str().unwrap_or("attachment").into(),
-            };
-            refs.push(attachment);
-        }
-        Ok(refs)
-    }
-
     async fn executor_open(&self, h: &str, w: &str, x: &Exchange) -> R<(Binding, Value)> {
         let request_id = x.request_id.clone();
         let mode = if x.body["mode"] == "read" {
@@ -467,7 +405,13 @@ impl Route<'_> {
     fn entry(&self, h: &str, w: &str, native: &str, title: &str, read_only: bool) -> Value {
         json!({"workspace_id":w,"native_handle":handle(&self.link.requester,h,w,native),"title":title,"read_only":read_only,"state":"unknown","occupancy":"external_unknown","pending_interactions_summary":{"count":null,"kinds":[],"blocking":null,"claimable":false,"unclaimed":false}})
     }
-    async fn start(&self, x: &Exchange, b: &Binding, digest: &str) -> R<Value> {
+    async fn start(
+        &self,
+        x: &Exchange,
+        b: &Binding,
+        digest: &str,
+        files: Vec<rovewire_core::host::AttemptAttachment>,
+    ) -> R<Value> {
         let body = &x.body;
         let request_id = x.request_id.clone();
         let client = body["client_message_id"]
@@ -475,12 +419,11 @@ impl Route<'_> {
             .ok_or("invalid_request")?;
         let origin = start_origin(digest, client, b);
         let prompt = s(&body["content"][0], "text");
-        let content = body["content"].as_array().ok_or("invalid_request")?;
         let req = Command::Submit {
             request_id: request_id.clone(),
             session_id: b.local.clone(),
             prompt,
-            files: self.attachments(b, &content[1..]).await?,
+            files,
         };
         let data = self
             .state
@@ -673,6 +616,9 @@ impl Route<'_> {
             }
         }
         let executor = matches!(conn, LocalConnection::Executor(_));
+        if op == "resource.begin" {
+            media::check_begin(&profile, &x.body, executor)?;
+        }
         if op == "message.submit" {
             let mode = s(&x.body, "mode");
             let content = x.body["content"].as_array().ok_or("invalid_request")?;
@@ -731,6 +677,21 @@ impl Route<'_> {
                 }
             }
         }
+        // Validate before reserving a mutation. A rejected attachment must not
+        // leave an ambiguous pending write, and a replay never reads a blob.
+        let media::Batch {
+            files,
+            resources,
+            slot,
+        } = if op == "message.submit" {
+            self.prepare_media(x, bound.as_ref().ok_or("stale_binding")?, &profile, conn)
+                .await?
+        } else {
+            media::Batch::default()
+        };
+        if slot.is_some() {
+            self.check().await?;
+        }
         if x.is_mutation() {
             let mut route = json!({"host":h,"workspace":w,"op":op,"write":write,"target":t});
             if op == "message.submit" {
@@ -748,34 +709,8 @@ impl Route<'_> {
             local["if_match"]["profile_epoch"] = native_epoch
         }
         if let Some(b) = &bound {
-            if !executor && op == "message.submit" {
-                let mut total = 0;
-                let mut media = serde_json::Map::new();
-                for part in x.body["content"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|p| p["type"] != "text")
-                {
-                    let (owner, item, key) = (peer.clone(), b.clone(), s(part, "resource_id"));
-                    let (meta, bytes) = self.rt.db(move |j| j.blob(&owner, &item, &key)).await?;
-                    total += bytes.len();
-                    if total > 16 * 1024 * 1024 {
-                        return Err("payload_too_large");
-                    }
-                    if part["type"] != "image" || meta["kind"] != "image" {
-                        return Err("unsupported_semantics");
-                    }
-                    crate::attachments::validate_image(&s(&meta, "media_type"), &bytes)
-                        .map_err(code)?;
-                    media.insert(
-                        s(part, "id"),
-                        json!({"media_type":meta["media_type"],"data":STANDARD.encode(bytes)}),
-                    );
-                }
-                if !media.is_empty() {
-                    local["resources"] = Value::Object(media);
-                }
+            if !resources.is_empty() {
+                local["resources"] = Value::Object(resources);
             }
             local["route"] = json!({"session":b.adapter,"mode":b.mode,"workspace_id":w,"digest":digest,"view_id":b.view});
         }
@@ -834,7 +769,9 @@ impl Route<'_> {
                     .await;
             }
             "message.submit" if executor && x.body["mode"] == "start" => {
-                let result = self.start(x, bound.as_ref().unwrap(), &digest).await?;
+                let result = self
+                    .start(x, bound.as_ref().unwrap(), &digest, files)
+                    .await?;
                 x.reply(Ok(result))
             }
             op if op.starts_with("resource.") => {
@@ -959,6 +896,7 @@ impl Route<'_> {
                 data
             }
         };
+        drop(slot);
         self.check().await?;
         if !x.matches(&reply) {
             return Err(if x.is_mutation() {

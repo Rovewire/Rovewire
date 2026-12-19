@@ -13,6 +13,17 @@ const toolRow = b => ({
   durationMs: b.tool.duration_ms, truncated: b.truncated,
 });
 
+// R3 can represent media as restricted text blocks. Keep the display intact
+// and expose only the boundary after an intact prompt, never hidden content.
+function restrictedUserTail(parts) {
+  if (!Array.isArray(parts) || parts.length < 2) return;
+  const [first, ...tail] = parts;
+  if (first.kind !== 'text' || first.availability !== 'available' || first.truncated || typeof first.text !== 'string') return;
+  if (tail.every(b => b.kind === 'text' && b.availability === 'restricted' && b.text == null && !b.truncated)) {
+    return { textLength:first.text.length, count:tail.length };
+  }
+}
+
 export function renderHistoryRecords(records) {
   const rows = [];
   const toolsByCall = new Map();
@@ -68,6 +79,7 @@ export function renderHistoryRecords(records) {
         toolCalls,
         blocks: p.role === 'assistant' && blocks.length ? blocks : undefined,
         clientMessageId: p.role === 'user' ? p.client_message_id : undefined,
+        restrictedTail: p.role === 'user' ? restrictedUserTail(p.blocks) : undefined,
         media,
         model: p.model && typeof p.model === 'object' ? p.model : undefined,
         finish: typeof p.finish === 'string' ? p.finish : undefined,

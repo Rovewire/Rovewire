@@ -21,3 +21,9 @@ Reserve a request identity and intent fingerprint before admission. For a lost r
 A history page is a recent window. Stage full snapshots by generation. Apply contiguous deltas and acknowledge only a durable prefix. On resync_required withdraw the old generation, discard late responses and reload history, state and live baseline. The baseline covers through its after index. An expired ring or changed epoch requires a new baseline. A live frame is never a durable event.
 
 Limits are defined in the [manifest schema](../schemas/host-session-r3/manifest.schema.json). The lower bound across layers wins. A live turn retains at most 512 KiB of blocks and 1 MiB of frames. Tool parameters and output each have separate 32 KiB limits. Truncation must be visible. Settlement releases the window regardless of subscribers. File transfers retain independent ownership, digest, offset and per-session grants.
+
+## Message attachments
+
+Before uploading, check the bound manifest's content, writable resource operations, allowed kinds and submit mode. Each attachment is limited to the smaller of `limits.transfer_bytes` and 8 MiB. Count every non-text part, including repeated references. A message may contain up to eight attachments totaling at most 16 MiB before base64 encoding. Preserve the draft if the selection exceeds these limits.
+
+The Gateway verifies resource ownership, digest, type and image decoding before reserving a submission. PNG, JPEG, GIF and WebP images are limited to 4096 pixels per side. The framed route delivers images by unique part ID within its 24 MiB local frame. Executor attachments require start mode and follow the initial text, with images before files. Two attachment batches can be prepared or dispatched concurrently per Gateway. Additional batches receive retryable backpressure without admission. Plain text does not consume a media slot. Look up a lost receipt by the original request ID.
