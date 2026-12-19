@@ -1,4 +1,4 @@
-import { sendModes, occupancyLabels } from './session-stream.js';
+import { sendMode, sendModes, occupancyLabels } from './session-stream.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -6,7 +6,7 @@ import { IMAGE_INPUT_DISABLED } from './attachments.js';
  * Strictly decoupled from `sidebar-view.js` so narrow/mobile viewports can drill
  * down from full-screen list <-> full-screen conversation via `onBackToList`.
  */
-import { el } from './dom.js';
+import { el, reveal, toggleDisclosure, retirePanel } from './dom.js';
 import {
   agentIcon,
   alertIcon,
@@ -31,7 +31,7 @@ import {
 import { renderMarkdown } from './markdown.js';
 import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
 import { renderSessionLauncher } from './session-launcher.js';
-import { hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
+import { hasUserEcho, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
 
 /**
  * Renders unified diff text with subtle color-coded added/removed/hunk lines.
@@ -102,7 +102,7 @@ export function renderFileChangesCard(summary) {
     el(
       'summary',
       { class: 'file-changes-head' },
-      el('span', { text: `${summary.files.length} files changed` }),
+      el('span', { text: `${summary.files.length} 个文件有改动` }),
       el(
         'span',
         { class: 'file-changes-diff' },
@@ -139,12 +139,15 @@ export function createConversationView(rootEl, callbacks) {
   let historyHostEl = null;
   let liveHostEl = null;
   let outgoingHostEl = null;
+  let steeringHostEl = null;
   let projection = null;
   let backToBottomEl = null;
   let dockCardsHostEl = null;
   let composerHostEl = null;
   let textareaEl = null;
   let stickyBottom = true;
+  let composerObserver;
+  let timelineObserver;
   let lastRenderedSessionKey = null;
   let lastHistorySig = '';
   let lastLiveSig = '';
@@ -153,6 +156,7 @@ export function createConversationView(rootEl, callbacks) {
     if (!scrollEl || !backToBottomEl) return;
     const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
     stickyBottom = distance < 48;
+    backToBottomEl.tabIndex = stickyBottom ? -1 : 0;
     backToBottomEl.classList.toggle('is-visible', !stickyBottom && scrollEl.scrollHeight > scrollEl.clientHeight + 120);
   }
 
@@ -161,15 +165,41 @@ export function createConversationView(rootEl, callbacks) {
     stickyBottom = true;
     scrollEl.scrollTo({
       top: scrollEl.scrollHeight,
-      behavior: smooth ? 'smooth' : 'auto',
+      behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
     });
     if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
   }
 
-  function autoResizeTextarea(ta) {
-    if (!ta) return;
+  // The empty flex slot measures the real space between the tools. It stays
+  // mounted in both layouts so wrapping never feeds back into the threshold.
+  function sizeComposer(animate = false) {
+    const ta = textareaEl;
+    if (!ta?.isConnected) return;
+    const box = ta.parentElement;
+    const slot = box.querySelector('.composer-space');
+    const width = slot.clientWidth;
+    const top = box.getBoundingClientRect().top;
+    const previousScroll = ta.scrollTop;
+    const probe = slot.firstChild;
+    const singleLine = !ta.value.includes('\n') && ta.value.length < 1024;
+    probe.textContent = singleLine ? ta.value : '';
+    const compact = singleLine && width >= 84 && probe.scrollWidth + 10 <= width &&
+      !box.querySelector('.composer-chips');
+    box.classList.toggle('is-compact', compact);
+    ta.placeholder = compact ? '输入消息' : ta.dataset.hint;
+    ta.style.width = compact ? `${width}px` : '';
     ta.style.height = 'auto';
-    ta.style.height = `${Math.min(180, Math.max(40, ta.scrollHeight))}px`;
+    if (!compact) ta.style.height = `${ta.scrollHeight}px`;
+    ta.scrollTop = previousScroll;
+    if (animate) {
+      const dy = top - box.getBoundingClientRect().top;
+      if (dy) {
+        const cap = box.querySelector('.composer-cap');
+        reveal(cap, `translateY(${dy}px)`, false, 1);
+        reveal(ta, `translateY(${Math.sign(dy) * Math.min(8, Math.abs(dy))}px)`, true);
+      }
+    }
+    if (stickyBottom) scrollToBottom();
   }
 
   function renderEmptyStage(store) {
@@ -238,7 +268,7 @@ export function createConversationView(rootEl, callbacks) {
         'data-step-kind': step.kind,
         'data-tool-name': step.name || '',
         'data-call-id': step.callId || '',
-        onclick: () => callbacks.onToggleStep?.(stepKey, !isExpanded),
+        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleStep?.(stepKey, !isExpanded)),
       },
       chevronIcon(12, isExpanded ? 'is-open' : ''),
       el('span', { class: 'process-step-icon' }, stepIcon),
@@ -381,7 +411,7 @@ export function createConversationView(rootEl, callbacks) {
         class: `process-group-summary${collapsed ? '' : ' is-open'}${group.hasError ? ' is-error' : ''}${group.isActive ? ' is-active' : ''}`,
         type: 'button',
         'aria-expanded': String(!collapsed),
-        onclick: () => callbacks.onToggleGroupSteps?.(groupKey, collapsed),
+        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleGroupSteps?.(groupKey, collapsed)),
       },
       chevronIcon(12, collapsed ? '' : 'is-open'),
       el('span', { class: 'process-group-text', text: group.summary }),
@@ -463,7 +493,7 @@ export function createConversationView(rootEl, callbacks) {
         type: 'button',
         'aria-expanded': String(isOpen),
         'data-changes-seq': String(seg.seq),
-        onclick: () => callbacks.onToggleChangesCard?.(changeKey, !isOpen),
+        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleChangesCard?.(changeKey, !isOpen)),
       },
       el(
         'span',
@@ -518,7 +548,7 @@ export function createConversationView(rootEl, callbacks) {
             type: 'button',
             'aria-expanded': String(diffOpen),
             'data-change-index': String(idx),
-            onclick: () => callbacks.onToggleChangeFileDiff?.(session.key, seg.seq, idx, !diffOpen),
+            onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleChangeFileDiff?.(session.key, seg.seq, idx, !diffOpen)),
           },
           el(
             'span',
@@ -759,14 +789,37 @@ export function createConversationView(rootEl, callbacks) {
     return [el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren)];
   }
 
+  // The live block belongs to the current step. Once the host commits the
+  // interruption it becomes a regular history row, ahead of the next live block.
+  function renderSteering(session, store) {
+    const nodes = [];
+    for (const item of session.queue || []) {
+      if (item.placement !== 'next_step') continue;
+      const text = item.content?.filter(p => p.type === 'text').map(p => p.text).join(' ') || item.text;
+      const bubble = userBubble(text || '引导消息', [], '等待接收');
+      if (session.features?.includes('queue.update') && session.mode !== 'read') {
+        bubble.querySelector('.send-status').append(el('button', {
+          class: 'steer-remove', type: 'button', text: '移除',
+          onclick: () => callbacks.onQueueAction?.(session.key, 'remove', item.queue_id),
+        }));
+      }
+      nodes.push(bubble);
+    }
+    const pending = store.pendingRequests[session.key];
+    if (pending?.mode === 'steer' && !hasUserEcho(session.rows, pending)) {
+      nodes.push(userBubble(pending.text, [], store.sending.has(session.key) ? '发送中…' : '等待确认'));
+    }
+    steeringHostEl.replaceChildren(...nodes);
+  }
+
   function renderQueueBar(session) {
-    const queue = Array.isArray(session.queue) ? session.queue : [];
+    const queue = (session.queue || []).filter(item => item.placement !== 'next_step');
     const expired = Array.isArray(session.expiredQueue) ? session.expiredQueue : [];
     const unknownStatus = session.queueStatus === 'unknown';
 
     if (!queue.length && !expired.length && !unknownStatus) return null;
 
-    const canUpdate = session.features?.includes('queue.update');
+    const canUpdate = session.mode !== 'read' && session.features?.includes('queue.update');
     const blocks = [];
 
     if (unknownStatus) {
@@ -788,18 +841,12 @@ export function createConversationView(rootEl, callbacks) {
 
     if (queue.length) {
       blocks.push(
-        el('div', {
-          class: 'queue-card-head',
-          text: `待处理队列（${queue.length} 条，按此顺序执行）· 暂停当前轮不会清空队列`,
-        }),
-        ...queue.map((item, idx) => {
+        ...queue.map(item => {
           const text = (item.content || []).filter((p) => p.type === 'text').map((p) => p.text).join(' ');
-          const laneLabel = item.placement === 'next_step' ? '优先引导' : '顺序排队';
           return el(
             'div',
             { class: 'queue-card-row' },
-            el('span', { class: 'queue-order', text: `#${idx + 1}` }),
-            el('span', { class: `queue-placement${item.placement === 'next_step' ? ' is-steer' : ''}`, text: laneLabel }),
+            el('span', { class: 'queue-placement', text: '后续' }),
             el('span', { class: 'queue-row-text', text: text || '[队列消息]' }),
             canUpdate
               ? el(
@@ -890,8 +937,84 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
+  // Keep in-progress answers across unrelated UI refreshes, but never reuse
+  // them for another session or a newer revision of a question.
+  const answersByRequest = new Map();
+
+  function renderQuestion(item, session) {
+    const questions = item.questions || [];
+    if (!questions.length || questions.some(q => q.is_secret)) {
+      return el('p', { text: '请在原应用中作答。' });
+    }
+    const key = JSON.stringify([session.key, item.interaction_id, item.revision]);
+    const states = answersByRequest.get(key) || new Map();
+    answersByRequest.set(key, states);
+    const submit = el('button', {
+      class: 'btn-primary answer-submit', type: 'button', text: '提交回答',
+      onclick: e => {
+        const answers = questions.map(q => {
+          const { selected, custom } = states.get(q.id);
+          return { id: q.id, selected_ids: [...selected], ...(custom.trim() && { custom: custom.trim() }) };
+        });
+        callbacks.onRespondInteraction?.(session.key, item, { answers }, e.currentTarget);
+      },
+    });
+    function checkReady() {
+      submit.disabled = !questions.every(q => {
+        const st = states.get(q.id);
+        return st.selected.size || st.custom.trim();
+      });
+    }
+    const blocks = questions.map((q, index) => {
+      const st = states.get(q.id) || { selected: new Set(), custom: '' };
+      states.set(q.id, st);
+      const options = (q.options || []).map(opt => el('label', { class: 'question-option' },
+        el('input', {
+          type: q.multiple ? 'checkbox' : 'radio', name: key + index, value: opt.id,
+          checked: st.selected.has(opt.id),
+          onchange: e => {
+            if (!q.multiple) {
+              st.selected.clear();
+              st.custom = '';
+              if (custom) custom.value = '';
+            }
+            if (e.target.checked) st.selected.add(opt.id);
+            else st.selected.delete(opt.id);
+            checkReady();
+          },
+        }),
+        el('span', { class: 'question-option-text' },
+          el('strong', { text: opt.label }),
+          opt.description && el('span', { class: 'question-option-desc', text: opt.description }))));
+      const custom = q.allow_custom && el('input', {
+        class: 'interaction-input', type: 'text', value: st.custom, 'aria-label': '自定义回答',
+        placeholder: !options.length ? '输入回答' : q.multiple ? '补充回答' : '或输入其他回答',
+        oninput: e => {
+          st.custom = e.target.value;
+          if (!q.multiple && st.custom.trim()) {
+            st.selected.clear();
+            for (const option of options) option.querySelector('input').checked = false;
+          }
+          checkReady();
+        },
+      });
+      const last = index === questions.length - 1;
+      return el('fieldset', { class: 'question-block' },
+        el('legend', {}, q.header && el('span', { class: 'question-header', text: q.header }),
+          el('span', { text: q.text }),
+          options.length > 0 && el('span', { class: 'question-kind', text: q.multiple ? '可多选' : '单选' })),
+        q.detail && el('div', { class: 'question-detail', text: q.detail }),
+        ...options,
+        (custom || last) && el('div', { class: 'answer-row' }, custom, last && submit));
+    });
+    checkReady();
+    return el('div', { class: 'interaction-card question-card', 'data-interaction-id': item.interaction_id }, ...blocks);
+  }
+
   function renderInteractions(session, store) {
     const pending = (session.pending || []).filter((item) => !store.answeredInteractions.has(item.interaction_id));
+    const keys = new Set(pending.map(item => JSON.stringify([session.key, item.interaction_id, item.revision])));
+    for (const key of answersByRequest.keys()) if (!keys.has(key)) answersByRequest.delete(key);
     if (!pending.length) return null;
 
     const cards = pending.map((item) => {
@@ -936,86 +1059,7 @@ export function createConversationView(rootEl, callbacks) {
               : labels[d] ? [action(labels[d],d)] : [])));
       }
       if (item.kind === 'question' || item.kind === 'request_user_input') {
-        if (item.questions.some(q => q.is_secret)) return el('p',{text:'含敏感问题，请在原应用中作答。'});
-        const formState = new Map();
-        const blocks = (item.questions || []).map((q) => {
-          const st = { selected: new Set(), custom: '' };
-          formState.set(q.id, st);
-          const inputType = q.multiple ? 'checkbox' : 'radio';
-          const groupName = `q_${id}_${q.id}`;
-          const opts = (q.options || []).map((opt) =>
-            el(
-              'label',
-              { class: 'question-option' },
-              el('input', {
-                type: inputType,
-                name: groupName,
-                value: opt.id,
-                onchange: (e) => {
-                  if (!q.multiple) st.selected.clear();
-                  if (e.target.checked) st.selected.add(opt.id);
-                  else st.selected.delete(opt.id);
-                },
-              }),
-              el(
-                'span',
-                { class: 'question-option-text' },
-                el('strong', { text: opt.label }),
-                opt.description ? el('span', { class: 'question-option-desc', text: ` — ${opt.description}` }) : null
-              )
-            )
-          );
-          const customInput = q.allow_custom
-            ? el('input', {
-                class: 'interaction-input',
-                type: 'text',
-                placeholder: '或输入自定义回答…',
-                oninput: (e) => { st.custom = e.target.value; },
-              })
-            : null;
-          return el(
-            'div',
-            { class: 'question-block' },
-            q.header ? el('div', { class: 'question-header', text: q.header }) : null,
-            el('div', { class: 'interaction-body', text: q.text }),
-            q.detail ? el('div', { class: 'question-detail', text: q.detail }) : null,
-            ...opts,
-            customInput
-          );
-        });
-        return el(
-          'div',
-          { class: 'interaction-card', 'data-interaction-id': id },
-          el(
-            'div',
-            { class: 'interaction-head' },
-            el('span', { class: 'status-dot is-warn' }),
-            el('span', { class: 'interaction-title', text: 'Agent 提问' }),
-            el('span', { class: 'interaction-badge', text: '等我回答' })
-          ),
-          ...blocks,
-          el(
-            'div',
-            { class: 'interaction-actions' },
-            el('button', {
-              class: 'btn-primary',
-              type: 'button',
-              text: '提交回答',
-              onclick: (e) => {
-                const answers = (item.questions || []).map((q) => {
-                  const st = formState.get(q.id);
-                  const custom = st.custom.trim();
-                  return {
-                    id: q.id,
-                    selected_ids: [...st.selected],
-                    ...(custom ? { custom } : {}),
-                  };
-                });
-                callbacks.onRespondInteraction?.(session.key, item, { answers }, e.currentTarget);
-              },
-            })
-          )
-        );
+        return renderQuestion(item, session);
       }
 
       if (item.kind === 'confirm') {
@@ -1129,6 +1173,24 @@ export function createConversationView(rootEl, callbacks) {
     return el('div', { class: 'interactions-stack' }, ...cards);
   }
 
+  function renderTrigger(store) {
+    const shell = composerHostEl?.querySelector('.composer-shell');
+    if (!shell) return;
+    const current = shell.querySelector('.trigger-popover');
+    const next = renderTriggerMenu(store);
+    if (!next) {
+      retirePanel(current, document.body);
+      if (current?.parentNode === shell) current.remove();
+      return;
+    }
+    if (current) {
+      current.replaceChildren(...next.children);
+      current.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
+    } else {
+      shell.prepend(next);
+    }
+  }
+
   function renderTriggerMenu(store) {
     const tr = store.trigger;
     if (!tr.open) return null;
@@ -1160,6 +1222,7 @@ export function createConversationView(rootEl, callbacks) {
               class: `trigger-option${idx === tr.index ? ' is-active' : ''}`,
               type: 'button',
               role: 'option',
+              'aria-selected': String(idx === tr.index),
               onmousedown: (e) => {
                 e.preventDefault();
                 callbacks.onPickTrigger?.(item);
@@ -1264,6 +1327,7 @@ export function createConversationView(rootEl, callbacks) {
         'button',
         {
           id: 'permissions-selector-btn',
+          'aria-label': `权限预设：${currentLabel}`,
           class: `btn-ghost compact model-capsule${store.permissionsPopoverOpen ? ' is-active' : ''}`,
           type: 'button',
           disabled,
@@ -1282,10 +1346,6 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
-  /**
-   * Model Selector + Separate `thinkingLevel` Indicator.
-   * Show explicit `session_and_host_default` warning and requires inline confirmation.
-   */
   function renderModelControl(session, store) {
     const hostStatus = store.status?.hosts?.[session.host];
     const modelState = store.modelCatalog.get(session.key);
@@ -1295,45 +1355,21 @@ export function createConversationView(rootEl, callbacks) {
     const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
 
-    const thinkingChip = typeof session.thinkingLevel === 'string' && session.thinkingLevel.trim()
-      ? el(
-          'span',
-          {
-            id: 'thinking-level-chip',
-            class: 'thinking-level-chip',
-            title: `当前思考级别：${session.thinkingLevel}`,
-          },
-          sparkIcon(11),
-          el('span', { text: `思考: ${session.thinkingLevel}` })
-        )
-      : null;
-
-    if (!canInteractiveSelect) {
-      if (!resolved?.modelId && !thinkingChip) return null;
-      return el(
-        'div',
-        { class: 'model-thinking-group' },
-        resolved?.modelId
-          ? el(
-              'span',
-              { class: 'model-readonly-chip', title: '只读会话模型' },
-              modelIcon(13),
-              el('span', { class: 'model-chip-text', text: resolved.modelId })
-            )
-          : null,
-        thinkingChip
-      );
-    }
-
-    const label = resolved?.modelId || '选择模型';
-    const disabled = Boolean(session.running);
+    const level = session.thinkingLevel?.trim();
+    const canSetEffort = session.mode !== 'read' && session.features?.includes('reasoning.select');
+    if (!canInteractiveSelect && !canSetEffort && !resolved?.modelId && !level) return null;
+    const label = resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
+    const canSwitch = canInteractiveSelect && !session.running;
     const models = modelState?.models || [];
+    const model = models.find(m => m.model_id === session.model?.model_id &&
+      m.provider_id === session.model?.provider_id);
+    const efforts = canSetEffort && model?.available !== false ? model?.efforts : null;
     const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
       ? store.pendingModelConfirm
       : null;
 
     let popoverBody = null;
-    if (store.modelPopoverOpen && !disabled) {
+    if (store.modelPopoverOpen) {
       if (confirmTarget) {
         const targetModel = confirmTarget.model;
         popoverBody = el(
@@ -1351,7 +1387,7 @@ export function createConversationView(rootEl, callbacks) {
             { class: 'popover-warn-banner' },
             alertIcon(13),
             el('span', {
-              text: `切换为 ${targetModel.name || targetModel.model_id} 将同时修改宿主默认模型（session_and_host_default），影响本机该宿主的新会话默认配置。`,
+              text: `切换为 ${targetModel.name || targetModel.model_id} 后，此 Agent 新建的会话也会默认使用它。`,
             })
           ),
           el(
@@ -1383,21 +1419,32 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': '切换模型',
             onclick: (e) => e.stopPropagation(),
           },
-          el('div', {
-            class: 'popover-label',
-            text: isHostDefaultScope
-              ? `${hostLabel(session.host, store.status)} 模型目录`
-              : `${hostLabel(session.host, store.status)} 会话模型 · 仅当前会话生效`,
-          }),
-          isHostDefaultScope
+          el('div', { class: 'popover-label', text: canSwitch
+            ? hostLabel(session.host, store.status) + ' · 模型'
+            : label }),
+          (level || efforts?.length) ? el('label', { class: 'model-effort' },
+            sparkIcon(14), el('span', { text: '思考等级' }),
+            efforts?.length ? el('select', {
+              'aria-label': '思考等级',
+              onchange: ev => callbacks.onControl?.(session.key, 'reasoning', {
+                action: 'select', model, confirm: true, effort: ev.target.value,
+              }),
+            },
+            !efforts.includes(level) && el('option', { text: level || '默认', disabled: true, selected: true }),
+            ...efforts.map(value => el('option', { value, text: value, selected: level === value })))
+              : el('span', { text: level })
+          ) : null,
+          canSwitch && isHostDefaultScope
             ? el(
                 'div',
                 { class: 'popover-warn-banner' },
                 alertIcon(13),
-                el('span', { text: '提示：切换将同时修改宿主默认模型（session_and_host_default）' })
+                el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })
               )
             : null,
-          modelState?.loading
+          !canSwitch
+            ? el('div', { class: 'trigger-note', text: session.running ? '本轮结束后可切换模型' : '当前模型只读' })
+            : modelState?.loading
             ? el('div', { class: 'trigger-note', text: '正在读取宿主模型目录…' })
             : modelState?.error
               ? el('div', { class: 'trigger-note', text: `读取模型目录失败：${modelState.error}` })
@@ -1451,18 +1498,18 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'model-selector-btn',
+            'aria-label': `模型：${label}`,
             class: `btn-ghost compact model-capsule${store.modelPopoverOpen ? ' is-active' : ''}`,
             type: 'button',
-            disabled,
-            title: disabled
-              ? '当前会话运行中，空闲后可切换模型'
+            title: !canSwitch
+              ? [label, level && '思考等级 · ' + level].filter(Boolean).join(' · ')
               : isHostDefaultScope
                 ? '切换模型（同时修改宿主默认模型）'
                 : '切换当前会话模型（仅当前会话生效）',
             'aria-expanded': String(Boolean(popoverBody)),
             onclick: (e) => {
               e.stopPropagation();
-              callbacks.onToggleModelPopover?.(session.key);
+              callbacks.onToggleModelPopover?.(session.key, canSwitch || canSetEffort);
             },
           },
           modelIcon(13),
@@ -1470,8 +1517,7 @@ export function createConversationView(rootEl, callbacks) {
           chevronIcon(11, store.modelPopoverOpen ? 'is-open' : '')
         ),
         popoverBody
-      ),
-      thinkingChip
+      )
     );
   }
 
@@ -1550,44 +1596,39 @@ export function createConversationView(rootEl, callbacks) {
     }
     const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
 
-    let modePill = null;
-    if (isRunning && !isReadOnly && sendModes(session).length) {
-      const modeOptions = sendModes(session).map(value => ({
-        value, label:({queue:'排队',steer:'引导',follow_up:'后续'})[value],
-      }));
-      const currentMode = modeOptions.some((o) => o.value === store.submitMode)
-        ? store.submitMode
-        : modeOptions[0].value;
-      modePill = el(
-        'div',
-        { class: 'mode-segment', title: '运行中发送方式' },
-        ...modeOptions.map((opt) =>
-          el('button', {
-            class: `mode-seg-btn${currentMode === opt.value ? ' is-active' : ''}`,
-            type: 'button',
-            text: opt.label,
-            onclick: () => callbacks.onChangeSubmitMode?.(opt.value),
-          })
-        )
-      );
+    const surface = el('div', { class: 'composer-surface', 'aria-hidden': 'true' }, el('div', { class: 'composer-cap' }));
+    if (isReadOnly || session.occupancy === 'external_locked') {
+      textareaEl = null;
+      const label = session.occupancy === 'external_locked' ? '外部占用 · 只读' : '只读会话';
+      return el('div', { class: 'composer-shell' }, noticeBar,
+        el('div', { class: 'composer-box is-compact is-readonly' }, surface,
+          el('div', { class: 'composer-bar' },
+            el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
+            pendingReq && el('button', { class: 'btn-ghost compact', type: 'button', text: '查回执',
+              onclick: () => callbacks.onLookupPending?.() }),
+            el('button', { id: 'recheck-btn', class: 'btn-secondary composer-circle-btn', type: 'button',
+              title: '重新检查', 'aria-label': '重新检查', disabled: store.selectingSession,
+              onclick: () => callbacks.onSyncSession?.() }, refreshIcon(19)))));
     }
 
     const draftValue = store.drafts[session.key] ?? '';
-    let queueButton;
+    const mode = sendMode(session);
+    const canSteer = isRunning && mode !== 'steer' && sendModes(session).includes('steer');
+    let queueActions;
     textareaEl = el('textarea', {
       id: 'composer-input',
       class: 'composer-textarea',
       'aria-label': '输入消息',
       rows: 1,
       disabled: isReadOnly || store.selectingSession,
-      placeholder: isReadOnly
-        ? '此会话由外部终端管理，当前为只读模式'
+      dataset: { hint: session.occupancy === 'external_unknown'
+        ? '外部状态未知，发送以尝试续聊'
         : store.claimedCommand
           ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
-          : hints.join('，'),
+          : hints.join('，') },
       oninput: (e) => {
-        autoResizeTextarea(e.target);
-        if (queueButton) queueButton.hidden = !e.target.value.trim();
+        if (queueActions) queueActions.hidden = !e.target.value.trim();
+        sizeComposer(true);
         callbacks.onInputDraft?.(e.target.value, e.target.selectionStart);
       },
       onclick: (e) => callbacks.onCursorMove?.(e.target.selectionStart),
@@ -1597,20 +1638,6 @@ export function createConversationView(rootEl, callbacks) {
 
     const rightActions = [];
     if (canCancel || isCancelling) {
-      if (!isReadOnly && hostOnline && sendModes(session).length) {
-        // Keep the same textarea mounted while composing, including during IME input.
-        queueButton = el('button', {
-          id: 'queue-send-btn',
-          class: 'btn-secondary composer-queue-send-btn',
-          type: 'button',
-          hidden: !draftValue.trim(),
-          disabled: store.selectingSession || uploadingHere || sending,
-          title: '发送后续消息',
-          'aria-label': '发送后续消息',
-          onclick: () => callbacks.onSend?.(),
-        }, sendIcon(16));
-        rightActions.push(queueButton);
-      }
       rightActions.push(
         el(
           'button',
@@ -1623,10 +1650,31 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': isCancelling ? '停止中' : '停止',
             onclick: () => callbacks.onCancel?.(),
           },
-          stopIcon(13)
+          stopIcon(22)
         )
       );
-    } else {
+    }
+    if (isRunning && mode && hostOnline && !isCancelling) {
+      const title = mode === 'steer' ? '引导插话' : '发送后续消息';
+      const disabled = store.selectingSession || uploadingHere || sending;
+      queueActions = el('div', { class: 'queue-actions', hidden: !draftValue.trim() },
+        canSteer && el('button', {
+          id: 'send-options-btn', class: 'btn-ghost compact icon-only', type: 'button', disabled,
+          title: '发送方式', 'aria-label': '发送方式', 'aria-expanded': String(store.sendPopoverOpen),
+          onclick: e => { e.stopPropagation(); callbacks.onToggleSendPopover?.(); },
+        }, chevronIcon(15, 'is-open')),
+        canSteer && store.sendPopoverOpen && el('div', {
+          class: 'popover-panel send-options', 'aria-label': '发送方式', role: 'group',
+        }, ...[['发送后续消息', 'Enter'], ['引导插话', 'Ctrl + Enter']].map(([text, shortcut], index) =>
+          el('button', { class: 'popover-option', type: 'button', disabled,
+            onclick: () => callbacks.onSend?.(index === 1) }, text, el('kbd', { text: shortcut })))),
+        el('button', {
+          id: 'queue-send-btn', class: 'btn-primary composer-circle-btn', type: 'button', disabled,
+          title: title + (canSteer ? ' (Enter) · 引导插话 (Ctrl + Enter)' : ' (Enter)'),
+          'aria-label': title, onclick: e => callbacks.onSend?.(e.ctrlKey || e.metaKey),
+        }, sendIcon(20)));
+      rightActions.push(queueActions);
+    } else if (!canCancel && !isCancelling) {
       rightActions.push(
         el(
           'button',
@@ -1639,7 +1687,7 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
           },
-          sendIcon(18)
+          sendIcon(20)
         )
       );
     }
@@ -1664,9 +1712,9 @@ export function createConversationView(rootEl, callbacks) {
           },
           plusIcon(16)
         ),
+        el('span', { class: 'composer-space', 'aria-hidden': 'true' }, el('span')),
         renderModelControl(session, store),
         renderPermissionsControl(session, store),
-        modePill,
         pendingReq
           ? el('button', {
               id: 'lookup-btn',
@@ -1688,14 +1736,7 @@ export function createConversationView(rootEl, callbacks) {
       el(
         'div',
         { inert: store.selectingSession, class: `composer-box${isReadOnly ? ' is-readonly' : ''}` },
-        isReadOnly
-          ? el(
-              'div',
-              { class: 'readonly-strip' },
-              lockIcon(12),
-              el('span', { text: '外部终端会话 · 只读查看（如需控制请返回原终端）' })
-            )
-          : null,
+        surface,
         chipRow,
         textareaEl,
         bottomBar
@@ -1707,26 +1748,13 @@ export function createConversationView(rootEl, callbacks) {
     const dirName = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
     const isCancelling = store.cancelling.has(session.key);
 
-    let statusDotClass = 'is-good';
-    let statusTitle = '就绪';
-    if (isCancelling) {
-      statusDotClass = 'is-warn';
-      statusTitle = '正在停止';
-    } else if (session.pending?.length > 0 || session.pendingKinds?.length > 0) {
-      statusDotClass = 'is-warn';
-      statusTitle = '待处理';
-    } else if (session.running) {
-      statusDotClass = 'is-running';
-      statusTitle = '运行中';
-    } else if (session.mode === 'read') {
-      statusDotClass = 'is-muted';
-      statusTitle = '只读';
-    }
-
+    const statusTitle = isCancelling ? '正在停止'
+      : session.pending?.length || session.pendingKinds?.length ? '待处理'
+      : '';
     const host = hostLabel(session.host, store.status);
     const connection = !store.sseConnected ? '正在重连'
       : !store.status?.hosts?.[session.host]?.connected ? '未连接' : '';
-    const indicator = connection ? `${connection} · 上次状态：${statusTitle}` : statusTitle;
+    const indicator = connection || statusTitle;
 
     return el(
       'header',
@@ -1744,20 +1772,18 @@ export function createConversationView(rootEl, callbacks) {
           },
           backIcon(19)
         ),
-        dirName ? el('span', { class: 'chat-dir-crumb', text: dirName, title: dirName }) : null,
-        dirName ? el('span', { class: 'chat-crumb-sep', text: '/' }) : null,
-        el('h1', { class: 'chat-title', text: session.title || '会话', title: session.title })
+        el('h1', {
+          class: 'chat-title', text: session.title || '会话',
+          title: [host, dirName, session.title].filter(Boolean).join(' / '),
+        })
       ),
       el(
         'div',
         { class: 'chat-topbar-right' },
-        el(
+        indicator && el(
           'div',
           { class: 'chat-host-indicator', 'aria-label': `${host} · ${indicator}`, title: `${host} · ${indicator}`, role: 'status' },
-          agentIcon(session.host, 18),
-          el('span', { class: 'chat-host-name', text: host }),
-          el('span', { class: `status-dot ${connection ? 'is-warn' : statusDotClass}` }),
-          el('span', { class: 'chat-host-status', text: connection || statusTitle })
+          el('span', { class: 'chat-host-status', text: indicator })
         ),
         el(
           'button',
@@ -1791,6 +1817,7 @@ export function createConversationView(rootEl, callbacks) {
     historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
     outgoingHostEl = el('div', { class: 'timeline-outgoing' });
     liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
+    steeringHostEl = el('div', { class: 'timeline-steering' });
     scrollEl = el(
       'div',
       {
@@ -1798,7 +1825,7 @@ export function createConversationView(rootEl, callbacks) {
         class: 'timeline-scroll',
         onscroll: () => updateBackToBottomVisibility(),
       },
-      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl)
+      el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl, steeringHostEl)
     );
     backToBottomEl = el(
       'button',
@@ -1827,6 +1854,11 @@ export function createConversationView(rootEl, callbacks) {
       )
     );
     rootEl.replaceChildren(stage);
+    timelineObserver = new ResizeObserver(() => {
+      if (stickyBottom) scrollToBottom();
+      else updateBackToBottomVisibility();
+    });
+    timelineObserver.observe(scrollEl);
     stageMounted = true;
   }
 
@@ -1867,7 +1899,8 @@ export function createConversationView(rootEl, callbacks) {
     }
     const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools);
     const send = store.outgoing.get(session.key);
-    const occupied = live.visible || Boolean(send);
+    if (!liveOnly || rebuild) renderSteering(session, store);
+    const occupied = live.visible || Boolean(send) || steeringHostEl.childElementCount > 0;
     if (!liveOnly || rebuild || projection.occupied !== occupied) {
       const historySig = computeHistorySignature(session, store, projection.segments, occupied);
       if (historySig !== lastHistorySig) {
@@ -1898,6 +1931,8 @@ export function createConversationView(rootEl, callbacks) {
   function render(store) {
     const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
     if (!session) {
+      composerObserver?.disconnect();
+      timelineObserver?.disconnect();
       stageMounted = false;
       lastRenderedSessionKey = null;
       lastHistorySig = '';
@@ -1907,6 +1942,7 @@ export function createConversationView(rootEl, callbacks) {
       historyHostEl = null;
       liveHostEl = null;
       outgoingHostEl = null;
+      steeringHostEl = null;
       projection = null;
       backToBottomEl = null;
       dockCardsHostEl = null;
@@ -1934,38 +1970,42 @@ export function createConversationView(rootEl, callbacks) {
     headerHostEl.replaceChildren(renderHeader(session, store, gapCount));
 
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
-    const model = store.modelCatalog.get(session.key)?.models?.find(m =>
-      m.model_id === session.model?.model_id && m.provider_id === session.model?.provider_id);
     const summary = session.summary;
     const canRead = session.mode !== 'read' && (summary?.claimable || session.controls?.can_respond);
+    const ownership = session.mode === 'read' || session.occupancy === 'external_locked' || session.occupancy === 'detached_idle' ||
+      (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
     const dockNodes = [
       el('div',{class:'session-ownership'},
-        el('span',{role:'status',text:[occupancyLabels[session.occupancy],session.notice].filter(Boolean).join(' · ')}),
+        el('span',{role:'status',text:[ownership,session.notice].filter(Boolean).join(' · ')}),
         session.controls?.can_release && session.features.includes('session.release') &&
           el('button',{class:'btn-secondary',type:'button',text:'立即交回桌面版',onclick:() => control('release')}),
         session.occupancy === 'external_unknown' && session.controls.can_submit &&
           el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
-        session.occupancy?.startsWith('external_') &&
+        session.mode !== 'read' && session.occupancy === 'external_unknown' &&
           el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
         summary?.count > 0 && !session.pending?.length &&
           el('button',{class:'btn-secondary',type:'button',disabled:!canRead,
             text:(canRead ? summary.claimable ? '接手作答' : '查看待答' : '只读待答')+' · '+summary.count,
-            onclick:() => control('pending')}),
-        session.mode !== 'read' && session.features.includes('reasoning.select') && model?.efforts.length > 0 &&
-          el('select',{'aria-label':'推理档位',onchange:ev => control('reasoning',{
-            action:'select',model,confirm:true,effort:ev.target.value,
-          })},el('option',{text:'选择推理档位',disabled:true,selected:true}),
-          ...model.efforts.map(level => el('option',{value:level,text:level})))),
+            onclick:() => control('pending')})),
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
       renderInteractions(session, store),
     ].filter(Boolean);
+    const owner = dockNodes[0];
+    if (!owner.textContent && !owner.querySelector('button, select')) dockNodes.shift();
     dockCardsHostEl.replaceChildren(...dockNodes);
 
+    if (!switchingSession && !store.modelPopoverOpen && !store.permissionsPopoverOpen && !store.sendPopoverOpen) {
+      retirePanel(composerHostEl.querySelector('.composer-bar .popover-panel'), document.body);
+    }
+    composerObserver?.disconnect();
     composerHostEl.replaceChildren(renderComposer(session, store));
 
     if (textareaEl) {
-      autoResizeTextarea(textareaEl);
+      sizeComposer();
+      composerObserver = new ResizeObserver(() => sizeComposer());
+      composerObserver.observe(composerHostEl.querySelector('.composer-space'));
+      composerObserver.observe(composerHostEl.querySelector('.composer-bar-right'));
       if (wasInputFocused && !switchingSession) {
         textareaEl.focus({ preventScroll: true });
         if (selStart !== null && selEnd !== null) {
@@ -1974,6 +2014,7 @@ export function createConversationView(rootEl, callbacks) {
       }
     }
 
+    if (switchingSession) reveal(scrollEl, 'translateY(5px)', true);
     applyScrollAfterTimelineUpdate(switchingSession);
   }
 
@@ -1985,5 +2026,5 @@ export function createConversationView(rootEl, callbacks) {
     return textareaEl;
   }
 
-  return { render, renderLive, focusComposer, getTextarea, scrollToBottom };
+  return { render, renderLive, renderTrigger, focusComposer, getTextarea, scrollToBottom };
 }

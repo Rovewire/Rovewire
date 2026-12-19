@@ -2,6 +2,62 @@
  * Safe DOM helpers, restrained micro-ripple feedback, and system/manual theme control.
  */
 
+// Animate the arriving surface only. No layout interpolation or timeouts.
+export function reveal(node, from, quick = false, opacity = 0.55) {
+  if (!node?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const timing = getComputedStyle(node);
+  const duration = parseFloat(timing.getPropertyValue(quick ? '--dur-tier1-in' : '--dur-tier2'));
+  const easing = timing.getPropertyValue(quick ? '--ease-tier1' : '--ease-tier2').trim();
+  node.getAnimations().find(a => a.id === 'rw-reveal')?.cancel();
+  return node.animate([{ transform: from, opacity },
+    { transform: timing.transform, opacity: 1 }], { id: 'rw-reveal', duration, easing });
+}
+
+// Keep the trigger in place when rendering a new list, even if the detail
+// below it changes the scroll range. The callback updates state synchronously.
+export function toggleDisclosure(button, scroller, update) {
+  const selector = 'button[aria-expanded]';
+  const index = [...scroller.querySelectorAll(selector)].indexOf(button);
+  const top = button.getBoundingClientRect().top;
+  const focused = document.activeElement === button;
+  update();
+  const current = scroller.querySelectorAll(selector)[index];
+  if (!current) return;
+  scroller.scrollTop += current.getBoundingClientRect().top - top;
+  if (focused) current.focus({ preventScroll: true });
+  const opening = current.getAttribute('aria-expanded') === 'true';
+  const icon = current.querySelector('.rw-chevron');
+  if (icon) reveal(icon, opening ? 'rotate(0deg)' : 'rotate(90deg)', true);
+  if (opening) {
+    reveal(current.nextElementSibling, 'translateY(-4px)', true);
+  } else {
+    reveal(current.closest('.dir-group, .process-layer, .file-changes-card')?.nextElementSibling,
+      'translateY(5px)', true, 1);
+  }
+}
+
+// Popovers are replaced along with their triggers. Keep the outgoing panel
+// inert for the exit animation and release it even on interruption.
+export function retirePanel(panel, host) {
+  if (!panel || !panel.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const rect = panel.getBoundingClientRect();
+  if (!rect.width) return;
+  const css = getComputedStyle(panel);
+  const duration = parseFloat(css.getPropertyValue('--dur-tier1-out'));
+  const easing = css.getPropertyValue('--ease-tier1').trim();
+  panel.inert = true;
+  panel.removeAttribute('id');
+  panel.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+  panel.setAttribute('aria-hidden', 'true');
+  Object.assign(panel.style, {
+    position: 'fixed', inset: 'auto', top: rect.top + 'px', left: rect.left + 'px',
+    width: rect.width + 'px', height: rect.height + 'px', margin: '0', pointerEvents: 'none',
+  });
+  host.append(panel);
+  const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], { duration, easing });
+  exit.finished.then(() => panel.remove(), () => panel.remove());
+}
+
 const STORAGE_THEME = 'rw_local_theme_v1';
 
 export function el(tag, attrs = {}, ...children) {
@@ -54,18 +110,20 @@ export function triggerRipple(hostEl, event) {
   }
   const rect = hostEl.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
-  const size = Math.max(rect.width, rect.height) * 1.45;
+
   const hasCoords = event && typeof event.clientX === 'number' && (event.clientX !== 0 || event.clientY !== 0);
-  const x = hasCoords ? event.clientX - rect.left - size / 2 : rect.width / 2 - size / 2;
-  const y = hasCoords ? event.clientY - rect.top - size / 2 : rect.height / 2 - size / 2;
+  const x = hasCoords ? event.clientX - rect.left : rect.width / 2;
+  const y = hasCoords ? event.clientY - rect.top : rect.height / 2;
+  const size = 2 * Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
 
   const wave = document.createElement('span');
   wave.className = 'rw-ripple';
   wave.style.width = `${size}px`;
   wave.style.height = `${size}px`;
-  wave.style.left = `${x}px`;
-  wave.style.top = `${y}px`;
+  wave.style.left = `${x - size / 2}px`;
+  wave.style.top = `${y - size / 2}px`;
   hostEl.append(wave);
+  wave.addEventListener('animationcancel', () => wave.remove(), { once: true });
   wave.addEventListener('animationend', () => wave.remove(), { once: true });
 }
 

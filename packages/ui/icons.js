@@ -35,26 +35,32 @@ function icon(viewBox, size, className, ...paths) {
   );
 }
 
-/**
- * Distinct Agent icon for sidebar rows, chat header, and new-session picker.
- * - Other dynamic hosts: clean neutral hexagon-node emblem
- */
+// All host badges share a 20-unit view box. Unknown adapters get a text
+// monogram without loading or interpreting markup from the host.
+const agentMarks = new Map([
+  ['dsh', { tone: 'deepseek', path: 'M6 4.5h3.4a5.5 5.5 0 0 1 0 11H6Z' }],
+  ['codex', { tone: 'codex', path: 'M14.1 6a5.5 5.5 0 1 0 0 8' }],
+  ['claude-code', { tone: 'claude', path: 'M10 3.8v12.4M3.8 10h12.4M5.6 5.6l8.8 8.8M5.6 14.4l8.8-8.8' }],
+  ['pi', { tone: 'pi', path: 'M4.3 7Q5 5.7 6.9 5.7H16M8 6Q8 12 6.2 15M13 6v6.8q0 2.4 2.2 2.1' }],
+]);
+
 export function agentIcon(host, size = 18) {
-  // Generic dynamic agent host emblem
-  return svgEl(
-    'svg',
-    {
-      viewBox: '0 0 20 20',
-      width: size,
-      height: size,
-      fill: 'none',
-      class: 'rw-agent-icon agent-generic',
-      'aria-label': String(host || 'Agent'),
-    },
-    svgEl('rect', { x: '1.5', y: '1.5', width: '17', height: '17', rx: '5', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-opacity': '0.35', 'stroke-width': '1.1' }),
-    svgEl('circle', { cx: '10', cy: '10', r: '3.6', stroke: 'currentColor', 'stroke-width': '1.55' }),
-    svgEl('circle', { cx: '10', cy: '10', r: '1.3', fill: 'currentColor' })
-  );
+  const label = String(host || '').trim() || 'Agent';
+  const id = label.toLowerCase().replace(/[ _]/g, '-');
+  const mark = agentMarks.get(({ claude: 'claude-code', deepseek: 'dsh' })[id] || id);
+  const initials = label.split(/[ _-]+/).filter(Boolean).map(word => Array.from(word)[0]);
+  const fallback = (initials.length > 1 ? initials : Array.from(label)).slice(0, 2).join('').toUpperCase();
+  const glyph = mark
+    ? svgEl('path', { d: mark.path, fill: 'none', stroke: 'currentColor',
+        'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+    : svgEl('text', { x: 10, y: 13.4, 'text-anchor': 'middle', 'font-size': 10, fill: 'currentColor' });
+  if (!mark) glyph.textContent = fallback;
+  const title = svgEl('title');
+  title.textContent = label;
+  return svgEl('svg', {
+    class: 'rw-agent-icon', 'data-agent': mark?.tone, viewBox: '0 0 20 20',
+    width: size, height: size, role: 'img', 'aria-label': label,
+  }, title, glyph);
 }
 
 export function searchIcon(size = 15) {
@@ -97,7 +103,7 @@ export function chevronIcon(size = 13, className = '') {
 
 export function sendIcon(size = 16) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M10 15.5V4.8M5.2 9.4L10 4.5L14.8 9.4', 'stroke-width': '2' })
+    svgEl('path', { d: 'M10 17V3M3.7 9.3L10 3L16.3 9.3', 'stroke-width': '1.75' })
   );
 }
 

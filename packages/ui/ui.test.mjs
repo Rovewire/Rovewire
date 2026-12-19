@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { attachmentKind, attachmentPolicy, checkAttachments, preflightFiles } from './attachments.js';
+import { sendMode } from './session-stream.js';
 import { createSessionRecovery } from './session-recovery.js';
 import { createHttpTransport } from './transport.js';
 import {
@@ -859,4 +860,23 @@ test('all browser modules parse as standard JavaScript without type stripping', 
     const r = spawnSync(process.execPath,['--input-type=module','--check'],{input:readFileSync(new URL(name,root))});
     assert.equal(r.status,0,name+' '+r.stderr);
   }
+});
+
+test('running sends prefer a later turn and explicit steering respects host controls', () => {
+  const session = { running: true, controls: { can_steer: true }, submitModes: ['steer', 'start', 'follow_up'] };
+  assert.equal(sendMode(session), 'follow_up');
+  assert.equal(sendMode(session, true), 'steer');
+  session.submitModes = ['steer', 'queue'];
+  assert.equal(sendMode(session), 'queue');
+  session.submitModes = ['steer'];
+  assert.equal(sendMode(session), 'steer');
+  session.controls.can_steer = false;
+  assert.equal(sendMode(session), undefined);
+  session.submitModes = ['start', 'follow_up', 'steer'];
+  assert.equal(sendMode(session, true), undefined);
+  assert.equal(sendMode(session), 'follow_up');
+  session.running = false;
+  assert.equal(sendMode(session), undefined);
+  session.controls.can_submit = true;
+  assert.equal(sendMode(session, true), 'start');
 });

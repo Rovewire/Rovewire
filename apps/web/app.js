@@ -1,4 +1,4 @@
-import { sendModes } from '../../packages/ui/session-stream.js';
+import { sendMode } from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
  *
@@ -9,7 +9,7 @@ import { sendModes } from '../../packages/ui/session-stream.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createSessionRecovery } from '../../packages/ui/session-recovery.js';
 import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
-import { applyTheme, bindGlobalRipple, cycleThemePreference } from '../../packages/ui/dom.js';
+import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
   createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
@@ -55,12 +55,26 @@ function visibility() {
   void transport.subscribe(active ? store.activeKey || null : null);
 }
 document.addEventListener('visibilitychange', visibility);
-narrow.addEventListener('change', visibility);
+narrow.addEventListener('change', () => {
+  visibility();
+  const showList = narrow.matches && store.narrowView === 'list';
+  if (!narrow.matches || showList) reveal(sidebarRoot, 'translateX(-12px)');
+  if (!showList) reveal(conversationRoot, 'translateX(12px)');
+});
+
+function showView() {
+  const changed = shellRoot.dataset.view !== store.narrowView;
+  shellRoot.dataset.view = store.narrowView;
+  if (!changed || !narrow.matches) return;
+  const back = store.narrowView === 'list';
+  reveal(back ? sidebarRoot : conversationRoot, back ? 'translateX(-18px)' : 'translateX(24px)');
+}
 
 function renderAll() {
   visibility();
-  conversationRoot.inert = Boolean(store.activeKey && !store.bindingReady);
-  shellRoot.dataset.view = store.narrowView;
+  sidebarRoot.inert = store.diagnosticsOpen;
+  conversationRoot.inert = store.diagnosticsOpen || Boolean(store.activeKey && !store.bindingReady);
+  showView();
   sidebarView.render(store);
   conversationView.render(store);
   diagnosticsDrawer.render(store);
@@ -81,26 +95,28 @@ function setNotice(kind, text) {
   conversationView.render(store);
 }
 
-function closeAllPopovers() {
-  const changed =
-    store.newSessionPopoverOpen ||
-    store.filterPopoverOpen ||
-    store.modelPopoverOpen ||
-    store.permissionsPopoverOpen ||
-    Boolean(store.pendingModelConfirm);
-  store.newSessionPopoverOpen = false;
-  store.filterPopoverOpen = false;
-  store.modelPopoverOpen = false;
-  store.permissionsPopoverOpen = false;
+function togglePopover(target) {
+  const opening = target && !store[target];
+  const sidebar = ['settingsOpen', 'newSessionPopoverOpen', 'filterPopoverOpen'];
+  const composer = ['modelPopoverOpen', 'permissionsPopoverOpen', 'sendPopoverOpen'];
+  const updateSidebar = sidebar.some(key => store[key] || key === target);
+  const updateComposer = composer.some(key => store[key] || key === target);
+  for (const key of [...sidebar, ...composer]) store[key] = Boolean(opening && key === target);
   store.pendingModelConfirm = null;
-  if (changed) renderAll();
+  if (updateSidebar) sidebarView.render(store);
+  if (updateComposer) conversationView.render(store);
+}
+
+function closeAllPopovers() {
+  togglePopover();
 }
 
 function closeTriggerMenu() {
+  triggerReqId++;
   if (!store.trigger.open) return;
   store.trigger.open = false;
   store.trigger.items = [];
-  conversationView.render(store);
+  conversationView.renderTrigger(store);
 }
 
 function applyCatalog(catalog) {
@@ -332,10 +348,11 @@ function installSnapshot(session) {
 
 function activateSession(session, view = 'conversation') {
   installSnapshot(session);
+  triggerReqId++;
   store.activeKey = session.key;
   store.narrowView = view;
   store.claimedCommand = null;
-  store.submitMode = '';
+  store.sendPopoverOpen = false;
   store.modelPopoverOpen = false;
   store.permissionsPopoverOpen = false;
   store.pendingModelConfirm = null;
@@ -475,9 +492,9 @@ async function handleSend(options) {
   try { await dispatchSend(options); }
   finally { sendingCommands.delete(key); }
 }
-async function dispatchSend({ confirmedQueue = false, queueRevision = undefined } = {}) {
+async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || !store.bindingReady || store.selectingSession) return;
+  if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read' || session.occupancy === 'external_locked') return;
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
@@ -606,12 +623,12 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   }
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
-  const modes = sendModes(session);
-  const mode = modes.includes(store.submitMode) ? store.submitMode : modes[0];
+  const mode = sendMode(session, interrupt);
+  if (interrupt && session.running && !mode) return setNotice('warn', '当前会话不支持插话，按 Enter 可发送后续消息。');
   if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
-    cut: session.cut, at: Date.now(), queued: session.running };
+    cut: session.cut, at: Date.now(), queued: session.running, mode };
   store.sending.add(key);
   store.pendingRequests[key] = send;
   store.savePendingRequests();
@@ -623,7 +640,8 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   }
   triggerReqId++;
   store.trigger.open = false;
-  store.notice = send.queued ? { kind: 'info', text: '正在提交追加消息…' } : null;
+  store.sendPopoverOpen = false;
+  store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
   conversationView.render(store);
   conversationView.scrollToBottom(false);
   sidebarView.render(store);
@@ -682,7 +700,7 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
     if (res.activeAttemptId) current.activeAttemptId = res.activeAttemptId;
   }
   if (store.activeKey === key) {
-    store.notice = send.queued ? { kind: 'good', text: '追加消息已受理' } : null;
+    store.notice = send.queued && !res.snapshot ? { kind: 'good', text: '追加消息已受理' } : null;
     renderConversationAndDrawer();
   }
   sidebarView.render(store);
@@ -809,7 +827,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
       void syncActiveSession();
     } else {
       if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-      setNotice('error', `答复失败（${err.code}）：${err.message}`);
+      setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
     }
   }
 }
@@ -926,7 +944,7 @@ async function updateTriggerMenu(text, cursorPos) {
       index: 0,
       note,
     };
-    conversationView.render(store);
+    conversationView.renderTrigger(store);
     return;
   }
 
@@ -983,7 +1001,7 @@ async function updateTriggerMenu(text, cursorPos) {
       index: 0,
       note,
     };
-    conversationView.render(store);
+    conversationView.renderTrigger(store);
     return;
   }
 
@@ -998,6 +1016,7 @@ function pickTriggerItem(item) {
     if (item.group === 'local') {
       store.saveDraft(session.key, '');
       closeTriggerMenu();
+      conversationView.render(store);
       void runLocalCommand(item);
       return;
     }
@@ -1139,27 +1158,18 @@ const sidebarView = createSidebarView(sidebarRoot, {
     sidebarView.render(store);
   },
   onToggleNewSessionPopover: () => {
-    store.filterPopoverOpen = false;
-    store.modelPopoverOpen = false;
-    store.permissionsPopoverOpen = false;
-    store.pendingModelConfirm = null;
     const inline = conversationRoot.querySelector('.session-launcher');
-    if (inline?.getClientRects().length) {
+    if (!narrow.matches && inline?.getClientRects().length) {
+      closeAllPopovers();
       inline.querySelector('select, button')?.focus();
       sidebarView.render(store);
       return;
     }
-    store.newSessionPopoverOpen = !store.newSessionPopoverOpen;
-    sidebarView.render(store);
+    togglePopover('newSessionPopoverOpen');
     sidebarRoot.querySelector('.launch-folder select')?.focus();
   },
   onToggleFilterPopover: () => {
-    store.newSessionPopoverOpen = false;
-    store.modelPopoverOpen = false;
-    store.permissionsPopoverOpen = false;
-    store.pendingModelConfirm = null;
-    store.filterPopoverOpen = !store.filterPopoverOpen;
-    sidebarView.render(store);
+    togglePopover('filterPopoverOpen');
     const selector = store.filterPopoverOpen ? '.filter-popover [aria-pressed="true"]' : '#sidebar-filter-btn';
     sidebarRoot.querySelector(selector)?.focus({ preventScroll: true });
   },
@@ -1168,8 +1178,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     if (hostFilter !== undefined) store.hostFilter = hostFilter;
     store.filterPopoverOpen = false;
     sidebarView.render(store);
-    const selector = statusFilter ? `[data-filter="${statusFilter}"]` : '#sidebar-filter-btn';
-    sidebarRoot.querySelector(selector)?.focus({ preventScroll: true });
+    sidebarRoot.querySelector('#sidebar-filter-btn')?.focus({ preventScroll: true });
   },
   onToggleGroup: (groupId) => {
     if (store.collapsedGroups.has(groupId)) store.collapsedGroups.delete(groupId);
@@ -1177,11 +1186,17 @@ const sidebarView = createSidebarView(sidebarRoot, {
     sidebarView.render(store);
   },
   onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
-  onCycleTheme: () => {
-    store.theme = cycleThemePreference(store.theme);
+  onToggleSettings: () => {
+    togglePopover('settingsOpen');
+    sidebarRoot.querySelector(store.settingsOpen ? '#theme-select' : '#settings-btn')?.focus({ preventScroll: true });
+  },
+  onThemeChange: pref => {
+    store.theme = setThemePreference(pref);
     sidebarView.render(store);
+    sidebarRoot.querySelector('#theme-select')?.focus({ preventScroll: true });
   },
   onToggleDiagnostics: (tab = 'overview') => {
+    store.settingsOpen = false;
     if (store.diagnosticsOpen && store.diagnosticsTab === tab) {
       store.diagnosticsOpen = false;
     } else {
@@ -1196,7 +1211,8 @@ const conversationView = createConversationView(conversationRoot, {
   onBackToList: () => {
     store.narrowView = 'list';
     visibility();
-    shellRoot.dataset.view = store.narrowView;
+    showView();
+    store.saveActivePointer(store.sessions.get(store.activeKey));
   },
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
@@ -1253,13 +1269,13 @@ const conversationView = createConversationView(conversationRoot, {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         store.trigger.index = (store.trigger.index + 1) % store.trigger.items.length;
-        conversationView.render(store);
+        conversationView.renderTrigger(store);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         store.trigger.index = (store.trigger.index - 1 + store.trigger.items.length) % store.trigger.items.length;
-        conversationView.render(store);
+        conversationView.renderTrigger(store);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
@@ -1279,17 +1295,21 @@ const conversationView = createConversationView(conversationRoot, {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void handleSend();
+      if (!e.repeat) void handleSend({ interrupt: e.ctrlKey || e.metaKey });
     }
   },
   onPickTrigger: (item) => pickTriggerItem(item),
-  onSend: () => void handleSend(),
+  onSend: (interrupt = false) => void handleSend({ interrupt }),
+  onToggleSendPopover: () => togglePopover('sendPopoverOpen'),
   onCancel: () => void handleCancel(),
   onControl: async (key, op, body) => {
     try {
       const result = await transport.control(key, op, body);
       if (result.snapshot) installSnapshot(result.snapshot);
-      if (store.activeKey === key) renderAll();
+      if (store.activeKey === key) {
+        if (op === 'reasoning') store.modelPopoverOpen = false;
+        renderAll();
+      }
     } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
   },
   onLookupPending: () => void handleLookupPending(),
@@ -1299,18 +1319,9 @@ const conversationView = createConversationView(conversationRoot, {
     store.claimedCommand = null;
     conversationView.render(store);
   },
-  onChangeSubmitMode: (mode) => {
-    store.submitMode = mode;
-    conversationView.render(store);
-  },
-  onToggleModelPopover: (sessionKey) => {
-    store.newSessionPopoverOpen = false;
-    store.filterPopoverOpen = false;
-    store.permissionsPopoverOpen = false;
-    store.pendingModelConfirm = null;
-    store.modelPopoverOpen = !store.modelPopoverOpen;
-    conversationView.render(store);
-    if (store.modelPopoverOpen) void loadSessionModels(sessionKey, true);
+  onToggleModelPopover: (sessionKey, loadModels) => {
+    togglePopover('modelPopoverOpen');
+    if (store.modelPopoverOpen && loadModels) void loadSessionModels(sessionKey, true);
   },
   onRequestSelectModel: (sessionKey, modelItem, scopeEffect) => {
     if (scopeEffect === 'session_and_host_default') {
@@ -1328,12 +1339,7 @@ const conversationView = createConversationView(conversationRoot, {
     conversationView.render(store);
   },
   onTogglePermissionsPopover: (sessionKey) => {
-    store.newSessionPopoverOpen = false;
-    store.filterPopoverOpen = false;
-    store.modelPopoverOpen = false;
-    store.pendingModelConfirm = null;
-    store.permissionsPopoverOpen = !store.permissionsPopoverOpen;
-    conversationView.render(store);
+    togglePopover('permissionsPopoverOpen');
     if (store.permissionsPopoverOpen) void loadSessionPermissions(sessionKey, true);
   },
   onSelectPermission: (sessionKey, permItem) => void handleSelectPermission(sessionKey, permItem),
@@ -1356,15 +1362,30 @@ const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
 
 document.addEventListener('click', () => closeAllPopovers());
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !e.isComposing && !store.diagnosticsOpen) {
+    e.preventDefault();
+    closeAllPopovers();
+    if (narrow.matches) {
+      store.narrowView = 'list';
+      visibility();
+      showView();
+    }
+    sidebarView.toggleSearch(true);
+    return;
+  }
   if (e.key === 'Escape') {
     if (store.diagnosticsOpen) {
       store.diagnosticsOpen = false;
       renderAll();
     } else {
-      const returnFocus = store.filterPopoverOpen ? '#sidebar-filter-btn'
-        : store.newSessionPopoverOpen ? '#new-session-btn' : null;
+      const returnFocus = store.settingsOpen ? '#settings-btn'
+        : store.filterPopoverOpen ? '#sidebar-filter-btn'
+        : store.newSessionPopoverOpen ? '#new-session-btn'
+        : store.modelPopoverOpen ? '#model-selector-btn'
+        : store.permissionsPopoverOpen ? '#permissions-selector-btn'
+        : store.sendPopoverOpen ? '#send-options-btn' : null;
       closeAllPopovers();
-      if (returnFocus) sidebarRoot.querySelector(returnFocus)?.focus({ preventScroll: true });
+      if (returnFocus) document.querySelector(returnFocus)?.focus({ preventScroll: true });
     }
   }
 });

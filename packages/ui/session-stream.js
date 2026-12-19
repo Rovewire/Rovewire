@@ -31,3 +31,11 @@ export function sendModes(session) {
     ? m !== 'start' && (m !== 'steer' || session.controls?.can_steer)
     : m === 'start' && session.controls?.can_submit);
 }
+
+// Hosts can advertise the same lanes in different orders. Never substitute
+// a later turn for an explicit interruption.
+export function sendMode(session, interrupt = false) {
+  const modes = sendModes(session);
+  if (session.running && interrupt) return modes.includes('steer') ? 'steer' : undefined;
+  return modes.find(mode => mode === 'follow_up') ?? modes.find(mode => mode === 'queue') ?? modes[0];
+}

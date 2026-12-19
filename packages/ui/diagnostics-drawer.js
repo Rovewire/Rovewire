@@ -6,7 +6,7 @@
  * records, Host native homepage link, and Stage 3 file inbox/save controls)
  * neatly organized and strictly OUT of the main conversation canvas.
  */
-import { el } from './dom.js';
+import { el, reveal } from './dom.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, closeIcon, plusIcon } from './icons.js';
 import { partitionTimelineRows } from './timeline-model.js';
@@ -30,7 +30,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
         'div',
         { class: 'diag-card-head' },
         el('strong', { text: '运行环境' }),
-        el('span', { class: `diag-state ${gwOk ? 'is-good' : 'is-danger'}`, text: gwOk ? 'Gateway 已连接' : String(s.gateway) })
+        el('span', { class: `diag-state ${gwOk ? 'is-good' : 'is-danger'}`, text: gwOk ? 'Gateway 已连接' : String(s.gateway || '状态未知') })
       ),
       el(
         'dl',
@@ -314,14 +314,30 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     return el('div', { class: 'drawer-stack' }, topBar, listCard);
   }
 
+  let returnFocus;
+  let lastTab;
   function render(store) {
-    rootEl.classList.toggle('is-open', Boolean(store.diagnosticsOpen));
-    rootEl.setAttribute('aria-hidden', String(!store.diagnosticsOpen));
-
-    if (!store.diagnosticsOpen) {
-      rootEl.replaceChildren();
+    const wasOpen = rootEl.classList.contains('is-open');
+    const open = Boolean(store.diagnosticsOpen);
+    if (!open && !wasOpen) return;
+    rootEl.classList.toggle('is-open', open);
+    rootEl.setAttribute('aria-hidden', String(!open));
+    rootEl.inert = !open;
+    if (!open) {
+      document.getElementById(returnFocus)?.focus({ preventScroll: true });
+      const panel = rootEl.querySelector('.drawer-panel');
+      if (!panel || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        rootEl.replaceChildren();
+      } else {
+        const animation = panel.animate([{ opacity: 1 }, { transform: 'translateX(22px)', opacity: 0 }],
+          { duration: 200, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+        animation.onfinish = () => {
+          if (panel.parentElement === rootEl && rootEl.inert) rootEl.replaceChildren();
+        };
+      }
       return;
     }
+    if (!wasOpen) returnFocus = store.diagnosticsTab === 'overview' ? 'settings-btn' : 'chat-diag-btn';
 
     const tabs = [
       { id: 'overview', label: '宿主状态' },
@@ -342,7 +358,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
 
     const panel = el(
       'div',
-      { class: 'drawer-panel', role: 'dialog', 'aria-label': '诊断与调试抽屉' },
+      { class: 'drawer-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '诊断与调试抽屉' },
       el(
         'div',
         { class: 'drawer-header' },
@@ -376,7 +392,22 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       el('div', { class: 'drawer-body' }, body)
     );
 
-    rootEl.replaceChildren(backdrop, panel);
+    const previous = rootEl.querySelector('.drawer-panel');
+    if (wasOpen && previous) {
+      const scrollTop = previous.querySelector('.drawer-body').scrollTop;
+      previous.querySelector('.drawer-tabs').replaceWith(panel.querySelector('.drawer-tabs'));
+      const content = panel.querySelector('.drawer-body');
+      previous.querySelector('.drawer-body').replaceWith(content);
+      if (lastTab === store.diagnosticsTab) content.scrollTop = scrollTop;
+      else {
+        reveal(content, 'translateY(4px)', true);
+        previous.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
+      }
+    } else {
+      rootEl.replaceChildren(backdrop, panel);
+      panel.querySelector('#drawer-close-btn').focus({ preventScroll: true });
+    }
+    lastTab = store.diagnosticsTab;
   }
 
   return { render };

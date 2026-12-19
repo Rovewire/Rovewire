@@ -54,7 +54,7 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = []) {
       name: safeString(t.name) || 'Tool',
       phase: safeString(t.phase),
       status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
-      durationMs: Number.isFinite(Number(t.duration_ms ?? t.durationMs))
+      durationMs: (t.duration_ms ?? t.durationMs) != null && Number.isFinite(Number(t.duration_ms ?? t.durationMs))
         ? Number(t.duration_ms ?? t.durationMs)
         : null,
     }));
@@ -598,7 +598,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       name: safeString(t.name) || 'Tool',
       phase: safeString(t.phase),
       status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
-      durationMs: Number.isFinite(Number(t.duration_ms ?? t.durationMs))
+      durationMs: (t.duration_ms ?? t.durationMs) != null && Number.isFinite(Number(t.duration_ms ?? t.durationMs))
         ? Number(t.duration_ms ?? t.durationMs)
         : null,
     });
