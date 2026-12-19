@@ -2,13 +2,14 @@ import { randomUUID, createHash } from 'node:crypto';
 import { link, mkdir, open, unlink, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { attachmentKind, checkAttachments } from '../../packages/ui/attachments.js';
+import { attachmentKind, checkAttachments as validateAttachments } from '../../packages/ui/attachments.js';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = message => { throw Object.assign(Error(message), { code: 'invalid_request' }); };
 
 export async function deliver(transport, meta, bytes) {
   if (typeof meta.name !== 'string' || !meta.name || meta.sha256 !== digest(bytes)) fail('文件校验失败');
+  if (bytes.length > 8 * 1024 * 1024) fail('单文件超过上限');
   const { upload_id, offset } = await transport.transfer('begin', {
     name: meta.name, transfer_id: meta.transfer_id, bytes: String(bytes.length),
     sha256: meta.sha256, ...attachmentKind(bytes),
@@ -23,7 +24,7 @@ export async function deliver(transport, meta, bytes) {
   return transport.transfer('finish', { upload_id });
 }
 
-export async function grantAttachments(transport, entry, ids) {
+export async function checkAttachments(transport, entry, ids) {
   if (!Array.isArray(ids) || ids.length > 8 || ids.some(id => typeof id !== 'string' || !id)
     || new Set(ids).size !== ids.length) fail('每轮最多 8 个不同附件');
   const items = [];
@@ -33,7 +34,12 @@ export async function grantAttachments(transport, entry, ids) {
     if (item.resource_id !== id) fail('附件标识不一致');
     items.push(item);
   }
-  checkAttachments(entry, items);
+  validateAttachments(entry, items);
+  return items;
+}
+
+export async function grantAttachments(transport, entry, ids) {
+  const items = await checkAttachments(transport, entry, ids);
   const parts = [];
   for (const item of items) {
     const resource_id = item.resource_id;

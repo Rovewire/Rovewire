@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, extname } from 'node:path';
 
 export const here = fileURLToPath(new URL('.', import.meta.url));
 export const repoRoot = resolve(here, '../..');
@@ -73,3 +73,16 @@ export const runtimeEnvOverrides = {
 };
 
 export const credential = host => artifacts + (host === 'dsh' ? '/dsh.key' : '/pi.key');
+
+export function validatePi(entry) {
+  const path = realpathSync(entry);
+  const cli = path.endsWith('cli.js');
+  const dist = cli ? resolve(dirname(path),'..') : dirname(path);
+  const pkg = JSON.parse(readFileSync(resolve(dist,'..','package.json'),'utf8'));
+  if (pkg.name !== '@earendil-works/pi-coding-agent' || !['1.8.0','1.10.0'].includes(pkg.version) ||
+      pkg.bin?.pi !== 'dist/bundle/cli.js' || extname(path) !== '.js' ||
+      resolve(dist,cli ? 'bundle/cli.js' : 'index.js') !== path) {
+    throw Object.assign(Error('Pi package mismatch'), {code:'invalid_host_binary'});
+  }
+  return path;
+}

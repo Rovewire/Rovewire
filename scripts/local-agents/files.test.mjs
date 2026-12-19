@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { deliver, grantAttachments, saveCopy, saveName } from './files.mjs';
+import { checkAttachments, deliver, grantAttachments, saveCopy, saveName } from './files.mjs';
 
 test('delivery classifies verified bytes and keeps the original name across chunk boundaries', async () => {
   for (const picture of [true, false]) {
@@ -36,7 +36,7 @@ test('delivery classifies verified bytes and keeps the original name across chun
 
 test('session grants use verified metadata, preserve image order and reject invalid batches before grants', async () => {
   const target = { session_id: 's', binding_id: 'b' };
-  const entry = { target, attachmentPolicy: { images: true, files: true, imageCount: 8, imageBytes: 65536, fileBytes: 65536 } };
+  const entry = { target, attachmentPolicy: { images: true, files: true, fileBytes: 65536 } };
   const grants = [];
   let mismatch = false;
   const transport = { async transfer(op, body) {
@@ -50,7 +50,8 @@ test('session grants use verified metadata, preserve image order and reject inva
     grants.push(id);
     return mismatch ? { ...item, sha256: 'changed' } : item;
   }};
-  await assert.rejects(grantAttachments(transport, entry, ['a', 'b', 'c']), /64 KiB/);
+  const imageOnly = { ...entry, attachmentPolicy: { ...entry.attachmentPolicy, files: false } };
+  await assert.rejects(grantAttachments(transport, imageOnly, ['a', 'b', 'doc']), /PNG/);
   await assert.rejects(grantAttachments(transport, entry, ['a', 'a']), /不同附件/);
   await assert.rejects(grantAttachments(transport, entry, [{ id: 'a' }]), /不同附件/);
   assert.deepEqual(grants, []);
@@ -103,4 +104,15 @@ test('read failure, corruption and a collision leave only verified downloads', a
   assert.equal(await readFile(join(dir, copy.name), 'utf8'), data);
   assert.equal(await readFile(original, 'utf8'), 'existing');
   assert.equal((await readdir(dir)).length, 2);
+});
+
+test('attachment grants require support, matching resources and an aggregate budget', async () => {
+  const api = {transfer:async (_,x) => ({resource_id:x.upload_id, bytes:'8388608',
+    kind:'file', media_type:'application/octet-stream'})};
+  const profile = {attachmentPolicy:{files:true, fileBytes:8388608}};
+  await checkAttachments(api, profile, ['a']);
+  await checkAttachments(api,profile,['a','b']);
+  await assert.rejects(checkAttachments(api,profile,['a','b','c']));
+  await assert.rejects(checkAttachments(api,{attachmentPolicy:null},['a']));
+  await assert.rejects(checkAttachments({transfer:async () => ({resource_id:'other',bytes:'1'})},profile,['a']));
 });

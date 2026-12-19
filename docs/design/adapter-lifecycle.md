@@ -1,6 +1,6 @@
 # adapter_lifecycle_v1 — local Gateway ↔ adapter lifecycle
 
-The local lifecycle contract is independent of R2 session negotiation. The Gateway requires `host_session_v1_r2` for remote sessions.
+The local lifecycle contract is independent of R3 session negotiation. The Gateway requires `host_session_v1_r3` for remote sessions.
 
 ## Purpose
 

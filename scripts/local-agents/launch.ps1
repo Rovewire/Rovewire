@@ -1,6 +1,24 @@
-param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start')
+param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native)
 $ErrorActionPreference = 'Stop'
 $address = 'http://127.0.0.1:17860/'
+if ($Native) {
+    if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $env:ROVEWIRE_CODEX_INSTALLATION -or
+        -not $env:ROVEWIRE_GATEWAY_BIN -or -not $env:ROVEWIRE_ADAPTER_PACKAGES) {
+        throw 'Native mode requires explicit state, installation, Windows Gateway and Adapter packages.'
+    }
+    if ($env:ROVEWIRE_LOCAL_STATE.StartsWith('\') -or
+        [IO.Path]::GetExtension($env:ROVEWIRE_GATEWAY_BIN) -ne '.exe') {
+        throw 'Use local Windows storage and an R3 Windows Gateway executable.'
+    }
+    $node = (Get-Command node.exe -ErrorAction Stop).Source
+    $service = Join-Path $PSScriptRoot 'service.mjs'
+    if ($Action -eq 'start') {
+        & $node $service serve
+    } elseif ($Action -in @('status','stop')) {
+        & $node $service $Action
+    } else { throw 'Use the local workbench for explicit native verification.' }
+    exit $LASTEXITCODE
+}
 $distro = if ($env:ROVEWIRE_WSL_DISTRO) { $env:ROVEWIRE_WSL_DISTRO } else { 'Ubuntu' }
 $script = $env:ROVEWIRE_WSL_SCRIPT
 if (-not $script) {

@@ -11,15 +11,15 @@ The original reference workflow is a remote project test run. One peer offers it
 
 ## Current status
 
-Use the [local acceptance page](scripts/local-agents/README.md) with matching [DSH and Pi connectors](https://github.com/Rovewire/Rovewire-Adapter). The Gateway requires `host_session_v1_r2`. Session calls use `host_exchange` with revision 2. The device file service can deliver and save a file before a conversation exists. Each session needs a separate grant to use that file.
+Use the [local acceptance page](scripts/local-agents/README.md) with matching [host connectors](https://github.com/Rovewire/Rovewire-Adapter). The Gateway requires `host_session_v1_r3`. Session calls use `host_exchange` with revision 3. The device file service can deliver and save a file before a conversation exists. Each session needs a separate grant to use that file.
 
 | Component | What to read |
 | --- | --- |
 | Node Core and protocol | [Core portability and durability](docs/design/r1-a-core-hardening.md), [protocol specification](crates/protocol/README.md) |
-| Gateway | [Session handshake, operations and file delivery](docs/design/host-session-r2.md), [local lifecycle](docs/design/adapter-lifecycle.md) |
+| Gateway | [Session handshake, operations and file delivery](docs/design/host-session-r3.md), [local lifecycle](docs/design/adapter-lifecycle.md) |
 | Replica | [Replay, snapshots, and offline reads](docs/design/r1-a-replica-sync.md) |
 | Host Adapter | [Attempt lifecycle, projection, and recovery](docs/design/r1-a-host-adapter.md) |
-| Agent host connector | [R2 operations and limits](docs/design/host-session-r2.md), [local build instructions](https://github.com/Rovewire/Rovewire-Adapter) |
+| Agent host connector | [R3 operations and limits](docs/design/host-session-r3.md), [local build instructions](https://github.com/Rovewire/Rovewire-Adapter) |
 
 To run the Rust workspace checks used by [CI](.github/workflows/protocol-interoperability.yml):
 

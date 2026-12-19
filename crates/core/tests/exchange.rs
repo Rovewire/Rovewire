@@ -16,7 +16,7 @@ fn binding() -> Binding {
     )
 }
 fn row(n: usize) -> Value {
-    json!({"key":n.to_string(),"kind":"message.committed","entity_id":format!("m{n}"),"payload":{"message_id":format!("m{n}"),"content":[{"type":"text","id":"p","text":"hello"}]}})
+    json!({"key":n.to_string(),"kind":"message.committed","entity_id":format!("m{n}"),"payload":{"message_id":format!("m{n}"),"role":"assistant","blocks":[{"kind":"text","block_id":"p","order":"0","revision":"1","availability":"available","truncated":false,"text":"hello"}]}})
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn page_byte_limits_preserve_order_and_continuation() {
     let binding = binding();
     let mut rows = [row(1), row(2), row(3)];
     for record in &mut rows {
-        record["payload"]["content"][0]["text"] = json!("Δ\n\"quoted\"");
+        record["payload"]["blocks"][0]["text"] = json!("Δ\n\"quoted\"");
     }
     store
         .ingest(&binding, &Value::Null, &json!("end"), &rows)
@@ -257,7 +257,7 @@ fn oversized_event_stays_at_the_continuation_until_the_budget_allows_it() {
     let mut store = Journal::open(Path::new(":memory:")).unwrap();
     let binding = binding();
     let mut rows = [row(1), row(2), row(3)];
-    rows[1]["payload"]["content"][0]["text"] = json!("x".repeat(128 * 1024));
+    rows[1]["payload"]["blocks"][0]["text"] = json!("x".repeat(128 * 1024));
     store
         .ingest(&binding, &Value::Null, &json!("end"), &rows)
         .unwrap();
@@ -458,4 +458,77 @@ fn reserve_is_atomic_and_scoped_by_peer_intent_and_target() {
             .unwrap(),
         "other"
     );
+}
+
+#[test]
+fn acknowledgements_track_delivered_prefix_and_reset_invalidates_old_ingress() {
+    let mut store = Journal::open(Path::new(":memory:")).unwrap();
+    let b = store.bind("owner", &binding()).unwrap();
+    store
+        .ingest(&b, &Value::Null, &json!("a"), &[row(1), row(2)])
+        .unwrap();
+    let ack = |n: &str| json!({"view_id":b.view,"cursor":n});
+    assert_eq!(store.page(&b, "sync.ack", &ack("1")), Err("stale_cursor"));
+    let first = store
+        .page(
+            &b,
+            "sync.pull",
+            &json!({"view_id":b.view,"after":"0","limit":1}),
+        )
+        .unwrap();
+    assert_eq!(first["latest_cursor"], "1");
+    assert_eq!(store.page(&b, "sync.ack", &ack("2")), Err("stale_cursor"));
+    assert_eq!(
+        store.page(&b, "sync.ack", &ack("1")).unwrap()["acknowledged"],
+        "1"
+    );
+    assert_eq!(
+        store.page(&b, "sync.ack", &ack("0")).unwrap()["acknowledged"],
+        "1"
+    );
+    let next = store.reset("owner", &b, "history_reverted").unwrap();
+    assert_eq!(
+        store.ingest(&b, &json!("a"), &json!("late"), &[row(3)]),
+        Err("stale_cursor")
+    );
+    assert_eq!(
+        store.page(&next, "sync.ack", &ack("1")),
+        Err("stale_cursor")
+    );
+    let reset = store
+        .page(&next, "sync.pull", &json!({"view_id":b.view,"after":"1"}))
+        .unwrap();
+    assert_eq!(reset["reason"], "history_reverted");
+    assert_eq!(reset["view_id"], next.view);
+    assert_eq!(
+        store.ingest(&next, &Value::Null, &json!("b"), &[row(1)]),
+        Ok(1)
+    );
+}
+
+#[test]
+fn duplicate_client_message_and_secret_response_never_reenter_dispatch() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let mut store = Journal::open(&path).unwrap();
+    let mut msg = json!({"op":"message.submit","request_id":"first","target":{"session_id":"a"},"body":{"client_message_id":"m"}});
+    store.reserve("p", "first", &msg, &json!({})).unwrap();
+    msg["request_id"] = json!("second");
+    assert_eq!(
+        store.reserve("p", "second", &msg, &json!({})),
+        Err("outcome_unknown")
+    );
+    assert!(store.lookup("p", "second").unwrap().is_none());
+    let answer = json!({"op":"interaction.respond","body":{"answer":{"value":"canary"}}});
+    store.reserve("p", "question", &answer, &json!({})).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending: String = db
+        .query_row(
+            "SELECT intent FROM pending_exchange WHERE id='question'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, Journal::fingerprint(&answer));
+    drop((db, store));
+    std::fs::remove_file(path).unwrap();
 }

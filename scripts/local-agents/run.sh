@@ -6,7 +6,7 @@ repo_root=$(cd -- ../.. && pwd)
 runtime="${ROVEWIRE_LOCAL_STATE:-$repo_root/.local-agents}"
 mkdir -p "$runtime/home" "$runtime/tmp"
 env_args=(PATH=/usr/bin:/bin HOME="$runtime/home" TMPDIR="$runtime/tmp" ROVEWIRE_LOCAL_STATE="$runtime")
-for var in ROVEWIRE_LOCAL_ARTIFACTS ROVEWIRE_ADAPTER_PACKAGES ROVEWIRE_GATEWAY_BIN ROVEWIRE_DSH_BIN ROVEWIRE_LOCAL_PROVIDER ROVEWIRE_LOCAL_MODEL ROVEWIRE_LOCAL_BASE_URL; do
+for var in ROVEWIRE_CODEX_INSTALLATION ROVEWIRE_LOCAL_ARTIFACTS ROVEWIRE_ADAPTER_PACKAGES ROVEWIRE_GATEWAY_BIN ROVEWIRE_DSH_BIN ROVEWIRE_LOCAL_PROVIDER ROVEWIRE_LOCAL_MODEL ROVEWIRE_LOCAL_BASE_URL; do
   if [[ -n "${!var:-}" ]]; then env_args+=("$var=${!var}"); fi
 done
 run=(/usr/bin/env -i "${env_args[@]}" /usr/bin/node service.mjs)

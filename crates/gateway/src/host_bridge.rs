@@ -120,11 +120,6 @@ enum LocalRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         profile_json: Option<&'a str>,
     },
-    InputCandidates {
-        session_id: &'a str,
-        kind: crate::HostInputKind,
-        query: &'a str,
-    },
     Read {
         session_id: &'a str,
         after_native_position: u64,
@@ -138,11 +133,6 @@ enum LocalRequest<'a> {
         profile_json: Option<&'a str>,
         #[serde(skip_serializing_if = "<[rovewire_core::host::AttemptAttachment]>::is_empty")]
         attachments: &'a [rovewire_core::host::AttemptAttachment],
-    },
-    Cancel {
-        session_id: &'a str,
-        attempt_id: &'a str,
-        request_id: &'a str,
     },
     Detail {
         reference: &'a str,
@@ -221,7 +211,6 @@ pub(crate) struct AdapterDetail {
 pub(crate) struct DescribeData {
     pub(crate) instance_id: String,
     pub(crate) host_ref: String,
-    pub(crate) display_name: String,
 }
 
 #[derive(Deserialize)]
@@ -308,14 +297,6 @@ pub(crate) struct DetailData {
     pub(crate) digest: String,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct CancelData {
-    #[serde(default)]
-    pub(crate) cancelled: bool,
-    #[serde(default)]
-    pub(crate) evidence: Value,
-}
-
 #[derive(Clone)]
 pub(crate) struct PiBridge {
     address: SocketAddr,
@@ -346,7 +327,7 @@ impl PiBridge {
         let frame = serde_json::to_vec(&LocalFrame {
             token: &self.token,
             peer,
-            revision: 2,
+            revision: 3,
             command: request,
         })
         .map_err(|_| BridgeError::invalid("request could not be encoded"))?;
@@ -382,6 +363,9 @@ impl PiBridge {
         stream
             .read_exact(&mut body)
             .map_err(|_| BridgeError::new("gateway_unavailable", "Pi adapter read failed"))?;
+        if !rovewire_protocol::exchange::strict_json(&body) {
+            return Err(BridgeError::invalid("invalid adapter frame"));
+        }
         let reply: LocalReply = serde_json::from_slice(&body)
             .map_err(|_| BridgeError::invalid("Pi adapter reply is not valid JSON"))?;
         if reply.ok {
@@ -398,7 +382,7 @@ impl PiBridge {
         if self
             .request(peer, &LocalRequest::Hello)
             .map_err(|_| GatewayError::unavailable())?
-            != serde_json::json!({"capability":"host_session_v1_r2","revision":2})
+            != serde_json::json!({"capability":"host_session_v1_r3","method":"host_exchange","revision":3})
         {
             return Err(GatewayError::unavailable());
         }
@@ -407,23 +391,6 @@ impl PiBridge {
     pub(crate) fn exchange(&self, peer: &str, exchange: &Value) -> Result<Value, GatewayError> {
         self.request(peer, &LocalRequest::HostExchange { exchange })
             .map_err(|e| e.gateway())
-    }
-
-    pub(crate) fn input_candidates(
-        &self,
-        peer: &str,
-        session_id: &str,
-        kind: crate::HostInputKind,
-        query: &str,
-    ) -> Result<Vec<crate::HostInputCandidate>, BridgeError> {
-        decode(self.request(
-            peer,
-            &LocalRequest::InputCandidates {
-                session_id,
-                kind,
-                query,
-            },
-        )?)
     }
 
     pub(crate) fn describe(&self, peer: &str) -> Result<DescribeData, BridgeError> {
@@ -506,23 +473,6 @@ impl PiBridge {
             attachments,
         };
         decode(self.request(peer, &request)?)
-    }
-
-    pub(crate) fn cancel(
-        &self,
-        peer: &str,
-        session_id: &str,
-        attempt_id: &str,
-        request_id: &str,
-    ) -> Result<CancelData, BridgeError> {
-        decode(self.request(
-            peer,
-            &LocalRequest::Cancel {
-                session_id,
-                attempt_id,
-                request_id,
-            },
-        )?)
     }
 
     /// Fetch one authorized tool detail and let the caller verify its digest.

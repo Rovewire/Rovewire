@@ -90,7 +90,7 @@ export function createSidebarView(rootEl, callbacks) {
         el('span', { class: 'status-dot is-running' }),
         el('span', { class: 'sr-only', text: '运行中' })
       );
-    } else if (item.isReadOnly) {
+    } else if (item.isReadOnly || item.occupancy?.startsWith('external_')) {
       trailing = el('span', { class: 'session-readonly-tag', text: item.externalLabel || '只读' });
     } else {
       const rel = formatRelativeTime(item.lastActivity);

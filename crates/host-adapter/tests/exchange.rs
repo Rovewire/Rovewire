@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/schemas/host-session-r2")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/schemas/host-session-r3")
 }
 fn load(file: &str) -> Value {
     serde_json::from_slice(&fs::read(root().join(file)).unwrap()).unwrap()
@@ -55,7 +55,7 @@ fn all_pinned_versions_and_fields_accounted_for() {
         totals.0 += n;
         totals.1 += m;
     }
-    assert_eq!(totals, (5461, 38178));
+    assert_eq!(totals, (7301, 49021));
     println!("explicit unresolved edges: {unresolved}");
 }
 fn decode(host: &str, input: &Value) -> Option<Value> {
@@ -176,11 +176,13 @@ fn usage_basis_and_reversible_counter_names() {
 }
 #[test]
 fn enforce_request_and_reply_boundaries() {
-    let mut req = json!({"revision":2,"request_id":"5e5572e4-e8b6-480e-87b8-679375e8394f","op":"sync.pull","target":{"session_id":"s","binding_id":"b"},"body":{"view_id":"v","after":"18446744073709551615","limit":256}});
+    let mut req = json!({"revision":3,"request_id":"5e5572e4-e8b6-480e-87b8-679375e8394f","op":"sync.pull","target":{"session_id":"s","binding_id":"b"},"body":{"view_id":"v","after":"9223372036854775807","limit":256}});
     let read = |r: &Value| serde_json::from_value::<Exchange>(r.clone()).unwrap();
     let x = read(&req);
     x.validate().unwrap();
-    let mut response = x.reply(Ok(json!({})));
+    let mut response = x.reply(Ok(
+        json!({"view_id":"v","events":[],"latest_cursor":"9223372036854775807","has_more":false}),
+    ));
     assert!(x.matches(&response));
     response["error"] = json!({});
     assert!(!x.matches(&response));

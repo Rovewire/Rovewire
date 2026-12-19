@@ -20,8 +20,6 @@ use crate::CoreConfig;
 #[cfg(feature = "node-core")]
 use crate::core_service::{CoreService, Windows};
 #[cfg(feature = "node-core")]
-use crate::dsh::DSH_HOST_REF;
-#[cfg(feature = "node-core")]
 use crate::host_bridge::HostRuntime;
 use crate::wire::{
     ALPN, EncodedReply, MAX_HELLO_BYTES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Reply, decode,
@@ -31,6 +29,8 @@ use crate::{
     ApiRequest, ApiResponse, DshHost, EndpointAddr, EndpointId, ErrorCode, GatewayError,
     HelloOffer, RelayMode, SecretKey,
 };
+#[cfg(feature = "node-core")]
+use crate::{connector::Connection as LocalConnection, host_registry::Registry};
 
 #[cfg(feature = "node-core")]
 mod exchange;
@@ -71,12 +71,12 @@ impl Default for GatewayConfig {
 
 struct State {
     #[cfg(feature = "node-core")]
-    r2: Option<exchange::Runtime>,
+    r3: Option<exchange::Runtime>,
     endpoint: Endpoint,
     allowed_peers: HashSet<EndpointId>,
     deadline: Duration,
     links: Arc<Semaphore>,
-    dsh: Option<DshHost>,
+    bridges: std::collections::BTreeMap<String, Arc<DshHost>>,
     #[cfg(feature = "node-core")]
     host: Option<HostRuntime>,
     #[cfg(feature = "node-core")]
@@ -144,12 +144,12 @@ impl Gateway {
         .await?;
         let handle = GatewayHandle(Arc::new(State {
             #[cfg(feature = "node-core")]
-            r2: None,
+            r3: None,
             endpoint,
             allowed_peers: config.allowed_peers,
             deadline: config.deadline,
             links: Arc::new(Semaphore::new(MAX_LINKS)),
-            dsh: None,
+            bridges: Default::default(),
             #[cfg(feature = "node-core")]
             host: None,
             #[cfg(feature = "node-core")]
@@ -187,15 +187,20 @@ impl Gateway {
     }
 
     /// Install the DSH bridge before sharing the Gateway's first attachment.
-    pub fn with_dsh_host(mut self, host: DshHost) -> Result<Self, GatewayError> {
+    pub fn with_dsh_host(self, host: DshHost) -> Result<Self, GatewayError> {
+        self.with_framed_host(crate::dsh::DSH_HOST_REF.into(), host)
+    }
+    pub fn with_framed_host(mut self, key: String, host: DshHost) -> Result<Self, GatewayError> {
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
-        state.dsh = Some(host);
+        if state.bridges.insert(key, Arc::new(host)).is_some() {
+            return Err(GatewayError::new(ErrorCode::Conflict, "duplicate host"));
+        }
         Ok(self)
     }
 
     /// Install the local Pi host runtime before sharing the Gateway's first
     /// attachment. With a runtime installed the Gateway accepts and offers the
-    /// R2 capability.
+    /// R3 capability.
     #[cfg(feature = "node-core")]
     pub async fn with_host_session(mut self, runtime: HostRuntime) -> Result<Self, GatewayError> {
         if let Some(core) = &self.handle.0.core {
@@ -206,22 +211,20 @@ impl Gateway {
         Ok(self)
     }
 
-    /// Enable only for explicitly configured R2 local bridges.
+    /// Enable only for explicitly configured R3 local bridges.
     #[cfg(feature = "node-core")]
-    pub fn with_r2(
-        mut self,
-        path: &std::path::Path,
-        dsh: bool,
-        pi: bool,
-    ) -> Result<Self, GatewayError> {
+    pub fn with_r3(mut self, path: &std::path::Path) -> Result<Self, GatewayError> {
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
-        if !dsh && !pi
-            || dsh && state.dsh.is_none()
-            || pi && (state.host.is_none() || state.core.is_none())
-        {
-            return Err(GatewayError::unavailable());
+        let mut registry = Registry::default();
+        for (key, bridge) in &state.bridges {
+            registry.register(key.clone(), LocalConnection::Framed(bridge.clone()))?;
         }
-        state.r2 = Some(exchange::Runtime::open(path, dsh, pi)?);
+        if let Some(host) = &state.host {
+            for rt in host.instances() {
+                registry.register(rt.expected_ref(), LocalConnection::Executor(rt.clone()))?;
+            }
+        }
+        state.r3 = Some(exchange::Runtime::open(path, registry)?);
         Ok(self)
     }
 
@@ -345,32 +348,9 @@ impl GatewayHandle {
         deadline(self.0.deadline, async {
             let conn = incoming.await.map_err(|_| GatewayError::disconnected())?;
             let authenticated = self.0.allowed_peers.contains(&conn.remote_id());
-            #[cfg(feature = "node-core")]
-            let r2 = authenticated
-                && (self.0.r2.is_none() || {
-                    let peer = conn.remote_id();
-                    let mut reachable = false;
-                    if let Some(dsh) = &self.0.dsh {
-                        reachable = dsh.probe(peer).await.is_ok();
-                    }
-                    if let Some(pi) = self.0.host.clone() {
-                        reachable |= tokio::task::spawn_blocking(move || {
-                            pi.instances().any(|rt| {
-                                rt.settings().authorized_peers().contains(&peer.to_string())
-                                    && rt.bridge().probe(&peer.to_string()).is_ok()
-                            })
-                        })
-                        .await
-                        .map_err(|_| GatewayError::unavailable())?;
-                    }
-                    if !reachable {
-                        return Err(GatewayError::unavailable());
-                    }
-                    true
-                });
-            #[cfg(not(feature = "node-core"))]
-            let r2 = authenticated;
-            match accept_negotiate(&conn, authenticated, r2).await {
+            // Installation failures are reported individually after peer authentication.
+            let r3 = authenticated;
+            match accept_negotiate(&conn, authenticated, r3).await {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
                     close(&conn);
@@ -514,7 +494,7 @@ async fn accept_negotiate(
     conn: &Connection,
     authenticated: bool,
 
-    r2: bool,
+    r3: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
         .accept_bi()
@@ -523,7 +503,7 @@ async fn accept_negotiate(
     let hello = read_message::<Hello>(&mut receive, MAX_HELLO_BYTES).await;
     let result = if authenticated {
         hello.and_then(|hello| {
-            if !hello.offers(CAPABILITY) || !r2 {
+            if !hello.offers(CAPABILITY) || !r3 {
                 return Err(GatewayError::new(
                     ErrorCode::UnsupportedCapability,
                     CAPABILITY,
@@ -614,7 +594,7 @@ async fn dispatch(
     request.check_capabilities(&link.selected)?;
     {
         #[cfg(feature = "node-core")]
-        if let Some(rt) = &state.r2 {
+        if let Some(rt) = &state.r3 {
             let response = match request {
                 ApiRequest::HostExchange(x) => {
                     ApiResponse::HostExchange(rt.exchange(state, link, &x).await)
@@ -628,10 +608,10 @@ async fn dispatch(
             return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
         }
 
-        return Err(GatewayError::new(
+        Err(GatewayError::new(
             ErrorCode::UnsupportedCapability,
             CAPABILITY,
-        ));
+        ))
     }
 }
 
@@ -654,7 +634,7 @@ pub(crate) async fn deadline<T>(
 }
 
 /// In-process Core access for an authenticated endpoint. Never sent over Iroh.
-/// A configured host must go through binding and admission via R2.
+/// A configured host must go through binding and admission via R3.
 #[cfg(feature = "node-core")]
 #[derive(Clone)]
 pub struct CoreClient(Peer);
@@ -676,8 +656,8 @@ impl CoreClient {
             .owner
             .upgrade()
             .ok_or_else(GatewayError::disconnected)?;
-        if state.r2.is_some()
-            || state.dsh.is_some()
+        if state.r3.is_some()
+            || !state.bridges.is_empty()
             || state.host.is_some()
             || !state.allowed_peers.contains(&self.0.id())
         {

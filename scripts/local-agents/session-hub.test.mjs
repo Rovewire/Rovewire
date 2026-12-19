@@ -1,0 +1,142 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
+import {grantAttachments} from './files.mjs';
+import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
+
+test('R3 submits a verified screenshot only to its binding and refreshes limits with state', async () => {
+  const target = {binding_id:'b', session_id:'s'};
+  const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
+    operations:{'message.submit':{enabled:true, modes:['start','queue'], placements:[{mode:'queue'}]},
+      'model.select':{enabled:false, scopes:[]}}};
+  const grants = [], messages = [];
+  const transfer = async (op, body) => {
+    const meta = {kind:'image', media_type:'image/png', bytes:'32769', sha256:'digest'};
+    if (op === 'finish') return {...meta, resource_id:body.upload_id};
+    assert.equal(op,'grant');
+    grants.push(body);
+    return meta;
+  };
+  const hub = new SessionHub({refs:{local:'h'}, attachments:(e,ids) => grantAttachments({transfer},e,ids),
+    call:async (op, t, body, id, match) => {
+      assert.deepEqual(t,target);
+      if (op === 'history.page') return {records:[], cut:'0', view_id:'v'};
+      if (op === 'state.read') return {head:'h1', profile_epoch:manifest.profile_epoch,
+        capabilities:manifest, controls:{can_submit:true}, pending_interactions_summary:{count:0}};
+      assert.equal(op,'message.submit');
+      messages.push({body,id,match});
+      return {receipt:{state:'accepted'}};
+    }});
+  const entry = hub.register({host_ref:'h',workspace_id:'w'},{...target, manifest, mode:'continue', session:{}});
+  await hub.syncSession(entry);
+  assert.deepEqual(hub.snapshot(entry).attachmentPolicy,{images:true,files:false,fileBytes:8388608});
+  const input = {requestId:'request', text:'read this', mode:'start', files:['screenshot']};
+  await assert.rejects(hub.submitMessage('b',{...input,mode:'queue'}),{code:'unsupported_semantics'});
+  await assert.rejects(hub.submitMessage('b',{...input,text:' '}),{code:'invalid_request'});
+  assert.equal(grants.length,0);
+  await hub.submitMessage('b',input);
+  assert.deepEqual(grants,[{...target,resource_id:'screenshot'}]);
+  assert.deepEqual(messages[0].body.content.map(part => part.type),['text','image']);
+  assert.equal(messages[0].body.content[1].resource_id,'screenshot');
+  assert.deepEqual(messages[0].match,{profile_epoch:'1', head:'h1'});
+  manifest.profile_epoch = '2';
+  manifest.limits.transfer_bytes = 32768;
+  await hub.syncSession(entry);
+  await assert.rejects(hub.submitMessage('b',{...input,requestId:'second'}),{code:'payload_too_large'});
+  assert.equal(grants.length,1);
+  assert.equal(messages.length,1);
+});
+
+test('arbitrary host names have the same read-only handshake and no inferred modes', async () => {
+  const operations = {'session.create':{enabled:false},'message.submit':{enabled:true}};
+  const calls = [];
+  const hub = new SessionHub({refs:{renamed:'h'},state:{},call:async op => {
+    calls.push(op);
+    return op === 'host.describe' ? {hosts:[{host_ref:'h', operations}]} :
+      {workspaces:[{workspace_id:'w'}],sessions:[{workspace_id:'w', read_only:true,
+        pending_interactions_summary:{count:2}}]};
+  }});
+  const data = await hub.catalog();
+  assert.deepEqual(calls,['host.describe','catalog.list']);
+  assert.equal(data.sessions[0].pendingCount,2);
+  assert.equal(data.workspaces[0].canCreate,false);
+  assert.deepEqual(sendModes({running:true,submitModes:['start','follow_up','steer']}),['follow_up']);
+});
+
+test('ordered live frames fail atomically on gaps and obsolete epochs', () => {
+  const base = {active:true,epoch:'e',after:'0',blocks:[{block_id:'b',kind:'text',text:'a'}]};
+  const page = {epoch:'e',next:'1',frames:[{epoch:'e',index:'1',through_index:'1',kind:'content.delta',
+    payload:{block_id:'b',kind:'text',text:'b'}}]};
+  const next = mergeLive(base,page);
+  assert.equal(next.blocks[0].text,'ab');
+  assert.equal(mergeLive(next,page),null);
+  assert.equal(mergeLive(base,{...page,epoch:'old'}),null);
+  assert.equal(mergeLive(base,{...page,next:'3'}),null);
+  assert.equal(base.blocks[0].text,'a');
+});
+
+test('visible connections only receive their binding hint and release watches on close', async () => {
+  const hub = new SessionHub({});
+  const data = [];
+  const res = Object.assign(new EventEmitter(),{write:s => {data.push(s);return true;}});
+  hub.addSseClient(res);
+  const id = [...hub.clients.keys()][0];
+  const e = {key:'one',pending:[{claim:'sensitive'}]};
+  hub.sessions.set(e.key,e);
+  let checks = 0;
+  hub.syncSession = async () => {checks++;};
+  const payload = {binding_id:e.key,visible:true};
+  assert.throws(() => hub.subscribe('other',payload));
+  hub.subscribe(id,{...payload,visible:false});
+  assert.equal(checks,0);
+  hub.subscribe(id,payload);
+  hub.subscribe(id,payload);
+  hub.hint({key:'other'});
+  hub.hint(e);
+  assert.equal(data.length,2);
+  assert.doesNotMatch(data.join(''),/sensitive|other/);
+  res.emit('close');
+  assert.equal(e.controller,null);
+  assert.equal(hub.clients.size,0);
+  assert.equal(checks,1);
+});
+
+test('lost command response never causes a second invocation', async () => {
+  const ids = [];
+  const hub = new SessionHub({call:async (op,t,b,id) => {ids.push(id); throw Error('disconnect');}});
+  hub.sessions.set('k',{features:new Set(['command.invoke']),state:{head:'h',profile_epoch:'p'}});
+  await assert.rejects(hub.invokeCommand('k',{requestId:'i',commandId:'run'}));
+  assert.deepEqual(ids,['i']);
+});
+
+test('tool completion updates the original call before trailing prose', () => {
+  const rows = renderHistoryRecords(['start','end'].map((phase,i) => ({
+    kind:'message.committed',cursor:String(i),payload:{role:'assistant',blocks:[
+      {kind:'tool_execution',tool:{call_id:'a',name:'test',phase,status:i?'completed':'running'}},
+      {kind:'text',text:'ok'}]},
+  })));
+  assert.equal(rows.filter(r => r.kind === 'tool').length,1);
+  assert.equal(rows[1].status,'completed');
+  assert.equal(rows[0].blocks[0].kind,'tool');
+});
+
+test('seventeenth binding retires the least recently used inactive window', () => {
+  const hub = new SessionHub({refs:{alternate:'host'}});
+  const open = i => hub.register({host_ref:'host'}, {binding_id:String(i),manifest:{operations:{}},session:{},persisted:true});
+  for (let i=0; i<16; i++) open(i);
+  hub.requireSession('0');
+  open(16);
+  assert.equal(hub.sessions.size,16);
+  assert.throws(() => hub.requireSession('1'), {code:'stale_binding'});
+  assert.ok(hub.requireSession('0'));
+});
+
+test('independent tool records update an existing block without losing authorized arguments', () => {
+  const block = {kind:'tool_call',tool:{call_id:'t',name:'echo',arguments:'ok',arguments_state:'available'}};
+  const rows = renderHistoryRecords([{kind:'message.committed',payload:{role:'assistant',blocks:[block]}},
+    {kind:'tool.result',payload:{tool:{call_id:'t',name:'echo',output:'done',status:'completed'}}}]);
+  assert.equal(rows.length,2);
+  assert.equal(rows[1].arguments,'ok');
+  assert.equal(rows[1].output,'done');
+});

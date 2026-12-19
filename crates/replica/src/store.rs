@@ -497,8 +497,11 @@ impl Replica {
             "SELECT entry FROM log_entries WHERE session_id = ? AND cursor > ?
              ORDER BY cursor LIMIT ?",
         )?;
-        let mut rows =
-            query.query(params![session_id, sqlite_cursor(after)?, limit(max) as i64])?;
+        let mut rows = query.query(params![
+            session_id,
+            sqlite_cursor(after)?,
+            limit(max) as i64
+        ])?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
             entries.push(decode(row.get(0)?)?);

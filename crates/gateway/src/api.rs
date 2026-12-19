@@ -26,7 +26,7 @@ impl Default for HelloOffer {
     }
 }
 impl HelloOffer {
-    pub fn with_r2() -> Self {
+    pub fn with_r3() -> Self {
         Self::default()
     }
 }
@@ -46,10 +46,10 @@ impl ApiRequest {
             ));
         }
         if let Self::HostExchange(x) = self
-            && x.revision != 2
+            && x.revision != 3
         {
             return Err(GatewayError::new(
-                ErrorCode::InvalidRequest,
+                ErrorCode::UnsupportedCapability,
                 "invalid revision",
             ));
         }
@@ -66,21 +66,9 @@ pub enum ApiResponse {
 #[derive(Debug)]
 pub(crate) enum Command {
     Local(CoreAction),
-    Lookup {
-        request_id: String,
-    },
-    Describe,
     Catalog {
         host_refs: Vec<String>,
         workspace_ids: Vec<String>,
-    },
-    Bind {
-        request_id: String,
-        host_ref: String,
-        native_session_id: String,
-        mode: HostAccessMode,
-        import_after: Option<String>,
-        max_entries: Option<u32>,
     },
     Create {
         request_id: String,
@@ -96,45 +84,15 @@ pub(crate) enum Command {
         session_id: String,
         prompt: String,
     },
-    Candidates {
-        session_id: String,
-        kind: HostInputKind,
-        query: String,
-    },
-    Cancel {
-        session_id: String,
-        attempt_id: String,
-        request_id: String,
-    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Output {
     Local(CoreResult),
-    Lookup(Lookup),
-    Describe(HostDescriptionList),
     Catalog(HostCatalog),
     Bind(HostBindResponse),
     Create(HostCreated),
     Submit(TurnOutcome),
-    Candidates(Vec<HostInputCandidate>),
-    Cancel(HostCancelResponse),
 }
-/// A segment keeps its place in the stream even if a client does not render its kind.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostPresentationSegment {
-    pub cursor: u64,
-    pub kind: String,
-    pub payload: Value,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostReadResponse {
-    pub segments: Vec<HostPresentationSegment>,
-    pub cursor: Option<u64>,
-    pub more: bool,
-    pub running: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostAccessMode {
@@ -149,17 +107,6 @@ impl HostAccessMode {
             Self::Continue => "continue",
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostDescriptionList {
-    pub hosts: Vec<HostDescription>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostDescription {
-    pub host_ref: String,
-    pub display_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,12 +176,6 @@ pub struct HostCreated {
     pub binding_id: String,
     pub cursor: u64,
     pub state: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostCancelResponse {
-    pub cancelled: bool,
-    pub evidence: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -506,22 +447,6 @@ impl From<CoreError> for GatewayError {
             CoreError::Integrity | CoreError::Storage(_) => Self::unavailable(),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostInputKind {
-    Command,
-    File,
-    Session,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub struct HostInputCandidate {
-    pub id: String,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
 }
 
 /// Local Core and Replica operations. No request codec or remote route.

@@ -1,41 +1,20 @@
 use std::{collections::HashMap, net::SocketAddr};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::api::{
-    HostBindResponse, HostCatalog, HostCatalogSession, HostCreated, HostDescription,
-    HostDescriptionList, HostPresentationSegment, HostReadResponse, HostWorkspaceAccess,
-};
-use crate::wire::{MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Reply, decode, encode, write_frame};
+use crate::wire::{MAX_RESPONSE_BYTES, Reply, decode, encode, write_frame};
 use crate::{EndpointId, ErrorCode, GatewayError};
-
-use crate::api::{Command, Output};
 pub(crate) const DSH_HOST_REF: &str = "dsh:local";
-const OTHER_SESSIONS: &str = "__unregistered";
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum NativeQuery {
-    Catalog,
-    Create {
-        workspace_id: String,
-        request_id: String,
-    },
-    Read {
-        session_id: String,
-        after: Option<u64>,
-    },
-}
-
 /// Bridge from the authenticated Gateway to the executor's local DSH adapter.
 pub struct DshHost {
     address: SocketAddr,
     token: String,
     creation_grants: HashMap<String, Vec<EndpointId>>,
+    access: Option<HashMap<String, Vec<EndpointId>>>,
 }
 
 impl DshHost {
@@ -58,258 +37,19 @@ impl DshHost {
             address,
             token,
             creation_grants,
+            access: None,
         })
     }
 
-    async fn request(&self, peer: EndpointId, request: NativeQuery) -> Result<Value, GatewayError> {
-        if let NativeQuery::Create { workspace_id, .. } = &request
-            && !self.can_create(peer, workspace_id)
-        {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow remote session creation",
-            ));
-        }
-        let mut body = self.exchange(peer, &request).await?;
-        if matches!(request, NativeQuery::Catalog) {
-            let workspaces = body
-                .get_mut("workspaces")
-                .and_then(Value::as_array_mut)
-                .ok_or_else(GatewayError::unavailable)?;
-            for workspace in workspaces {
-                let id = workspace
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(GatewayError::unavailable)?;
-                let granted = self.can_create(peer, id);
-                let record = workspace
-                    .as_object_mut()
-                    .ok_or_else(GatewayError::unavailable)?;
-                record.insert("can_create".into(), Value::Bool(granted));
-            }
-        }
-        Ok(body)
+    pub fn scoped(mut self, access: HashMap<String, Vec<EndpointId>>) -> Self {
+        self.access = Some(access);
+        self
     }
-
-    pub(crate) async fn execute(
-        &self,
-        peer: EndpointId,
-        request: &Command,
-    ) -> Result<Option<Output>, GatewayError> {
-        let response = match request {
-            Command::Describe => Output::Describe(HostDescriptionList {
-                hosts: vec![HostDescription {
-                    host_ref: DSH_HOST_REF.into(),
-                    display_name: "DSH".into(),
-                }],
-            }),
-            Command::Catalog {
-                host_refs,
-                workspace_ids,
-            } if host_refs.is_empty() || host_refs.iter().any(|host| host == DSH_HOST_REF) => {
-                Output::Catalog(self.host_catalog(peer, workspace_ids).await?)
-            }
-            Command::Bind {
-                host_ref,
-                native_session_id,
-                mode,
-                import_after,
-                ..
-            } if host_ref == DSH_HOST_REF => {
-                if import_after.is_some() {
-                    return Err(GatewayError::new(
-                        ErrorCode::StaleCursor,
-                        "Use a history cursor",
-                    ));
-                }
-                self.host_read(peer, native_session_id, None).await?;
-                let session_id = session_identity(native_session_id);
-                Output::Bind(HostBindResponse {
-                    binding_id: session_id.clone(),
-                    session_id,
-                    mode: *mode,
-                    cursor: 0,
-                    imported: None,
-                    adaptation_complete: true,
-                    gaps: Vec::new(),
-                })
-            }
-            Command::Create {
-                host_ref,
-                workspace_id,
-                request_id,
-                profile_json,
-            } if host_ref == DSH_HOST_REF => {
-                let profile: Value = serde_json::from_str(profile_json).map_err(|_| {
-                    GatewayError::new(ErrorCode::InvalidRequest, "Invalid host profile")
-                })?;
-                if profile
-                    != json!({"schema": "rovewire.agent-profile.v1", "workspace_id": workspace_id})
-                {
-                    return Err(GatewayError::new(
-                        ErrorCode::UnsupportedCapability,
-                        "DSH uses the native workspace profile",
-                    ));
-                }
-                let data = self
-                    .request(
-                        peer,
-                        NativeQuery::Create {
-                            workspace_id: workspace_id.clone(),
-                            request_id: request_id.replace('-', "").to_ascii_lowercase(),
-                        },
-                    )
-                    .await?;
-                let native_session_id = required_text(&data, "session_id")?.to_owned();
-                let session_id = session_identity(&native_session_id);
-                Output::Create(HostCreated {
-                    binding_id: session_id.clone(),
-                    session_id,
-                    native_session_id,
-                    cursor: 0,
-                    state: "accepted".into(),
-                })
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(response))
+    pub(crate) fn can_access(&self, peer: EndpointId, w: &str, _write: bool) -> bool {
+        self.access
+            .as_ref()
+            .is_none_or(|a| a.get(w).is_some_and(|v| v.contains(&peer)))
     }
-
-    async fn host_catalog(
-        &self,
-        peer: EndpointId,
-        workspace_ids: &[String],
-    ) -> Result<HostCatalog, GatewayError> {
-        let data = self.request(peer, NativeQuery::Catalog).await?;
-        let mut workspaces = Vec::new();
-        let mut sessions = Vec::new();
-        let selected =
-            |id: &str| workspace_ids.is_empty() || workspace_ids.iter().any(|item| item == id);
-        for workspace in data["workspaces"]
-            .as_array()
-            .ok_or_else(GatewayError::unavailable)?
-        {
-            let id = required_text(workspace, "id")?;
-            if selected(id) {
-                workspaces.push(HostWorkspaceAccess {
-                    workspace_id: id.into(),
-                    title: workspace["path"]
-                        .as_str()
-                        .or(workspace["title"].as_str())
-                        .unwrap_or(id)
-                        .into(),
-                    can_read: true,
-                    can_continue: true,
-                    can_create: workspace["can_create"].as_bool().unwrap_or(false),
-                });
-            }
-        }
-        for session in data["sessions"]
-            .as_array()
-            .ok_or_else(GatewayError::unavailable)?
-        {
-            let workspace = session["workspace_id"].as_str().unwrap_or(OTHER_SESSIONS);
-            if !selected(workspace) {
-                continue;
-            }
-            sessions.push(HostCatalogSession {
-                owned: false,
-                host_ref: DSH_HOST_REF.into(),
-                native_session_id: required_text(session, "id")?.into(),
-                workspace_id: workspace.into(),
-                title: session["title"]
-                    .as_str()
-                    .unwrap_or("Untitled remote session")
-                    .into(),
-                busy: session["running"].as_bool().unwrap_or(false),
-                created_at: "1970-01-01T00:00:00Z".into(),
-                modified_at: session["modified_at"]
-                    .as_str()
-                    .unwrap_or("1970-01-01T00:00:00Z")
-                    .into(),
-                message_count: 0,
-                binding: None,
-            });
-        }
-        if sessions
-            .iter()
-            .any(|session| session.workspace_id == OTHER_SESSIONS)
-        {
-            workspaces.push(HostWorkspaceAccess {
-                workspace_id: OTHER_SESSIONS.into(),
-                title: "Other conversations".into(),
-                can_read: true,
-                can_continue: true,
-                can_create: false,
-            });
-        }
-        Ok(HostCatalog {
-            workspaces,
-            sessions,
-        })
-    }
-
-    async fn host_read(
-        &self,
-        peer: EndpointId,
-        native_session_id: &str,
-        after: Option<u64>,
-    ) -> Result<HostReadResponse, GatewayError> {
-        let data = self
-            .request(
-                peer,
-                NativeQuery::Read {
-                    session_id: native_session_id.into(),
-                    after,
-                },
-            )
-            .await?;
-        let events = data["events"]
-            .as_array()
-            .ok_or_else(GatewayError::unavailable)?;
-        let mut cursor = after;
-        let mut segments = Vec::with_capacity(events.len());
-        for event in events {
-            let next = cursor.map_or(Some(0), |cursor| cursor.checked_add(1));
-            let sequence = event["seq"]
-                .as_u64()
-                .filter(|sequence| Some(*sequence) == next)
-                .ok_or_else(|| {
-                    GatewayError::new(
-                        ErrorCode::InvalidRequest,
-                        "Invalid native presentation sequence",
-                    )
-                })?;
-            segments.push(HostPresentationSegment {
-                cursor: sequence,
-                kind: "dsh.presentation.event".into(),
-                payload: event.clone(),
-            });
-            cursor = Some(sequence);
-        }
-        let native_cursor = data["cursor"]
-            .as_i64()
-            .ok_or_else(GatewayError::unavailable)?;
-        if (native_cursor == -1 && cursor.is_some())
-            || (native_cursor != -1 && u64::try_from(native_cursor).ok() != cursor)
-        {
-            return Err(GatewayError::new(
-                ErrorCode::StaleCursor,
-                "Invalid native presentation cursor",
-            ));
-        }
-        Ok(HostReadResponse {
-            segments,
-            cursor,
-            more: data["more"]
-                .as_bool()
-                .ok_or_else(GatewayError::unavailable)?,
-            running: data["running"]
-                .as_bool()
-                .ok_or_else(GatewayError::unavailable)?,
-        })
-    }
-
     pub(crate) fn can_create(&self, peer: EndpointId, workspace: &str) -> bool {
         self.creation_grants
             .get(workspace)
@@ -318,7 +58,7 @@ impl DshHost {
 
     pub(crate) async fn probe(&self, peer: EndpointId) -> Result<(), GatewayError> {
         if self.exchange(peer, &json!({"op":"hello"})).await?
-            != json!({"capability":"host_session_v1_r2","revision":2})
+            != json!({"capability":"host_session_v1_r3","method":"host_exchange","revision":3})
         {
             return Err(GatewayError::unavailable());
         }
@@ -340,10 +80,10 @@ impl DshHost {
             &LocalRequest {
                 token: &self.token,
                 peer: peer.to_string(),
-                revision: 2,
+                revision: 3,
                 command: request,
             },
-            MAX_REQUEST_BYTES + 256,
+            24 * 1024 * 1024,
         )?;
         let mut stream = TcpStream::connect(self.address)
             .await
@@ -368,31 +108,10 @@ impl DshHost {
             .read_exact(&mut bytes)
             .await
             .map_err(|_| GatewayError::unavailable())?;
+        if !rovewire_protocol::exchange::strict_json(&bytes) {
+            return Err(GatewayError::unavailable());
+        }
         let reply: Reply<Value> = decode(&bytes).map_err(|_| GatewayError::unavailable())?;
         reply.into_result()
     }
-}
-
-fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, GatewayError> {
-    value[key]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(GatewayError::unavailable)
-}
-
-// Presentation and admission use the original native identity; this stable
-// alias keeps host_bind compatible with the v1 session ID shape.
-fn session_identity(native: &str) -> String {
-    let digest: String = Sha256::digest(format!("{DSH_HOST_REF}/{native}"))
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!(
-        "{}-{}-4{}-a{}-{}",
-        &digest[..8],
-        &digest[8..12],
-        &digest[13..16],
-        &digest[17..20],
-        &digest[20..32]
-    )
 }

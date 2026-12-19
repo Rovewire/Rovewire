@@ -58,11 +58,7 @@ pub fn prepare<'a>(
     } else {
         ("workspace.restore", "message")
     };
-    if x.op != op
-        || x.requires.iter().any(|k| k != op)
-        || !x.extensions.is_empty()
-        || !x.accept_loss.is_empty()
-    {
+    if x.op != op || x.requires.iter().any(|k| k != op) {
         return Err("unsupported_semantics");
     }
     if state.grant != op {
@@ -71,7 +67,7 @@ pub fn prepare<'a>(
     if x.target != json!({"session_id":state.session,"binding_id":state.binding}) {
         return Err("stale_binding");
     }
-    if !id(state.head) || x.if_match != json!({"head":state.head}) {
+    if !id(state.head) || x.if_match["head"] != state.head {
         return Err("stale_revision");
     }
     let mut handles = HashSet::new();
