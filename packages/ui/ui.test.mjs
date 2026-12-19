@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { attachmentKind, attachmentPolicy, checkAttachments, preflightFiles } from './attachments.js';
+import { agentMark } from './icons.js';
 import { createSessionRecovery } from './session-recovery.js';
 import { createHttpTransport } from './transport.js';
 import {
@@ -675,6 +676,22 @@ test('workspace grouping keys by normalized full path, disambiguates colliding b
     ]),
     'Rovewire'
   );
+});
+
+test('host marks distinguish dynamic labels and numbered installations without a registry', () => {
+  const marks = ['Claude Code', 'Antigravity', 'Pi', 'Pi 2', 'DSH', 'My-host'].map(agentMark);
+  assert.deepEqual(marks.map(mark => mark.initials), ['CC', 'A', 'P', 'P2', 'D', 'MH']);
+  assert.deepEqual(agentMark('  CLAUDE  code '), marks[0]);
+  assert.notEqual(agentMark('My-hub').hue, marks.at(-1).hue);
+  assert.ok(marks.every(mark => Number.isInteger(mark.hue) && mark.hue >= 0 && mark.hue < 360));
+});
+
+test('host marks keep Unicode initials intact and fall back for missing names', () => {
+  assert.equal(agentMark('星河 2').initials, '星2');
+  assert.equal(agentMark('𐐀 host').initials, '𐐀H');
+  assert.equal(agentMark('ßeta code').initials, 'SC');
+  assert.equal(agentMark('  --- ').initials, '');
+  assert.equal(agentMark().initials, '');
 });
 
 test('getHostEntries dynamically enumerates hosts without hardcoding dsh/pi/pi2', () => {

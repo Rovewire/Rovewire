@@ -675,7 +675,7 @@ export function createConversationView(rootEl, callbacks) {
         el(
           'div',
           { class: 'timeline-empty' },
-          agentIcon(session.host, 28),
+          agentIcon(hostLabel(session.host, store.status), 28, { announce: true }),
           el('p', { text: '对话已就绪，输入内容即可开始交流。' })
         )
       );
@@ -1754,7 +1754,7 @@ export function createConversationView(rootEl, callbacks) {
         el(
           'div',
           { class: 'chat-host-indicator', 'aria-label': `${host} · ${indicator}`, title: `${host} · ${indicator}`, role: 'status' },
-          agentIcon(session.host, 18),
+          agentIcon(host, 18),
           el('span', { class: 'chat-host-name', text: host }),
           el('span', { class: `status-dot ${connection ? 'is-warn' : statusDotClass}` }),
           el('span', { class: 'chat-host-status', text: connection || statusTitle })
