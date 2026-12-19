@@ -4,6 +4,52 @@ import {EventEmitter} from 'node:events';
 import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
 import {grantAttachments} from './files.mjs';
 import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
+import {preflightFiles} from '../../packages/ui/attachments.js';
+
+test('generated model restrictions block images before upload and grant without disabling files', async () => {
+  const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
+    operations:{'message.submit':{enabled:true, modes:['start'], placements:[]},
+      'model.select':{enabled:false, scopes:[]}}};
+  const localModel = {provider:'p',model:'m',imageInput:false};
+  const model = {provider_id:'p',model_id:'m'};
+  const calls = [];
+  const transfer = async (op, body) => {
+    calls.push(op);
+    return {resource_id:body.upload_id, kind:'image', media_type:'image/png', bytes:'16', sha256:'digest'};
+  };
+  const hub = new SessionHub({refs:{custom:'h'},labels:{custom:{localModel}},
+    attachments:(e,ids) => grantAttachments({transfer},e,ids),call:async op => {
+      if (op === 'history.page') return {records:[], cut:'0', view_id:'v'};
+      assert.equal(op,'state.read');
+      return {head:'h1',profile_epoch:'1',model,capabilities:manifest,controls:{can_submit:true},
+        pending_interactions_summary:{count:0}};
+    }});
+  const entry = hub.register({host_ref:'h',workspace_id:'w'},
+    {binding_id:'b',session_id:'s',manifest,mode:'continue',session:{}});
+  const refresh = async () => { await hub.syncSession(entry); return hub.snapshot(entry); };
+  const png = new File([Uint8Array.of(137,80,78,71,13,10,26,10)],'capture.png');
+  const text = new File(['plain'],'notes.txt');
+  const off = await refresh();
+  assert.equal(off.attachmentPolicy,null);
+  assert.deepEqual(off.capabilities.content,['text']);
+  await assert.rejects(preflightFiles([png],off),/模型未启用图片输入/);
+  await assert.rejects(hub.submitMessage('b',{requestId:'req',mode:'start',text:'hi',files:['capture']}),
+    {code:'unsupported_semantics'});
+  assert.deepEqual(calls,['finish']);
+  manifest.content.push('file');
+  const filesOnly = await refresh();
+  await preflightFiles([text],filesOnly);
+  await assert.rejects(preflightFiles([text,png],filesOnly),/模型未启用图片输入/);
+  localModel.imageInput = true;
+  await preflightFiles([png,text],await refresh());
+  for (const other of [{provider_id:'p',model_id:null},{provider_id:'q',model_id:'m'},{provider_id:'p',model_id:'n'}]) {
+    Object.assign(model,other);
+    await assert.rejects(preflightFiles([png],await refresh()),/模型未启用图片输入/);
+  }
+  delete hub.labels.custom.localModel;
+  await preflightFiles([png],await refresh());
+  assert.deepEqual(manifest.content,['text','image','file']);
+});
 
 test('R3 submits a verified screenshot only to its binding and refreshes limits with state', async () => {
   const target = {binding_id:'b', session_id:'s'};

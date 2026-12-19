@@ -12,6 +12,9 @@ Runtime state defaults to `.local-agents` under the repository root and can be c
 - `ROVEWIRE_GATEWAY_BIN` — path to `rovewire-gateway` binary
 - `ROVEWIRE_DSH_BIN` — path to installed DSH CLI entry point
 - `ROVEWIRE_LOCAL_PROVIDER`, `ROVEWIRE_LOCAL_MODEL`, `ROVEWIRE_LOCAL_BASE_URL` — local OpenAI-compatible provider routing settings
+- `ROVEWIRE_LOCAL_IMAGE_INPUT=1` or `"imageInput": true` in `profile.json` enables image input for the generated DSH and Pi model profiles. Set this only for a provider and model that accept images. The environment overrides the profile. Use `0` to disable image input.
+
+Restart the workbench after changing the profile. For example, run `./start.sh stop` followed by `ROVEWIRE_LOCAL_IMAGE_INPUT=1 ./start.sh --no-open`. Image messages require both host support and a matching active provider and model. By default the generated profiles accept text input, and Pi can still attach ordinary files. Other installations keep their advertised capabilities.
 
 ## Launch, status, and stop
 

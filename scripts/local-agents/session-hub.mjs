@@ -249,8 +249,13 @@ export class SessionHub {
       e.pending = [];
       e.claim = null;
     }
+    // A host may support images while its generated provider profile only accepts text.
+    const profile = this.labels[e.host]?.localModel;
+    const imageInputDisabled = Boolean(profile && state.capabilities.content?.includes('image') &&
+      (profile.imageInput !== true || state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model));
+    const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
     Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
-      attachmentPolicy:attachmentPolicy(state.capabilities)});
+      imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
   }
 
   async historyOlder(key, {before, through}) {
@@ -273,9 +278,9 @@ export class SessionHub {
       epoch:s.profile_epoch, head:s.head, viewId:h.view_id, generation:e.generation, features:[...e.features],
       controls:c, source:c.source, activeAttemptId:c.active_attempt_id, occupancy:s.occupancy, running:e.running,
       submitModes:ops['message.submit'].enabled ? ops['message.submit'].modes : [],
-      attachmentPolicy:e.attachmentPolicy,
+      attachmentPolicy:e.attachmentPolicy, imageInputDisabled:e.imageInputDisabled,
       capabilities:{commands:candidateKinds.includes('command'), files:candidateKinds.includes('file'),
-        candidateKinds, content:m.content, operations:ops},
+        candidateKinds, content:e.content, operations:ops},
       scopeEffect:ops['model.select'].scopes[0], model:s.model && {...s.model, provider:s.model.provider_id},
       thinkingLevel:s.model?.thinking_level ?? s.model?.reasoning_effort,
       permissions:s.permissions && {current:s.permissions.preset_id, live:s.permissions.live, items:e.presets || []},
