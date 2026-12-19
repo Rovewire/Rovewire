@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { readHistoryWindow } from './history-window.mjs';
+import { attachmentPolicy } from '../../packages/ui/attachments.js';
 import { root, packages, dshBin, piDist, runtimeVersion } from './paths.mjs';
 
 const { SessionPreview } = await import(packages + '/dsh/dist/session-preview.js');
@@ -175,8 +176,9 @@ export function renderHistoryRecords(records) {
 }
 
 export class SessionHub {
-  constructor({ call, refs, state, getTargets, log }) {
+  constructor({ call, attachments, refs, state, getTargets, log }) {
     this.call = call;
+    this.attachments = attachments;
     this.refs = refs;
     this.state = state;
     this.getTargets = getTargets;
@@ -474,6 +476,7 @@ export class SessionHub {
       epoch: String(binding.profile?.epoch || '1'),
       features,
       submitModes,
+      attachmentPolicy: attachmentPolicy(binding.profile),
       preview: new SessionPreview(),
       liveTools: new Map(),
       running: false,
@@ -1040,6 +1043,7 @@ export class SessionHub {
       }
     }
 
+    const attachments = Array.isArray(files) && !files.length ? [] : await this.attachments(entry, files);
     const submitAt = Date.now();
     if (!entry.telemetry.active) {
       entry.telemetry.active = {
@@ -1065,7 +1069,7 @@ export class SessionHub {
         {
           client_message_id: reqId,
           mode: effectiveMode,
-          content: [{ id: 'text-0', type: 'text', text }, ...files.map((resource_id, i) => ({ id: 'file-' + i, type: 'file', resource_id }))],
+          content: [{ id: 'text-0', type: 'text', text }, ...attachments],
         },
         reqId,
         match
@@ -1316,6 +1320,7 @@ export class SessionHub {
       epoch: entry.epoch,
       features: [...entry.features],
       submitModes: entry.submitModes,
+      attachmentPolicy: entry.attachmentPolicy,
       running: entry.running,
       source: entry.host === 'dsh' ? entry.source : entry.activeAttemptId ? 'panel' : 'unknown',
       activeAttemptId: entry.activeAttemptId,

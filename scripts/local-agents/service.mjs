@@ -1,5 +1,5 @@
 import { createSocket } from 'node:dgram';
-import { deliver, saveCopy } from './files.mjs';
+import { deliver, grantAttachments, saveCopy } from './files.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -77,6 +77,7 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
+  attachments: (entry, ids) => grantAttachments(transport, entry, ids),
   refs,
   state,
   getTargets: () => targets ?? {},
@@ -386,13 +387,7 @@ const web = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
         if (['models', 'permissions', 'changes'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
-        if (op === 'submit') {
-          const ids = body.files ?? [];
-          if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length) throw Object.assign(Error('每轮最多 8 个不同附件'), { code: 'invalid_request' });
-          const entry = hub.requireSession(sessionKey);
-          for (const resource_id of ids) await transport.transfer('grant', { ...entry.target, resource_id });
-          return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
-        }
+        if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
         if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));
         if (op === 'cancel') return sendJson(res, 200, await hub.cancelTurn(sessionKey, body));
         if (op === 'queue') return sendJson(res, 200, await hub.updateQueue(sessionKey, body));

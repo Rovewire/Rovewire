@@ -224,6 +224,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
 
   function renderFilesTab(store) {
     const key = store.activeKey;
+    const session = store.sessions.get(key);
     const selected = key ? (store.selectedFiles[key] || []) : [];
 
     const topBar = el(
@@ -242,12 +243,12 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
             onclick: () => callbacks.onPickFiles?.(),
           },
           plusIcon(13),
-          el('span', { text: store.uploading ? '送达中…' : '选择文件' })
+          el('span', { text: store.uploading ? '送达中…' : '发送到收发箱' })
         )
       ),
       el('p', {
         class: 'diag-note',
-        text: '单文件上限 8 MiB，每轮最多勾选 8 个不同附件；点击「另存」可将已送达副本校验后保存到本机 Downloads 目录。',
+        text: '单文件上限 8 MiB。勾选后附加到当前会话，每轮最多 8 个。点击「另存」可将已送达副本校验后保存到本机 Downloads 目录。',
       }),
       store.deliveryStatus
         ? el('div', { id: 'delivery', class: 'drawer-delivery-status', role: 'status', text: store.deliveryStatus })
@@ -280,7 +281,8 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
           el('input', {
             type: 'checkbox',
             checked: isChecked,
-            disabled: !key,
+            disabled: store.selectingSession || store.uploading || !key || (!isChecked &&
+              (session?.mode === 'read' || !(file.kind === 'image' ? session?.attachmentPolicy?.images : session?.attachmentPolicy?.files))),
             onchange: (e) => callbacks.onToggleFileAttachment?.(key, id, e.target.checked),
           }),
           el(

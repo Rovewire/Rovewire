@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { link, mkdir, open, unlink, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { attachmentKind, checkAttachments } from '../../packages/ui/attachments.js';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = message => { throw Object.assign(Error(message), { code: 'invalid_request' }); };
@@ -10,7 +11,7 @@ export async function deliver(transport, meta, bytes) {
   if (typeof meta.name !== 'string' || !meta.name || meta.sha256 !== digest(bytes)) fail('文件校验失败');
   const { upload_id, offset } = await transport.transfer('begin', {
     name: meta.name, transfer_id: meta.transfer_id, bytes: String(bytes.length),
-    sha256: meta.sha256, kind: 'file', media_type: 'application/octet-stream',
+    sha256: meta.sha256, ...attachmentKind(bytes),
   });
   for (let n = Number(offset); n < bytes.length;) {
     const block = bytes.subarray(n, n + 32768);
@@ -20,6 +21,30 @@ export async function deliver(transport, meta, bytes) {
     if (Number(reply.next_offset) !== n) fail('文件进度不一致');
   }
   return transport.transfer('finish', { upload_id });
+}
+
+export async function grantAttachments(transport, entry, ids) {
+  if (!Array.isArray(ids) || ids.length > 8 || ids.some(id => typeof id !== 'string' || !id)
+    || new Set(ids).size !== ids.length) fail('每轮最多 8 个不同附件');
+  const items = [];
+  // Validate the entire immutable selection before granting any session access.
+  for (const id of ids) {
+    const item = await transport.transfer('finish', { upload_id: id });
+    if (item.resource_id !== id) fail('附件标识不一致');
+    items.push(item);
+  }
+  checkAttachments(entry, items);
+  const parts = [];
+  for (const item of items) {
+    const resource_id = item.resource_id;
+    const grant = await transport.transfer('grant', { ...entry.target, resource_id });
+    if (['sha256', 'bytes', 'kind', 'media_type'].some(field => grant[field] !== item[field])) {
+      fail('附件授权与送达信息不一致');
+    }
+    parts.push({ id: `file-${parts.length}`, type: grant.kind, resource_id });
+  }
+  // Pi accepts text, then images, then files. Preserve order within each group.
+  return parts.sort((a, b) => Number(b.type === 'image') - Number(a.type === 'image'));
 }
 
 export function saveName(original, index) {
