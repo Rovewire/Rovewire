@@ -1484,7 +1484,7 @@ export function createConversationView(rootEl, callbacks) {
     const pendingReq = !sending && store.pendingRequests[session.key];
 
     const caps = session.capabilities || {};
-    const triggersPendingRestore = !isReadOnly && (caps.commands === false || caps.files === false);
+    const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
 
     const noticeBar = store.notice
       ? el(
@@ -1577,9 +1577,7 @@ export function createConversationView(rootEl, callbacks) {
         ? '此会话由外部终端管理，当前为只读模式'
         : store.claimedCommand
           ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
-          : triggersPendingRestore
-            ? '发送首条消息后可用 @ 和 /'
-            : '输入消息，@ 引用文件，/ 查看命令',
+          : hints.join('，'),
       oninput: (e) => {
         autoResizeTextarea(e.target);
         if (queueButton) queueButton.hidden = !e.target.value.trim();
@@ -1592,7 +1590,7 @@ export function createConversationView(rootEl, callbacks) {
 
     const rightActions = [];
     if (canCancel || isCancelling) {
-      if (!isReadOnly && hostOnline) {
+      if (!isReadOnly && hostOnline && sendModes(session).length) {
         // Keep the same textarea mounted while composing, including during IME input.
         queueButton = el('button', {
           id: 'queue-send-btn',

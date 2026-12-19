@@ -2,7 +2,8 @@ param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][s
 $ErrorActionPreference = 'Stop'
 $address = 'http://127.0.0.1:17860/'
 if ($Native) {
-    if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $env:ROVEWIRE_CODEX_INSTALLATION -or
+    $hasInstallation = $env:ROVEWIRE_CODEX_INSTALLATION -or $env:ROVEWIRE_CLAUDE_CODE_INSTALLATION -or $env:ROVEWIRE_ANTIGRAVITY_INSTALLATION
+    if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $hasInstallation -or
         -not $env:ROVEWIRE_GATEWAY_BIN -or -not $env:ROVEWIRE_ADAPTER_PACKAGES) {
         throw 'Native mode requires explicit state, installation, Windows Gateway and Adapter packages.'
     }

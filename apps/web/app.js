@@ -476,7 +476,7 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
   // Case 1: Claimed backend command
   if (store.claimedCommand) {
     if (session.capabilities?.commands === false) {
-      setNotice('warn', '发送首条消息恢复会话后可用（当前宿主尚未激活命令调用）');
+      setNotice('warn', '当前会话不支持宿主命令');
       return;
     }
     const cmd = store.claimedCommand;
@@ -520,7 +520,7 @@ async function dispatchSend({ confirmedQueue = false, queueRevision = undefined 
     }
 
     if (session.capabilities?.commands === false) {
-      setNotice('warn', `发送首条消息恢复会话后可用（已拦截 /${cmdName}，不会发给模型）`);
+      setNotice('warn', `当前会话不支持宿主命令，已拦截 /${cmdName}，不会发给模型`);
       return;
     }
 
@@ -860,7 +860,7 @@ async function updateTriggerMenu(text, cursorPos) {
     let note = '';
 
     if (session.capabilities?.commands === false) {
-      note = '发送首条消息恢复会话后可用（当前宿主尚未激活 / 命令候选）';
+      note = '当前会话仅提供本地命令';
     } else {
       try {
         const res = await transport.getCandidates(session.key, { kind: 'command', query });
@@ -907,7 +907,7 @@ async function updateTriggerMenu(text, cursorPos) {
     let note = '';
 
     if (session.capabilities?.files === false) {
-      note = '发送首条消息恢复会话后可用（当前宿主尚未激活 @ 文件候选）';
+      note = '当前会话不支持 @ 文件候选';
     } else {
       try {
         const calls = [transport.getCandidates(session.key, { kind: 'file', query })];

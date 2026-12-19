@@ -37,7 +37,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: info?.workspaceId ?? null,
         connected: Boolean(info?.connected),
         status: info?.status || 'starting',
-        credentials: Boolean(info?.credentials),
+        credentials: info?.credentials === null ? null : Boolean(info?.credentials),
         catalogModel: info?.catalogModel ?? null,
         proof: info?.proof ?? null,
         nativeUrl: info?.nativeUrl ?? null,
@@ -51,7 +51,7 @@ export function getHostEntries(status, catalog = null) {
       seen.add(hostKey);
       entries.push({
         host: info?.host || hostKey,
-        label: hostLabel(hostKey),
+        label: info?.label || hostLabel(hostKey),
         version: '',
         hostRef: info?.hostRef || '',
         workspaceId: null,

@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { SessionHub } from './session-hub.mjs';
+import { getHostEntries, workspaceChoices, launchTarget } from '../../packages/ui/state.js';
+import { sendModes } from '../../packages/ui/session-stream.js';
+
+test('isolated CLI launch profiles', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rw-installations-'));
+  const before = process.env;
+  const packages = join(dir,'packages');
+  const root = join(dir,'state');
+  const claude = join(dir,'claude.json'), antigravity = join(dir,'antigravity.json');
+  process.env = {
+    ROVEWIRE_LOCAL_STATE:dir, ROVEWIRE_ADAPTER_PACKAGES:packages,
+    ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude, ROVEWIRE_ANTIGRAVITY_INSTALLATION:antigravity,
+    PATH:before.PATH, SystemRoot:before.SystemRoot,
+  };
+  t.after(async () => {
+    process.env = before;
+    await rm(dir, { recursive:true, force:true });
+  });
+  const { cliLabels, takeClaudeEnvironment } = await import('./cli-hosts.mjs');
+  const { labels, configure, credentials, hostSpec, controlGrants, config } = await import('./hosts.mjs');
+  const settings = {
+    ANTHROPIC_BASE_URL:'https://example.invalid', ANTHROPIC_MODEL:'model-marker',
+    ANTHROPIC_API_KEY:'key-marker', ANTHROPIC_AUTH_TOKEN:'token-marker',
+  };
+  const hosts = ['claude-code','antigravity'];
+  const profiles = {};
+  await mkdir(root);
+  for (const host of hosts) {
+    const installation = {exe:process.execPath};
+    for (const field of ['home','state','workspace']) {
+      installation[field] = join(dir,host,field);
+      await mkdir(installation[field], {recursive:true});
+    }
+    profiles[host] = installation;
+    await writeFile(host === 'claude-code' ? claude : antigravity, JSON.stringify(installation));
+    await mkdir(join(packages,host,'dist'), {recursive:true});
+    await writeFile(join(packages,host,'dist','cli.js'), 'throw Error("Profile inspection cannot launch a CLI")');
+  }
+  await t.test('opt-in is explicit and ambient provider values are removed before launching children', () => {
+    assert.deepEqual(cliLabels({}),{});
+    assert.deepEqual(Object.keys(cliLabels({ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude})),['claude-code']);
+    assert.deepEqual(Object.keys(cliLabels({ROVEWIRE_ANTIGRAVITY_INSTALLATION:antigravity})),['antigravity']);
+    assert.deepEqual(takeClaudeEnvironment({...settings}),{});
+    const environment = {...settings,ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'};
+    assert.deepEqual(takeClaudeEnvironment(environment),settings);
+    assert.deepEqual(environment,{ROVEWIRE_CLAUDE_CODE_INSTALLATION:claude,OTHER:'unrelated'});
+  });
+  await t.test('each launch has its own profile, workspace authority, token and child environment', async () => {
+    const targets = configure('peer',hosts);
+    const data = JSON.parse(await readFile(config,'utf8'));
+    const refs = Object.fromEntries(hosts.map(h => [h,labels[h].ref]));
+    assert.deepEqual(Object.keys(data.session_hosts),['claude-code:local','antigravity:local']);
+    assert.deepEqual(JSON.parse(controlGrants('peer',refs,targets)),hosts.map(h => ({
+      peer:'peer',host:refs[h],workspace:'local',operations:['attempt.cancel'],
+    })));
+    for (const [index, host] of hosts.entries()) {
+      const {args, env, cwd} = hostSpec(host,'peer',{...settings,UNRELATED:'not-forwarded'});
+      assert.equal(args[0],join(packages,host,'dist','cli.js'));
+      const json = await readFile(args[1],'utf8');
+      assert.doesNotMatch(json + JSON.stringify(data) + JSON.stringify(args),/key-marker|token-marker|model-marker/);
+      const profile = JSON.parse(json);
+      assert.equal(profile.host,host+':local');
+      assert.equal(profile.port,17867+index);
+      assert.equal(resolve(profile.token_file),join(root,host+'-auth'));
+      assert.equal(cwd,profiles[host].workspace);
+      assert.deepEqual(profile.workspaces,{local:{root:cwd, read:['peer'],write:['peer'],create:['peer']}});
+      assert.deepEqual(data.session_hosts[profile.host],{
+        address:'127.0.0.1:'+profile.port, token_file:profile.token_file,
+        workspaces:{local:['peer']}, creation_grants:{local:['peer']},
+      });
+      assert.equal(credentials(host),null);
+      assert.equal(env.HOME,profiles[host].home);
+      assert.equal(env.USERPROFILE,env.HOME);
+      assert.equal(env.CLAUDE_CONFIG_DIR,host === 'claude-code' ? join(env.HOME,'.claude') : undefined);
+      assert.equal(env.UNRELATED,undefined);
+      assert.equal(env.RW_LOCAL_AUTH,undefined);
+      for (const [key, value] of Object.entries(settings)) {
+        assert.equal(env[key],host === 'claude-code' ? value : undefined);
+      }
+    }
+  });
+  await t.test('isolated registrations coexist without changing existing gateway routes', async () => {
+    const native = join(dir,'native.json');
+    await writeFile(native,JSON.stringify(profiles.antigravity));
+    process.env.ROVEWIRE_CODEX_INSTALLATION = native;
+    const mixed = await import('./hosts.mjs?mixed');
+    const existing = process.platform === 'win32' ? [] : ['dsh','pi','pi2'];
+    if (existing.length) await writeFile(join(root,'workspace-id'),'local-dsh');
+    const targets = mixed.configure('peer',[...existing,'codex',...hosts]);
+    const gateways = JSON.parse(await readFile(config,'utf8'));
+    assert.equal(gateways.session_hosts['codex:local'].address,'127.0.0.1:17866');
+    assert.equal(gateways.session_hosts['claude-code:local'].address,'127.0.0.1:17867');
+    assert.equal(gateways.session_hosts['antigravity:local'].address,'127.0.0.1:17868');
+    assert.equal(targets.codex,'local');
+    const codex = mixed.hostSpec('codex','peer',settings);
+    assert.equal(codex.env.CODEX_HOME,profiles.antigravity.home);
+    assert.equal(codex.env.ANTHROPIC_API_KEY,undefined);
+    if (existing.length) {
+      assert.equal(targets.dsh,'local-dsh');
+      assert.equal(targets.pi,'local-pi');
+      assert.equal(targets.pi2,'local-pi');
+      assert.equal(gateways.pi_hosts.length,2);
+      assert.equal(gateways.dsh_host.address,'127.0.0.1:17862');
+    }
+  });
+  await t.test('a bad profile cannot fall back to a personal environment or disable the other CLI', async () => {
+    const valid = profiles['claude-code'];
+    for (const patch of [{exe:'cli'}, {state:valid.home}, {workspace:dir}, {home:valid.exe}]) {
+      await writeFile(claude,JSON.stringify({...valid,...patch}));
+      assert.throws(() => hostSpec('claude-code','peer'),{code:'invalid_installation'});
+    }
+    await writeFile(claude,'{');
+    assert.throws(() => hostSpec('claude-code','peer'),{code:'invalid_installation'});
+    assert.equal(hostSpec('antigravity','peer').env.HOME,profiles.antigravity.home);
+    configure('peer',['antigravity']);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(config,'utf8')).session_hosts),['antigravity:local']);
+  });
+});
+
+test('independent R3 installations keep like-named workspaces distinct and only offer supported actions', async () => {
+  const hosts = ['claude-code','antigravity'];
+  const labels = {'claude-code':{label:'Claude Code',cli:true},antigravity:{label:'Antigravity',cli:true}};
+  const refs = Object.fromEntries(hosts.map(h => [h,h+':local']));
+  const state = Object.fromEntries(hosts.map(h => [h,{status:'connected',credentials:null}]));
+  const operations = {'session.create':{enabled:true},'message.submit':{enabled:true,modes:['start'],placements:[]},
+    'model.select':{enabled:false,scopes:[]},'attempt.cancel':{enabled:true}};
+  const manifests = hosts.map(h => ({host_ref:refs[h],profile_epoch:'1',content:['text'],operations}));
+  const hub = new SessionHub({refs,labels,state,getTargets:() => ({'claude-code':'local',antigravity:'local'}),
+    call:async (op,target,body,id,match) => {
+      if (op === 'host.describe') return {hosts:manifests,failures:[]};
+      if (op === 'catalog.list') return {workspaces:[{workspace_id:'local',label:'Project'}],sessions:[]};
+      if (op === 'history.page') return {records:[],cut:'0',view_id:'v'};
+      if (op === 'state.read') return {state:'busy',profile_epoch:'1',capabilities:manifests[0],
+        controls:{turn_id:'turn',active_attempt_id:'attempt',can_cancel:true},pending_interactions_summary:{count:0}};
+      assert.equal(op,'attempt.cancel');
+      assert.deepEqual(target,{binding_id:'binding',session_id:'session'});
+      assert.deepEqual(match,{turn_id:'turn',attempt_id:'attempt',profile_epoch:'1'});
+      return {receipt:{state:'accepted'}};
+    }});
+  const catalog = await hub.catalog();
+  const entries = getHostEntries(hub.statusPayload(),catalog);
+  assert.deepEqual(entries.map(e => e.label),['Claude Code','Antigravity']);
+  assert.ok(entries.every(e => e.credentials === null));
+  const choices = workspaceChoices(catalog.workspaces);
+  assert.equal(choices.length,2);
+  assert.equal(launchTarget(choices[0],entries[0]).workspaceId,'local');
+  assert.equal(launchTarget(choices[0],entries[1]).workspaceId,undefined);
+  const e = hub.register({host_ref:refs['claude-code'],workspace_id:'local'},
+    {mode:'continue',binding_id:'binding',session_id:'session',manifest:manifests[0],session:{}});
+  await hub.syncSession(e);
+  const snapshot = hub.snapshot(e);
+  assert.equal(snapshot.attachmentPolicy,null);
+  assert.deepEqual(sendModes(snapshot),[]);
+  assert.deepEqual(sendModes({...snapshot,running:false,controls:{can_submit:true}}),['start']);
+  assert.equal(snapshot.capabilities.commands,false);
+  assert.equal(snapshot.capabilities.files,false);
+  await hub.cancelTurn(e.key,{attemptId:snapshot.activeAttemptId,requestId:'request'});
+});
