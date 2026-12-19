@@ -103,6 +103,7 @@ function togglePopover(target) {
   const updateComposer = composer.some(key => store[key] || key === target);
   for (const key of [...sidebar, ...composer]) store[key] = Boolean(opening && key === target);
   store.pendingModelConfirm = null;
+  store.effortModel = null;
   if (updateSidebar) sidebarView.render(store);
   if (updateComposer) conversationView.render(store);
 }
@@ -356,6 +357,7 @@ function activateSession(session, view = 'conversation') {
   store.modelPopoverOpen = false;
   store.permissionsPopoverOpen = false;
   store.pendingModelConfirm = null;
+  store.effortModel = null;
   store.queueConfirm = null;
   store.newSessionPopoverOpen = false;
   store.filterPopoverOpen = false;
@@ -834,27 +836,66 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
   }
 }
 
-async function confirmSelectModel(key, modelItem, scopeEffect) {
-  store.modelPopoverOpen = false;
-  store.pendingModelConfirm = null;
+function showEfforts(model) {
+  const previous = store.effortModel;
+  store.effortModel = model;
   conversationView.render(store);
-  setNotice('info', `正在切换模型至 ${modelItem.name || modelItem.model_id}…`);
+  const panel = conversationRoot.querySelector('#model-popover');
+  const target = model ? panel?.querySelector('.effort-option.is-selected, .model-back')
+    : [...(panel?.querySelectorAll('.model-option') || [])].find(btn => btn.dataset.modelId === previous?.model_id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest' });
+}
+
+const changingModels = new Set();
+async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort, current }) {
+  if (changingModels.has(key) || store.activeKey !== key) return;
+  closeAllPopovers();
+  if (current && !effort) return;
+  const session = store.sessions.get(key);
+  if (!session || session.mode === 'read' || (!current && session.running)) return;
+  const notify = (kind, text) => {
+    if (store.activeKey === key) setNotice(kind, text);
+  };
+  changingModels.add(key);
+  let switched = false;
   try {
-    const res = await transport.selectModel(key, {
-      model: { provider: modelItem.provider, model_id: modelItem.model_id },
-      scope: scopeEffect,
-      requestId: crypto.randomUUID(),
-      confirm: true,
-    });
-    if (res.snapshot) installSnapshot(res.snapshot);
-    const actualScope = res.result?.scope_effect || scopeEffect;
-    const scopeText = res.result.receipt?.state === 'accepted' ? '待下次发送生效' : actualScope === 'session_and_host_default'
-      ? '已生效（同时修改了宿主默认模型）'
-      : '已生效（仅当前会话）';
-    setNotice('good', `已选择模型 ${modelItem.model_id} · ${scopeText}`);
-    renderAll();
+    if (!current) {
+      const res = await transport.selectModel(key, {
+        model: { provider: model.provider, model_id: model.model_id },
+        scope: scopeEffect, requestId: crypto.randomUUID(), confirm: true,
+      });
+      if (res.snapshot) installSnapshot(res.snapshot);
+      if (res.result?.receipt?.state === 'accepted') {
+        notify('info', effort ? '模型将在下次发送时生效，生效后请再选择思考等级。' : '模型将在下次发送时生效。');
+        return;
+      }
+      switched = true;
+    }
+    if (effort) {
+      // Only update reasoning on the confirmed model. Some hosts defer
+      // model changes until the next turn or return a stale snapshot.
+      const target = store.sessions.get(key);
+      const sameModel = target?.model?.model_id === model.model_id &&
+        (target.model.provider_id || target.model.provider) === (model.provider_id || model.provider);
+      if (!sameModel || target.capabilities?.operations?.['reasoning.select']?.enabled === false) {
+        notify('warn', '当前未能确认目标模型或调档权限，思考等级未更改。');
+        return;
+      }
+      const res = await transport.control(key, 'reasoning', { action: 'select', model, confirm: true, effort });
+      if (res.snapshot) installSnapshot(res.snapshot);
+      if (res.result?.receipt?.state === 'accepted') {
+        notify('info', '思考等级将在下次发送时生效。');
+        return;
+      }
+    }
+    notify(null, '');
   } catch (err) {
-    setNotice('error', `切换模型失败（${err.code}）：${err.message}`);
+    const action = switched ? '模型已切换，思考等级设置失败' : current ? '思考等级设置失败' : '切换模型失败';
+    notify('error', action + '，' + err.message);
+  } finally {
+    changingModels.delete(key);
+    if (store.activeKey === key) renderAll();
   }
 }
 
@@ -1308,10 +1349,7 @@ const conversationView = createConversationView(conversationRoot, {
     try {
       const result = await transport.control(key, op, body);
       if (result.snapshot) installSnapshot(result.snapshot);
-      if (store.activeKey === key) {
-        if (op === 'reasoning') store.modelPopoverOpen = false;
-        renderAll();
-      }
+      if (store.activeKey === key) renderAll();
     } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
   },
   onLookupPending: () => void handleLookupPending(),
@@ -1325,17 +1363,19 @@ const conversationView = createConversationView(conversationRoot, {
     togglePopover('modelPopoverOpen');
     if (store.modelPopoverOpen && loadModels) void loadSessionModels(sessionKey, true);
   },
-  onRequestSelectModel: (sessionKey, modelItem, scopeEffect) => {
-    if (scopeEffect === 'session_and_host_default') {
-      store.pendingModelConfirm = { sessionKey, model: modelItem, scopeEffect };
+  onShowEfforts: showEfforts,
+  onRequestSelectModel: (sessionKey, model, scopeEffect, effort, current) => {
+    const choice = { sessionKey, model, scopeEffect, effort, current };
+    const reasoningScope = store.sessions.get(sessionKey)?.capabilities?.operations?.['reasoning.select']?.scopes?.[0];
+    if ((!current && scopeEffect === 'session_and_host_default') ||
+        (effort && reasoningScope === 'session_and_host_default')) {
+      store.pendingModelConfirm = choice;
       conversationView.render(store);
     } else {
-      void confirmSelectModel(sessionKey, modelItem, scopeEffect);
+      void confirmSelectModel(choice);
     }
   },
-  onConfirmSelectModel: (sessionKey, modelItem, scopeEffect) => {
-    void confirmSelectModel(sessionKey, modelItem, scopeEffect);
-  },
+  onConfirmSelectModel: choice => void confirmSelectModel(choice),
   onCancelSelectModel: () => {
     store.pendingModelConfirm = null;
     conversationView.render(store);
@@ -1379,6 +1419,11 @@ document.addEventListener('keydown', (e) => {
     if (store.diagnosticsOpen) {
       store.diagnosticsOpen = false;
       renderAll();
+    } else if (store.pendingModelConfirm) {
+      store.pendingModelConfirm = null;
+      conversationView.render(store);
+    } else if (store.modelPopoverOpen && store.effortModel) {
+      showEfforts(null);
     } else {
       const returnFocus = store.settingsOpen ? '#settings-btn'
         : store.filterPopoverOpen ? '#sidebar-filter-btn'

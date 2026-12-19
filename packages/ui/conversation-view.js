@@ -191,6 +191,20 @@ export function createConversationView(rootEl, callbacks) {
     ta.style.height = 'auto';
     if (!compact) ta.style.height = `${ta.scrollHeight}px`;
     ta.scrollTop = previousScroll;
+    const panel = box.querySelector('.composer-bar .popover-panel');
+    if (panel) {
+      // Menus share the bar as their offset parent. Follow the actual button
+      // after a wrap, viewport change or a change in the model name.
+      const trigger = panel.previousElementSibling;
+      const bar = panel.offsetParent;
+      if (bar && trigger) {
+        const edge = trigger.offsetLeft + trigger.offsetWidth;
+        const left = Math.max(0, Math.min(edge + 8, bar.clientWidth) - panel.offsetWidth);
+        panel.style.left = left + 'px';
+        panel.style.bottom = (bar.clientHeight - trigger.offsetTop + 8) + 'px';
+        panel.style.transformOrigin = (edge - trigger.offsetWidth / 2 - left) + 'px bottom';
+      }
+    }
     if (animate) {
       const dy = top - box.getBoundingClientRect().top;
       if (dy) {
@@ -1362,9 +1376,14 @@ export function createConversationView(rootEl, callbacks) {
     const label = resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
     const canSwitch = canInteractiveSelect && !session.running && session.capabilities?.operations?.['model.select']?.enabled !== false;
     const models = modelState?.models || [];
-    const model = models.find(m => m.model_id === session.model?.model_id &&
-      m.provider_id === session.model?.provider_id);
-    const efforts = canSetEffort && model?.available !== false ? model?.efforts : null;
+    const current = models.find(m => m.model_id === session.model?.model_id &&
+      (m.provider_id || m.provider) === (session.model?.provider_id || session.model?.provider));
+    const available = canSwitch ? models : current ? [current] : [];
+    const detail = available.find(m => m === store.effortModel && canSetEffort && m.efforts?.length);
+    const effortName = value => new Map([
+      ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'],
+      ['off', '关闭'], ['none', '关闭'], ['default', '默认'], ['auto', '自动'],
+    ]).get(value) || value;
     const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
       ? store.pendingModelConfirm
       : null;
@@ -1388,7 +1407,7 @@ export function createConversationView(rootEl, callbacks) {
             { class: 'popover-warn-banner' },
             alertIcon(13),
             el('span', {
-              text: `切换为 ${targetModel.name || targetModel.model_id} 后，此 Agent 新建的会话也会默认使用它。`,
+              text: `${targetModel.name || targetModel.model_id}${confirmTarget.effort ? ' · 思考等级 ' + effortName(confirmTarget.effort) : ''}。此次调整也会影响该 Agent 的新会话。`,
             })
           ),
           el(
@@ -1399,7 +1418,7 @@ export function createConversationView(rootEl, callbacks) {
               class: 'btn-primary compact',
               type: 'button',
               text: '确认切换（同时改默认）',
-              onclick: () => callbacks.onConfirmSelectModel?.(session.key, targetModel, scopeEffect),
+              onclick: () => callbacks.onConfirmSelectModel?.(confirmTarget),
             }),
             el('button', {
               id: 'cancel-model-select-btn',
@@ -1410,82 +1429,61 @@ export function createConversationView(rootEl, callbacks) {
             })
           )
         );
+      } else if (detail) {
+        const selected = detail === current ? level : null;
+        const choose = effort => callbacks.onRequestSelectModel?.(session.key, detail, scopeEffect, effort, detail === current);
+        popoverBody = el('div', {
+          id: 'model-popover', class: 'popover-panel model-popover model-levels',
+          role: 'group', 'aria-label': '思考等级', onclick: e => e.stopPropagation(),
+        },
+        el('button', {
+          class: 'popover-option model-back', type: 'button', title: '返回模型列表',
+          onclick: () => callbacks.onShowEfforts?.(null),
+        }, backIcon(16), el('span', { class: 'popover-option-title', text: detail.name || detail.model_id })),
+        el('div', { class: 'popover-label', text: '思考等级' }),
+        ...detail.efforts.map(value => el('button', {
+          type: 'button', class: 'popover-option effort-option' + (selected === value ? ' is-selected' : ''),
+          'data-effort': value, 'aria-pressed': String(selected === value),
+          onclick: () => choose(value),
+        }, el('span', { class: 'popover-option-title', text: effortName(value) }),
+        value === detail.default_effort && el('span', { class: 'model-level-label', text: '默认' }),
+        value === selected && checkIcon(15))),
+        detail !== current && el('button', {
+          class: 'popover-option model-only', type: 'button', text: '仅切换模型', onclick: () => choose(),
+        }));
       } else {
-        popoverBody = el(
-          'div',
-          {
-            id: 'model-popover',
-            class: 'popover-panel model-popover',
-            role: 'menu',
-            'aria-label': '模型与思考等级',
-            onclick: (e) => e.stopPropagation(),
-          },
-          el('div', { class: 'popover-label', text: canSwitch
-            ? hostLabel(session.host, store.status) + ' · 模型'
-            : label }),
-          (level || efforts?.length) ? el('label', { class: 'model-effort' },
-            sparkIcon(14), el('span', { text: '思考等级' }),
-            efforts?.length ? el('select', {
-              'aria-label': '思考等级',
-              onchange: ev => callbacks.onControl?.(session.key, 'reasoning', {
-                action: 'select', model, confirm: true, effort: ev.target.value,
-              }),
+        const message = modelState?.loading ? '正在读取模型…'
+          : modelState?.error ? '无法读取模型 · ' + modelState.error
+          : !canSwitch ? session.running ? '本轮结束后可切换模型' : '当前模型只读'
+          : !models.length ? '暂无可切换的模型' : '';
+        popoverBody = el('div', {
+          id: 'model-popover', class: 'popover-panel model-popover', role: 'group',
+          'aria-label': '模型与思考等级', onclick: e => e.stopPropagation(),
+        },
+        el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · 模型' }),
+        canSwitch && isHostDefaultScope && el('div', { class: 'popover-warn-banner' },
+          alertIcon(13), el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })),
+        !modelState?.loading && !modelState?.error && el('div', { class: 'model-option-list' },
+          ...available.map(m => {
+            const selected = m === current;
+            const levels = canSetEffort && m.efforts?.length > 0;
+            const disabled = m.available === false || (!canSwitch && !levels);
+            return el('button', {
+              type: 'button', disabled, 'data-model-id': m.model_id, 'aria-pressed': String(selected),
+              class: 'popover-option model-option' + (selected ? ' is-selected' : ''),
+              onclick: () => levels ? callbacks.onShowEfforts?.(m)
+                : callbacks.onRequestSelectModel?.(session.key, m, scopeEffect, undefined, selected),
             },
-            !efforts.includes(level) && el('option', { text: level || '默认', disabled: true, selected: true }),
-            ...efforts.map(value => el('option', { value, text: value, selected: level === value })))
-              : el('span', { text: level })
-          ) : null,
-          canSwitch && isHostDefaultScope
-            ? el(
-                'div',
-                { class: 'popover-warn-banner' },
-                alertIcon(13),
-                el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })
-              )
-            : null,
-          !canSwitch
-            ? el('div', { class: 'trigger-note', text: session.running ? '本轮结束后可切换模型' : '当前模型只读' })
-            : modelState?.loading
-            ? el('div', { class: 'trigger-note', text: '正在读取宿主模型目录…' })
-            : modelState?.error
-              ? el('div', { class: 'trigger-note', text: `读取模型目录失败：${modelState.error}` })
-              : !models.length
-                ? el('div', { class: 'trigger-note', text: '当前未返回可切换的模型列表' })
-                : el(
-                    'div',
-                    { class: 'model-option-list' },
-                    ...models.map((m) => {
-                      const isCurrent = Boolean(
-                        resolved?.modelId === m.model_id &&
-                        (!resolved?.provider || !m.provider || resolved.provider === m.provider)
-                      );
-                      const isAvailable = m.available !== false;
-                      return el(
-                        'button',
-                        {
-                          class: `popover-option model-option${isCurrent ? ' is-selected' : ''}${isAvailable ? '' : ' is-disabled'}`,
-                          type: 'button',
-                          role: 'menuitemradio',
-                          disabled: !isAvailable,
-                          'data-model-id': m.model_id,
-                          'aria-checked': String(isCurrent),
-                          onclick: () => callbacks.onRequestSelectModel?.(session.key, m, scopeEffect),
-                        },
-                        el(
-                          'div',
-                          { class: 'model-option-main' },
-                          el('span', { class: 'popover-option-title', text: m.name || m.model_id }),
-                          m.provider ? el('span', { class: 'model-option-provider', text: m.provider }) : null
-                        ),
-                        isCurrent
-                          ? checkIcon(13)
-                          : !isAvailable
-                            ? el('span', { class: 'option-disabled-tag', text: '不可用' })
-                            : null
-                      );
-                    })
-                  )
-        );
+            el('span', { class: 'model-option-main' },
+              el('span', { class: 'popover-option-title', text: m.name || m.model_id }),
+              m.provider && models.some(other => other !== m && other.model_id === m.model_id) &&
+                el('span', { class: 'model-option-provider', text: m.provider })),
+            m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
+              : selected && el('span', { class: 'model-level-label' }, level ? effortName(level) : '当前', checkIcon(13)),
+            !disabled && levels && chevronIcon(13));
+          })),
+        !available.length && !canSwitch && el('div', { class: 'popover-label', text: [label, level && effortName(level)].filter(Boolean).join(' · ') }),
+        message && el('div', { class: 'trigger-note', text: message }));
       }
     }
 
@@ -2007,6 +2005,8 @@ export function createConversationView(rootEl, callbacks) {
       composerObserver = new ResizeObserver(() => sizeComposer());
       composerObserver.observe(composerHostEl.querySelector('.composer-space'));
       composerObserver.observe(composerHostEl.querySelector('.composer-bar-right'));
+      const menu = composerHostEl.querySelector('.composer-bar .popover-panel');
+      if (menu) composerObserver.observe(menu);
       if (wasInputFocused && !switchingSession) {
         textareaEl.focus({ preventScroll: true });
         if (selStart !== null && selEnd !== null) {

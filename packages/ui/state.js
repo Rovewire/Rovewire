@@ -485,6 +485,7 @@ export function createStore() {
     filterPopoverOpen: false,
     settingsOpen: false,
     modelPopoverOpen: false,
+    effortModel: null,
     permissionsPopoverOpen: false,
 
     saveDraft(key, text) {

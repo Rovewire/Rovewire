@@ -180,7 +180,7 @@ export function createSidebarView(rootEl, callbacks) {
         title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : ''}`,
         onclick: () => callbacks.onSelectSession?.(item),
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 19, { announce: true })),
+      el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 16, { announce: true })),
       el(
         'span',
         { class: 'session-row-main' },
