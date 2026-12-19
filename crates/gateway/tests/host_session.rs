@@ -143,16 +143,16 @@ async fn stop_adapter(mut adapter: Child) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r2_start_recovers_core_receipt_after_interrupted_journal_finish() {
+async fn r3_start_recovers_core_receipt_after_interrupted_journal_finish() {
     interrupted_start(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r2_attached_start_recovers_without_reupload_or_redispatch() {
+async fn r3_attached_start_recovers_without_reupload_or_redispatch() {
     interrupted_start(true).await;
 }
 
-async fn start_r2_pair(
+async fn start_r3_pair(
     dir: &TempDir,
     address: SocketAddr,
     key: &SecretKey,
@@ -165,7 +165,7 @@ async fn start_r2_pair(
 ) {
     let peer_id = key.public();
     let peer_name = peer_id.to_string();
-    let journal_path = dir.path().join("r2.sqlite");
+    let journal_path = dir.path().join("r3.sqlite");
     let grants = [peer_id];
     let config = gateway_value(dir, peer_id, Some(address), (&grants, &grants, &[]), true);
     let pi: PiHostConfiguration = serde_json::from_value(config["pi_host"].clone()).unwrap();
@@ -187,47 +187,57 @@ async fn start_r2_pair(
     .with_host_session(runtime)
     .await
     .unwrap()
-    .with_r2(&journal_path, false, true)
+    .with_r3(&journal_path)
     .unwrap();
     let client = Gateway::bind(client_config(key.clone(), server_key.public()))
         .await
         .unwrap();
     let (cli, srv) = (client.attach(), server.attach());
     let (p, q) = tokio::join!(
-        cli.dial_with_offer(srv.addr(), HelloOffer::with_r2()),
+        cli.dial_with_offer(srv.addr(), HelloOffer::with_r3()),
         srv.accept()
     );
     (server, client, p.unwrap(), q.unwrap())
 }
 
-fn r2_exchange(
+fn r3_exchange(
     n: u32,
     op: &str,
     target: Value,
     body: Value,
 ) -> rovewire_protocol::exchange::Exchange {
-    serde_json::from_value(json!({
-        "revision":2, "request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),
+    let mut target = target;
+    if op == "session.bind" {
+        target["workspace_id"] = json!("ws")
+    }
+    let mut request = json!({
+        "revision":3, "request_id":format!("16727ac3-1e59-4e99-844b-{n:012}"),
         "op":op, "target":target, "body":body
-    }))
-    .unwrap()
+    });
+    if op == "session.bind" || op.starts_with("resource.") || op == "message.submit" {
+        request["if_match"] = json!({"profile_epoch":"p"})
+    }
+    if op == "message.submit" {
+        request["if_match"]["head"] = json!("0")
+    }
+    serde_json::from_value(request).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r2_pi_bind_resolves_each_handle_once_and_replays_without_opening_again() {
+async fn r3_pi_bind_resolves_each_handle_once_and_replays_without_opening_again() {
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
     let (adapter, address) = spawn_fake(&dir, "host");
     assert!(wait_reachable(address, Duration::from_secs(5)).await);
     let key = SecretKey::generate();
     let (server, client, peer, _remote) =
-        start_r2_pair(&dir, address, &key, &SecretKey::generate()).await;
+        start_r3_pair(&dir, address, &key, &SecretKey::generate()).await;
     let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
-    let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
+    let list = r3_exchange(1, "catalog.list", host.clone(), json!({}));
     let catalog = peer.exchange(list).await.unwrap().unwrap();
     let handle = &catalog["result"]["sessions"][0]["native_handle"];
     let bind = |n| {
-        r2_exchange(
+        r3_exchange(
             n,
             "session.bind",
             host.clone(),
@@ -235,10 +245,12 @@ async fn r2_pi_bind_resolves_each_handle_once_and_replays_without_opening_again(
         )
     };
     let first = peer.exchange(bind(2)).await.unwrap().unwrap();
-    assert!(first["result"]["binding"]["session_id"].is_string());
+    assert!(first["result"]["session_id"].is_string());
     assert_eq!(peer.exchange(bind(2)).await.unwrap().unwrap(), first);
     let second = peer.exchange(bind(3)).await.unwrap().unwrap();
-    assert_eq!(first["result"]["binding"], second["result"]["binding"]);
+    for key in ["session_id", "binding_id", "view_id"] {
+        assert_eq!(first["result"][key], second["result"][key]);
+    }
     assert_eq!(fake_op_count(&dir, "open"), 2);
     assert_eq!(
         fake_op_count(&dir, "catalog"),
@@ -259,7 +271,7 @@ async fn r2_pi_bind_resolves_each_handle_once_and_replays_without_opening_again(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn r2_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
+async fn r3_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
     for (scenario, error, opens) in [
         ("foreign-catalog", "not_found", 0),
         ("moved-workspace", "grant_denied", 1),
@@ -269,7 +281,7 @@ async fn r2_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
         prepare_dir(&dir);
         let (adapter, address) = spawn_fake(&dir, scenario);
         assert!(wait_reachable(address, Duration::from_secs(5)).await);
-        let (server, client, peer, _remote) = start_r2_pair(
+        let (server, client, peer, _remote) = start_r3_pair(
             &dir,
             address,
             &SecretKey::generate(),
@@ -277,10 +289,10 @@ async fn r2_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
         )
         .await;
         let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
-        let list = r2_exchange(1, "catalog.list", host.clone(), json!({}));
+        let list = r3_exchange(1, "catalog.list", host.clone(), json!({}));
         let catalog = peer.exchange(list).await.unwrap().unwrap();
         let handle = &catalog["result"]["sessions"][0]["native_handle"];
-        let bind = r2_exchange(
+        let bind = r3_exchange(
             2,
             "session.bind",
             host,
@@ -313,10 +325,10 @@ async fn interrupted_start(attached: bool) {
     let peer_id = key.public();
     let peer_name = peer_id.to_string();
     let server_key = SecretKey::generate();
-    let journal_path = dir.path().join("r2.sqlite");
-    let start = || start_r2_pair(&dir, address, &key, &server_key);
+    let journal_path = dir.path().join("r3.sqlite");
+    let start = || start_r3_pair(&dir, address, &key, &server_key);
     let (server, client, peer, remote) = start().await;
-    let exchange = r2_exchange;
+    let exchange = r3_exchange;
     let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
     let catalog = peer
         .exchange(exchange(1, "catalog.list", host.clone(), json!({})))
@@ -334,7 +346,7 @@ async fn interrupted_start(attached: bool) {
         .await
         .unwrap()
         .unwrap();
-    let b = &opened["result"]["binding"];
+    let b = &opened["result"];
     let target = json!({"session_id":b["session_id"],"binding_id":b["binding_id"]});
     let mut content = vec![json!({"type":"text","id":"p","text":"hello"})];
     if attached {
@@ -399,8 +411,8 @@ async fn interrupted_start(attached: bool) {
                 .await
                 .unwrap()
                 .unwrap();
-            if v["result"]["outcome"]["state"] == "completed" {
-                break v["result"]["receipt"]["task_id"].clone();
+            if v["result"]["receipt"]["state"] == "accepted" {
+                break v["result"]["receipt"]["entity_id"].clone();
             }
             tokio::task::yield_now().await;
         }
@@ -441,14 +453,14 @@ async fn interrupted_start(attached: bool) {
         .unwrap()
         .unwrap();
     let receipt = &recovered["result"]["receipt"];
-    assert_eq!(receipt["task_id"], task);
+    assert_eq!(receipt["entity_id"], task);
     assert!(receipt["attempt_id"].is_string());
-    assert_eq!(receipt["state"], "running");
+    assert_eq!(receipt["state"], "accepted");
     assert_eq!(receipt["client_message_id"], "original");
     assert_eq!(receipt["receipt_id"], request.request_id);
-    assert_eq!(recovered["result"]["outcome"]["state"], "completed");
+    assert_eq!(recovered["result"]["result"]["receipt"], *receipt);
     assert_eq!(
-        peer.exchange(request.clone()).await.unwrap().unwrap()["result"],
+        peer.exchange(request.clone()).await.unwrap().unwrap()["result"]["receipt"],
         *receipt
     );
     let mut changed = request.clone();
@@ -458,13 +470,13 @@ async fn interrupted_start(attached: bool) {
         "conflict"
     );
 
-    let unknown = json!({"found":true,"outcome":{"state":"outcome_unknown"}});
+    let unknown = |id: &str| json!({"found":true,"receipt":{"receipt_id":id,"state":"outcome_unknown","effect":"unknown"}});
     assert_eq!(
         peer.exchange(lookup(&pending.request_id))
             .await
             .unwrap()
             .unwrap()["result"],
-        unknown
+        unknown(&pending.request_id)
     );
     assert_eq!(
         peer.exchange(pending).await.unwrap().unwrap_err()["code"],
@@ -482,7 +494,7 @@ async fn interrupted_start(attached: bool) {
                 .await
                 .unwrap()
                 .unwrap()["result"],
-            unknown
+            unknown(&request.request_id)
         );
         sql.run(
             "UPDATE ledger SET digest=?, route=? WHERE peer=? AND id=?",

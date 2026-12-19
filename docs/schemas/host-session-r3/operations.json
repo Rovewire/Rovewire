@@ -1,0 +1,814 @@
+{
+  "host.describe": {
+    "target": "G",
+    "body": "{host_refs?:I[]}",
+    "result": "{hosts:Manifest[],failures:Fault[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "catalog.list": {
+    "target": "H",
+    "body": "Page+{workspace_ids?:I[],query?:S}",
+    "result": "More+{workspaces:Workspace[],sessions:Entry[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "catalog.search": {
+    "target": "H",
+    "body": "Page+{workspace_ids?:I[],query:I}",
+    "result": "More+{workspaces:Workspace[],sessions:Entry[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "session.create": {
+    "target": "W",
+    "body": "{profile:Profile,provider_id?,model_id?}",
+    "result": "Rct+Open",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "session.bind": {
+    "target": "W",
+    "body": "{native_handle,mode:read|continue,import_after?:I,max_entries?:N}",
+    "result": "Rct+Open",
+    "kind": "L",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "session.resume": {
+    "target": "B",
+    "body": "{}",
+    "result": "Rct+{session:Entry}",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "1",
+      "codex": "0"
+    }
+  },
+  "session.release": {
+    "target": "B",
+    "body": "{}",
+    "result": "Rct+{occupancy:Occupancy}",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed",
+      "accepted"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
+  "session.rename": {
+    "target": "B",
+    "body": "{title:S}",
+    "result": "Rct+{title:S}",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "0"
+    }
+  },
+  "session.archive": {
+    "target": "B",
+    "body": "{archived:B}",
+    "result": "Rct+{archived:B}",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "history.page": {
+    "target": "B",
+    "body": "Size+{view_id?,before?:D,through?:D}",
+    "result": "History|Reset",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "sync.snapshot": {
+    "target": "B",
+    "body": "Size+{page?:I}",
+    "result": "Snapshot|Reset",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "sync.pull": {
+    "target": "B",
+    "body": "Size+{view_id,after:D,wait_ms?:N}",
+    "result": "Delta|Reset",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "sync.ack": {
+    "target": "B",
+    "body": "{view_id,cursor:D}",
+    "result": "{acknowledged:D}",
+    "kind": "K",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "live.baseline": {
+    "target": "B",
+    "body": "{}",
+    "result": "Baseline",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "live.pull": {
+    "target": "B",
+    "body": "Size+{epoch,after:D,wait_ms?:N}",
+    "result": "Live|LiveGap",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "state.read": {
+    "target": "B",
+    "body": "{keys?:I[]}",
+    "result": "State",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "state.wait": {
+    "target": "B",
+    "body": "{keys?:I[],after:I,timeout_ms:N}",
+    "result": "State+{reason:changed|idle|input_required|timeout}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "message.submit": {
+    "target": "B",
+    "body": "{client_message_id,mode:start|queue|steer|follow_up,content:Part[],client_time_zone?:S,acknowledged_queue_revision?:I}",
+    "result": "Rct+{placement?:Placement,persistence?:Persistence,queue_id?,queue_revision?}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "accepted",
+      "queued"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "attempt.retry": {
+    "target": "B",
+    "body": "{attempt_id}",
+    "result": "Rct+{predecessor_attempt_id}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "attempt_id",
+      "head"
+    ],
+    "receipts": [
+      "queued"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "attempt.cancel": {
+    "target": "B",
+    "body": "{attempt_id}",
+    "result": "Rct",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "attempt_id",
+      "turn_id"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "request.lookup": {
+    "target": "G",
+    "body": "{original_request_id:U}",
+    "result": "{found:false}|{found:true,receipt:Receipt,result?:Original}|{found:true,receipt?:Receipt,error:Error}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "queue.update": {
+    "target": "B",
+    "body": "{action:edit|remove|steer,item_id,content?:Part[]}",
+    "result": "Rct+{queue_revision}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "queue_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "E"
+    }
+  },
+  "interaction.claim": {
+    "target": "B",
+    "body": "{attempt_id?}",
+    "result": "Rct+{claim_id,expires_at:D}",
+    "kind": "L",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "interaction.read": {
+    "target": "B",
+    "body": "{interaction_id?,claim_id?}",
+    "result": "{pending:Interaction[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "interaction.respond": {
+    "target": "B",
+    "body": "{interaction_id,revision,claim_id?,answer:Answer}",
+    "result": "Rct",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "interaction_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "input.candidates": {
+    "target": "B",
+    "body": "Page+{kind:command|file|session,query:S}",
+    "result": "More+{items:Candidate[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "1",
+      "codex": "0"
+    }
+  },
+  "command.invoke": {
+    "target": "B",
+    "body": "{command_id,arguments:S}",
+    "result": "Rct+{command_id,text?:S}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "1",
+      "codex": "0"
+    }
+  },
+  "model.list": {
+    "target": "B",
+    "body": "Page+{provider_id?}",
+    "result": "More+{providers:Provider[],models:Model[],failures:ProviderFailure[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "model.select": {
+    "target": "B",
+    "body": "{provider_id,model_id,scope:Scope}",
+    "result": "Rct+Selection",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "reasoning.select": {
+    "target": "B",
+    "body": "{provider_id,model_id,scope:Scope}+Level",
+    "result": "Rct+Selection",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "V",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "permission.list": {
+    "target": "B",
+    "body": "Page",
+    "result": "More+{items:Preset[],current:Policy}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
+  "permission.select": {
+    "target": "B",
+    "body": "{scope:Scope,selection:PolicyInput}",
+    "result": "Rct+{scope_effect:Scope,current:Policy,revision}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
+  "changes.summary": {
+    "target": "B",
+    "body": "Page+{turn_id}",
+    "result": "Change+More+{files:File[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
+  "changes.diff": {
+    "target": "B",
+    "body": "{turn_id,change_id,file_id?,offset?:D,max_bytes?:N}",
+    "result": "Change+{diff?:S,next_offset?:D,truncated:B}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
+  "context.compact": {
+    "target": "B",
+    "body": "{instructions?:S}",
+    "result": "Rct+{compaction?:{id:I,phase:completed,tokens_before:D,first_kept:I}}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "1",
+      "codex": "0"
+    }
+  },
+  "session.fork": {
+    "target": "B",
+    "body": "{anchor:Anchor,allow_migration:false}",
+    "result": "Rct+Open+{parent_session_id,anchor:Anchor}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "session.clone": {
+    "target": "B",
+    "body": "{anchor:Anchor,allow_migration:false}",
+    "result": "Rct+Open+{parent_session_id,anchor:Anchor}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "history.revert": {
+    "target": "B",
+    "body": "{anchor:Anchor,preview:B,history_only:true}",
+    "result": "{impact:Impact,history_only:true}|Rct+{impact:Impact,history_only:true}",
+    "kind": "P",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "workspace.restore": {
+    "target": "B",
+    "body": "{anchor:Anchor,preview:B}",
+    "result": "{impact:Impact}|Rct+{impact:Impact}",
+    "kind": "P",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "agent.list": {
+    "target": "B",
+    "body": "Page",
+    "result": "More+{agents:Agent[],truncated?:B}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "agent.start": {
+    "target": "B",
+    "body": "{profile:AgentProfile,content:Part[]}",
+    "result": "Rct+{agent:Agent}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "head"
+    ],
+    "receipts": [
+      "accepted"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "agent.send": {
+    "target": "B",
+    "body": "{agent_id,content:Part[]}",
+    "result": "Rct+{message_id}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "queued"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "agent.interrupt": {
+    "target": "B",
+    "body": "{agent_id}",
+    "result": "Rct",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "job.list": {
+    "target": "B",
+    "body": "Page",
+    "result": "More+{jobs:Job[]}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "job.cancel": {
+    "target": "B",
+    "body": "{job_id}",
+    "result": "Rct+{outcome:requested|already_finished}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "accepted",
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "S",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "plan.update": {
+    "target": "B",
+    "body": "{plan:Plan,revision}",
+    "result": "Rct+{plan:(Plan+{revision})}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "0",
+      "codex": "0"
+    }
+  },
+  "resource.begin": {
+    "target": "B",
+    "body": "{kind:image|file,media_type:S,bytes:D,sha256:S,name?:S}",
+    "result": "Rct+{upload_id,offset:D}",
+    "kind": "L",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "resource.write": {
+    "target": "B",
+    "body": "{upload_id,offset:D,data:S,chunk_sha256:S}",
+    "result": "Rct+{next_offset:D}",
+    "kind": "L",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "resource.finish": {
+    "target": "B",
+    "body": "{upload_id}",
+    "result": "Rct+{resource_id,bytes:D,sha256:S}",
+    "kind": "L",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "resource.read": {
+    "target": "B",
+    "body": "{resource_id,offset:D,max_bytes:N,expected_sha256:S}",
+    "result": "{data:S,offset:D,next_offset:D,sha256:S,eof:B}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "1",
+      "pi": "1",
+      "codex": "1"
+    }
+  },
+  "extension.invoke": {
+    "target": "B",
+    "body": "{namespace:\"rovewire.pi.stats\",version:1,action:read,value:{}}",
+    "result": "{value:Stats}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "0",
+      "pi": "1",
+      "codex": "0"
+    }
+  }
+}

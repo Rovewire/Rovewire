@@ -270,7 +270,14 @@ impl State {
     fn dispatch(&mut self, frame: &Value) -> Result<Value, (&'static str, &'static str)> {
         let request = &frame["command"];
         if request["op"] == "hello" {
-            return Ok(json!({"revision":2,"capability":"host_session_v1_r2"}));
+            return Ok(
+                json!({"revision":3,"capability":"host_session_v1_r3","method":"host_exchange"}),
+            );
+        }
+        if request["op"] == "host_exchange" && request["exchange"]["op"] == "host.describe" {
+            return Ok(
+                json!({"revision":3,"request_id":request["exchange"]["request_id"],"op":"host.describe","result":{"hosts":[profile::profile(&self.host_ref(),"start")],"failures":[]}}),
+            );
         }
         let op = request["op"].as_str().unwrap_or("");
         self.count(op);
@@ -649,3 +656,5 @@ fn entry_json(entry: &Entry) -> Value {
         "event": entry.event,
     })
 }
+
+mod profile;

@@ -20,8 +20,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - name: Audit pinned R2 field graphs and declared routes
-        run: python3 -B docs/schemas/host-session-r2/verify.py
+      - name: Audit R3 field graphs and compiled schemas
+        run: python3 -B docs/schemas/host-session-r3/verify.py
       - name: Build the negotiation CLI
         run: cargo build --locked --package protocol-negotiation
       - name: Check peer connectivity and protocol recovery

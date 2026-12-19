@@ -176,7 +176,7 @@ async fn authenticated_local_core(relay: Option<RelayMode>) {
     let (dialer, acceptor) = peers(&client_handle, &server_handle).await;
     assert_eq!(dialer.id(), server_key.public());
     assert_eq!(acceptor.id(), client_key.public());
-    assert_eq!(dialer.capabilities(), &["host_session_v1_r2"]);
+    assert_eq!(dialer.capabilities(), &["host_session_v1_r3"]);
     assert_eq!(acceptor.capabilities(), dialer.capabilities());
 
     let (dialer, acceptor) = (acceptor.local_core(), dialer.local_core());
@@ -515,7 +515,7 @@ async fn rejects_old_hello_and_direct_calls_before_business_dispatch() {
         assert_eq!(reply["status"], "error", "{method}");
     }
     let reply=raw_call(&conn,&json!({"method":"host_exchange","revision":1,"request_id":"16727ac3-1e59-4e99-844b-000000000001","target":{"host_ref":"dsh:local","workspace_id":"test"},"op":"session.create","body":{"profile":{}}})).await;
-    assert_eq!(error_code(&reply), "invalid_request");
+    assert_eq!(error_code(&reply), "unsupported_capability");
     assert_eq!(
         local.call(lookup("forbidden")).await.unwrap(),
         CoreResult::Lookup(Lookup::NotFound)

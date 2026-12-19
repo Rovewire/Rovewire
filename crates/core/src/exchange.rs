@@ -38,6 +38,9 @@ pub struct Binding {
     pub adapter: String,
     pub mode: String,
     pub view: String,
+    pub generation: String,
+    pub policy: String,
+    pub profile_epoch: String,
 }
 impl Binding {
     pub fn new(
@@ -52,6 +55,9 @@ impl Binding {
             session: uid(),
             binding: uid(),
             view: uid(),
+            generation: "1".into(),
+            policy: "local".into(),
+            profile_epoch: "1".into(),
             host: host.into(),
             workspace: workspace.into(),
             native: native.into(),
@@ -65,10 +71,26 @@ pub struct Journal(Connection);
 impl Journal {
     pub fn open(path: &Path) -> Result<Self> {
         let c = Connection::open(path).map_err(db)?;
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(db)?;
+        let populated: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if version != 3 && (version != 0 || populated) {
+            return Err("incompatible_store");
+        }
         c.execute_batch("PRAGMA journal_mode=WAL;
+    PRAGMA user_version=3;
+    CREATE TABLE IF NOT EXISTS resets(old_view TEXT PRIMARY KEY,session TEXT,new_view TEXT,reason TEXT);
+    CREATE TABLE IF NOT EXISTS messages(peer TEXT,session TEXT,client TEXT,id TEXT,digest TEXT,PRIMARY KEY(peer,session,client));
     PRAGMA synchronous=FULL;
     PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS bindings(peer TEXT,session TEXT,host TEXT,workspace TEXT,native TEXT,mode TEXT,data TEXT,PRIMARY KEY(peer,session),UNIQUE(peer,host,workspace,native,mode));
+    CREATE TABLE IF NOT EXISTS bindings(peer TEXT,session TEXT,host TEXT,workspace TEXT,native TEXT,mode TEXT,generation TEXT,policy TEXT,data TEXT,PRIMARY KEY(peer,session),UNIQUE(peer,host,workspace,native,mode,generation,policy));
     CREATE TABLE IF NOT EXISTS metadata(view TEXT PRIMARY KEY,revision INTEGER,observation TEXT);
     CREATE TABLE IF NOT EXISTS ledger(peer TEXT,id TEXT,digest TEXT,route TEXT,reply TEXT,PRIMARY KEY(peer,id));
     CREATE TABLE IF NOT EXISTS execution_sources(binding TEXT,attempt TEXT,source TEXT NOT NULL,PRIMARY KEY(binding,attempt));
@@ -76,7 +98,7 @@ impl Journal {
       PRIMARY KEY(peer,id),FOREIGN KEY(peer,id) REFERENCES ledger(peer,id));
     CREATE TABLE IF NOT EXISTS events(view TEXT,pos INTEGER,ingress TEXT,digest TEXT,data TEXT,PRIMARY KEY(view,pos),UNIQUE(view,ingress));
     CREATE INDEX IF NOT EXISTS event_entity ON events(view,json_extract(data,'$.entity_id'),pos);
-    CREATE TABLE IF NOT EXISTS progress(view TEXT PRIMARY KEY,token TEXT,ack INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS progress(view TEXT PRIMARY KEY,token TEXT,ack INTEGER DEFAULT 0, delivered INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS blobs(id TEXT PRIMARY KEY,peer TEXT,session TEXT,meta TEXT,size INTEGER,received INTEGER,updated INTEGER,done INTEGER);
     CREATE TABLE IF NOT EXISTS file_grants(peer TEXT,session TEXT,id TEXT REFERENCES blobs(id) ON DELETE CASCADE,PRIMARY KEY(peer,session,id));
     CREATE TABLE IF NOT EXISTS transfers(peer TEXT,transfer TEXT,id TEXT REFERENCES blobs(id) ON DELETE CASCADE,PRIMARY KEY(peer,transfer));
@@ -130,8 +152,8 @@ impl Journal {
         let encoded = serde_json::to_string(b).map_err(|_| "invalid_request")?;
         let stored: String = conn
             .query_row(
-                "INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
-                 ON CONFLICT(peer,host,workspace,native,mode) DO UPDATE SET mode=excluded.mode
+                "INSERT INTO bindings VALUES(?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(peer,host,workspace,native,mode,generation,policy) DO UPDATE SET mode=excluded.mode
                  RETURNING data",
                 params![
                     peer,
@@ -139,7 +161,7 @@ impl Journal {
                     b.host,
                     b.workspace,
                     b.native,
-                    b.mode,
+                    b.mode,b.generation,b.policy,
                     encoded
                 ],
                 |r| r.get(0),
@@ -207,9 +229,41 @@ impl Journal {
                 "conflict"
             });
         }
+        if intent["op"] == "message.submit"
+            && let (Some(session), Some(client)) = (
+                intent["target"]["session_id"].as_str(),
+                intent["body"]["client_message_id"].as_str(),
+            )
+        {
+            let mut logical = intent.clone();
+            logical.as_object_mut().unwrap().remove("request_id");
+            let hash = Self::fingerprint(&logical);
+            if tx
+                .execute(
+                    "INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)",
+                    params![peer, session, client, id, hash],
+                )
+                .map_err(db)?
+                == 0
+            {
+                let previous: String = tx
+                    .query_row(
+                        "SELECT digest FROM messages WHERE peer=? AND session=? AND client=?",
+                        params![peer, session, client],
+                        |r| r.get(0),
+                    )
+                    .map_err(db)?;
+                return Err(if previous == hash {
+                    "outcome_unknown"
+                } else {
+                    "conflict"
+                });
+            }
+        }
+        // Never persist raw prompts or interaction answers for recovery.
         tx.execute(
             "INSERT INTO pending_exchange VALUES(?,?,?)",
-            params![peer, id, intent.to_string()],
+            params![peer, id, digest],
         )
         .map_err(db)?;
         tx.commit().map_err(db)
@@ -263,6 +317,39 @@ impl Journal {
         Ok(())
     }
 
+    pub fn reset(&mut self, peer: &str, old: &Binding, reason: &str) -> Result<Binding> {
+        if !matches!(
+            reason,
+            "external_append" | "history_reverted" | "cursor_expired"
+        ) {
+            return Err("invalid_request");
+        }
+        let tx = self.0.transaction().map_err(db)?;
+        let mut next = old.clone();
+        next.view = uid();
+        if tx.execute("UPDATE bindings SET data=? WHERE peer=? AND session=? AND json_extract(data,'$.view')=?",params![serde_json::to_string(&next).map_err(db)?,peer,old.session,old.view]).map_err(db)?!=1{return Err("stale_cursor")}
+        tx.execute(
+            "INSERT INTO resets VALUES(?,?,?,?)",
+            params![old.view, old.session, next.view, reason],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(next)
+    }
+    fn current(&self, b: &Binding) -> Result<()> {
+        if self
+            .0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM resets WHERE old_view=?)",
+                [&b.view],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db)?
+        {
+            return Err("stale_cursor");
+        }
+        Ok(())
+    }
     pub fn checkpoint(&self, b: &Binding) -> Result<Value> {
         self.0
             .query_row("SELECT token FROM progress WHERE view=?", [&b.view], |r| {
@@ -290,6 +377,7 @@ impl Journal {
         next: &Value,
         records: &[Value],
     ) -> Result<i64> {
+        self.current(b)?;
         if self.checkpoint(b)? != *previous {
             return Err("stale_cursor");
         }
@@ -325,6 +413,7 @@ impl Journal {
                 event["payload"]["revision"] = json!(pos.to_string());
                 event["entity_revision"] = json!(pos.to_string());
             }
+            event["time_source"] = json!("host");
             if v.get("occurred_at").is_none() {
                 event["time_source"] = json!("executor");
             }
@@ -360,7 +449,7 @@ impl Journal {
         let event = parse(raw)?;
         if event["kind"] != "message.committed"
             || event["payload"]["message_id"] != id
-            || event["payload"]["revision"] != anchor["revision"]
+            || event["entity_revision"] != anchor["revision"]
             || anchor["revision"].is_null()
         {
             return Err("stale_revision");
@@ -368,22 +457,36 @@ impl Journal {
         Ok(())
     }
     pub fn page(&self, b: &Binding, op: &str, body: &Value) -> Result<Value> {
+        self.current(b)?;
         let tail = self.tail(b)?;
         let view = &b.view;
-        if matches!(op, "sync.pull" | "sync.ack") && body["view_id"] != *view {
-            return Err("stale_cursor");
+        let requested = body["view_id"]
+            .as_str()
+            .or_else(|| body["page"].as_str()?.split('.').next());
+        if let Some(old) = requested
+            && old != view
+        {
+            if op == "sync.ack" {
+                return Err("stale_cursor");
+            }
+            let reason: String = self
+                .0
+                .query_row(
+                    "SELECT reason FROM resets WHERE old_view=? AND session=?",
+                    params![old, b.session],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db)?
+                .ok_or("stale_cursor")?;
+            return Ok(
+                json!({"resync_required":true,"reason":reason,"view_id":view,"head":tail.to_string(),"restart":"history.page"}),
+            );
         }
         if op == "sync.ack" {
-            let ack = decimal(&body["cursor"])
-                .filter(|n| *n <= tail)
-                .ok_or("stale_cursor")?;
-            self.0
-                .execute(
-                    "UPDATE progress SET ack=max(ack,?) WHERE view=?",
-                    params![ack, view],
-                )
-                .map_err(db)?;
-            return Ok(json!({"acknowledged":ack.to_string()}));
+            let ack = decimal(&body["cursor"]).ok_or("stale_cursor")?;
+            let actual:i64=self.0.query_row("UPDATE progress SET ack=max(ack,?) WHERE view=? AND delivered>=? RETURNING ack",params![ack,view,ack],|r|r.get(0)).optional().map_err(db)?.ok_or("stale_cursor")?;
+            return Ok(json!({"acknowledged":actual.to_string()}));
         }
         let reverse = op == "history.page";
         let limit = body["limit"]
@@ -444,7 +547,7 @@ impl Journal {
         let (field, mut result) = match op {
             "sync.pull" => (
                 "events",
-                json!({"latest_cursor": tail.to_string(), "has_more": more}),
+                json!({"view_id":view,"latest_cursor": last.to_string(), "has_more": more}),
             ),
             "sync.snapshot" => (
                 "records",
@@ -455,9 +558,20 @@ impl Journal {
                     "has_more": more,
                 }),
             ),
-            "history.page" => ("records", json!({"cut": cut.to_string(), "has_more": more})),
+            "history.page" => (
+                "records",
+                json!({"head":tail.to_string(),"view_id":view,"cut": cut.to_string(), "has_more": more}),
+            ),
             _ => return Err("unsupported_capability"),
         };
+        if !reverse {
+            self.0
+                .execute(
+                    "UPDATE progress SET delivered=max(delivered,?) WHERE view=? AND delivered>=?",
+                    params![last, view, after],
+                )
+                .map_err(db)?;
+        }
         // Move the decoded rows into the reply. Passing them through json! rebuilds every record.
         result[field] = Value::Array(items);
         if more && op != "sync.pull" {

@@ -326,14 +326,14 @@ async fn enabled_attach_survives_an_unreachable_adapter() {
         .await
         .unwrap();
     let attached = client.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(attached.capabilities(), ["host_session_v1_r2"]);
+    assert_eq!(attached.capabilities(), ["host_session_v1_r3"]);
     drop(attached);
     client.dispose().await.unwrap();
     process.dispose().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_peers_negotiate_only_r2_and_cannot_mutate_the_config() {
+async fn remote_peers_negotiate_only_r3_and_cannot_mutate_the_config() {
     let dir = TempDir::new().unwrap();
     let client_key = SecretKey::generate();
     let address = free_address();
@@ -356,7 +356,7 @@ async fn remote_peers_negotiate_only_r2_and_cannot_mutate_the_config() {
         .await
         .unwrap();
     let link = client.attach().dial(process.addr().clone()).await.unwrap();
-    assert_eq!(link.capabilities(), ["host_session_v1_r2"]);
+    assert_eq!(link.capabilities(), ["host_session_v1_r3"]);
     drop(link);
     client.dispose().await.unwrap();
     process.dispose().await.unwrap();

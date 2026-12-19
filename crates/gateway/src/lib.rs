@@ -2,6 +2,10 @@
 
 mod api;
 mod attachments;
+#[cfg(feature = "node-core")]
+mod connector;
+#[cfg(feature = "node-core")]
+pub mod host_registry;
 
 pub mod bridge;
 #[cfg(feature = "node-core")]
@@ -22,9 +26,8 @@ pub use api::{
     GatewayError, HelloOffer, Lookup, PullBatch, SessionRecord, Snapshot, TaskView, TurnOutcome,
 };
 pub(crate) use api::{
-    HostAccessMode, HostBindResponse, HostCancelResponse, HostCatalog, HostCatalogBinding,
-    HostCatalogSession, HostCreated, HostDescription, HostDescriptionList, HostImportWindow,
-    HostInputCandidate, HostInputKind, HostWorkspaceAccess,
+    HostAccessMode, HostBindResponse, HostCatalog, HostCatalogBinding, HostCatalogSession,
+    HostCreated, HostImportWindow, HostWorkspaceAccess,
 };
 #[cfg(feature = "node-core")]
 pub use core_service::CoreConfig;

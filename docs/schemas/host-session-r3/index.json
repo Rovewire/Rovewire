@@ -160,5 +160,39 @@
       "unresolved": 6591
     },
     "source_snapshot_digest": "5126cb39ce5e37774724d6320439033c7dd8f4f72bde755880d4868775dd1983"
+  },
+  "codex179": {
+    "version": "0.179.0-alpha.5.1",
+    "roots": 824,
+    "edges": 4873,
+    "sha256_lf": "81e140209a31e0f7d46a5f1d6cd5cb6249d77622b70ebae9585d7cef15151a28",
+    "dispositions": {
+      "unresolved": 4853,
+      "restricted": 14,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1
+    },
+    "source_snapshot_digest": "bf079d645b8caa20fcecc7ba21bb3699b7522e1c4d814016744014193728f46d"
+  },
+  "codex179-exp": {
+    "version": "0.179.0-alpha.5.1+experimental",
+    "roots": 1016,
+    "edges": 5970,
+    "sha256_lf": "7354f524199e12ff2473c22dbb182a2ca9fd9bdbe6c2856303edc7de43a9b46b",
+    "dispositions": {
+      "unresolved": 5949,
+      "restricted": 15,
+      "Usage.tokens.cache_write": 1,
+      "Usage.tokens.cache_read": 1,
+      "Usage.tokens.input": 1,
+      "Usage.tokens.output": 1,
+      "Usage.tokens.reasoning": 1,
+      "Usage.tokens.total": 1
+    },
+    "source_snapshot_digest": "895d72fb172077ddbc34df6d64b662844b59ca22e1e7440978e83d53958cbf5b"
   }
 }
