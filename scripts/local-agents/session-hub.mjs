@@ -335,6 +335,7 @@ export class SessionHub {
       sessionId:e.target.session_id, bindingId:e.key, title:e.title, mode:e.mode, persisted:e.persisted,
       epoch:s.profile_epoch, head:s.head, viewId:h.view_id, generation:e.generation, features:[...e.features],
       controls:c, source:c.source, activeAttemptId:c.active_attempt_id, occupancy:s.occupancy, running:e.running,
+      runningEnterMode:this.labels[e.host]?.runningEnterMode,
       submitModes:ops['message.submit'].enabled ? ops['message.submit'].modes : [],
       attachmentPolicy:e.attachmentPolicy, imageInputDisabled:e.imageInputDisabled,
       capabilities:{commands:candidateKinds.includes('command'), files:candidateKinds.includes('file'),

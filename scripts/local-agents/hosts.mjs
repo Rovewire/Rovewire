@@ -29,7 +29,7 @@ export const labels = {
     dsh:{label:'DSH', ref:'dsh:local', ports:[17861,17862], ipc:true, nativeUrl:'http://127.0.0.1:17861/', localModel},
     ...Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port], localModel}])),
   }),
-  ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true}}),
+  ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true,runningEnterMode:'steer'}}),
   ...cliLabels(),
 };
 export const configFor = host => labels[host].cli ? cliConfig(host) : labels[host].isolated ? nativeConfig : {workspace};

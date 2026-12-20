@@ -525,7 +525,7 @@ async function handleSend(options) {
   try { await dispatchSend(options); }
   finally { sendingCommands.delete(key); }
 }
-async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRevision = undefined } = {}) {
+async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read' || session.occupancy === 'external_locked') return;
   const raw = store.drafts[session.key] ?? '';
@@ -656,8 +656,10 @@ async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRe
   }
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
-  const mode = sendMode(session, interrupt);
-  if (interrupt && session.running && !mode) return setNotice('warn', '当前会话不支持插话，草稿已保留。');
+  const mode = sendMode(session, modified);
+  if (modified && !mode && session.runningEnterMode === 'steer')
+    return setNotice('warn', '当前无法排队。请在任务运行时排队，草稿已保留。');
+  if (modified && session.running && !mode) return setNotice('warn', '当前会话不支持插话，草稿已保留。');
   if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
@@ -1381,11 +1383,11 @@ const conversationView = createConversationView(conversationRoot, {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!e.repeat) void handleSend({ interrupt: e.ctrlKey || e.metaKey });
+      if (!e.repeat) void handleSend({ modified: e.ctrlKey || e.metaKey });
     }
   },
   onPickTrigger: (item) => pickTriggerItem(item),
-  onSend: (interrupt = false) => void handleSend({ interrupt }),
+  onSend: (modified = false) => void handleSend({ modified }),
   onToggleSendPopover: () => togglePopover('sendPopoverOpen'),
   onCancel: () => void handleCancel(),
   onControl: async (key, op, body) => {

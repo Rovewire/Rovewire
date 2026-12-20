@@ -907,3 +907,17 @@ test('running sends prefer a later turn and explicit steering respects host cont
   session.controls.can_submit = true;
   assert.equal(sendMode(session, true), 'start');
 });
+
+test('steer-first keyboard mapping never starts an idle queued message or changes intent', () => {
+  const session = {runningEnterMode:'steer', running:true, submitModes:['queue','start','steer'],
+    controls:{can_submit:false,can_steer:true}};
+  assert.equal(sendMode(session),'steer');
+  assert.equal(sendMode(session,true),'queue');
+  session.controls.can_steer=false;
+  assert.equal(sendMode(session),undefined);
+  assert.equal(sendMode(session,true),'queue');
+  session.running=false;
+  session.controls.can_submit=true;
+  assert.equal(sendMode(session),'start');
+  assert.equal(sendMode(session,true),undefined);
+});

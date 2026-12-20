@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
 import {grantAttachments} from './files.mjs';
-import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
+import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
 import {hasUserEcho} from '../../packages/ui/state.js';
 import {buildTimelineSegments} from '../../packages/ui/timeline-model.js';
@@ -387,7 +387,7 @@ test('a native active turn allows steering and queueing without granting cancell
     'model.select':{enabled:false,scopes:[]}};
   const manifest={profile_epoch:'1',content:['text'],operations};
   const accepted=[];
-  const hub=new SessionHub({refs:{local:'h'},call:async(op,target,body,id,match)=>{
+  const hub=new SessionHub({refs:{local:'h'},labels:{local:{runningEnterMode:'steer'}},call:async(op,target,body,id,match)=>{
     if(op==='state.read')return {capabilities:manifest,state:'busy',occupancy:'managed_active',
       controls,head:'head-a',profile_epoch:'1',pending_interactions_summary:{count:0},
       queue:{status:'current',items:[],queue_revision:'q1'}};
@@ -402,6 +402,8 @@ test('a native active turn allows steering and queueing without granting cancell
   const view=hub.snapshot(entry);
   assert.deepEqual(sendModes(view),['queue','steer']);
   assert.equal(view.source,'native');
+  assert.equal(sendMode(view),'steer');
+  assert.equal(sendMode(view,true),'queue');
   assert.equal(view.controls.can_cancel,false);
   const input={text:'note',requestId:'r',mode:'steer',attemptId:view.activeAttemptId};
   await hub.submitMessage('b',input);
