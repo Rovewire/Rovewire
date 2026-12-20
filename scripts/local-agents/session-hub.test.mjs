@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
 import {grantAttachments} from './files.mjs';
-import {mergeLive, sendModes} from '../../packages/ui/session-stream.js';
+import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
 import {hasUserEcho} from '../../packages/ui/state.js';
 import {buildTimelineSegments} from '../../packages/ui/timeline-model.js';
@@ -378,4 +378,41 @@ test('independent tool records update an existing block without losing authorize
   assert.equal(rows.length,2);
   assert.equal(rows[1].arguments,'ok');
   assert.equal(rows[1].output,'done');
+});
+
+test('a native active turn allows steering and queueing without granting cancellation', async () => {
+  const controls={source:'native',turn_id:'turn-a',active_attempt_id:'attempt-a',can_steer:true,can_cancel:false};
+  const operations={'message.submit':{enabled:true,modes:['start','queue','steer'],
+    placements:[{mode:'queue',requires_queue_revision:true,requires_turn:true},{mode:'steer',requires_turn:true}]},
+    'model.select':{enabled:false,scopes:[]}};
+  const manifest={profile_epoch:'1',content:['text'],operations};
+  const accepted=[];
+  const hub=new SessionHub({refs:{local:'h'},labels:{local:{runningEnterMode:'steer'}},call:async(op,target,body,id,match)=>{
+    if(op==='state.read')return {capabilities:manifest,state:'busy',occupancy:'managed_active',
+      controls,head:'head-a',profile_epoch:'1',pending_interactions_summary:{count:0},
+      queue:{status:'current',items:[],queue_revision:'q1'}};
+    if(op==='history.page')return {records:[],cut:'0',view_id:'v'};
+    assert.equal(op,'message.submit');
+    accepted.push([body.mode,match]);
+    return {receipt:{state:body.mode==='queue'?'queued':'accepted'}};
+  }});
+  const entry=hub.register({host_ref:'h',workspace_id:'w'},
+    {binding_id:'b',session_id:'s',manifest,mode:'continue',session:{}});
+  await hub.syncSession(entry);
+  const view=hub.snapshot(entry);
+  assert.deepEqual(sendModes(view),['queue','steer']);
+  assert.equal(view.source,'native');
+  assert.equal(sendMode(view),'steer');
+  assert.equal(sendMode(view,true),'queue');
+  assert.equal(view.controls.can_cancel,false);
+  const input={text:'note',requestId:'r',mode:'steer',attemptId:view.activeAttemptId};
+  await hub.submitMessage('b',input);
+  await hub.submitMessage('b',{...input,requestId:'q',mode:'queue',acknowledgedQueueRevision:'q1'});
+  await assert.rejects(hub.submitMessage('b',{...input,attemptId:'old'}),{code:'stale_revision'});
+  await assert.rejects(hub.submitMessage('b',{...input,mode:'queue',attemptId:'old'}),{code:'stale_revision'});
+  await assert.rejects(hub.submitMessage('b',{...input,mode:'queue',acknowledgedQueueRevision:'old'}),{code:'stale_revision'});
+  assert.deepEqual(accepted,[
+    ['steer',{head:'head-a',profile_epoch:'1',turn_id:'turn-a',attempt_id:'attempt-a'}],
+    ['queue',{head:'head-a',profile_epoch:'1',queue_revision:'q1',turn_id:'turn-a',attempt_id:'attempt-a'}]
+  ]);
 });

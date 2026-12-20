@@ -15,6 +15,7 @@ pub mod host;
 mod ids;
 pub mod sqlite;
 pub mod store;
+pub mod workspaces;
 
 #[derive(Debug, PartialEq)]
 pub enum CoreError {

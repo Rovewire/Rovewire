@@ -37,6 +37,10 @@ function contains(parent, child) {
   return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
 }
 
+export function cliConfig(host) {
+  return installationPaths(process.env[installations[host].variable]);
+}
+
 function installationPaths(path) {
   try {
     const input = JSON.parse(readFileSync(resolve(path), 'utf8'));
@@ -56,7 +60,7 @@ function installationPaths(path) {
   }
 }
 
-export function cliHostSpec(host, identity, claudeEnvironment) {
+export function cliHostSpec(host, identity, claudeEnvironment, workspaces, importHistory) {
   const { variable, port } = installations[host];
   const { home, state, workspace, exe } = installationPaths(process.env[variable]);
   const entry = resolve(packages, host, 'dist/cli.js');
@@ -66,7 +70,7 @@ export function cliHostSpec(host, identity, claudeEnvironment) {
   const file = join(root, host + '-installation.json');
   writeFileSync(file, JSON.stringify({
     home, state, exe, token_file: root + '/' + host + '-auth', port, host: host + ':local',
-    workspaces: { local: { root: workspace, read: [identity], write: [identity], create: [identity] } },
+    workspaces: workspaces ?? { local: { root: workspace, read: [identity], write: [identity], create: [identity] } },
   }), { mode: 0o600 });
   const env = {
     HOME: home, USERPROFILE: home, PATH: process.env.PATH,
@@ -75,6 +79,7 @@ export function cliHostSpec(host, identity, claudeEnvironment) {
   if (process.platform === 'win32') Object.assign(env, {
     SystemRoot: process.env.SystemRoot, APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
   });
+  if (importHistory) env.ROVEWIRE_IMPORT_HISTORY = '1';
   if (host === 'claude-code') {
     env.CLAUDE_CONFIG_DIR = join(home, '.claude');
     for (const key of claudeKeys) if (claudeEnvironment?.[key]) env[key] = claudeEnvironment[key];

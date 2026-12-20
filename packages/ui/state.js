@@ -123,7 +123,7 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
     const { baseName, parentName } = splitPathParts(fullPath);
     const safeBase = baseName && !UUID_OR_HASH_RE.test(baseName) ? baseName : '本地工作区';
     return {
-      key: `path:${fullPath}`,
+      key: exact?.groupId ? `group:${exact.groupId}` : `path:${fullPath}`,
       baseName: safeBase,
       parentName: parentName && !UUID_OR_HASH_RE.test(parentName) ? parentName : '',
       fullPath,

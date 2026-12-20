@@ -281,6 +281,14 @@ fn unix_ms() -> u64 {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "node-core")]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("workspace-plan")) {
+        use std::io::Read;
+        let plan: rovewire_core::workspaces::WorkspacePlan =
+            serde_json::from_reader(io::stdin().lock().take(4 * 1024 * 1024))?;
+        serde_json::to_writer(io::stdout().lock(), &plan.resolve()?)?;
+        return Ok(());
+    }
     let command = match parse_command(env::args_os().skip(1).collect()) {
         Ok(command) => command,
         Err(message) => {

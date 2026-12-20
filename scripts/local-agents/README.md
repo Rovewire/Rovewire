@@ -8,7 +8,7 @@ Open the launcher URL to use the workbench. On a narrow screen, open a conversat
 
 Use the search button or Ctrl+K (⌘K on macOS) to search. The filter button groups the host and activity filters. Settings contains the theme and diagnostics.
 
-Press Enter to send and Shift+Enter to insert a line break. During a run, Enter queues a follow-up when available. Ctrl+Enter or ⌘Enter sends an interruption when the host allows it. The send menu offers the same choices on touch screens. Choose a model to see its supported reasoning levels. If a model change is deferred, wait until it takes effect before changing the level.
+Press Enter to send and Shift+Enter to insert a line break. For Codex during a run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. For other hosts, Enter queues a follow-up when available. Ctrl+Enter or ⌘Enter sends an interruption when the host allows it. The send menu offers the same choices on touch screens. Choose a model to see its supported reasoning levels. If a model change is deferred, wait until it takes effect before changing the level.
 
 ## Configuration
 
@@ -78,3 +78,11 @@ Antigravity can [reuse a saved OS sign-in](https://antigravity.google/docs/insta
 For both CLI adapters, `/status` reports the Gateway connection. Automatic provider verification skips these installations. Send a test message only after confirming the intended account and workspace. A test message can use provider quota.
 
 A pending count only indicates a request. Open the conversation and explicitly choose to answer. Check the offered scope before confirming. Pending settings apply on a subsequent turn. During cooling the release control requests process exit. If external occupancy is unknown, check the original application before explicitly attempting a continuation.
+
+## Workspace import and shared Codex testing
+
+Build the matching Gateway with the `workspace-plan` command and the corresponding adapter packages. Open the new conversation panel and expand **添加目录与导入历史**. For each installation choose **全部工作区** (preselected) or **仅已有工作区** and click **导入**. Until the first selection only configured roots are mounted. Importing all authorizes the local requester to use eligible roots of that installation. The local profile stores the choice across restarts.
+
+Enter an absolute path and choose **添加或新建目录** to add an explicit workbench directory. Its parent must already exist. Choose the directory and then an Agent to start a conversation. Explicit roots can be mounted by all eligible local installations. The core canonicalizes directory paths, groups aliases and keeps native IDs scoped by installation. Discovery alone grants no access to another installation. A missing drive or unavailable plugin is skipped at startup. Changes made while sessions are attached are saved for the next workbench start to avoid stopping the current conversation.
+
+For the isolated Codex shared-server test only, the installation accepts `shared_endpoint` pointing to the bridge's private descriptor. Enable `register_projects` to reuse or create a project on new thread creation. During a Codex turn, press Enter to guide the current turn or Ctrl+Enter (⌘Enter) to queue text for the next turn. The queue shortcut requires an active turn. The menu offers the same choices. A stale submission preserves the draft. Existing private desktop launches cannot acquire a shared endpoint retroactively. A standalone installation cannot steer a turn held by another private server.

@@ -32,10 +32,14 @@ export function sendModes(session) {
     : m === 'start' && session.controls?.can_submit);
 }
 
-// Hosts can advertise the same lanes in different orders. Never substitute
-// a later turn for an explicit interruption.
-export function sendMode(session, interrupt = false) {
+// The launcher selects the host's keyboard convention. Never silently
+// substitute a different placement when the requested one is unavailable.
+export function sendMode(session, modified = false) {
   const modes = sendModes(session);
-  if (session.running && interrupt) return modes.includes('steer') ? 'steer' : undefined;
+  if (session.runningEnterMode === 'steer') {
+    const requested = modified ? 'queue' : session.running ? 'steer' : 'start';
+    return modes.includes(requested) ? requested : undefined;
+  }
+  if (session.running && modified) return modes.includes('steer') ? 'steer' : undefined;
   return modes.find(mode => mode === 'follow_up') ?? modes.find(mode => mode === 'queue') ?? modes[0];
 }
