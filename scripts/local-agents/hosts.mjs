@@ -3,7 +3,8 @@ import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cliHostSpec, cliLabels } from './cli-hosts.mjs';
+import {mounts,scopes,localGrants} from './workspaces.mjs';
+import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
 import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
@@ -31,6 +32,7 @@ export const labels = {
   ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true}}),
   ...cliLabels(),
 };
+export const configFor = host => labels[host].cli ? cliConfig(host) : labels[host].isolated ? nativeConfig : {workspace};
 export const credentials = host => labels[host].isolated ? null : existsSync(credential(host));
 export async function bridge() {
   const dist = resolve(packages, 'dsh/dist');
@@ -106,7 +108,7 @@ export function stopHost(label, child) {
 }
 
 export function hostSpec(host, identity, claudeEnvironment) {
-  if (labels[host].cli) return cliHostSpec(host, identity, claudeEnvironment);
+  if (labels[host].cli) return cliHostSpec(host, identity, claudeEnvironment, mounts[host] && localGrants(mounts[host],identity), !!scopes[host]);
   if (labels[host].isolated) {
     const {home, state, workspace:folder, exe, verified_writer, known} = nativeConfig;
     const token_file = root + '/codex-auth';
@@ -115,7 +117,8 @@ export function hostSpec(host, identity, claudeEnvironment) {
       throw Object.assign(Error('Check isolated installation paths'), {code:'invalid_host_binary'});
     }
     json(file,{home,state,exe,verified_writer,known,token_file,port:17866,host:labels[host].ref,
-      workspaces:{local:{root:folder,read:[identity],write:[identity],create:[identity]}}});
+      shared_endpoint:nativeConfig.shared_endpoint,register_projects:nativeConfig.register_projects,
+      workspaces:localGrants(mounts[host]??[{id:"local",root:folder}],identity)});
     const env = {HOME:home, USERPROFILE:home, CODEX_HOME:home, TMPDIR:root+'/tmp', TEMP:root+'/tmp', TMP:root+'/tmp',
       PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, LOCALAPPDATA:process.env.LOCALAPPDATA};
     return {args:[resolve(packages,'codex/dist/cli.js'),file], env};
@@ -123,7 +126,7 @@ export function hostSpec(host, identity, claudeEnvironment) {
   const env = { ...runtimeEnvOverrides, HOME: root + '/' + host + '-home', TMPDIR: root + '/tmp', RW_HOST: host,
     RW_LOCAL_AUTH: secret(), NODE_OPTIONS: '--import=' + here + 'provider.mjs' };
   if (host === 'dsh') return {
-    env: { ...env, DSH_HOME: root + '/dsh', DSH_TELEMETRY_DISABLED: '1', ROVEWIRE_LOCAL_ROOT: root },
+    env: { ...env, DSH_HOME: root + '/dsh', DSH_TELEMETRY_DISABLED: '1', ROVEWIRE_LOCAL_ROOT: root, ROVEWIRE_LOCAL_WORKSPACES: JSON.stringify(mounts[host].map(m=>m.root)), ROVEWIRE_DSH_IMPORT: scopes[host]==='all'?'1':'0' },
     args: ['--expose-internals', dshBin,
       '--profile','local','--host',ip,'--port','17861','--no-open']
   };
@@ -133,7 +136,7 @@ export function hostSpec(host, identity, claudeEnvironment) {
       ROVEWIRE_PI_LOG: piExtLog },
     args: [pi + '/dist/cli.js','serve','--address',ip + ':' + port,'--token-file',auth,
       '--instance-id',instance,'--data-dir',data,'--agent-dir',agent,'--session-dir',root + '/sessions',
-      '--workspaces-json', JSON.stringify([{ id: 'local-pi', title: 'Rovewire', path: workspace, ...grants(identity) }]),
+      '--workspaces-json', JSON.stringify((mounts[host]??[{id:"local-pi",root:workspace}]).map(({id,root:path})=>({id,title:path.split('/').pop(),path,...grants(identity)}))),
       '--pi-cli',validatePi(piDist + '/bundle/cli.js'),'--pi-package',validatePi(piDist + '/index.js'),'--provider',provider,'--model',model,
       '--tools','read,bash,grep,find,ls,write,edit','--extensions-json', JSON.stringify([piExtension])]
   };
@@ -141,29 +144,35 @@ export function hostSpec(host, identity, claudeEnvironment) {
 function grants(peer) { return { read_peers: [peer], continue_peers: [peer], create_peers: [peer] }; }
 
 export function controlGrants(identity, refs, targets) {
-  const list = Object.keys(refs).filter(h => targets[h]).map(h => ({
-    peer:identity, host:refs[h], workspace:targets[h],
+  const list = Object.keys(refs).filter(h => targets[h]).flatMap(h => (mounts[h]??[{id:targets[h]}]).map(({id}) => ({
+    peer:identity, host:refs[h], workspace:id,
     operations:labels[h]?.cli ? ['attempt.cancel'] : ['model.list','model.select','input.candidates','command.invoke','extension.invoke','attempt.cancel',
       'interaction.claim','interaction.read','interaction.respond','attempt.retry','queue.update','session.release',
       'permission.list','permission.select','reasoning.select','changes.summary','changes.diff'],
-  }));
+  })));
   return JSON.stringify(list);
 }
 
 export function configure(identity, hosts) {
-  const id = hosts.includes('dsh') ? readFileSync(root + '/workspace-id','utf8').trim() : undefined;
+  if(hosts.includes('dsh')){
+    const entries=existsSync(root+'/dsh-mounts.json')?JSON.parse(readFileSync(root+'/dsh-mounts.json','utf8')):
+      [{id:readFileSync(root+'/workspace-id','utf8').trim(),path:workspace}];
+    mounts.dsh=entries.map(({id,path})=>({id,root:path,group:mounts.dsh?.find(m=>m.root===path)?.group}));
+  }
+  const id=hosts.includes('dsh')?mounts.dsh[0].id:undefined;
+  const peers=h=>Object.fromEntries((mounts[h]??[{id:"local"}]).map(m=>[m.id,[identity]]));
   const isolated = hosts.filter(h => labels[h]?.isolated);
   json(config, { allowed_peers: [identity], bind_addr: ip + ':17864', relay: false, database: root + '/core-r3.sqlite',
     session_hosts: Object.fromEntries(isolated.map(h => [labels[h].ref, {
       address:ip+':'+labels[h].ports[0], token_file:root+'/'+h+'-auth',
-      workspaces:{local:[identity]}, creation_grants:{local:[identity]},
+      workspaces:peers(h), creation_grants:peers(h),
     }])),
-    workspaces: id ? [{ id, root: workspace, peers: [identity] }] : [],
-    dsh_host: id ? { address: ip + ':17862', token_file: root + '/dsh-auth', creation_grants: { [id]: [identity] } } : undefined,
+    workspaces: id ? mounts.dsh.map(({id,root})=>({id,root,peers:[identity]})) : [],
+    dsh_host: id ? { address: ip + ':17862', token_file: root + '/dsh-auth', creation_grants: peers('dsh') } : undefined,
     pi_hosts: installations.filter(i => hosts.includes(i.host)).map(i => ({
       ...i.key, connector: { enabled: true, instance_id: i.instance, mode: 'attach', address: ip + ':' + i.port,
         token_file: i.auth, data_dir: i.data, agent_dir: agent, session_dir: root + '/sessions',
-        workspaces: { 'local-pi': { root: workspace, ...grants(identity) } } }
+        workspaces: Object.fromEntries((mounts[i.host]??[{id:"local-pi",root:workspace}]).map(({id,root})=>[id,{root,...grants(identity)}])) }
     }))
   });
   return { dsh:id, ...Object.fromEntries(isolated.map(h => [h, 'local'])),

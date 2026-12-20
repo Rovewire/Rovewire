@@ -378,6 +378,12 @@ export class SessionHub {
     const lane = submit.placements.find(l => l.mode === mode);
     if (!requestId || typeof text !== 'string' || !text.trim() || (!lane && mode !== 'start')) fail('invalid_request');
     if (!submit.enabled || !submit.modes.includes(mode) || e.mode === 'read') fail('unsupported_capability');
+    if (mode==='steer' && (!s.controls.can_steer || !attemptId || attemptId!==s.controls.active_attempt_id))
+      fail('stale_revision');
+    if (lane?.requires_turn && (!s.controls.turn_id || !attemptId || attemptId!==s.controls.active_attempt_id))
+      fail('stale_revision');
+    if (lane?.requires_queue_revision && (!s.queue?.queue_revision ||
+        acknowledgedQueueRevision && acknowledgedQueueRevision!==s.queue.queue_revision)) fail('stale_revision');
     const match = {head:s.head};
     if (lane?.requires_turn) Object.assign(match, {turn_id:s.controls.turn_id, attempt_id:attemptId});
     if (lane?.requires_queue_revision) match.queue_revision = s.queue?.queue_revision;
@@ -407,7 +413,8 @@ export class SessionHub {
   updateQueue(key, {action, itemId, text, requestId, queueRevision}) {
     const e = this.requireSession(key);
     return this.write(e, 'queue.update', {action, item_id:itemId,
-      ...(action === 'edit' && {content:[{type:'text',id:'text',text}]})}, requestId, {queue_revision:queueRevision});
+      ...(action === 'edit' && {content:[{type:'text',id:'text',text}]})}, requestId, {queue_revision:queueRevision,
+        ...(action==='steer' && {turn_id:e.state.controls.turn_id,attempt_id:e.state.controls.active_attempt_id})});
   }
   respondInteraction(key, {interactionId, revision, requestId, ...answer}) {
     const e = this.requireSession(key);

@@ -88,6 +88,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return requestJson('GET', '/api/catalog' + (qs ? `?${qs}` : ''), undefined, signal);
     },
 
+    updateWorkspaces(input) { return post('/api/workspaces', input); },
     createSession({ host, workspaceId }) {
       const body = { host, requestId:crypto.randomUUID() };
       if (workspaceId) body.workspaceId = workspaceId;

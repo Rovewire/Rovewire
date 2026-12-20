@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
 import { deliver, grantAttachments, saveCopy } from './files.mjs';
 import http from 'node:http';
@@ -9,7 +10,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSy
 import { randomUUID } from 'node:crypto';
 import { workbenchAsset } from './web-assets.mjs';
 import { here, root, packages, gateway, model, provider, ip, credential } from './paths.mjs';
-import { labels, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
+import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
+import { labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
@@ -157,15 +159,21 @@ async function check(host) {
     row.status = workspaces.some(w => w.workspace_id === targets[host]) ? 'connected' : 'workspace_unavailable';
   } catch (err) { row.status = code(err); }
 }
-async function start() {
+let changingWorkspaces = false, localIdentity;
+async function start(prepared) {
   const probe = createSocket('udp4');
   probe.bind(17864, ip);
   try { await once(probe, 'listening'); }
   catch { throw Object.assign(Error('UDP conflict'), { code: 'port_busy_17864' }); }
   finally { probe.close(); }
   if (!names.length) throw Object.assign(Error(),{code:'missing_installation'});
-  const identity = prepare();
-  const results = await Promise.all(names.map((h) => launch(h, identity)));
+  const identity = localIdentity = prepare();
+  const preferences=settings();
+  Object.assign(scopes,preferences.scopes);
+  const plan = prepared ?? await prepareMounts(labels,configFor,identity,preferences,
+    (host) => { state[host].status = 'workspace_unavailable'; });
+  Object.assign(mounts,plan);
+  const results = await Promise.all(names.map((h) => plan[h] ? launch(h, identity) : false));
   const hosts = names.filter((_, i) => results[i]);
   if (closing) return;
   if (!hosts.length) throw Error('no hosts');
@@ -192,6 +200,33 @@ async function start() {
   state.ready = true;
   hub.broadcast('status', hub.statusPayload());
   log('ready', JSON.stringify(state));
+}
+
+async function changeWorkspaces(input) {
+  if (changingWorkspaces || !state.ready || closing || verifying) throw Object.assign(Error(),{code:'session_busy'});
+  changingWorkspaces=true;
+  try {
+    const preferences=updateSettings(input,names);
+    // Discovery can take seconds. Never block a conversation for a future grant.
+    const busy=()=>hub.sessions.size || activeCalls || waiting.length || closing || verifying;
+    if (busy()) {
+      saveSettings(preferences);
+      return {deferred:true};
+    }
+    const plan=await prepareMounts(labels,configFor,localIdentity,preferences,
+      host=>{ if(host===input.host || mounts[host]) throw Object.assign(Error('工作区导入失败'),{code:'workspace_unavailable'}); });
+    if(!Object.keys(plan).length || input.path && !Object.values(plan).some(entries=>
+      entries.some(item=>item.root===realpathSync(input.path)))) throw Error('workspace_unavailable');
+    saveSettings(preferences);
+    // Never stop an attached conversation to change a grant snapshot.
+    if (busy()) return {deferred:true};
+    state.ready=false;
+    await transport.close();
+    for(const [host,child] of children)stopHost(labels[host],child);
+    if(!await waitFor(()=>!children.size,8000))return {deferred:true};
+    if(!closing)await start(plan);
+    return {deferred:false};
+  } finally { changingWorkspaces=false; }
 }
 
 async function stop() {
@@ -279,6 +314,15 @@ const web = http.createServer(async (req, res) => {
   }
 
   try {
+    if (changingWorkspaces && !state.ready) return sendJson(res,409,{code:'session_busy',message:'正在应用工作区设置'});
+    if (req.method === 'POST' && pathname === '/api/workspaces') {
+      const input=await readJsonBody(req);
+      try { return sendJson(res,200,await changeWorkspaces(input)); }
+      catch (err) {
+        if(code(err)==='session_busy') throw err;
+        return sendJson(res,422,{code:'workspace_unavailable',message:'无法应用工作区设置，请检查目录和插件状态'});
+      }
+    }
     if (req.method === 'GET' && pathname === '/api/catalog') {
       const data = await hub.catalog({
         hostFilter: url.searchParams.get('host') || '',
@@ -287,6 +331,11 @@ const web = http.createServer(async (req, res) => {
         page: url.searchParams.get('page') || '',
         limit: Number(url.searchParams.get('limit') || 50),
       });
+      for (const w of data.workspaces) {
+        const mount = mounts[w.host]?.find(m=>m.id===w.workspaceId);
+        if(mount) Object.assign(w,{path:mount.root,groupId:mount.group});
+      }
+      data.importScopes = Object.fromEntries(names.map(host=>[host, scopes[host]??null]));
       return sendJson(res, 200, data);
     }
 

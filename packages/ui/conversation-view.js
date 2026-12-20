@@ -822,7 +822,8 @@ export function createConversationView(rootEl, callbacks) {
               ? el(
                   'div',
                   { class: 'queue-row-actions' },
-                  item.placement === 'next_turn' || item.placement === 'follow_up'
+                  (item.placement === 'next_turn' || item.placement === 'follow_up') &&
+                  session.capabilities?.operations?.['queue.update']?.modes?.includes('steer')
                     ? el('button', {
                         class: 'btn-ghost compact',
                         type: 'button',
@@ -1552,7 +1553,7 @@ export function createConversationView(rootEl, callbacks) {
     const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
 
     const surface = el('div', { class: 'composer-surface', 'aria-hidden': 'true' }, el('div', { class: 'composer-cap' }));
-    if (isReadOnly || session.occupancy === 'external_locked') {
+    if (isReadOnly) {
       textareaEl = null;
       const label = session.occupancy === 'external_locked' ? '外部占用 · 只读' : '只读会话';
       return el('div', { class: 'composer-shell' }, noticeBar,
@@ -1576,7 +1577,9 @@ export function createConversationView(rootEl, callbacks) {
       'aria-label': '输入消息',
       rows: 1,
       disabled: store.selectingSession,
-      dataset: { hint: session.occupancy === 'external_unknown'
+      dataset: { hint: session.occupancy === 'external_locked'
+        ? '另一端正在使用，可先写草稿'
+        : session.occupancy === 'external_unknown'
         ? '外部状态未知，发送以尝试续聊'
         : store.claimedCommand
           ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
@@ -1610,7 +1613,7 @@ export function createConversationView(rootEl, callbacks) {
       );
     }
     if (isRunning && mode && hostOnline && !isCancelling) {
-      const title = mode === 'steer' ? '引导插话' : '发送后续消息';
+      const title = mode === 'steer' ? '引导插话' : mode === 'queue' ? '排到下一轮' : '发送后续消息';
       const disabled = store.selectingSession || uploadingHere || sending;
       queueActions = el('div', { class: 'queue-actions', hidden: !draftValue.trim() },
         canSteer && el('button', {
@@ -1620,7 +1623,7 @@ export function createConversationView(rootEl, callbacks) {
         }, chevronIcon(15, 'is-open')),
         canSteer && store.sendPopoverOpen && el('div', {
           class: 'popover-panel send-options', 'aria-label': '发送方式', role: 'group',
-        }, ...[['发送后续消息', 'Enter'], ['引导插话', 'Ctrl + Enter']].map(([text, shortcut], index) =>
+        }, ...[[title, 'Enter'], ['引导插话', 'Ctrl + Enter']].map(([text, shortcut], index) =>
           el('button', { class: 'popover-option', type: 'button', disabled,
             onclick: () => callbacks.onSend?.(index === 1) }, text, el('kbd', { text: shortcut })))),
         el('button', {

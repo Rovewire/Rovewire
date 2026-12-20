@@ -402,6 +402,25 @@ async function selectSession(host, action, request) {
   }
 }
 
+let updatingWorkspaces = false;
+async function updateWorkspaces(input) {
+  if (updatingWorkspaces || store.selectingSession) return;
+  updatingWorkspaces = true;
+  try {
+    const result = await transport.updateWorkspaces(input);
+    if (result.deferred) setNotice('info', '已保存。当前会话继续运行，下次启动工作台时应用。');
+    else {
+      await fetchCatalog();
+      setNotice('info', '工作目录已更新。');
+    }
+  } catch {
+    setNotice('error', '工作区未能应用，请检查目录、安装路径和登录状态。');
+  } finally {
+    updatingWorkspaces = false;
+    renderAll();
+  }
+}
+
 function createSession(host, workspaceId) {
   if (!workspaceId || store.selectingSession || store.catalogError) return;
   return selectSession(host, '新建', () => transport.createSession({ host, workspaceId }));
@@ -683,6 +702,16 @@ async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRe
     store.savePendingRequests();
     restoreRejected(key, send);
     if (store.activeKey !== key) return;
+    if (err.code === 'external_locked' || err.code === 'session_busy') {
+      await syncActiveSession();
+      if (store.activeKey !== key) return;
+      const current = store.sessions.get(key);
+      setNotice('warn', current?.running && sendMode(current)
+        ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
+        : '暂时无法连接当前轮次。草稿已保留，请刷新后重试。');
+      renderAll();
+      return;
+    }
     if (err.code === 'stale_revision') {
       await syncActiveSession();
       if (store.activeKey !== key) return;
@@ -696,7 +725,7 @@ async function dispatchSend({ interrupt = false, confirmedQueue = false, queueRe
           queueRevision: refreshed.queueRevision,
         };
       }
-      setNotice('warn', '待处理队列状态已变化，已同步最新队列，请确认后再发送（草稿已保留）');
+      setNotice('warn', '会话已更新，草稿已保留。请查看新消息后再发送。');
       renderAll();
       return;
     }
@@ -1206,6 +1235,7 @@ async function handleSaveFileCopy(resourceId) {
 // --- View Wiring ---
 const sidebarView = createSidebarView(sidebarRoot, {
   onSelectSession: (item) => void openCatalogSession(item),
+  onWorkspaces: updateWorkspaces,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSearchChange: (q) => {
@@ -1269,6 +1299,7 @@ const conversationView = createConversationView(conversationRoot, {
     showView();
     store.saveActivePointer(store.sessions.get(store.activeKey));
   },
+  onWorkspaces: updateWorkspaces,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSyncSession: () => void syncActiveSession(),

@@ -2974,3 +2974,23 @@ button, input, select, textarea { accent-color: var(--accent); }
   .filter-popover .popover-option { min-height: 29px; }
   .filter-popover #refresh-catalog-btn { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+.workspace-settings {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin-block: 8px 12px;
+  min-width: 0;
+}
+.workspace-settings summary { cursor: pointer; padding-block: 6px; }
+.workspace-settings input, .workspace-settings select {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid currentColor;
+  color: inherit;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  padding: 5px 7px;
+}
+.workspace-settings input { width: 100%; margin-bottom: 6px; }
+.workspace-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.workspace-choice span { margin-right: auto; }

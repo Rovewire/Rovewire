@@ -4,6 +4,22 @@ import { getHostEntries, launchTarget, workspaceChoices } from './state.js';
 
 export function renderSessionLauncher(store, callbacks) {
   const launcher = el('div', { class: 'session-launcher' });
+  if (store.catalog?.importScopes && callbacks.onWorkspaces) {
+    const controls = el('details', { class: 'workspace-settings' },
+      el('summary', { text: '添加目录与导入历史' }));
+    const path = el('input', { type:'text', placeholder:'本机文件夹的完整路径', 'aria-label':'工作目录路径' });
+    controls.append(path, el('button', {type:'button', class:'btn-secondary', text:'添加或新建目录',
+      onclick:()=>{ if(path.value.trim()) callbacks.onWorkspaces({path:path.value.trim(),create:true}); }}));
+    for (const [host, scope] of Object.entries(store.catalog.importScopes)) {
+      const choice = el('select', {'aria-label':host+' 导入范围'},
+        el('option',{value:'all',text:'全部工作区',selected:scope!=='existing'}),
+        el('option',{value:'existing',text:'仅已有工作区',selected:scope==='existing'}));
+      controls.append(el('div', {class:'workspace-choice'}, el('span',{text:store.catalog.hosts[host]?.label||host}),choice,
+        el('button',{type:'button',class:'btn-secondary',text:scope?'更新':'导入',
+          onclick:()=>callbacks.onWorkspaces({host,scope:choice.value})})));
+    }
+    launcher.append(controls);
+  }
   const directories = workspaceChoices(store.catalog?.workspaces);
   if (store.catalogError || !directories.length) {
     const loading = !store.catalog && !store.catalogError;
