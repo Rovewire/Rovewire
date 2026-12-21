@@ -1,5 +1,4 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use iroh_relay::server::{RelayConfig, Server, ServerConfig};
@@ -64,24 +63,42 @@ async fn gateway_only_endpoints_negotiate_and_call_both_directions_through_relay
     relay.shutdown().await.unwrap();
 }
 
-struct ConfigFile(PathBuf);
+#[cfg(feature = "node-core")]
+async fn assert_no_visible_hosts(peer: &rovewire_gateway::Peer) {
+    assert_eq!(peer.capabilities(), ["host_session_v1_r3"]);
+    let rovewire_gateway::ApiResponse::HostExchange(reply) = peer.call(lookup()).await.unwrap()
+    else {
+        panic!("expected a host exchange reply");
+    };
+    assert_eq!(reply["result"], json!({"hosts": [], "failures": []}));
+    let bind = serde_json::from_value(json!({
+        "revision":3, "request_id":"16727ac3-1e59-4e99-844b-000000000002",
+        "op":"session.bind", "target":{"host_ref":"dsh:local","workspace_id":"w"},
+        "if_match":{"profile_epoch":"p"},
+        "body":{"mode":"continue","native_handle":"opaque"}
+    }))
+    .unwrap();
+    assert_eq!(
+        peer.exchange(bind).await.unwrap().unwrap_err()["code"],
+        "grant_denied"
+    );
+}
 
-impl Drop for ConfigFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+#[cfg(not(feature = "node-core"))]
+async fn assert_no_visible_hosts(peer: &rovewire_gateway::Peer) {
+    assert_eq!(
+        peer.call(lookup()).await.unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_only_child_stays_up_after_detach_then_exits_on_dispose() {
     let key = SecretKey::generate();
-    let file = ConfigFile(
-        std::env::current_exe()
-            .unwrap()
-            .with_file_name(format!("gateway-only-{}.json", key.public())),
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gateway.json");
     std::fs::write(
-        &file.0,
+        &file,
         json!({
             "bind_addr": "127.0.0.1:0",
             "allowed_peers": [key.public()],
@@ -89,26 +106,57 @@ async fn gateway_only_child_stays_up_after_detach_then_exits_on_dispose() {
         .to_string(),
     )
     .unwrap();
-    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file.0)
+    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file)
         .await
         .unwrap();
     let dialer = Gateway::bind(config(key, process.addr().id)).await.unwrap();
     let address = process.addr().clone();
     let attached = dialer.attach().dial(address.clone()).await.unwrap();
-    assert_eq!(
-        attached.call(lookup()).await.unwrap_err().code,
-        ErrorCode::UnsupportedCapability
-    );
+    assert_no_visible_hosts(&attached).await;
     attached.detach();
     let attached = dialer.attach().dial(address).await.unwrap();
-    assert_eq!(
-        attached.call(lookup()).await.unwrap_err().code,
-        ErrorCode::UnsupportedCapability
-    );
+    assert_no_visible_hosts(&attached).await;
     process.dispose().await.unwrap();
     assert_eq!(
         attached.call(lookup()).await.unwrap_err().code,
         ErrorCode::Disconnected
     );
+    dialer.dispose().await.unwrap();
+}
+
+#[cfg(feature = "node-core")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_peer_cannot_discover_or_bind_hosts_without_workspace_access() {
+    let key = SecretKey::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gateway.json");
+    let token = dir.path().join("token");
+    std::fs::write(&token, "a".repeat(64)).unwrap();
+    std::fs::write(
+        &file,
+        json!({
+            "bind_addr": "127.0.0.1:0",
+            "allowed_peers": [key.public()],
+            "database": dir.path().join("core.db"),
+            "dsh_host": {
+                "address": "127.0.0.1:1", "token_file": token, "creation_grants": {}
+            },
+            "session_hosts": {
+                "another": {
+                    "address": "127.0.0.1:2", "token_file": token,
+                    "workspaces": {}, "creation_grants": {"w": [key.public()]}
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let process = OwnedGatewayProcess::spawn(env!("CARGO_BIN_EXE_rovewire-gateway"), &file)
+        .await
+        .unwrap();
+    let dialer = Gateway::bind(config(key, process.addr().id)).await.unwrap();
+    let peer = dialer.attach().dial(process.addr().clone()).await.unwrap();
+    assert_no_visible_hosts(&peer).await;
+    process.dispose().await.unwrap();
     dialer.dispose().await.unwrap();
 }

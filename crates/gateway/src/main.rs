@@ -423,8 +423,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .first()
         .map_or(PiStatus::Disabled, |s| PiStatus::Attach(s.address()));
     #[cfg(feature = "node-core")]
-    let pi_enabled = !pi_settings.is_empty() && configuration.database.is_some();
-    #[cfg(feature = "node-core")]
     let host_runtime = HostRuntime::group(&pi_settings)?;
     // Bind the control endpoint first, then take the per-data-directory lock.
     // A concurrent starter therefore sees either no lock or a lock whose
@@ -574,7 +572,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
-    let configured = configuration.dsh_host.is_some() || !configuration.session_hosts.is_empty();
     let gateway = if let Some(dsh) = configuration.dsh_host {
         let token = std::fs::read_to_string(dsh.token_file)?;
         gateway.with_dsh_host(DshHost::new(
@@ -592,7 +589,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         None => gateway,
     };
 
-    #[cfg(feature = "node-core")]
     let mut gateway = gateway;
     for (key, cfg) in configuration.session_hosts {
         let token = std::fs::read_to_string(config_dir.join(cfg.token_file))?;
@@ -603,11 +599,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         )?;
     }
     #[cfg(feature = "node-core")]
-    let gateway = if configured || pi_enabled {
-        gateway.with_r3(&data_dir.join("sessions-r3.db"))?
-    } else {
-        gateway
-    };
+    let gateway = gateway.with_r3(&data_dir.join("sessions-r3.db"))?;
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let mut supervisors = Vec::new();
     for settings in pi_settings {

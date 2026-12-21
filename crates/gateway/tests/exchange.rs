@@ -48,7 +48,8 @@ async fn r3_on_paired_link_scopes_bindings_and_never_replays_admission() {
         "a".repeat(64),
         HashMap::new(),
     )
-    .unwrap();
+    .unwrap()
+    .scoped(HashMap::from([("w".into(), vec![b.public()])]));
     let id = b.public().to_string();
     let task = tokio::spawn(async move {
         let mut calls = 0;
@@ -297,7 +298,8 @@ async fn r3_framed_media_obeys_limits_and_replays_without_redispatch() {
         "a".repeat(64),
         HashMap::new(),
     )
-    .unwrap();
+    .unwrap()
+    .scoped(HashMap::from([("w".into(), vec![b.public()])]));
     let sent = Arc::new(AtomicUsize::new(0));
     let waiting = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));

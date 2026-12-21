@@ -738,6 +738,24 @@ mod tests {
     }
 
     #[test]
+    fn no_workspace_grants_deny_every_access_class() {
+        let dir = tempdir().unwrap();
+        token(dir.path());
+        fs::create_dir(dir.path().join("workspace")).unwrap();
+        let peer = peer();
+        for workspaces in [json!({}), json!({"ws": {"root": "workspace"}})] {
+            let mut value = valid_config(dir.path(), address(), [peer; 3]);
+            value["workspaces"] = workspaces;
+            let config: PiHostConfiguration = serde_json::from_value(value).unwrap();
+            let settings = config.activate(dir.path()).unwrap().unwrap();
+            assert!(settings.authorized_peers().is_empty());
+            assert!(!settings.can_read("ws", peer));
+            assert!(!settings.can_continue("ws", peer));
+            assert!(!settings.can_create("ws", peer));
+        }
+    }
+
+    #[test]
     fn workspace_grants_are_independent_and_never_widen_implicitly() {
         let dir = tempdir().unwrap();
         let read = peer();

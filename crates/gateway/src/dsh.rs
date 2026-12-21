@@ -45,10 +45,23 @@ impl DshHost {
         self.access = Some(access);
         self
     }
-    pub(crate) fn can_access(&self, peer: EndpointId, w: &str, _write: bool) -> bool {
-        self.access
-            .as_ref()
-            .is_none_or(|a| a.get(w).is_some_and(|v| v.contains(&peer)))
+
+    // Legacy dsh_host has only creation_grants. An explicit session_hosts
+    // workspace map always takes precedence, even when it is empty.
+    fn workspace_grants(&self) -> &HashMap<String, Vec<EndpointId>> {
+        self.access.as_ref().unwrap_or(&self.creation_grants)
+    }
+
+    pub(crate) fn visible(&self, peer: EndpointId) -> bool {
+        self.workspace_grants()
+            .values()
+            .any(|peers| peers.contains(&peer))
+    }
+
+    pub(crate) fn can_access(&self, peer: EndpointId, w: &str) -> bool {
+        self.workspace_grants()
+            .get(w)
+            .is_some_and(|peers| peers.contains(&peer))
     }
     pub(crate) fn can_create(&self, peer: EndpointId, workspace: &str) -> bool {
         self.creation_grants

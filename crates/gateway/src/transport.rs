@@ -211,7 +211,7 @@ impl Gateway {
         Ok(self)
     }
 
-    /// Enable only for explicitly configured R3 local bridges.
+    /// Open the R3 journal even when there are no local installations.
     #[cfg(feature = "node-core")]
     pub fn with_r3(mut self, path: &std::path::Path) -> Result<Self, GatewayError> {
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
