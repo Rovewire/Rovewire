@@ -501,6 +501,8 @@ fn decode<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, BridgeError> 
 pub struct HostRuntime(Arc<Inner>, Vec<HostRuntime>);
 
 struct Inner {
+    managed: bool,
+    jobs: Arc<()>,
     settings: Arc<PiHostSettings>,
     bridge: PiBridge,
     sessions: Mutex<HashMap<String, AdapterBinding>>,
@@ -517,15 +519,30 @@ pub(crate) struct AdapterBinding {
 impl HostRuntime {
     /// Read the adapter credential once and validate the loopback target.
     pub fn new(settings: Arc<PiHostSettings>) -> Result<Self, GatewayError> {
+        Self::attach(settings, false)
+    }
+
+    pub(crate) fn attach(
+        settings: Arc<PiHostSettings>,
+        managed: bool,
+    ) -> Result<Self, GatewayError> {
         let token = std::fs::read_to_string(settings.token_file()).map_err(|_| {
             GatewayError::new(ErrorCode::InvalidRequest, "Pi host token unreadable")
         })?;
         let token = token.trim().to_owned();
         let bridge = PiBridge::new(settings.address(), token)?;
-        let outbox = settings.data_dir().join("rovewire-outbox.sqlite");
+        let outbox = if managed {
+            settings
+                .data_dir()
+                .join(format!("outbox-{}.sqlite", settings.instance_id()))
+        } else {
+            settings.data_dir().join("rovewire-outbox.sqlite")
+        };
         Ok(Self(
             Arc::new(Inner {
+                managed,
                 settings,
+                jobs: Arc::new(()),
                 bridge,
                 sessions: Mutex::new(HashMap::new()),
                 host_ref: Mutex::new(None),
@@ -558,6 +575,15 @@ impl HostRuntime {
             .ok_or_else(|| GatewayError::new(ErrorCode::NotFound, "unknown Pi installation"))
     }
 
+    pub(crate) fn pin_job(&self) -> Arc<()> {
+        self.0.jobs.clone()
+    }
+    pub(crate) fn has_jobs(&self) -> bool {
+        Arc::strong_count(&self.0.jobs) > 1
+    }
+    pub(crate) fn managed(&self) -> bool {
+        self.0.managed
+    }
     pub(crate) fn expected_ref(&self) -> String {
         format!(
             "pi-rovewire:{}",
@@ -623,6 +649,23 @@ impl HostRuntime {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct HotExecutor(pub Arc<Mutex<Option<HostRuntime>>>);
+impl Executor for HotExecutor {
+    fn execute(
+        &mut self,
+        context: &AttemptContext,
+        delivery: &mut rovewire_core::executor::DeliveryIngress<'_, '_>,
+    ) -> Result<(), CoreError> {
+        let rt = self
+            .0
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| CoreError::HostFailed("host offline".into()))?;
+        rt.executor().execute(context, delivery)
+    }
+}
 struct HostSessionExecutor {
     runtime: HostRuntime,
 }

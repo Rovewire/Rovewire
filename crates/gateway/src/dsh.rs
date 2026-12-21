@@ -14,6 +14,7 @@ pub struct DshHost {
     address: SocketAddr,
     token: String,
     creation_grants: HashMap<String, Vec<EndpointId>>,
+    writes: Option<HashMap<String, Vec<EndpointId>>>,
     access: Option<HashMap<String, Vec<EndpointId>>>,
 }
 
@@ -37,10 +38,21 @@ impl DshHost {
             address,
             token,
             creation_grants,
+            writes: None,
             access: None,
         })
     }
 
+    #[cfg(feature = "node-core")]
+    pub(crate) fn managed(mut self, writes: HashMap<String, Vec<EndpointId>>) -> Self {
+        self.writes = Some(writes);
+        self
+    }
+    pub(crate) fn can_write(&self, peer: EndpointId, w: &str) -> bool {
+        self.writes
+            .as_ref()
+            .is_none_or(|m| m.get(w).is_some_and(|v| v.contains(&peer)))
+    }
     pub fn scoped(mut self, access: HashMap<String, Vec<EndpointId>>) -> Self {
         self.access = Some(access);
         self
@@ -53,9 +65,11 @@ impl DshHost {
     }
 
     pub(crate) fn visible(&self, peer: EndpointId) -> bool {
-        self.workspace_grants()
-            .values()
-            .any(|peers| peers.contains(&peer))
+        self.writes.is_some()
+            || self
+                .workspace_grants()
+                .values()
+                .any(|peers| peers.contains(&peer))
     }
 
     pub(crate) fn can_access(&self, peer: EndpointId, w: &str) -> bool {

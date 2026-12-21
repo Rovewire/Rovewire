@@ -16,7 +16,7 @@ mod media;
 
 pub(super) struct Runtime {
     store: Arc<Mutex<Journal>>,
-    registry: Registry,
+    pub(super) registry: Registry,
     pulls: Mutex<HashSet<String>>,
     media_slots: Arc<Semaphore>,
     grants: Vec<ControlGrant>,
@@ -239,7 +239,7 @@ impl Route<'_> {
         }
         Ok(())
     }
-    fn connection(&self, host: &str) -> R<&LocalConnection> {
+    fn connection(&self, host: &str) -> R<Arc<LocalConnection>> {
         self.rt.registry.get(host, self.link.conn.remote_id())
     }
     fn allowed(&self, h: &str, w: &str, write: bool, create: bool) -> R<()> {
@@ -369,7 +369,11 @@ impl Route<'_> {
                     ) == x.body["native_handle"]
                 })
                 .ok_or("not_found")?;
-            if entry.workspace_id != w || mode == HostAccessMode::Continue && !entry.owned {
+            let managed =
+                matches!(&*self.connection(h)?,LocalConnection::Executor(rt) if rt.managed());
+            if entry.workspace_id != w
+                || mode == HostAccessMode::Continue && (!entry.owned && !managed || entry.busy)
+            {
                 return Err("grant_denied");
             }
             let native = entry.native_session_id.clone();
@@ -478,7 +482,8 @@ impl Route<'_> {
                 return Err("stale_binding");
             }
             let conn = self.connection(h)?;
-            let result = if matches!(conn, LocalConnection::Executor(_)) && route["mode"] == "start"
+            let result = if matches!(&*conn, LocalConnection::Executor(_))
+                && route["mode"] == "start"
             {
                 let origin = start_origin(digest, client, &b);
                 self.state
@@ -530,7 +535,7 @@ impl Route<'_> {
         if op == "host.describe" {
             let mut hosts = vec![];
             let mut failures = vec![];
-            for h in self.rt.registry.visible(remote) {
+            for h in &self.rt.registry.visible(remote) {
                 if x.body.get("host_refs").is_some() && !includes(&x.body["host_refs"], h) {
                     continue;
                 }
@@ -615,7 +620,7 @@ impl Route<'_> {
                 return Err("unsupported_semantics");
             }
         }
-        let executor = matches!(conn, LocalConnection::Executor(_));
+        let executor = matches!(&*conn, LocalConnection::Executor(_));
         if op == "resource.begin" {
             media::check_begin(&profile, &x.body, executor)?;
         }
@@ -684,7 +689,7 @@ impl Route<'_> {
             resources,
             slot,
         } = if op == "message.submit" {
-            self.prepare_media(x, bound.as_ref().ok_or("stale_binding")?, &profile, conn)
+            self.prepare_media(x, bound.as_ref().ok_or("stale_binding")?, &profile, &conn)
                 .await?
         } else {
             media::Batch::default()
@@ -750,7 +755,16 @@ impl Route<'_> {
                     .skip(offset)
                     .take(limit + 1)
                     .map(|v| {
-                        self.entry(h, &v.workspace_id, &v.native_session_id, &v.title, !v.owned)
+                        let granted = conn.permits(remote, &v.workspace_id, true, false);
+                        let managed =
+                            matches!(&*conn,LocalConnection::Executor(rt) if rt.managed());
+                        self.entry(
+                            h,
+                            &v.workspace_id,
+                            &v.native_session_id,
+                            &v.title,
+                            !granted || v.busy || (!managed && !v.owned),
+                        )
                     })
                     .collect::<Vec<_>>();
                 let more = sessions.len() > limit;
@@ -897,6 +911,9 @@ impl Route<'_> {
             }
         };
         drop(slot);
+        if !Arc::ptr_eq(&conn, &self.connection(h)?) {
+            return Err("grant_denied");
+        }
         self.check().await?;
         if !x.matches(&reply) {
             return Err(if x.is_mutation() {
@@ -933,6 +950,12 @@ impl Route<'_> {
         head: String,
     ) -> R<Value> {
         self.check().await?;
+        self.allowed(
+            &b.host,
+            &b.workspace,
+            b.mode == "continue",
+            x.op == "session.create",
+        )?;
         b.generation = s(&m, "profile_id");
         self.project(&mut m, &b.host, &b.workspace, b.mode == "continue");
         b.profile_epoch = s(&m, "profile_epoch");

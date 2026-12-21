@@ -84,6 +84,10 @@ enum Job {
     Client(ClientJob),
     Ingress(IngressJob),
     RevokeMember(String, oneshot::Sender<u64>),
+    Mount(
+        Option<HostRuntime>,
+        oneshot::Sender<Result<(), GatewayError>>,
+    ),
     InstallHost(HostRuntime, oneshot::Sender<()>),
     Stop,
 }
@@ -98,6 +102,7 @@ struct ClientJob {
 }
 
 struct Execution {
+    generation: Option<Arc<()>>,
     requester: String,
     context: AttemptContext,
     outcome: TurnOutcome,
@@ -130,6 +135,7 @@ fn submit_reply(outcome: TurnOutcome) -> Result<EncodedReply, GatewayError> {
 
 fn execute_attempt(executor: &mut dyn Executor, client: &IngressClient, execution: Execution) {
     let Execution {
+        generation: _generation,
         requester,
         context,
         mut outcome,
@@ -210,7 +216,11 @@ impl CoreService {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (done_tx, done_rx) = oneshot::channel();
         let mut finished = vec![done_rx];
-        let executor = if let Some(mut executor) = config.executor {
+        let hot = crate::host_bridge::HotExecutor::default();
+        let slot = hot.clone();
+        let dynamic = config.executor.is_none();
+        let executor = {
+            let mut executor = config.executor.unwrap_or_else(|| Box::new(hot));
             let (dispatch, mut pending) = mpsc::channel(EXECUTOR_QUEUE_DEPTH);
             let (finished_tx, finished_rx) = oneshot::channel();
             let client = IngressClient(sender.clone());
@@ -225,8 +235,6 @@ impl CoreService {
                 .map_err(|_| GatewayError::unavailable())?;
             finished.push(finished_rx);
             Some(dispatch)
-        } else {
-            None
         };
 
         std::thread::Builder::new()
@@ -243,6 +251,7 @@ impl CoreService {
                 let Ok(core) = core else { return };
                 let mut node = Node {
                     core,
+                    dynamic,
                     authority: config.authority,
                     executor,
                     host: None,
@@ -253,6 +262,32 @@ impl CoreService {
                         Job::Ingress(operation) => operation(&node),
                         Job::RevokeMember(requester, reply) => {
                             let _ = reply.send(node.authority.revoke_member(&requester));
+                        }
+                        Job::Mount(host, reply) => {
+                            let roots = host
+                                .as_ref()
+                                .map(|rt| {
+                                    rt.settings()
+                                        .workspace_peers()
+                                        .into_iter()
+                                        .map(|(w, p, v)| {
+                                            let peers = v
+                                                .into_iter()
+                                                .filter(|peer| rt.settings().can_read(&w, *peer))
+                                                .map(|peer| peer.to_string())
+                                                .collect();
+                                            (w, p, peers)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let result = node
+                                .authority
+                                .attach_workspaces(roots)
+                                .map_err(|_| GatewayError::unavailable());
+                            node.host = host.filter(|_| result.is_ok());
+                            *slot.0.lock().unwrap() = node.host.clone();
+                            let _ = reply.send(result);
                         }
                         Job::InstallHost(host, reply) => {
                             node.host = Some(host);
@@ -381,6 +416,11 @@ impl CoreService {
         response.await.map_err(|_| GatewayError::unavailable())
     }
 
+    pub(crate) async fn mount(&self, host: Option<HostRuntime>) -> Result<(), GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(Job::Mount(host, tx))?;
+        rx.await.map_err(|_| GatewayError::unavailable())?
+    }
     pub(crate) async fn install_host(&self, host: HostRuntime) -> Result<(), GatewayError> {
         let (reply, response) = oneshot::channel();
         self.enqueue(Job::InstallHost(host, reply))?;
@@ -423,6 +463,7 @@ impl Drop for CoreService {
 }
 
 struct Node {
+    dynamic: bool,
     core: NodeCore,
     authority: Authority,
     executor: Option<mpsc::Sender<Execution>>,
@@ -495,6 +536,9 @@ impl Node {
         let admission = (|| {
             self.authority.check_member(&requester)?;
             let host_binding = self.core.host_binding(session_id)?;
+            if self.dynamic && host_binding.is_none() {
+                return Err(GatewayError::unavailable());
+            }
             if admit_only && host_binding.is_none() {
                 return Err(GatewayError::new(
                     ErrorCode::UnsupportedCapability,
@@ -611,6 +655,11 @@ impl Node {
                 if let Some(mut context) = admission.dispatch {
                     context.attachments = ready;
                     permit.expect("dispatch capacity reserved").send(Execution {
+                        generation: self
+                            .host
+                            .as_ref()
+                            .filter(|h| h.managed())
+                            .map(HostRuntime::pin_job),
                         requester,
                         context,
                         outcome: admission.outcome,

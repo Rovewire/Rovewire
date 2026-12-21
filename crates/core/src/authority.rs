@@ -67,6 +67,7 @@ pub struct Authority {
     members: BTreeSet<String>,
     workspaces: BTreeMap<String, PathBuf>,
     workspace_grants: BTreeSet<(String, String)>,
+    attached: BTreeMap<String, (PathBuf, BTreeSet<String>)>,
     revoked_members: BTreeSet<String>,
     revoked_grants: BTreeSet<(String, String)>,
     revocations: Vec<RevocationRecord>,
@@ -84,6 +85,24 @@ impl Authority {
         }
     }
 
+    /// Replace the runtime overlay atomically. Static grants and member revocations survive.
+    pub fn attach_workspaces(
+        &mut self,
+        roots: Vec<(String, PathBuf, Vec<String>)>,
+    ) -> Result<(), CoreError> {
+        self.attached.clear();
+        if roots
+            .iter()
+            .any(|(id, root, _)| self.workspaces.get(id).is_some_and(|p| p != root))
+        {
+            return Err(CoreError::WorkspaceDenied);
+        }
+        self.attached = roots
+            .into_iter()
+            .map(|(id, path, peers)| (id, (path, peers.into_iter().collect())))
+            .collect();
+        Ok(())
+    }
     pub fn add_member(&mut self, requester: &str) {
         self.members.insert(requester.to_string());
     }
@@ -165,8 +184,12 @@ impl Authority {
         {
             Access::Revoked
         } else if self
-            .workspace_grants
-            .contains(&(requester.to_string(), workspace_id.to_string()))
+            .attached
+            .get(workspace_id)
+            .is_some_and(|(_, peers)| peers.contains(requester))
+            || self
+                .workspace_grants
+                .contains(&(requester.to_string(), workspace_id.to_string()))
         {
             Access::Active
         } else {
@@ -221,6 +244,7 @@ impl Authority {
         let root = self
             .workspaces
             .get(workspace_id)
+            .or_else(|| self.attached.get(workspace_id).map(|(p, _)| p))
             .ok_or(CoreError::WorkspaceDenied)?;
         root.canonicalize().map_err(|_| CoreError::WorkspaceDenied)
     }
@@ -278,5 +302,37 @@ impl AgentProfile {
     pub fn to_canonical_json(&self) -> String {
         let value = serde_json::to_value(self).expect("profile serialization is infallible");
         canonical_json(&value)
+    }
+}
+
+#[cfg(test)]
+mod attached_tests {
+    use super::*;
+    #[test]
+    fn runtime_removal_and_conflicts_do_not_restore_revoked_or_widen_static_access() {
+        let mut a = Authority::default();
+        a.add_member("peer");
+        a.add_workspace("static", PathBuf::from("root"));
+        a.grant_workspace("peer", "static");
+        let runtime = || {
+            (
+                "dynamic".into(),
+                PathBuf::from("project"),
+                vec!["peer".into()],
+            )
+        };
+        a.attach_workspaces(vec![runtime()]).unwrap();
+        assert!(a.check_workspace("peer", "dynamic").is_ok());
+        assert!(
+            a.attach_workspaces(vec![("static".into(), PathBuf::from("different"), vec![])])
+                .is_err()
+        );
+        assert!(a.check_workspace("peer", "dynamic").is_err());
+        assert!(a.check_workspace("peer", "static").is_ok());
+        a.revoke_workspace("peer", "dynamic");
+        a.attach_workspaces(vec![runtime()]).unwrap();
+        assert_eq!(a.workspace_access("peer", "dynamic"), Access::Revoked);
+        a.attach_workspaces(vec![]).unwrap();
+        assert!(a.check_workspace("peer", "static").is_ok());
     }
 }

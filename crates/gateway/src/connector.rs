@@ -12,12 +12,18 @@ impl Connection {
     pub fn visible(&self, peer: EndpointId) -> bool {
         match self {
             Self::Framed(h) => h.visible(peer),
-            Self::Executor(rt) => rt.settings().authorized_peers().contains(&peer.to_string()),
+            Self::Executor(rt) => {
+                rt.managed() || rt.settings().authorized_peers().contains(&peer.to_string())
+            }
         }
     }
     pub fn permits(&self, peer: EndpointId, w: &str, write: bool, create: bool) -> bool {
         match self {
-            Self::Framed(h) => h.can_access(peer, w) && (!create || h.can_create(peer, w)),
+            Self::Framed(h) => {
+                h.can_access(peer, w)
+                    && (!write || h.can_write(peer, w))
+                    && (!create || h.can_create(peer, w))
+            }
             Self::Executor(rt) => {
                 let p = rt.settings();
                 p.can_read(w, peer)
