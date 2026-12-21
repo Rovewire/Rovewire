@@ -921,3 +921,52 @@ test('steer-first keyboard mapping never starts an idle queued message or change
   assert.equal(sendMode(session),'start');
   assert.equal(sendMode(session,true),undefined);
 });
+
+test('desktop waits for gateway events and leaves empty installations and directories idle', async () => {
+  const { recovery, calls, timers, status, store, catalog } = recoveryFixture();
+  Object.assign(status, {workbench:{state:'ready'}, ready:false, agents:{}, gateway:{state:'starting'}});
+  await recovery.open();
+  for (const state of ['error','ready']) {
+    status.gateway.state = state;
+    await recovery.check();
+    assert.equal(store.activeKey, null);
+    assert.deepEqual(store.catalog.sessions, []);
+    assert.equal(timers.size, 0);
+    assert.equal(store.drafts.before, 'unsent text');
+  }
+  assert.deepEqual(calls, ['status','status','status']);
+  status.agents.agent = {connected:true};
+  catalog.workspaces = [];
+  await recovery.check();
+  assert.deepEqual(calls.slice(3), ['status','catalog']);
+  assert.equal(store.activeKey, null);
+  assert.equal(timers.size, 0);
+});
+
+test('authenticated shutdown accepts a terminal HTTP response after the SSE client has closed', async t => {
+  const original = globalThis.EventSource;
+  let events;
+  t.after(() => {
+    if (original) globalThis.EventSource = original;
+    else delete globalThis.EventSource;
+  });
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+    close() {}
+  };
+  const transport = createHttpTransport();
+  let stopped = false;
+  transport.connectEvents({onShutdown() { stopped = true; }});
+  events.dispatchEvent(new MessageEvent('hello', {data:JSON.stringify({id:'owner',revision:3})}));
+  t.mock.method(globalThis,'fetch',async (path, options) => {
+    if (path === '/status') return Response.json({revision:3,method:'host_exchange',capability:'host_session_v1_r3'},
+      {headers:{'X-Rovewire-Session':'session-one'}});
+    assert.equal(path,'/api/shutdown');
+    assert.equal(options.headers['X-Rovewire-Session'],'session-one');
+    events.dispatchEvent(new Event('service.stopping'));
+    return Response.json({status:'stopping'},{status:202});
+  });
+  await transport.getStatus();
+  assert.deepEqual(await transport.shutdown(),{status:'stopping'});
+  assert.equal(stopped,true);
+});

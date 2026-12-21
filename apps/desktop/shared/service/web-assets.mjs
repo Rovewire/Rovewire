@@ -1,7 +1,8 @@
 import { resolve } from 'node:path';
-import { repoRoot, webAppDir, uiPackageDir } from './paths.mjs';
+import { layout } from './layout.mjs';
+import { readFileSync } from 'node:fs';
 
-const brandDir = resolve(repoRoot, 'assets/brand/kit/01-Swift-vector');
+const { webAppDir, uiPackageDir, brandDir } = layout;
 const index = { file: resolve(webAppDir, 'index.html'), type: 'text/html' };
 
 // Only publish the workbench entry and its dependency graph. Files placed next
@@ -10,8 +11,8 @@ const assets = new Map([
   ['/', index],
   ['/index.html', index],
   ['/app.js', { file: resolve(webAppDir, 'app.js'), type: 'text/javascript' }],
-  ['/favicon.svg', { file: resolve(brandDir, 'app-icon-dark.svg'), type: 'image/svg+xml' }],
-  ['/wordmark.svg', { file: resolve(brandDir, 'horizontal-black.svg'), type: 'image/svg+xml' }],
+  ['/favicon.svg', { file: brandDir ? resolve(brandDir, 'app-icon-dark.svg') : resolve(webAppDir, 'favicon.svg'), type: 'image/svg+xml' }],
+  ['/wordmark.svg', { file: brandDir ? resolve(brandDir, 'horizontal-black.svg') : resolve(webAppDir, 'wordmark.svg'), type: 'image/svg+xml' }],
   ['/packages/ui/style.css', { file: resolve(uiPackageDir, 'style.css'), type: 'text/css' }],
 ]);
 
@@ -26,4 +27,15 @@ for (const name of [
 
 export function workbenchAsset(pathname) {
   return assets.get(pathname);
+}
+
+export function loadAssets() {
+  for (const asset of new Set(assets.values())) {
+    asset.bytes = readFileSync(asset.file);
+    if (!asset.bytes.length) throw Error('Empty web asset');
+  }
+}
+
+export function webAssets() {
+  return assets.entries();
 }

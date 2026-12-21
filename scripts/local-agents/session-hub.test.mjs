@@ -1,8 +1,9 @@
+import './test-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
-import {grantAttachments} from './files.mjs';
+import {SessionHub, renderHistoryRecords} from '../../apps/desktop/shared/service/session-hub.mjs';
+import {grantAttachments} from '../../apps/desktop/shared/service/files.mjs';
 import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
 import {hasUserEcho} from '../../packages/ui/state.js';

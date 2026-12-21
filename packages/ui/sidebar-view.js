@@ -13,7 +13,7 @@ import {
   themeIcon,
 } from './icons.js';
 import {
-  formatRelativeTime,
+  formatRelativeTime, waitingForAgent,
   getHostEntries,
   groupSessionsByWorkspace,
   hostLabel,
@@ -212,7 +212,8 @@ export function createSidebarView(rootEl, callbacks) {
 
   function renderSettings(store, hosts) {
     const online = hosts.filter(h => h.connected).length;
-    const warning = !store.sseConnected ? '正在重连' : online < hosts.length ? '部分 Agent 离线' : '';
+    const warning = !store.sseConnected ? '正在重连'
+      : store.status?.gateway?.state === 'error' ? '网关不可用' : online < hosts.length ? '部分 Agent 离线' : '';
     const toggle = el('button', {
       id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
       'aria-expanded': String(store.settingsOpen),
@@ -223,6 +224,7 @@ export function createSidebarView(rootEl, callbacks) {
     }, el('span', { class: 'settings-gear', 'aria-hidden': 'true', text: '⚙︎' }), '设置',
     warning && el('span', { class: 'status-dot is-warn', role: 'status', title: warning, 'aria-label': warning }));
 
+    const summary = warning || (hosts.length ? String(online) + '/' + hosts.length : '暂无 Agent');
     const panel = store.settingsOpen && el('div', {
       class: 'popover-panel settings-panel', role: 'group', 'aria-label': '设置',
       onclick: event => event.stopPropagation(),
@@ -239,7 +241,10 @@ export function createSidebarView(rootEl, callbacks) {
       title: hosts.map(h => `${h.label} · ${h.connected ? '已连接' : '离线'}`).join('\n'),
       onclick: () => callbacks.onToggleDiagnostics?.('overview'),
     }, pulseIcon(18), '连接与诊断',
-    el('span', { class: 'footer-host-count', text: warning || `${online}/${hosts.length}` })));
+    el('span', { class: 'footer-host-count', text: summary })),
+    callbacks.onShutdown && el('button', {
+      id:'shutdown-btn', class:'btn-ghost settings-row', type:'button', onclick:callbacks.onShutdown,
+    }, '退出 Rovewire'));
     return el('div', { class: 'sidebar-footer' }, toggle, panel);
   }
 
@@ -264,7 +269,7 @@ export function createSidebarView(rootEl, callbacks) {
         id: 'new-session-btn',
         class: 'btn-secondary sidebar-new-btn',
         type: 'button',
-        disabled: store.selectingSession,
+        disabled: store.selectingSession || waitingForAgent(store.status),
         'aria-expanded': String(store.newSessionPopoverOpen),
         onclick: (e) => {
           e.stopPropagation();
@@ -315,7 +320,7 @@ export function createSidebarView(rootEl, callbacks) {
     if (!store.catalog && !store.catalogError) {
       listChildren.push(el('div', { class: 'sidebar-empty', text: '正在加载会话目录…' }));
     } else if (store.catalog && !groups.length) {
-      const emptyMsg = store.statusFilter === 'awaiting'
+      const emptyMsg = waitingForAgent(store.status) ? '暂无会话' : store.statusFilter === 'awaiting'
         ? '暂无待处理会话'
         : store.statusFilter === 'running'
           ? '当前没有运行中的对话'

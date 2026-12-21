@@ -1,8 +1,9 @@
+import { uiModule } from './layout.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readHistoryWindow } from './history-window.mjs';
-import { mergeLive } from '../../packages/ui/session-stream.js';
-import { attachmentPolicy } from '../../packages/ui/attachments.js';
+const { mergeLive } = await uiModule('session-stream');
+const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 const SESSION_LIMIT = 16;
@@ -140,7 +141,7 @@ export class SessionHub {
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
-  constructor({call, attachments, refs, state, getTargets, labels = {}}) {
+  constructor({call, attachments, refs = {}, state = {}, getTargets, labels = {}}) {
     Object.assign(this, {call, attachments, refs, state, getTargets, labels});
   }
 
@@ -160,7 +161,7 @@ export class SessionHub {
         version: manifest?.native_version, status: row.status, connected: row.status === 'connected' && !!manifest,
         credentials: row.credentials, proof: row.proof};
     }
-    return {...this.state, hosts, environment:'本机 · ' + process.platform,
+    return {...this.state, agents:hosts, hosts, environment:'本机 · ' + process.platform,
       failures:this.failures ?? [], method:'host_exchange', revision:3,
       capability:'host_session_v1_r3'};
   }
@@ -483,14 +484,14 @@ export class SessionHub {
     const client = {res, key:null};
     this.clients.set(id,client);
     res.on('close', () => { this.clients.delete(id); this.unwatch(client.key); });
-    this.event(client, 'hello', {id, revision:3});
+    this.event(client, 'hello', {id, ...this.statusPayload()});
   }
   event(client, name, data) {
     const res = client.res;
     if (!res.writableEnded && !res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n')) res.destroy();
   }
   broadcast(type) {
-    if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', {});
+    if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', this.statusPayload());
   }
   hint(e) {
     for (const c of this.clients.values()) if (c.key === e.key) this.event(c, 'changed', {binding_id:e.key});
@@ -555,7 +556,10 @@ export class SessionHub {
   }
   close() {
     for (const e of this.sessions.values()) e.controller?.abort();
-    for (const c of this.clients.values()) c.res.end();
+    for (const c of this.clients.values()) {
+      this.event(c, 'service.stopping', {});
+      c.res.end();
+    }
     this.clients.clear();
   }
 }

@@ -10,9 +10,10 @@
 export function createHttpTransport({ baseUrl = '' } = {}) {
   const prefix = baseUrl.replace(/\/+$/, '');
 
-  let client, desired, subscribed;
+  let client, desired, subscribed, session;
   let updates = Promise.resolve();
   function resetClient(id) {
+    session = undefined;
     client = id;
     desired = subscribed = null;
     updates = Promise.resolve();
@@ -34,13 +35,16 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       method,
       signal, headers: { Accept: 'application/json', ...(client && {'X-Rovewire-Client':client}) },
     };
+    if (method === 'POST' && session) init.headers['X-Rovewire-Session'] = session;
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
     const res = await fetch(prefix + path, init);
     const data = await res.json().catch(() => ({}));
-    if (owner && owner !== client) {
+    // A successful shutdown can end the SSE stream before its HTTP reply arrives.
+    const stopping = path === '/api/shutdown' && res.status === 202 && data.status === 'stopping';
+    if (owner && owner !== client && !stopping) {
       throw Object.assign(Error('连接已切换，请检查操作结果。'), { effect: 'unknown' });
     }
     if (!res.ok) {
@@ -51,6 +55,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       err.data = data;
       throw err;
     }
+    if (path === '/status') session = res.headers?.get('X-Rovewire-Session');
     return data;
   }
 
@@ -59,6 +64,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
 
   return {
     subscribe,
+    shutdown() { return post('/api/shutdown'); },
     async getStatus() {
       const status = await get('/status');
       if (status.revision !== 3 || status.method !== 'host_exchange' || status.capability !== 'host_session_v1_r3')
@@ -202,6 +208,11 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
         // Only the workbench can decide which binding is valid for this service instance.
         resetClient(hello.id);
         handlers.onOpen?.();
+      });
+      es.addEventListener('service.stopping', () => {
+        es.close();
+        resetClient(null);
+        handlers.onShutdown?.();
       });
       es.onerror = () => { resetClient(null); handlers.onError?.(); };
       const eventNames = ['changed', 'status.changed'];

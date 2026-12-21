@@ -1,11 +1,9 @@
-param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native)
+param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native, [string]$AdapterIntegration)
 $ErrorActionPreference = 'Stop'
-$address = 'http://127.0.0.1:17860/'
+if ($AdapterIntegration) { $env:ROVEWIRE_ADAPTER_INTEGRATION = $AdapterIntegration }
 if ($Native) {
-    $hasInstallation = $env:ROVEWIRE_CODEX_INSTALLATION -or $env:ROVEWIRE_CLAUDE_CODE_INSTALLATION -or $env:ROVEWIRE_ANTIGRAVITY_INSTALLATION
-    if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $hasInstallation -or
-        -not $env:ROVEWIRE_GATEWAY_BIN -or -not $env:ROVEWIRE_ADAPTER_PACKAGES) {
-        throw 'Native mode requires explicit state, installation, Windows Gateway and Adapter packages.'
+    if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $env:ROVEWIRE_GATEWAY_BIN) {
+        throw 'Native mode requires explicit state and Windows Gateway.'
     }
     if ($env:ROVEWIRE_LOCAL_STATE.StartsWith('\') -or
         [IO.Path]::GetExtension($env:ROVEWIRE_GATEWAY_BIN) -ne '.exe') {
@@ -43,12 +41,9 @@ if ($Action -ne 'start') {
 & $wsl @arguments status | Out-Null
 $worker = $null
 if ($LASTEXITCODE -eq 3) {
-    $client = [Net.Sockets.TcpClient]::new()
-    try {
-        try { $client.Connect('127.0.0.1',17860) } catch [Net.Sockets.SocketException] {}
-        if ($client.Connected) { throw 'Port 17860 is occupied. No existing Rovewire owner.' }
-    } finally { $client.Dispose() }
-    $worker = Start-Process -FilePath $wsl -ArgumentList ($arguments + 'serve') -WindowStyle Hidden -PassThru
+    $serve = $arguments + 'serve'
+    if ($AdapterIntegration) { $serve += @('--adapter-integration', ('"' + $AdapterIntegration + '"')) }
+    $worker = Start-Process -FilePath $wsl -ArgumentList $serve -WindowStyle Hidden -PassThru
 }
 $timer = [Diagnostics.Stopwatch]::StartNew()
 do {
@@ -56,9 +51,10 @@ do {
     $code = $LASTEXITCODE
     if ($code -eq 0) {
         $localState = $local | ConvertFrom-Json
+        $address = $localState.workbench.url
         $remote = $null
         try { $remote = Invoke-RestMethod -Uri ($address + 'status') -TimeoutSec 2 -MaximumRedirection 0 } catch {}
-        if ($remote -and $remote.instance -eq $localState.instance -and $remote.ready) {
+        if ($remote -and $remote.instance -eq $localState.instance -and $remote.workbench.state -eq 'ready') {
             Write-Host "Rovewire $address PID $($localState.pid)"
             Start-Process -FilePath $address -WindowStyle Normal
             exit 0

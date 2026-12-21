@@ -2,17 +2,18 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatS
 import { randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { atomicJson as json } from './layout.mjs';
 import {mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
-import { here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
+import { development, common, gatewayDir, here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
-const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
 const secret = () => randomBytes(32).toString('hex');
 const profile = root + '/dsh/profiles/local';
 const agent = root + '/agent';
 const workspace = root + '/workspace';
-const pi = packages + '/pi';
+const pi = development && resolve(packages,'pi');
 const installations = ['pi', 'pi2'].map((host, index) => {
   const parts = ['local', 'Ubuntu', host, 'rw-local'];
   const [device, runtime_env, install_instance, host_config] = parts;
@@ -21,30 +22,32 @@ const installations = ['pi', 'pi2'].map((host, index) => {
   return { host, instance, ref, port: index ? 17865 : 17863, data: root + '/' + host + '-data',
     auth: root + '/' + host + '-auth', key: { device, runtime_env, install_instance, host_config } };
 });
-const native = process.env.ROVEWIRE_CODEX_INSTALLATION;
+const native = development && process.env.ROVEWIRE_CODEX_INSTALLATION;
 const nativeConfig = native && JSON.parse(readFileSync(resolve(native),'utf8'));
 const localModel = { provider, model, imageInput };
+const localHosts = development && process.platform !== 'win32';
 export const labels = {
-  ...(process.platform === 'win32' ? {} : {
+  ...(localHosts && existsSync(resolve(packages,'dsh')) && {
     dsh:{label:'DSH', ref:'dsh:local', ports:[17861,17862], ipc:true, nativeUrl:'http://127.0.0.1:17861/', localModel},
-    ...Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port], localModel}])),
   }),
+  ...(localHosts && existsSync(pi) && Object.fromEntries(installations.map(i => [i.host, {label:i.host === 'pi' ? 'Pi' : 'Pi 2',ref:i.ref,ports:[i.port], localModel}]))),
   ...(native && {codex:{label:'Codex',ref:'codex:local',ports:[17866],isolated:true,runningEnterMode:'steer'}}),
-  ...cliLabels(),
+  ...(development && cliLabels()),
 };
 export const configFor = host => labels[host].cli ? cliConfig(host) : labels[host].isolated ? nativeConfig : {workspace};
 export const credentials = host => labels[host].isolated ? null : existsSync(credential(host));
 export async function bridge() {
-  const dist = resolve(packages, 'dsh/dist');
-  const transport = await import(pathToFileURL(resolve(dist,'gateway-transport.js')));
-  const schema = await import(pathToFileURL(resolve(dist,'manifest.js')));
-  return {GatewayTransport:transport.GatewayTransport,validRequest:schema.validRequest};
+  const api = await import(pathToFileURL(resolve(common, 'dist/index.js')));
+  if (api.hello?.revision !== 3 || !api.GatewayTransport || !api.validRequest)
+    throw Object.assign(Error(), {code:'invalid_common'});
+  return api;
 }
-const piExtension = here + 'pi-local-ext.js';
-export const config = root + '/gateway.json';
+const piExtension = development && resolve(here,'pi-local-ext.js');
+export const config = gatewayDir + '/gateway.json';
 export const piExtLog = root + '/pi-ext.log';
 
 export function prepare() {
+  if (!Object.keys(labels).length) return identityForBridge();
   for (const dir of [profile + '/node_modules', workspace, agent, root + '/sessions', ...installations.map(i => i.data), root + '/pi2-home',
     root + '/pi-home', root + '/dsh-home', root + '/tmp']) mkdirSync(dir, { recursive: true });
   for (const host of Object.keys(labels)) {
@@ -59,6 +62,8 @@ export function prepare() {
       'Purpose: Verify @ workspace file discovery and real file content reading on DSH and Pi.',
     ].join('\n') + '\n');
   }
+  const models = modelProfiles(localModel, baseURL);
+  if (labels.pi) json(agent + '/models.json', models.pi);
   if (!labels.dsh) return identityForBridge();
   const plugin = 'dsh-rovewire-local-status';
   const link = profile + '/node_modules/' + plugin;
@@ -73,9 +78,7 @@ export function prepare() {
   if (!existsSync(profile + '/package.json')) json(profile + '/package.json', { name: 'rw-local-profile', private: true,
     dependencies: { [plugin]: 'file:' + link },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app',plugin] } } });
-  const models = modelProfiles(localModel, baseURL);
   json(profile + '/cordis.patch.yml', models.dsh);
-  json(agent + '/models.json', models.pi);
   return identityForBridge();
 }
 
@@ -96,8 +99,15 @@ export function modelProfiles({ provider, model, imageInput }, baseURL) {
   } } };
   return { dsh, pi };
 }
-function identityForBridge() {
-  return execFileSync(gateway, ['bridge','--config',config,'--print-identity'], { encoding: 'utf8', windowsHide: true }).trim();
+async function identityForBridge() {
+  try {
+    const {stdout} = await promisify(execFile)(gateway, ['bridge','--config',config,'--print-identity'],
+      {encoding:'utf8', windowsHide:true, timeout:10000, cwd:gatewayDir});
+    if (!stdout.trim()) throw Error();
+    return stdout.trim();
+  } catch {
+    throw Object.assign(Error('Gateway identity unavailable'), {code:'gateway_identity_failed'});
+  }
 }
 
 export function stopHost(label, child) {
@@ -162,7 +172,7 @@ export function configure(identity, hosts) {
   const id=hosts.includes('dsh')?mounts.dsh[0].id:undefined;
   const peers=h=>Object.fromEntries((mounts[h]??[{id:"local"}]).map(m=>[m.id,[identity]]));
   const isolated = hosts.filter(h => labels[h]?.isolated);
-  json(config, { allowed_peers: [identity], bind_addr: ip + ':17864', relay: false, database: root + '/core-r3.sqlite',
+  json(config, { allowed_peers: [identity], bind_addr: ip + ':0', relay: false, database: gatewayDir + '/core-r3.sqlite',
     session_hosts: Object.fromEntries(isolated.map(h => [labels[h].ref, {
       address:ip+':'+labels[h].ports[0], token_file:root+'/'+h+'-auth',
       workspaces:peers(h), creation_grants:peers(h),

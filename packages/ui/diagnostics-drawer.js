@@ -22,7 +22,10 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     const hostEntries = getHostEntries(s, store.catalog);
     const nativeEntry = hostEntries.find((h) => h.nativeUrl);
 
-    const gwOk = s.gateway === 'connected';
+    const gwOk = s.gateway?.state === 'ready' || s.gateway === 'connected';
+    const gatewayText = gwOk ? 'Gateway 已连接'
+      : s.gateway?.state === 'starting' ? 'Gateway 正在启动'
+      : String(s.gateway?.error || s.gateway?.state || s.gateway || '状态未知');
     const summaryCard = el(
       'div',
       { class: 'diag-card' },
@@ -30,7 +33,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
         'div',
         { class: 'diag-card-head' },
         el('strong', { text: '运行环境' }),
-        el('span', { class: `diag-state ${gwOk ? 'is-good' : 'is-danger'}`, text: gwOk ? 'Gateway 已连接' : String(s.gateway || '状态未知') })
+        el('span', { class: `diag-state ${gwOk ? 'is-good' : 'is-danger'}`, text: gatewayText })
       ),
       el(
         'dl',

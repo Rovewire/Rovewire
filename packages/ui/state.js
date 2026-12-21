@@ -15,12 +15,12 @@ export const STORAGE_KEYS = {
 const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|local-[a-z0-9_-]+)$/i;
 
 /**
- * Dynamically enumerates host entries from `status.hosts` (with fallback to `catalog.hosts`).
+ * An explicit agents map supersedes previous catalogs, including when it is empty.
  * Eliminates hardcoded host arrays across all views.
  */
 export function getHostEntries(status, catalog = null) {
-  const statusHosts = status?.hosts && typeof status.hosts === 'object' ? status.hosts : null;
-  const catalogHosts = catalog?.hosts && typeof catalog.hosts === 'object' ? catalog.hosts : null;
+  const statusHosts = status?.agents ?? status?.hosts;
+  const catalogHosts = status?.agents ? null : catalog?.hosts;
 
   const entries = [];
   const seen = new Set();
@@ -71,7 +71,7 @@ export function getHostEntries(status, catalog = null) {
 export function hostLabel(host, status = null) {
   const raw = String(host || '').trim();
   if (!raw) return 'Agent';
-  const fromStatus = status?.hosts?.[raw]?.label;
+  const fromStatus = (status?.agents ?? status?.hosts)?.[raw]?.label;
   if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim();
   return raw.toUpperCase();
 }
@@ -543,4 +543,21 @@ export function createStore() {
       return { host: saved.host, workspaceId: saved.workspaceId, nativeHandle: saved.nativeHandle, mode };
     },
   };
+}
+
+export function gatewayReady(status) {
+  return status?.gateway?.state ? status.gateway.state === 'ready' : Boolean(status?.ready);
+}
+
+export function waitingForAgent(status) {
+  return status?.workbench?.state === 'ready' &&
+    (!gatewayReady(status) || Object.keys(status.agents ?? status.hosts ?? {}).length === 0);
+}
+
+export function workbenchHint(status) {
+  if (!waitingForAgent(status)) return '';
+  if (status.gateway?.state === 'error') return '本机网关不可用，请打开「设置」中的「连接与诊断」查看原因。';
+  if (status.gateway?.state === 'starting') return '正在连接本机网关…';
+  if (status.agents && !Object.keys(status.agents).length) return '尚未配置 Agent。接入 Agent 后即可新建会话。';
+  return '';
 }

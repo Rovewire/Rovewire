@@ -11,7 +11,7 @@ import { createSessionRecovery } from '../../packages/ui/session-recovery.js';
 import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
-  createStore, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
+  createStore, gatewayReady, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
@@ -161,7 +161,7 @@ async function fetchCatalog() {
 }
 
 async function loadMoreCatalog(hostKey, pageToken) {
-  if (!store.sseConnected || !store.status?.ready || !store.catalog) return;
+  if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   const catalog = store.catalog;
   const request = catalogRequest;
   try {
@@ -379,7 +379,7 @@ function activateSession(session, view = 'conversation') {
 }
 
 async function selectSession(host, action, request) {
-  if (!store.sseConnected || !store.status?.ready || !store.catalog) return;
+  if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   recovery.select();
   const gen = ++store.selectionGen;
   store.selectingSession = true;
@@ -1181,7 +1181,7 @@ async function handleFilesPicked(files, key) {
       for (let n = 0; n < bytes.length; n += 24576) {
         blocks.push(btoa(String.fromCharCode(...bytes.subarray(n, n + 24576))));
       }
-      if (!store.sseConnected || !store.status?.ready || store.status.instance !== instance) {
+      if (!store.sseConnected || !gatewayReady(store.status) || store.status.instance !== instance) {
         throw Error('本机服务已断开或重启，请重新选择文件。');
       }
       const meta = await transport.deliverFile({
@@ -1254,6 +1254,13 @@ const sidebarView = createSidebarView(sidebarRoot, {
     }
     togglePopover('newSessionPopoverOpen');
     sidebarRoot.querySelector('.launch-folder select')?.focus();
+  },
+  onShutdown: async () => {
+    if (!window.confirm('退出 Rovewire 将停止本机服务和正在运行的任务。确定退出吗？')) return;
+    try {
+      await transport.shutdown();
+      showShutdown();
+    } catch { setNotice('error', '退出失败，请检查本机服务。'); }
   },
   onToggleFilterPopover: () => {
     togglePopover('filterPopoverOpen');
@@ -1497,9 +1504,22 @@ const recovery = createSessionRecovery({
   },
 });
 
+let stopped = false;
+function showShutdown() {
+  if (stopped) return;
+  stopped = true;
+  events.close();
+  recovery.disconnect();
+  const message = document.createElement('p');
+  message.className = 'empty-stage';
+  message.textContent = '已请求退出 Rovewire，可以关闭此页面。';
+  document.body.replaceChildren(message);
+}
+
 renderAll();
-transport.connectEvents({
+const events = transport.connectEvents({
   onOpen: () => void recovery.open(),
+  onShutdown: showShutdown,
   onError: recovery.disconnect,
   onEvent: (type, msg) => {
     if (type === 'status.changed') {

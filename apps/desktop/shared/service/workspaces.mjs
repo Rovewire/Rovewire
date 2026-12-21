@@ -1,15 +1,24 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
-import { gateway, packages, piDist, root } from './paths.mjs';
+import { atomicJson } from './layout.mjs';
+import { gateway, packages, piDist, root, settingsFile as registry, development } from './paths.mjs';
 
-const registry = join(root,'workspaces.json');
+
 const load = (host, module) => import(pathToFileURL(resolve(packages,host,'dist',module+'.js')));
 const invalid = () => Object.assign(Error('工作目录不可用，请检查路径和授权范围'), {code:'workspace_unavailable'});
 export function settings() {
-  return existsSync(registry) ? JSON.parse(readFileSync(registry,'utf8')) : {roots:[],scopes:{}};
+  if (!existsSync(registry)) {
+    const defaults = {schema_version:1, roots:[], scopes:{}};
+    saveSettings(defaults);
+    return defaults;
+  }
+  const value = JSON.parse(readFileSync(registry,'utf8'));
+  if ((value.schema_version !== 1 && !(development && value.schema_version === undefined)) ||
+      !Array.isArray(value.roots) || !value.scopes || typeof value.scopes !== 'object')
+    throw Object.assign(Error(), {code:'invalid_settings'});
+  return value;
 }
 export function updateSettings(input, hosts) {
   const value = settings();
@@ -30,9 +39,7 @@ export function updateSettings(input, hosts) {
   return value;
 }
 export function saveSettings(value) {
-  const temp = registry+'.'+randomUUID();
-  writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o600});
-  renameSync(temp,registry);
+  atomicJson(registry, {...value, schema_version:1});
 }
 export function planMounts(executable, roots, installations) {
   const result=JSON.parse(execFileSync(executable,['workspace-plan'],{
@@ -40,7 +47,8 @@ export function planMounts(executable, roots, installations) {
     timeout:15000,maxBuffer:4*1024*1024,stdio:['pipe','pipe','pipe']
   }));
   for(const mounts of Object.values(result)){
-    for(const mount of mounts) mount.root=realpathSync(mount.root);
+    // Windows Gateway returns extended-length paths, including UNC shares.
+    for (const mount of mounts) mount.root = realpathSync.native(mount.root);
   }
   return result;
 }

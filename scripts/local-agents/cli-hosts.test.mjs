@@ -1,9 +1,10 @@
+import './test-ui.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { SessionHub, renderHistoryRecords } from './session-hub.mjs';
+import { SessionHub, renderHistoryRecords } from '../../apps/desktop/shared/service/session-hub.mjs';
 import { createStore, getHostEntries, workspaceChoices, launchTarget, reconcileCancelNotice } from '../../packages/ui/state.js';
 import { buildTimelineSegments } from '../../packages/ui/timeline-model.js';
 import { sendModes } from '../../packages/ui/session-stream.js';
@@ -100,8 +101,9 @@ test('isolated CLI launch profiles', async t => {
     process.env = before;
     await rm(dir, { recursive:true, force:true });
   });
-  const { cliLabels, takeClaudeEnvironment } = await import('./cli-hosts.mjs');
-  const { labels, configure, credentials, hostSpec, stopHost, controlGrants, config } = await import('./hosts.mjs');
+  await import('./development.mjs');
+  const { cliLabels, takeClaudeEnvironment } = await import('../../apps/desktop/shared/service/cli-hosts.mjs');
+  const { labels, configure, credentials, hostSpec, stopHost, controlGrants, config } = await import('../../apps/desktop/shared/service/hosts.mjs');
   const settings = {
     ANTHROPIC_BASE_URL:'https://example.invalid', ANTHROPIC_MODEL:'model-marker',
     ANTHROPIC_API_KEY:'key-marker', ANTHROPIC_AUTH_TOKEN:'token-marker',
@@ -187,7 +189,8 @@ test('isolated CLI launch profiles', async t => {
     const native = join(dir,'native.json');
     await writeFile(native,JSON.stringify(profiles.antigravity));
     process.env.ROVEWIRE_CODEX_INSTALLATION = native;
-    const mixed = await import('./hosts.mjs?mixed');
+    for (const name of ['dsh','pi']) await mkdir(join(packages,name));
+    const mixed = await import('../../apps/desktop/shared/service/hosts.mjs?mixed');
     const existing = process.platform === 'win32' ? [] : ['dsh','pi','pi2'];
     if (existing.length) await writeFile(join(root,'workspace-id'),'local-dsh');
     const targets = mixed.configure('peer',[...existing,'codex',...hosts]);

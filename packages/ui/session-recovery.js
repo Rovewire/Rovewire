@@ -1,4 +1,4 @@
-import { catalogSession } from './state.js';
+import { catalogSession, gatewayReady, waitingForAgent } from './state.js';
 
 const RECOVERY_PAGES = 8;
 const RECOVERY_TIMEOUT_MS = 5000;
@@ -50,10 +50,12 @@ function matches(session, saved, mode) {
 
 export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate,
   schedule = setTimeout, cancel = clearTimeout }) {
+  let pendingCheck = false;
   let saved = store.loadActivePointer();
   let epoch = 0, timer, checking = false, delay = 250, failure;
 
   function pause() {
+    pendingCheck = false;
     epoch++;
     cancel(timer);
     checking = false;
@@ -99,7 +101,8 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   }
 
   async function check() {
-    if (!store.sseConnected || checking) return;
+    if (!store.sseConnected) return;
+    if (checking) { pendingCheck = true; return; }
     cancel(timer);
     checking = true;
     const connection = epoch;
@@ -110,7 +113,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       const status = await transport.getStatus();
       if (!current()) return;
       const changed = store.status && status.instance !== store.status.instance;
-      if (store.bindingReady && (changed || !status.ready)) return open();
+      if (store.bindingReady && (changed || !gatewayReady(status) || waitingForAgent(status))) return open();
       store.status = status;
       if (store.bindingReady) return render();
       if (changed) {
@@ -125,15 +128,26 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         store.outgoing.clear();
         store.notice = null;
       }
+      if (waitingForAgent(status)) {
+        store.activeKey = null;
+        if (store.notice === failure) store.notice = null;
+        applyCatalog({hosts:{}, workspaces:[], sessions:[], environment:status.environment});
+        return render();
+      }
       if (status.startupFailed) {
         store.catalogError = true;
         return unavailable('本机服务启动失败。请检查服务后刷新列表，草稿仍保存在本机。');
       }
-      if (!status.ready) return wait();
+      if (!gatewayReady(status)) return wait();
       const catalog = await transport.getCatalog();
       if (!current()) return;
       if (store.notice === failure) store.notice = null;
       applyCatalog(catalog);
+      if (status.workbench && !catalog.workspaces?.length) {
+        store.activeKey = null;
+        store.bindingReady = true;
+        return render();
+      }
       if (!saved) {
         store.bindingReady = true;
         return render();
@@ -194,7 +208,13 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       store.catalogError = !store.catalog;
       unavailable('未能恢复连接。请刷新列表后重新打开会话，草稿仍保存在本机。');
     } finally {
-      if (connection === epoch) checking = false;
+      if (connection === epoch) {
+        checking = false;
+        if (pendingCheck) {
+          pendingCheck = false;
+          void check();
+        }
+      }
     }
   }
 
@@ -202,6 +222,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     if (!store.bindingReady) store.activeKey = null;
     saved = null;
     store.bindingReady = true;
+    pendingCheck = false;
     epoch++;
     checking = false;
     cancel(timer);

@@ -31,7 +31,7 @@ import {
 import { renderMarkdown } from './markdown.js';
 import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
 import { renderSessionLauncher } from './session-launcher.js';
-import { hasUserEcho, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
+import { workbenchHint, hasUserEcho, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
 
 /**
  * Renders unified diff text with subtle color-coded added/removed/hunk lines.
@@ -173,12 +173,13 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function renderEmptyStage(store) {
+    const hint = workbenchHint(store.status);
     return el('div', { class: 'empty-stage' },
       el('div', { class: 'launch-panel' },
         rovewireMark(50),
-        el('h1', { text: '新建会话' }),
-        el('p', { text: '选择工作目录，然后选择要使用的 Agent。' }),
-        renderSessionLauncher(store, callbacks),
+        el('h1', { text: hint ? 'Rovewire' : '新建会话' }),
+        el('p', { text: hint || '选择工作目录，然后选择要使用的 Agent。' }),
+        !hint && renderSessionLauncher(store, callbacks),
         store.notice && el('div', {
           class: 'launch-message',
           role: store.notice.kind === 'error' ? 'alert' : 'status',

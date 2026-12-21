@@ -1,3 +1,4 @@
+import './development.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -18,7 +19,7 @@ test('generated DSH and Pi profiles enable image input only for an explicit opt-
   });
   delete process.env.ROVEWIRE_CODEX_INSTALLATION;
   process.env.ROVEWIRE_LOCAL_STATE = dir;
-  const { modelProfiles } = await import('./hosts.mjs');
+  const { modelProfiles } = await import('../../apps/desktop/shared/service/hosts.mjs');
   const cases = [
     [{}, undefined, false],
     [{ imageInput: 'true' }, undefined, false],
