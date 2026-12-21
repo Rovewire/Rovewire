@@ -2715,6 +2715,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rovewire-desktop-launcher"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rovewire-gateway"
 version = "0.1.0"
 dependencies = [

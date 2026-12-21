@@ -1,0 +1,48 @@
+use crate::{ipc::Frame, layout::Layout};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileIdentity {
+    pub volume: u64,
+    pub file: [u8; 16],
+}
+
+pub enum Instance<G> {
+    Primary(G),
+    Notified,
+}
+
+/// Drop must revoke ownership of the entire tree even on a transport failure.
+pub trait OwnedService {
+    /// Bound the initial handshake and surface child exit even before connect.
+    fn receive(&mut self, starting: bool, wake: &mut dyn FnMut()) -> io::Result<Frame>;
+    fn send(&mut self, frame: &Frame) -> io::Result<()>;
+    /// Allow a bounded grace period after the shutdown reply, then reap the tree.
+    fn finish(self) -> io::Result<()>;
+}
+
+pub trait DesktopPlatform {
+    type Guard;
+    type Service: OwnedService;
+
+    fn user_data_dir(&self) -> io::Result<PathBuf>;
+    fn file_identity(&self, path: &Path) -> io::Result<FileIdentity>;
+    fn acquire_instance(&self) -> io::Result<Instance<Self::Guard>>;
+    fn open_browser(&self, url: &str) -> io::Result<()>;
+    /// Deliver the token only through a private inherited handle.
+    fn spawn_owned(
+        &self,
+        guard: Self::Guard,
+        layout: &Layout,
+        instance_id: &str,
+        token: &str,
+    ) -> io::Result<Self::Service>;
+}
+
+/// Reserved for P2. The caller owns staging, verification and publication.
+pub trait DownloadBackend {
+    fn download(&self, url: &str, destination: &mut dyn io::Write) -> io::Result<()>;
+}
