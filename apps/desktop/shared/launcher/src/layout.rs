@@ -85,7 +85,7 @@ impl Layout {
     }
 
     pub(crate) fn prepare(&self, platform: &impl DesktopPlatform) -> io::Result<()> {
-        for file in [self.node(), self.gateway(), self.service()] {
+        for file in [self.node(), self.service()] {
             if !file.is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,

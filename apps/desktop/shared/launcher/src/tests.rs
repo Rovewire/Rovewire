@@ -385,16 +385,47 @@ fn duplicate_request_closes_transport_without_repeating_effect() {
     assert_eq!(m.trace.replies.borrow().len(), 2);
 }
 #[test]
-fn secondary_only_notifies_and_missing_assets_prevent_spawn() {
+fn secondary_only_notifies() {
     let mut m = Mock::new();
     m.primary = false;
     run(&m, &m.layout()).unwrap();
-    m.primary = true;
-    fs::remove_file(m.layout().service()).unwrap();
-    assert!(run(&m, &m.layout()).is_err());
     assert!(m.trace.calls.borrow().is_empty());
     assert!(!m.data.exists());
 }
+
+#[test]
+fn missing_required_assets_prevent_spawn() {
+    for asset in [
+        Layout::node,
+        Layout::service,
+        Layout::web,
+        Layout::resources,
+    ] {
+        let m = Mock::new();
+        let path = asset(&m.layout());
+        if path.is_dir() {
+            fs::remove_dir(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(
+            run(&m, &m.layout()).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(m.trace.calls.borrow().is_empty());
+        assert!(!m.data.exists());
+    }
+}
+
+#[test]
+fn missing_gateway_still_opens_the_workbench() {
+    let m = Mock::new();
+    fs::remove_file(m.layout().gateway()).unwrap();
+    m.queue([ready(), shutdown()]);
+    run(&m, &m.layout()).unwrap();
+    assert_eq!(*m.trace.calls.borrow(), ["spawn", URL, "finish", "drop"]);
+}
+
 #[test]
 fn program_is_read_only_and_config_is_versioned_and_replaced() {
     let mut m = Mock::new();
