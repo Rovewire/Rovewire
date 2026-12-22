@@ -1,3 +1,4 @@
+import { syncButton } from './agent-connections.js';
 import { renderSessionLauncher } from './session-launcher.js';
 import { el, reveal, toggleDisclosure, retirePanel } from './dom.js';
 import {
@@ -39,6 +40,9 @@ export function createSidebarView(rootEl, callbacks) {
     title: '搜索会话 (Ctrl / ⌘ K)', 'aria-label': '搜索会话', 'aria-expanded': 'false',
     'aria-controls': 'sidebar-search', onclick: () => toggleSearch(true),
   }, searchIcon(18));
+  const addButton=el('button',{type:'button',class:'btn-ghost icon-only compact folder-add',
+    'aria-label':'添加工作区',title:'添加工作区',onclick:()=>callbacks.onDirectory('workspace')},
+    folderIcon(19),plusIcon(11));
   const brand = el('div', { class: 'sidebar-brand-content' },
     el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 122, height: 32 }),
     searchButton);
@@ -52,9 +56,11 @@ export function createSidebarView(rootEl, callbacks) {
   const header = el('div', { class: 'sidebar-top' },
     el('div', { class: 'sidebar-header-tools' }, brandRow, filterWrap));
 
+  const tools=el('div',{class:'workspace-tools'},el('span',{text:'工作区'}));
   function toggleSearch(open) {
     if (open !== searchOpen) {
       searchOpen = open;
+      if(tools.isConnected)searchButton.hidden=open;
       brand.inert = open;
       searchBox.inert = !open;
       searchButton.setAttribute('aria-expanded', String(open));
@@ -264,6 +270,15 @@ export function createSidebarView(rootEl, callbacks) {
       }
     );
 
+    const managed=store.status?.connections;
+    const dirs=managed?.directories||[];
+    const idle=!store.searchQuery.trim()&&!store.hostFilter&&store.statusFilter==='all';
+    if(managed&&idle){
+      for(const {id,path} of dirs){
+        if(!groups.some(g=>g.groupKey==='group:'+id))groups.push({id:'dir:group:'+id,
+          groupKey:'group:'+id,name:path.split(/[\\/]/).pop(),fullPath:path,items:[]});
+      }
+    }
     const newBtn = el(
       'button',
       {
@@ -315,6 +330,14 @@ export function createSidebarView(rootEl, callbacks) {
       }));
     }
 
+    if(managed&&idle&&store.catalog&&!store.catalog.sessions.length){
+      const agents=managed.installations.filter(r=>r.connected);
+      if(agents.length)listChildren.push(el('div',{class:'workspace-empty'},
+        ...agents.map(r=>el('div',{},agentIcon(r.label,17),el('span',{text:r.label}),
+          syncButton(r,callbacks.onDirectory,managed.updating))),
+        el('button',{type:'button',class:'btn-ghost',text:'添加工作区',disabled:managed.updating,
+          onclick:()=>callbacks.onDirectory('workspace')})));
+    }
     if (store.catalogError) {
       listChildren.push(el('div', { class: 'sidebar-empty', role: 'alert', text: '目录刷新失败，请重试' }));
     }
@@ -328,7 +351,7 @@ export function createSidebarView(rootEl, callbacks) {
           : store.searchQuery.trim()
             ? '未找到匹配的会话'
             : '暂无历史会话，点击上方「新建会话」开始';
-      listChildren.push(el('div', { class: 'sidebar-empty', text: emptyMsg }));
+      if(!managed||!idle||!managed.installations.some(r=>r.connected))listChildren.push(el('div', { class: 'sidebar-empty', text: emptyMsg }));
     } else {
       for (const group of groups) {
         const collapsed = store.collapsedGroups.has(group.id);
@@ -355,7 +378,11 @@ export function createSidebarView(rootEl, callbacks) {
               ...group.items.map((item) => renderSessionRow(item, store))
             );
 
-        listChildren.push(el('div', { class: 'dir-group' }, groupHead, itemsBox));
+        const dir=dirs.find(d=>'group:'+d.id===group.groupKey);
+        const remove=dir&&el('button',{type:'button',class:'btn-ghost icon-only compact workspace-remove',
+          disabled:managed.updating,title:'从 Rovewire 移除工作区并撤销授权，保留原会话',
+          'aria-label':'移除工作区 '+group.name,onclick:()=>callbacks.onDirectory('remove',dir.id)},closeIcon(14));
+        listChildren.push(el('div', { class: 'dir-group' }, groupHead,remove,itemsBox));
       }
     }
 
@@ -388,6 +415,12 @@ export function createSidebarView(rootEl, callbacks) {
     if (!header.isConnected) rootEl.append(header);
     header.querySelector('.sidebar-action-wrap')?.remove();
     header.append(actionRow);
+    if(managed){
+      addButton.disabled=!!managed.updating;
+      tools.append(searchButton,filterWrap,addButton);
+      header.append(tools);
+      searchButton.hidden=searchOpen;
+    }
     while (header.nextElementSibling) header.nextElementSibling.remove();
     filterWrap.replaceChildren(filterButton);
     if (store.filterPopoverOpen) filterWrap.append(renderFilterPopover(store, hostEntries, counts));

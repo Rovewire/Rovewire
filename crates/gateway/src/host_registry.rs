@@ -20,6 +20,13 @@ impl Registry {
         map.insert(key, Arc::new(connection));
         Ok(())
     }
+    // An additive grant update never removes visibility from an existing request.
+    pub(crate) fn replace(&self, key: &str, next: Connection) -> Result<(), &'static str> {
+        let mut map = self.0.lock().unwrap();
+        let current = map.get_mut(key).ok_or("disconnected")?;
+        *current = Arc::new(next);
+        Ok(())
+    }
     pub(crate) fn take(&self, key: &str) -> Option<Arc<Connection>> {
         self.0.lock().unwrap().remove(key)
     }
@@ -71,6 +78,17 @@ mod tests {
             .unwrap();
         let old = table.get("a", peer).unwrap();
         assert!(!old.permits(peer, "w", false, false));
+        table
+            .replace("a", host(HashMap::from([("w".into(), vec![peer])])))
+            .unwrap();
+        assert!(
+            table
+                .get("a", peer)
+                .unwrap()
+                .permits(peer, "w", false, false)
+        );
+        assert!(!old.permits(peer, "w", false, false));
+        let old = table.get("a", peer).unwrap();
         let draining = table.take("a").unwrap();
         assert!(table.get("a", peer).is_err());
         assert_eq!(Arc::strong_count(&draining), 2);

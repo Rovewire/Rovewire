@@ -1269,6 +1269,9 @@ async function handleSaveFileCopy(resourceId) {
 
 // --- View Wiring ---
 const sidebarView = createSidebarView(sidebarRoot, {
+  onDirectory: async(action,id)=>{
+    if(!await connections.act(action,id)&&connections.error)setNotice('warn',connections.error);
+  },
   onSelectSession: (item) => void openCatalogSession(item),
   onWorkspaces: updateWorkspaces,
   onPickWorkspace: startWithFolder,
@@ -1560,9 +1563,19 @@ const events = transport.connectEvents({
   onEvent: (type, msg) => {
     if (type === 'connections.changed') {
       connections.update(msg);
+      if(store.status){
+        store.status.connections=msg;
+        renderAll();
+      }
     } else if (type === 'status.changed') {
       const active = store.sessions.get(store.activeKey);
-      if (msg.connections && active && msg.agents?.[active.host]?.hostRef !== active.hostRef) {
+      const visible=id=>msg.connections?.directories?.some(d=>d.id===id&&!d.offline);
+      if(msg.connections?.directories){
+        for(const [key,s] of store.sessions)if(!visible(s.workspaceId))store.sessions.delete(key);
+        if(!visible(store.newWorkspaceKey?.slice(6)))store.newWorkspaceKey='';
+      }
+      if (msg.connections && active && (msg.agents?.[active.host]?.hostRef !== active.hostRef ||
+          msg.connections.directories&&!visible(active.workspaceId))) {
         store.activeKey = null;
         store.bindingReady = false;
         transport.subscribe(null);

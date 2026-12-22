@@ -10,7 +10,7 @@ use tokio::process::{Child, Command};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     workspace_id: String,
@@ -162,13 +162,14 @@ impl Slot {
                 .await
                 .map_err(|_| "core_unavailable")?;
         }
-        state
-            .r3
-            .as_ref()
-            .unwrap()
-            .registry
-            .register(self.key().into(), conn)
-            .map_err(|_| "conflict")?;
+        let registry = &state.r3.as_ref().unwrap().registry;
+        if self.phase == "connected" {
+            registry.replace(self.key(), conn)?;
+        } else {
+            registry
+                .register(self.key().into(), conn)
+                .map_err(|_| "conflict")?;
+        }
         self.retired = None;
         self.phase = "connected";
         Ok(())
@@ -230,7 +231,7 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
 }
 
 async fn read_reply(child: &mut Child) -> Result<Value> {
-    let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 65536)
+    let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 1048576)
         .await
         .map_err(|_| "disconnected")?;
     let r: Value = serde_json::from_slice(&bytes).map_err(|_| "bad_ready")?;
@@ -247,6 +248,7 @@ async fn read_reply(child: &mut Child) -> Result<Value> {
             "store_changed",
             "store_corrupt",
             "store_busy",
+            "inventory_unavailable",
             "store_schema_mismatch",
             "source_mismatch",
             "occupancy_unknown",
@@ -364,6 +366,13 @@ impl HostControl {
                     s.commit(state).await?;
                     return Ok(s.status());
                 }
+                "host.inventory" if s.phase == "connected" => {
+                    let result = rpc(&mut s.child, &x).await?;
+                    if !result["roots"].is_array() {
+                        return Err("bad_ready");
+                    }
+                    return Ok(result);
+                }
                 "host.update_grants" => {
                     let mut change = x.clone();
                     change.as_object_mut().unwrap().remove("agent_id");
@@ -372,11 +381,26 @@ impl HostControl {
                     {
                         return Err("stale_revision");
                     }
-                    let next = serde_json::from_value(change["workspaces"].clone())
+                    let next: Vec<Grant> = serde_json::from_value(change["workspaces"].clone())
                         .map_err(|_| "invalid_request")?;
-                    let drained = s.drain(state).await;
-                    s.phase = "recovery_required";
-                    drained?;
+                    // Preserve active framed exchanges on additions. Revocations must
+                    // unpublish the old connection before contacting the adapter.
+                    let additive = !s.pi()
+                        && s.phase == "connected"
+                        && s.grants.iter().all(|grant| next.contains(grant));
+                    if s.pi() {
+                        let drained = s.drain(state).await;
+                        s.phase = "recovery_required";
+                        drained?;
+                    } else if !additive {
+                        // A framed reader can still be returning the last live page.
+                        // Fence new requests immediately. The adapter independently
+                        // checks writer ownership before it acknowledges revocation.
+                        if s.phase == "connected" {
+                            s.retired = state.r3.as_ref().unwrap().registry.take(s.key());
+                        }
+                        s.phase = "recovery_required";
+                    }
                     let ack = rpc(&mut s.child, &change).await?;
                     if ack
                         != json!({"op":op,"generation":x["generation"],"host_ref":s.key(),"grants_revision":s.revision+1})

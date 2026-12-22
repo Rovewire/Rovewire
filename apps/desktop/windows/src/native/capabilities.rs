@@ -60,7 +60,7 @@ pub(super) fn pick(method: &str) -> io::Result<Option<PathBuf>> {
     let mut buf = vec![0u16; 32768];
     unsafe {
         if method == "picker.workspace" {
-            let title = wide("选择授权给此 Agent 的工作目录");
+            let title = wide("添加工作区，允许已连接的 Agent 读写此文件夹");
             let info = BROWSEINFOW {
                 lpszTitle: title.as_ptr(),
                 ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,

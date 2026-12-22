@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicJson as json } from './layout.mjs';
-import {settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
+import {directory,settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
 import { development, common, gatewayDir, here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
@@ -199,8 +199,24 @@ export class ManagedConnections {
   jobs = new Map();
   live = new Map();
   errors = new Map();
+  counts = new Map();
+  directories = [];
+  updating = false;
   constructor({dir,desktop,command,identity,changed,busy}) {
     Object.assign(this,{dir,desktop,command,identity,changed,busy});
+    const prefs=settings();
+    // Migrate explicit legacy picker grants only, never development roots.
+    const saved=prefs.directories??Object.values(prefs.grants??{}).flat();
+    for(const item of saved){
+      try{
+        const pin=directory(item.path);
+        if(item.identity&&item.identity!==pin.identity)throw problem('workspace_unavailable');
+        if(!this.directories.some(d=>d.identity===pin.identity))
+          this.directories.push({...pin,workspace_id:item.workspace_id});
+      }catch{
+        if(item.identity)this.directories.push({...item,offline:true});
+      }
+    }
     this.rows = this.read('installations',[]);
     this.connections = this.read('connections',{});
     this.journal = this.read('switches',{});
@@ -220,13 +236,15 @@ export class ManagedConnections {
     const enabled = Object.values(this.connections).some(c=>c.enabled);
     return {
       showOnboarding: !settings().onboarding_completed && !enabled && !this.live.size,
-      scanning: !!this.scanning,
+      scanning: !!this.scanning, updating:this.updating,
+      directories:this.directories.map(({workspace_id,path,offline})=>({id:workspace_id,path,offline})),
       installations: this.rows.map(r=>{
         const job = this.jobs.get(r.agent_id);
         const active = this.live.get(r.agent_id);
         return {id:r.installation_id, agent:r.agent_id, label:r.label, path:r.display_path,
           version:r.version, ignored:r.ignored, missing:r.presence!=='present',
           connected:active?.installation_id===r.installation_id && active.state==='connected',
+          counts:this.counts.get(r.installation_id),
           error:this.errors.get(r.installation_id),
           ...(job?.id===r.installation_id && {phase:job.phase,percent:job.percent})};
       }),
@@ -261,6 +279,9 @@ export class ManagedConnections {
     }
     const row=this.rows.find(r=>r.installation_id===id);
     if (action==='workspace') return this.workspace(agent);
+    if (action==='remove'&&typeof id==='string'&&id) return this.workspace(null,id);
+    if (action==='sync'&&row&&this.live.get(row.agent_id)?.installation_id===id)
+      return this.workspace(row.agent_id,null,true);
     if (!row || !agentNames.has(row.agent_id)) throw problem('invalid_request');
     const job=this.jobs.get(row.agent_id);
     if (action==='cancel' || action==='confirm') {
@@ -290,8 +311,8 @@ export class ManagedConnections {
     for (const agent of Object.keys(this.journal)) if (!this.connections[agent]) delete this.journal[agent];
     this.save('switches',this.journal);
   }
-  grants(id) {
-    return (settings().grants?.[id]??[]).map(({workspace_id,path})=>({
+  grants(items=this.directories) {
+    return items.filter(d=>!d.offline).map(({workspace_id,path})=>({
       workspace_id,path,read:[this.identity],write:[this.identity],create:[this.identity],
     }));
   }
@@ -305,17 +326,19 @@ export class ManagedConnections {
     const temporary=token_file+'.'+randomUUID();
     writeFileSync(temporary,secret(),{flag:'wx',mode:0o600});
     renameSync(temporary,token_file);
-    const workspaces=this.grants(installation_id);
+    const workspaces=this.grants();
+    for(const d of this.directories)if(!d.offline&&directory(d.path).identity!==d.identity)throw problem('workspace_unavailable');
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
     const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
+    if (status.state==='waiting_for_desktop_exit') throw problem('external_locked');
     if (status.state!=='connected'||status.installation_id!==installation_id) throw problem('bad_ready');
     this.live.set(agent_id,status);
     return status;
   }
   async switchTo(row,offline,recovering=false) {
     const {agent_id:agent,installation_id:id}=row;
-    if (this.jobs.has(agent)) throw problem('session_busy');
+    if (this.updating||this.jobs.has(agent)) throw problem('session_busy');
     const job={id,controller:new AbortController()};
     const {signal}=job.controller;
     const check=()=>{if(signal.aborted) throw problem('cancelled')};
@@ -387,6 +410,7 @@ export class ManagedConnections {
       const fact=this.rows.find(r=>r.installation_id===id);
       Object.assign(fact,{qualification:'qualified',version:status.version,version_source:'adapter'});
       this.save('installations',this.rows);
+      await this.inventory(agent).catch(()=>this.counts.delete(id));
     } catch(error) {
       if (touched&&!committed) {
         try {
@@ -426,33 +450,84 @@ export class ManagedConnections {
       this.changed(true);
     }
   }
-  async workspace(agent) {
+  async inventory(agent){
     const slot=this.live.get(agent);
-    if (!slot || this.jobs.has(agent) || this.busy(agent)) throw problem('session_busy');
-    this.jobs.set(agent,{id:slot.installation_id,phase:'workspace',controller:new AbortController()});
-    let attempted=false;
-    try {
-      const {path}=await this.desktop.invoke('picker.workspace');
-      const folder=realpathSync.native(path);
-      if (!statSync(folder).isDirectory()||this.busy(agent)) throw problem('workspace_unavailable');
-      const grants=this.grants(slot.installation_id);
-      const existing=grants.find(g=>g.path===folder);
-      if (existing) return {workspaceId:existing.workspace_id};
-      const workspaceId=randomUUID();
-      const peer=[this.identity];
-      grants.push({workspace_id:workspaceId,path:folder,read:peer,write:peer,create:peer});
-      attempted=true;
+    const {roots}=await this.command({op:'host.inventory',agent_id:agent,...fence(slot)});
+    const unique=new Map();
+    let sessions=0;
+    for(const {path,count} of roots){
+      if(!Number.isSafeInteger(count)||count<0)throw problem('bad_ready');
+      try{
+        const pin=directory(path);
+        unique.set(pin.identity,pin);
+        sessions+=count;
+      }catch{ /* Offline and protected folders are never offered. */ }
+    }
+    this.counts.set(slot.installation_id,{workspaces:unique.size,sessions});
+    return [...unique.values()];
+  }
+  async applyGrants(agent,items){
+    const slot=this.live.get(agent);
+    const revision=slot.grants_revision+1;
+    try{
       const next=await this.command({op:'host.update_grants',agent_id:agent,...fence(slot),
-        expected_grants_revision:slot.grants_revision,grants_revision:slot.grants_revision+1,workspaces:grants});
-      if (!next.chat_ready || next.grants_revision!==slot.grants_revision+1) throw problem('bad_ready');
-      const prefs=settings();
-      (prefs.grants??={})[slot.installation_id]=grants.map(({workspace_id,path})=>({workspace_id,path}));
-      saveSettings(prefs);
+        expected_grants_revision:revision-1,grants_revision:revision,workspaces:this.grants(items)});
+      if(next.state!=='connected'||next.grants_revision!==revision||
+        next.generation!==slot.generation||next.host_ref!==slot.host_ref)throw problem('bad_ready');
       this.live.set(agent,next);
-      return {workspaceId};
-    } catch(e) {
-      if (attempted) { this.live.delete(agent); this.errors.set(slot.installation_id,'recovery_required'); }
+    }catch(e){
+      this.live.delete(agent);
+      this.errors.set(slot.installation_id,'recovery_required');
       throw e;
-    } finally { this.jobs.delete(agent); this.changed(true); }
+    }
+  }
+  persist(items){
+    const prefs=settings();
+    delete prefs.grants;
+    prefs.directories=items.map(({workspace_id,path,identity})=>({workspace_id,path,identity}));
+    saveSettings(prefs);
+    this.directories=items;
+  }
+  async workspace(agent,removeId,sync=false) {
+    if (this.updating||this.jobs.size) throw problem('session_busy');
+    if (agent&&!this.live.has(agent)) throw problem('invalid_request');
+    this.updating=true;
+    this.changed();
+    try{
+      const previous=this.directories;
+      let items=previous.slice(),workspaceId;
+      if(removeId){
+        items=items.filter(d=>d.workspace_id!==removeId);
+        if(items.length===previous.length)throw problem('invalid_request');
+      }else{
+        const roots=sync?await this.inventory(agent):[directory((await this.desktop.invoke('picker.workspace')).path)];
+        for(const pin of roots){
+          let entry=items.find(d=>d.identity===pin.identity);
+          if(!entry){
+            entry={...pin,workspace_id:randomUUID()};
+            items.push(entry);
+          }else if(entry.offline)items[items.indexOf(entry)]={...pin,workspace_id:entry.workspace_id};
+          workspaceId=entry.workspace_id;
+        }
+      }
+      for(const d of items)if(!d.offline&&directory(d.path).identity!==d.identity)throw problem('workspace_unavailable');
+      const changed=items.length!==previous.length||items.some((item,i)=>previous[i]!==item);
+      // Persist a revocation before contacting hosts. A crash cannot resurrect it.
+      if(removeId){
+        this.persist(items);
+        this.changed(true);
+      }
+      const targets=[...this.live.keys()].filter(h=>changed||h===agent||!agent);
+      const results=await Promise.allSettled(targets.map(h=>this.applyGrants(h,items)));
+      const failed=results.find(r=>r.status==='rejected');
+      try{
+        if(failed)throw failed.reason;
+        if(!removeId)this.persist(items);
+      }catch(e){
+        if(!removeId&&changed)await Promise.allSettled(targets.filter(h=>this.live.has(h)).map(h=>this.applyGrants(h,previous)));
+        throw e;
+      }
+      return {workspaceId};
+    }finally{this.updating=false;this.changed(true)}
   }
 }

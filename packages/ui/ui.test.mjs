@@ -989,3 +989,18 @@ test('connection store uses service onboarding and refreshes only after commit',
   assert.equal(refresh,1);
   assert.equal(model.data.showOnboarding,false);
 });
+
+test('directory actions refresh after service confirmation and never post a typed path',async()=>{
+  const {AgentConnectionStore}=await import('./agent-connections.js');
+  const order=[];
+  const model=new AgentConnectionStore({async connections(action,id){
+    order.push([action,id]);
+    if(id==='lost')throw Object.assign(Error(),{code:'workspace_unavailable'});
+    return {connections:{installations:[]}};
+  }},()=>order.push('refresh'));
+  await model.act('workspace');
+  await model.act('sync','one');
+  await model.act('remove','two');
+  assert.equal(await model.act('remove','lost'),false);
+  assert.deepEqual(order,[['workspace',undefined],'refresh',['sync','one'],'refresh',['remove','two'],'refresh',['remove','lost']]);
+});

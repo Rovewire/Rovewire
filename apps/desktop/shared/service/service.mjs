@@ -80,6 +80,8 @@ async function exchange(op, target, body, request_id, if_match) {
 async function dispatch(op, target, body, request_id, if_match) {
   if (!transport) throw Object.assign(Error('Gateway not connected'), { code: 'gateway_unavailable' });
   try {
+    if(manager&&target?.workspace_id&&!manager.grants().some(g=>g.workspace_id===target.workspace_id))
+      throw Object.assign(Error(),{code:'grant_denied'});
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
     return (await transport.hostExchange(req)).result;
   } catch (err) {
@@ -252,8 +254,12 @@ function publishConnections(refresh=false) {
     for (const [host,slot] of manager.live) {
       refs[host]=slot.host_ref;
       labels[host]={label:manager.rows.find(r=>r.agent_id===host)?.label};
-      mounts[host]=manager.grants(slot.installation_id).map(g=>({id:g.workspace_id,root:g.path}));
+      mounts[host]=manager.grants().map(g=>({id:g.workspace_id,group:g.workspace_id,root:g.path}));
       targets[host]=mounts[host][0]?.id;
+      for(const [key,s] of hub.sessions)if(s.host===host&&!mounts[host].some(m=>m.id===s.workspaceId)){
+        s.controller?.abort();
+        hub.sessions.delete(key);
+      }
       state[host]={status:slot.state};
     }
   }
@@ -402,7 +408,7 @@ const web = http.createServer(async (req, res) => {
       const input=await readJsonBody(req);
       try {
         const result=await manager.action(pick?{action:'workspace',agent:pick[1]}:{action:input.action,id:input.id});
-        if (pick || ['connect','offline'].includes(input.action)) await hub.describe();
+        if (pick || ['connect','offline','sync','workspace','remove'].includes(input.action)) await hub.describe();
         if (pick) {
           const {workspaces}=await call('catalog.list',{host_ref:refs[pick[1]]});
           if (!workspaces.some(w=>w.workspace_id===result.workspaceId))
@@ -415,7 +421,7 @@ const web = http.createServer(async (req, res) => {
     }
     if (changingWorkspaces) return sendJson(res,409,{code:'session_busy',message:'正在应用工作区设置'});
     if (req.method === 'POST' && pathname === '/api/workspaces') {
-      if (!names.length) return sendJson(res,409,{code:'no_agents'});
+      if (manager||!names.length) return sendJson(res,409,{code:'no_agents'});
       const input=await readJsonBody(req);
       try { return sendJson(res,200,await changeWorkspaces(input)); }
       catch (err) {
@@ -431,6 +437,16 @@ const web = http.createServer(async (req, res) => {
         page: url.searchParams.get('page') || '',
         limit: Number(url.searchParams.get('limit') || 50),
       });
+      if (manager) {
+        // A catalog requested before a revoke or switch may arrive after it.
+        const visible = row => refs[row.host] === row.hostRef &&
+          mounts[row.host]?.some(m => m.id === row.workspaceId);
+        data.workspaces = data.workspaces.filter(visible);
+        data.sessions = data.sessions.filter(visible);
+        for (const info of Object.values(data.hosts)) {
+          if (info.state === 'ready') info.count = data.sessions.filter(s => !s.ephemeral && s.hostRef === info.hostRef).length;
+        }
+      }
       for (const w of data.workspaces) {
         const mount = mounts[w.host]?.find(m=>m.id===w.workspaceId);
         if(mount) Object.assign(w,{path:mount.root,groupId:mount.group,...(manager&&{label:mount.root.split(/[\\/]/).pop()})});
@@ -448,6 +464,8 @@ const web = http.createServer(async (req, res) => {
       const {method, revision, ...request} = x;
       try {
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
+        if(manager&&x.target.workspace_id&&!manager.grants().some(g=>g.workspace_id===x.target.workspace_id))
+          throw Object.assign(Error(),{code:'grant_denied'});
         if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
           throw Object.assign(Error(),{code:'grant_denied'});
         const exchange = () => transport.hostExchange(request);
