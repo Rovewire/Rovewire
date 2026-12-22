@@ -184,9 +184,13 @@ impl Slot {
                 .map_err(|_| "release_pending")?
                 .is_none()
         {
-            let r = rpc(&mut self.child, &json!({"op":"stop"})).await?;
-            if r["stopped"] != true {
-                return Err("release_pending");
+            match rpc(&mut self.child, &json!({"op":"stop"})).await {
+                Ok(r) if r["stopped"] == true => {}
+                // A rejected grant can close the control stream before process
+                // exit. Wait for the actual exit below before replacing it.
+                Err("disconnected") if self.phase == "recovery_required" => {}
+                Ok(_) => return Err("release_pending"),
+                Err(code) => return Err(code),
             }
             self.phase = "releasing";
         }
@@ -204,7 +208,13 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
     // A cold DSH profile loads the full native plugin graph before ready.
     let cold_start = request["agent_id"] == "dsh" && request["schema_version"] == 1;
     timeout(
-        Duration::from_secs(if cold_start { 120 } else { 60 }),
+        Duration::from_secs(if cold_start {
+            120
+        } else if request["agent_id"] == "codex" {
+            180
+        } else {
+            60
+        }),
         async {
             write_frame(
                 child.stdin.as_mut().ok_or("disconnected")?,
@@ -212,38 +222,56 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
             )
             .await
             .map_err(|_| "disconnected")?;
-            let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 65536)
-                .await
-                .map_err(|_| "disconnected")?;
-            let r: Value = serde_json::from_slice(&bytes).map_err(|_| "bad_ready")?;
-            if let Some(code) = r["error"].as_str() {
-                return Err([
-                    "authentication_required",
-                    "auth_timeout",
-                    "auth_unavailable",
-                    "provider_denied",
-                    "unauthorized",
-                    "incompatible_kernel",
-                    "invalid_host_binary",
-                    "incompatible_store",
-                    "attachment_unverified",
-                    "credentials_required",
-                    "wait_confirmation",
-                    "release_pending",
-                    "invalid_request",
-                ]
-                .into_iter()
-                .find(|v| *v == code)
-                .unwrap_or("adapter_failed"));
-            }
-            Ok(r)
+            read_reply(child).await
         },
     )
     .await
     .map_err(|_| "timeout")?
 }
 
+async fn read_reply(child: &mut Child) -> Result<Value> {
+    let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 65536)
+        .await
+        .map_err(|_| "disconnected")?;
+    let r: Value = serde_json::from_slice(&bytes).map_err(|_| "bad_ready")?;
+    if let Some(code) = r["error"].as_str() {
+        return Err([
+            "authentication_required",
+            "auth_timeout",
+            "auth_unavailable",
+            "provider_denied",
+            "unauthorized",
+            "incompatible_kernel",
+            "invalid_host_binary",
+            "incompatible_store",
+            "store_changed",
+            "store_corrupt",
+            "store_busy",
+            "store_schema_mismatch",
+            "source_mismatch",
+            "occupancy_unknown",
+            "external_locked",
+            "store_copy_failed",
+            "attachment_unverified",
+            "credentials_required",
+            "wait_confirmation",
+            "release_pending",
+            "invalid_request",
+        ]
+        .into_iter()
+        .find(|v| *v == code)
+        .unwrap_or("adapter_failed"));
+    }
+    Ok(r)
+}
+
+struct PendingCodex {
+    status: Value,
+    task: tokio::task::JoinHandle<Result<Slot>>,
+}
+
 pub struct HostControl {
+    pending: Option<PendingCodex>,
     handle: GatewayHandle,
     slots: HashMap<String, Slot>,
     generation: u64,
@@ -253,6 +281,7 @@ impl HostControl {
         Self {
             handle,
             slots: HashMap::new(),
+            pending: None,
             generation: 0,
         }
     }
@@ -272,13 +301,53 @@ impl HostControl {
         if agent == "pi" && (state.core.is_none() || state.host.is_some()) {
             return Err("core_required");
         }
+        if agent == "codex"
+            && let Some(wait) = &self.pending
+        {
+            if wait.task.is_finished() {
+                let wait = self.pending.take().unwrap();
+                let slot = wait.task.await.map_err(|_| "disconnected")??;
+                self.slots.insert(agent.into(), slot);
+            } else if op == "host.status" {
+                return Ok(wait.status.clone());
+            } else if op == "host.unregister"
+                && x["generation"] == wait.status["generation"]
+                && x["host_ref"] == wait.status["host_ref"]
+            {
+                let wait = self.pending.take().unwrap();
+                wait.task.abort();
+                if let Ok(Ok(mut slot)) = wait.task.await {
+                    slot.drain(state).await?;
+                    slot.stop().await?;
+                }
+                return Ok(json!({"state":"stopped"}));
+            } else {
+                return Err("external_locked");
+            }
+        }
         if let Some(s) = self.slots.get_mut(agent) {
             if s.child.try_wait().map_err(|_| "disconnected")?.is_some() {
                 s.drain(state).await?;
                 s.phase = "recovery_required";
             }
             if op == "host.status" {
-                return Ok(s.status());
+                let mut status = s.status();
+                if s.pi() && s.phase == "connected" && s.ready["provider_health"] == true {
+                    let health = rpc(&mut s.child, &json!({"op":"health"})).await?;
+                    if let Some(
+                        code @ ("authentication_required"
+                        | "provider_denied"
+                        | "rate_limited"
+                        | "provider_timeout"
+                        | "provider_unavailable"),
+                    ) = health["provider_error"].as_str()
+                    {
+                        status["provider_error"] = json!(code);
+                        status["blockers"] = json!([code]);
+                        status["chat_ready"] = json!(false);
+                    }
+                }
+                return Ok(status);
             }
             if x["generation"] != s.launch["generation"] || x["host_ref"] != s.key() {
                 return Err("stale_generation");
@@ -401,34 +470,66 @@ impl HostControl {
             .spawn()
             .map_err(|_| "spawn_failed")?;
         let ready = rpc(&mut child, &launch).await?;
-        if ready["port"]
-            .as_u64()
-            .is_none_or(|p| !(1..=65535).contains(&p))
-            || ready["ready"] != true
-            || ready["host_ref"] != key
-            || ready["generation"] != self.generation
-            || ready["instance_id"] != instance
-            || ready["installation_id"] != launch["installation_id"]
-            || ready["version"].as_str().is_none_or(str::is_empty)
-        {
-            return Err("bad_ready");
-        }
-        let mut s = Slot {
-            child,
-            ready,
-            launch,
-            revision: 0,
-            grants,
-            retired: None,
-            supervisor: None,
-            phase: "recovery_required",
+        let handle = self.handle.clone();
+        let waiting = agent == "codex" && ready["waiting"] == "desktop_exit";
+        let status = json!({"state":"waiting_for_desktop_exit","blockers":["external_locked"],
+            "host_ref":key,"generation":self.generation,"installation_id":launch["installation_id"],"chat_ready":false});
+        let finish = async move {
+            let ready = if waiting {
+                // Only desktop exit can be unbounded. Bound the subsequent preflight.
+                if read_reply(&mut child).await?["resuming"] != true {
+                    return Err("bad_ready");
+                }
+                timeout(Duration::from_secs(180), read_reply(&mut child))
+                    .await
+                    .map_err(|_| "timeout")??
+            } else {
+                ready
+            };
+            if ready["port"]
+                .as_u64()
+                .is_none_or(|p| !(1..=65535).contains(&p))
+                || ready["ready"] != true
+                || ready["host_ref"] != key
+                || ready["generation"] != launch["generation"]
+                || ready["instance_id"] != instance
+                || ready["installation_id"] != launch["installation_id"]
+                || ready["version"].as_str().is_none_or(str::is_empty)
+            {
+                return Err("bad_ready");
+            }
+            let mut s = Slot {
+                child,
+                ready,
+                launch,
+                revision: 0,
+                grants,
+                retired: None,
+                supervisor: None,
+                phase: "recovery_required",
+            };
+            s.commit(&handle.0).await?;
+            Ok(s)
         };
-        s.commit(state).await?;
+        if waiting {
+            self.pending = Some(PendingCodex {
+                status: status.clone(),
+                task: tokio::spawn(finish),
+            });
+            return Ok(status);
+        }
+        let s = finish.await?;
         let status = s.status();
         self.slots.insert(agent.into(), s);
         Ok(status)
     }
     pub async fn shutdown(&mut self) {
+        if let Some(wait) = self.pending.take() {
+            wait.task.abort();
+            if let Ok(Ok(slot)) = wait.task.await {
+                self.slots.insert("codex".into(), slot);
+            }
+        }
         for s in self.slots.values_mut() {
             if s.drain(&self.handle.0).await.is_ok() {
                 let _ = s.stop().await;

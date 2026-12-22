@@ -61,7 +61,29 @@ async fn main() {
         let cmd = |op: &str, s: &Value| json!({"agent_id":agent,"op":op,"host_ref":s["host_ref"],"generation":s["generation"]});
         let mut reg = plan.clone();
         reg.as_object_mut().unwrap().remove("paths");
-        let status = server.host_command(&reg).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let mut status = server.host_command(&reg).await.unwrap();
+        println!("registration_ms={}", started.elapsed().as_millis());
+        if status["state"] == "waiting_for_desktop_exit" {
+            println!("waiting_for_desktop_exit=true");
+            if env::var_os("RW_WAIT_DESKTOP").is_none() {
+                println!(
+                    "cancel={}",
+                    server
+                        .host_command(&cmd("host.unregister", &status))
+                        .await
+                        .unwrap()["state"]
+                );
+                continue;
+            }
+            while status["state"] == "waiting_for_desktop_exit" {
+                status = server
+                    .host_command(&cmd("host.status", &status))
+                    .await
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+        }
         println!(
             "agent={agent} register={} error={} version={} blockers={}",
             status["state"], status["error"], status["version"], status["blockers"]
@@ -126,11 +148,111 @@ async fn main() {
                             state["controls"]["can_submit"], state["state"]
                         );
                         if state["controls"]["can_submit"] == true {
-                            let accepted=request("message.submit",t.clone(),json!({"mode":"start","client_message_id":"check","content":[{"id":"check","type":"text","text":"Rovewire connection test. Please reply with exactly RW_OK. Do not use tools or change any files."}]}),json!({"profile_epoch":state["profile_epoch"],"head":state["head"]})).await;
+                            let approval = env::var("RW_PI_TEST_DECISION").ok().filter(|d| {
+                                agent == "pi" && matches!(d.as_str(), "allow_once" | "decline")
+                            });
+                            let path = dir.join("approval-check.txt");
+                            assert!(!path.exists());
+                            let prompt = if approval.is_some() {
+                                format!(
+                                    "Use the write tool exactly once, writing the exact text RW_OK without newline to the absolute path {}. Never use a different path or tool. After the tool succeeds or is denied, reply exactly RW_OK.",
+                                    path.display()
+                                )
+                            } else {
+                                "Rovewire connection test. Please reply with exactly RW_OK. Do not use tools or change any files.".into()
+                            };
+                            let accepted=request("message.submit",t.clone(),json!({"mode":"start","client_message_id":"check","content":[{"id":"check","type":"text","text":prompt}]}),json!({"profile_epoch":state["profile_epoch"],"head":state["head"]})).await;
                             println!("receipt={}", accepted["receipt"]["state"]);
                             let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                            let mut answered = false;
                             let mut cursor = snap["snapshot_cursor"].clone();
                             while !accepted.is_null() && tokio::time::Instant::now() < deadline {
+                                if let Some(decision) = &approval
+                                    && !answered
+                                {
+                                    let pending = request(
+                                        "interaction.read",
+                                        t.clone(),
+                                        json!({}),
+                                        Value::Null,
+                                    )
+                                    .await;
+                                    if let Some(item) =
+                                        pending["pending"].as_array().and_then(|a| a.first())
+                                    {
+                                        let input = item["prompt"]
+                                            .as_str()
+                                            .and_then(|s| s.strip_prefix("Rovewire: write "))
+                                            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                                        let exact = input
+                                            == Some(json!({"path":path,"content":"RW_OK"}))
+                                            && !path.exists();
+                                        println!("approval_visible=true exact={exact}");
+                                        if let Ok(raw) = env::var("RW_SIDECARS") {
+                                            let active = request(
+                                                "state.read",
+                                                t.clone(),
+                                                json!({}),
+                                                Value::Null,
+                                            )
+                                            .await;
+                                            let turn = &item["attempt_id"];
+                                            let queued=request("message.submit",t.clone(),json!({"mode":"follow_up","client_message_id":"queued","content":[{"id":"next","type":"text","text":"Reply RW_OK without tools."}]}),json!({"profile_epoch":active["profile_epoch"],"head":active["head"],"turn_id":turn,"attempt_id":turn})).await;
+                                            println!("follow_up={}", queued["receipt"]["state"]);
+                                            let list: Vec<Value> =
+                                                serde_json::from_str(&raw).unwrap();
+                                            let before = request(
+                                                "live.baseline",
+                                                t.clone(),
+                                                json!({}),
+                                                Value::Null,
+                                            )
+                                            .await;
+                                            exercise_sidecars(&mut server, &dir, list).await;
+                                            let live = request(
+                                                "live.baseline",
+                                                t.clone(),
+                                                json!({}),
+                                                Value::Null,
+                                            )
+                                            .await;
+                                            let current = request(
+                                                "state.read",
+                                                t.clone(),
+                                                json!({"keys":["session.queue"]}),
+                                                Value::Null,
+                                            )
+                                            .await;
+                                            println!(
+                                                "same_live_epoch={} active={} queued_items={:?}",
+                                                before["epoch"].is_string()
+                                                    && before["epoch"] == live["epoch"],
+                                                live["active"],
+                                                current["queue"]["items"].as_array().map(Vec::len)
+                                            );
+                                            let after = request(
+                                                "interaction.read",
+                                                t.clone(),
+                                                json!({}),
+                                                Value::Null,
+                                            )
+                                            .await;
+                                            println!(
+                                                "pending_preserved={}",
+                                                after["pending"][0]["interaction_id"]
+                                                    == item["interaction_id"]
+                                            );
+                                        }
+                                        let answer =
+                                            if exact { decision.as_str() } else { "decline" };
+                                        let r=request("interaction.respond",t.clone(),json!({"interaction_id":item["interaction_id"],"revision":item["revision"],"answer":{"decision":answer}}),json!({"profile_epoch":state["profile_epoch"],"interaction_revision":item["revision"]})).await;
+                                        println!(
+                                            "decision={answer} receipt={}",
+                                            r["receipt"]["state"]
+                                        );
+                                        answered = true;
+                                    }
+                                }
                                 let page = request(
                                     "sync.pull",
                                     t.clone(),
@@ -141,10 +263,24 @@ async fn main() {
                                 let Some(events) = page["events"].as_array() else {
                                     break;
                                 };
+                                for event in events {
+                                    if event["kind"] == "gap.recorded"
+                                        && event["payload"]["path"] == "/provider"
+                                    {
+                                        println!("provider_error={}", event["payload"]["code"]);
+                                    }
+                                }
                                 if events.iter().any(|e| {
                                     e["kind"] == "message.committed"
                                         && e["payload"]["role"] == "assistant"
-                                        && e["payload"].to_string().contains("RW_OK")
+                                        && e["payload"]["blocks"].as_array().is_some_and(|blocks| {
+                                            blocks.iter().any(|b| {
+                                                b["kind"] == "text"
+                                                    && b["text"]
+                                                        .as_str()
+                                                        .is_some_and(|t| t.trim() == "RW_OK")
+                                            })
+                                        })
                                 }) {
                                     println!("new_matching_model_reply=true");
                                     break;
@@ -158,12 +294,31 @@ async fn main() {
                                             )
                                         )
                                 }) {
-                                    println!("terminal_without_matching_reply=true");
+                                    println!(
+                                        "terminal_without_matching_reply=true failed={}",
+                                        events.iter().any(|e| e["kind"] == "turn.changed"
+                                            && e["payload"]["status"] == "failed")
+                                    );
                                     break;
                                 }
                                 cursor = page["latest_cursor"].clone();
                                 tokio::task::yield_now().await;
                             }
+                            if approval.is_some() {
+                                println!(
+                                    "answered={answered} exists={} expected_content={}",
+                                    path.exists(),
+                                    fs::read(&path).is_ok_and(|b| b == b"RW_OK")
+                                );
+                            }
+                            let health = server
+                                .host_command(&cmd("host.status", &status))
+                                .await
+                                .unwrap();
+                            println!(
+                                "health={} provider_error={}",
+                                health["state"], health["provider_error"]
+                            );
                         }
                     }
                 }
@@ -208,4 +363,70 @@ async fn main() {
     }
     client.dispose().await.unwrap();
     server.dispose().await.unwrap();
+}
+
+// Exercise unrelated installations while the Pi writer is blocked on a dialog.
+// A test wrapper observes the two marker files. No native process is killed here.
+async fn exercise_sidecars(
+    server: &mut OwnedGatewayProcess,
+    dir: &std::path::Path,
+    list: Vec<Value>,
+) {
+    let mut prior = Value::Null;
+    for mut other in list {
+        let action = other
+            .as_object_mut()
+            .unwrap()
+            .remove("probe")
+            .unwrap_or_default();
+        if !prior.is_null() {
+            other["generation"] = prior["generation"].clone();
+            other["host_ref"] = prior["host_ref"].clone();
+        }
+        let result = server.host_command(&other).await.unwrap();
+        println!(
+            "sidecar={} error={} switched={}",
+            result["state"],
+            result["error"],
+            !prior.is_null() && prior["host_ref"] != result["host_ref"]
+        );
+        if result["state"] != "connected" {
+            return;
+        }
+        let command = |op: &str| json!({"agent_id":other["agent_id"],"op":op,"host_ref":result["host_ref"],"generation":result["generation"]});
+        prior = result.clone();
+        if action == "crash" {
+            fs::write(dir.join("crash"), []).unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let v = server.host_command(&command("host.status")).await.unwrap();
+                if v["state"] != "connected" || tokio::time::Instant::now() >= deadline {
+                    println!("crash_state={}", v["state"]);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        } else if action == "delay" {
+            let stop = command("host.unregister");
+            let delayed = server.host_command(&stop).await.unwrap();
+            fs::write(dir.join("delay"), []).unwrap();
+            let released = server.host_command(&stop).await.unwrap();
+            println!(
+                "delayed={} released={}",
+                delayed["error"], released["state"]
+            );
+            prior = Value::Null;
+        } else if action == "deny" {
+            let mut change = command("host.update_grants");
+            change["expected_grants_revision"] = json!(0);
+            change["grants_revision"] = json!(1);
+            change["workspaces"] = json!([{"workspace_id":"ws","path":other["launch"]["state_dir"],"read":[],"write":[],"create":[]}]);
+            let denied = server.host_command(&change).await.unwrap();
+            let resume = server.host_command(&command("host.resume")).await.unwrap();
+            println!(
+                "unsafe_grant={} reopen={}",
+                denied["error"], resume["error"]
+            );
+        }
+    }
 }

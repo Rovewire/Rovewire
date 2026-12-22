@@ -249,7 +249,16 @@ impl Route<'_> {
             .ok_or("grant_denied")
     }
     fn grant(&self, h: &str, w: &str, op: &str) -> bool {
+        // Managed Pi uses generation-scoped host refs. Its workspace writer
+        // can resolve its own blocking native dialog. Never grant by prefix.
+        let dialog = matches!(op, "interaction.read" | "interaction.respond")
+            && !w.is_empty()
+            && self.connection(h).is_ok_and(|conn| {
+                matches!(&*conn,LocalConnection::Executor(rt) if rt.managed())
+                    && conn.permits(self.link.conn.remote_id(), w, true, false)
+            });
         !restricted(op)
+            || dialog
             || self.rt.grants.iter().any(|g| {
                 g.host == h
                     && (w.is_empty() || g.workspace == w)

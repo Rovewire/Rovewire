@@ -100,6 +100,7 @@ impl BridgeError {
 enum LocalRequest<'a> {
     Hello,
     HostExchange {
+        gateway_composed: bool,
         exchange: &'a Value,
     },
     Describe,
@@ -389,8 +390,14 @@ impl PiBridge {
         Ok(())
     }
     pub(crate) fn exchange(&self, peer: &str, exchange: &Value) -> Result<Value, GatewayError> {
-        self.request(peer, &LocalRequest::HostExchange { exchange })
-            .map_err(|e| e.gateway())
+        self.request(
+            peer,
+            &LocalRequest::HostExchange {
+                exchange,
+                gateway_composed: true,
+            },
+        )
+        .map_err(|e| e.gateway())
     }
 
     pub(crate) fn describe(&self, peer: &str) -> Result<DescribeData, BridgeError> {
