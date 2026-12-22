@@ -1,6 +1,6 @@
 /* ==========================================================================
    Rovewire Local Multi-Agent Workbench — Dual-Theme Design System
-   L0-L3 surface hierarchy, glacier blue accents, and motion tiers
+   L0-L3 surface hierarchy, teal accents, and motion tiers
    ========================================================================== */
 
 :root {
@@ -56,12 +56,12 @@
   --text-secondary: #545454;
   --text-muted: #626262;
 
-  /* Glacier blue on neutral surfaces */
-  --accent: #285fc2;
-  --accent-bright: #2058d9;
-  --accent-hover: #164ac5;
+  /* Teal on neutral surfaces */
+  --accent: #0f766e;
+  --accent-bright: #0f766e;
+  --accent-hover: #115e59;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(35, 92, 226, 0.08);
+  --accent-soft: rgba(13, 148, 136, 0.08);
 
   /* Functional Status Colors (Restrained) */
   --good: #187350;
@@ -108,11 +108,11 @@
     --text-secondary: #c2c2c2;
     --text-muted: #aaaaaa;
 
-    --accent: #3169c7;
-    --accent-bright: #8bb6ff;
-    --accent-hover: #295eb9;
+    --accent: #0f766e;
+    --accent-bright: #5eead4;
+    --accent-hover: #0c6963;
     --accent-ink: #ffffff;
-    --accent-soft: rgba(129, 174, 255, 0.12);
+    --accent-soft: rgba(45, 212, 191, 0.12);
 
 
     --good: #69d3a3;
@@ -159,11 +159,11 @@
   --text-secondary: #c2c2c2;
   --text-muted: #aaaaaa;
 
-  --accent: #3169c7;
-  --accent-bright: #8bb6ff;
-  --accent-hover: #295eb9;
+  --accent: #0f766e;
+  --accent-bright: #5eead4;
+  --accent-hover: #0c6963;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(129, 174, 255, 0.12);
+  --accent-soft: rgba(45, 212, 191, 0.12);
 
 
   --good: #69d3a3;
@@ -2994,3 +2994,55 @@ button, input, select, textarea { accent-color: var(--accent); }
 .workspace-settings input { width: 100%; margin-bottom: 6px; }
 .workspace-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .workspace-choice span { margin-right: auto; }
+
+.agent-dialog {
+  width: min(660px, 94vw);
+  max-height: 88dvh;
+  background: var(--surface-l3);
+  color: var(--text-primary);
+  border: 1px solid var(--border-l3);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-l3);
+  padding: clamp(16px, 4vw, 30px);
+}
+.agent-dialog[open] { display: flex; flex-direction: column; }
+.agent-dialog::backdrop { background: var(--scrim); }
+.agent-heading, .agent-row, .agent-choice, .agent-actions, .agent-tools, .agent-footer, .agent-start {
+  display: flex; align-items: center; gap: 10px;
+}
+.agent-heading { gap: 16px; }
+.agent-heading h1 { font-size: 21px; margin: 0; }
+.agent-heading p, .agent-path, .agent-empty, .agent-state {
+  color: var(--text-secondary); font-size: 13px; line-height: 1.6;
+}
+.agent-heading p { margin: 4px 0 0; }
+.agent-tools { margin: 20px 0 12px; justify-content: flex-end; }
+.agent-list {
+  overflow: auto; background: var(--surface-l1);
+  border: 1px solid var(--border-l1); border-radius: var(--radius-md);
+}
+.agent-empty { text-align: center; padding: 28px 12px; }
+.agent-row { padding: 8px; }
+.agent-row + .agent-row { border-top: 1px solid var(--border-l1); }
+.agent-choice {
+  min-width: 0; text-align: left; flex: 1; padding: 10px; background: transparent;
+  color: inherit; border: 0; border-radius: var(--radius-sm); font: inherit;
+}
+.agent-choice:enabled:hover { background: var(--surface-l2); color: var(--accent-bright); cursor: pointer; }
+.agent-choice svg, .agent-heading svg { flex: none; }
+.agent-copy { display: grid; gap: 3px; min-width: 0; }
+.agent-path { overflow-wrap: anywhere; }
+.agent-ok, .agent-error { font-size: 13px; }
+.agent-ok { color: var(--good); }
+.agent-error { color: var(--danger); }
+.agent-footer { justify-content: space-between; padding-top: 16px; }
+.agent-start { flex-wrap: wrap; margin-bottom: 12px; }
+.agent-start textarea {
+  width: 100%; font: inherit; padding: 12px; resize: vertical;
+  background: var(--surface-l2); color: var(--text-primary);
+  border: 1px solid var(--border-l2); border-radius: var(--radius-md);
+}
+@media (max-width: 540px) {
+  .agent-row { flex-direction: column; align-items: stretch; gap: 0; }
+  .agent-actions { justify-content: flex-end; }
+}

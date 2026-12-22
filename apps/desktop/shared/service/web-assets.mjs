@@ -17,7 +17,7 @@ const assets = new Map([
 ]);
 
 for (const name of [
-  'attachments', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
+  'agent-connections', 'attachments', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
   'session-launcher', 'session-recovery', 'session-stream', 'sidebar-view', 'state',
   'timeline-model', 'transport',
 ]) {

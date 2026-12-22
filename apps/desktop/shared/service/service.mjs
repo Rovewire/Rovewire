@@ -9,13 +9,15 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { workbenchAsset, loadAssets } from './web-assets.mjs';
 import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
-import { labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
+import { openOwner } from './desktop-ipc.mjs';
+import { layout } from './layout.mjs';
+import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
 const claudeEnvironment = takeClaudeEnvironment();
-let desktop, verifyHost, originUrl, starting;
+let manager, owner, promotion, desktop, verifyHost, originUrl, starting;
 const names = Object.keys(labels);
 const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: {state:'starting', protocol_revision:3}, model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
@@ -179,30 +181,85 @@ async function start(prepared) {
   const { GatewayTransport, validRequest:validate } = await bridge();
   if (closing) return;
   validRequest = validate;
-  transport = new GatewayTransport({
-    gatewayCommand: gateway,
-    cwd: gatewayDir,
-    gatewayArgs: ['bridge', '--config', config],
-    identity,
-    env: {
-      ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
-    },
-    connectTimeoutMs: 20000,
-    requestTimeoutMs: 45000,
-    shutdownTimeoutMs: 15000,
-    onDiagnostic(line) {
-      if (line.startsWith('link lost:') && state.ready) gatewayError({code:'disconnected'});
-    },
-  });
-  const hello = await transport.connect();
-  if (!hello.capabilities.includes('host_session_v1_r3')) throw Object.assign(Error(),{code:'incompatible_gateway'});
-  await hub.describe();
+  async function connect(attached) {
+    const link = new GatewayTransport({
+      gatewayCommand: gateway,
+      cwd: gatewayDir,
+      gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
+      identity,
+      env: {
+        ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
+      },
+      connectTimeoutMs: 20000,
+      requestTimeoutMs: 45000,
+      shutdownTimeoutMs: 15000,
+      onDiagnostic(line) {
+        if (line.startsWith('link lost:') && state.ready && transport===link && link.state!=='closed') gatewayError({code:'disconnected'});
+      },
+    });
+    transport=link;
+    const hello = await link.connect();
+    if (!hello.capabilities.includes('host_session_v1_r3')) throw Object.assign(Error(),{code:'incompatible_gateway'});
+    await hub.describe();
+  }
+  await connect(false);
+  // Empty installations retain the original bridge lifecycle. Promote once,
+  // before the first registration, while no managed sessions exist.
+  async function promote() {
+    await transport.close();
+    const env={...process.env,HOME:layout.nativeHome,USERPROFILE:layout.nativeHome};
+    owner=await openOwner(gateway,config,gatewayDir,env,()=>{
+      gatewayError({code:'gateway_unavailable'});
+    });
+    await connect(true);
+  }
+  if (desktop?.invoke) {
+    manager=new ManagedConnections({dir:root,desktop,identity,
+      command:async input=>{
+        promotion??=promote().catch(e=>{gatewayError(e); throw e;});
+        await promotion;
+        return owner.command(input);
+      },
+      busy:agent=>[...hub.sessions.values()].some(s=>s.host===agent&&(s.running||s.flight||s.reopening)),
+      changed:publishConnections,
+    });
+    await manager.recover();
+    publishConnections();
+  }
   for (const h of hosts) await check(h);
   if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
   state.gateway = {state:'ready', protocol_revision:3};
   state.ready = true;
   hub.broadcast('status');
   log('gateway ready', 'agents', hosts.length);
+}
+
+function publishConnections(refresh=false) {
+  state.connections=manager.snapshot();
+  if (refresh) {
+    for (const [host,ref] of Object.entries(refs)) {
+      if (manager.live.get(host)?.host_ref===ref) continue;
+      for (const [key,s] of hub.sessions) if (s.hostRef===ref) {
+        s.controller?.abort();
+        hub.sessions.delete(key);
+      }
+      delete refs[host];
+      delete targets[host];
+      delete mounts[host];
+      delete labels[host];
+      delete state[host];
+    }
+    for (const [host,slot] of manager.live) {
+      refs[host]=slot.host_ref;
+      labels[host]={label:manager.rows.find(r=>r.agent_id===host)?.label};
+      mounts[host]=manager.grants(slot.installation_id).map(g=>({id:g.workspace_id,root:g.path}));
+      targets[host]=mounts[host][0]?.id;
+      state[host]={status:slot.state};
+    }
+  }
+  if (!state.ready) return;
+  for (const client of hub.clients.values()) hub.event(client,'connections.changed',state.connections);
+  if (refresh) hub.broadcast('status');
 }
 
 async function changeWorkspaces(input) {
@@ -246,6 +303,7 @@ async function stop() {
   if (server.listening) server.close();
   await starting;
   await transport?.close().catch(() => {});
+  await owner?.close().catch(()=>{});
   for (const [host, child] of children) stopHost(labels[host], child);
   if (!await waitFor(() => !children.size, 8000)) {
     for (const child of children.values()) child.kill('SIGKILL');
@@ -339,6 +397,22 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res, 202, {status:'stopping'});
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
+    const pick = /^\/api\/agents\/([a-z-]+)\/pick-workspace$/.exec(pathname);
+    if (manager && req.method==='POST' && (pathname==='/api/connections'||pick)) {
+      const input=await readJsonBody(req);
+      try {
+        const result=await manager.action(pick?{action:'workspace',agent:pick[1]}:{action:input.action,id:input.id});
+        if (pick || ['connect','offline'].includes(input.action)) await hub.describe();
+        if (pick) {
+          const {workspaces}=await call('catalog.list',{host_ref:refs[pick[1]]});
+          if (!workspaces.some(w=>w.workspace_id===result.workspaceId))
+            return sendJson(res,422,{code:'workspace_unregistered',message:'请在 Agent 中打开此目录后重试。'});
+        }
+        return sendJson(res,200,{...result,connections:manager.snapshot()});
+      } catch(e) {
+        return sendJson(res,422,{code:code(e),message:'操作未完成，请检查连接设置。'});
+      }
+    }
     if (changingWorkspaces) return sendJson(res,409,{code:'session_busy',message:'正在应用工作区设置'});
     if (req.method === 'POST' && pathname === '/api/workspaces') {
       if (!names.length) return sendJson(res,409,{code:'no_agents'});
@@ -359,9 +433,9 @@ const web = http.createServer(async (req, res) => {
       });
       for (const w of data.workspaces) {
         const mount = mounts[w.host]?.find(m=>m.id===w.workspaceId);
-        if(mount) Object.assign(w,{path:mount.root,groupId:mount.group});
+        if(mount) Object.assign(w,{path:mount.root,groupId:mount.group,...(manager&&{label:mount.root.split(/[\\/]/).pop()})});
       }
-      data.importScopes = Object.fromEntries(names.map(host=>[host, scopes[host]??null]));
+      if (!manager) data.importScopes = Object.fromEntries(names.map(host=>[host, scopes[host]??null]));
       return sendJson(res, 200, data);
     }
 

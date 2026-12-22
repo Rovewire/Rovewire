@@ -1,0 +1,150 @@
+//! The v1 producer uses only stored entries. Parse local headers only after
+//! authenticating the entire archive against the compiled-in catalog.
+use crate::platform::DesktopPlatform;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+type Result<T> = std::result::Result<T, &'static str>;
+const BAD: &str = "invalid_package";
+const IO: &str = "installation_io";
+fn entries(mut bytes: &[u8]) -> Option<BTreeMap<&str, &[u8]>> {
+    let mut files = BTreeMap::new();
+    while bytes.starts_with(b"PK\x03\x04") {
+        let header = bytes.get(..30)?;
+        let word = |i: usize| u16::from_le_bytes([header[i], header[i + 1]]) as usize;
+        if word(8) != 0 || word(6) & !2048 != 0 {
+            return None;
+        }
+        let size = u32::from_le_bytes(header[18..22].try_into().ok()?) as usize;
+        let name = std::str::from_utf8(bytes.get(30..30 + word(26))?).ok()?;
+        if name
+            .split('/')
+            .any(|p| p.is_empty() || p.ends_with(['.', ' ']) || p.contains([':', '\\', '\0']))
+        {
+            return None;
+        }
+        let start = 30 + word(26) + word(28);
+        if files
+            .insert(name, bytes.get(start..start.checked_add(size)?)?)
+            .is_some()
+        {
+            return None;
+        }
+        bytes = &bytes[start + size..];
+    }
+    (bytes.starts_with(b"PK\x01\x02") && files.contains_key("launch.mjs")).then_some(files)
+}
+fn read(path: &Path, size: usize) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(size as u64 + 1).read_to_end(&mut data))
+        .map_err(|_| IO)?;
+    Ok(data)
+}
+fn matches_tree(root: &Path, dir: &Path, expected: &mut BTreeMap<&str, &[u8]>) -> Option<()> {
+    for e in fs::read_dir(dir).ok()? {
+        let e = e.ok()?;
+        let ty = e.file_type().ok()?;
+        let p = e.path();
+        if ty.is_dir() {
+            matches_tree(root, &p, expected)?
+        } else if ty.is_file() {
+            let key = p.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+            let bytes = expected.remove(key.as_str())?;
+            if read(&p, bytes.len()).ok()? != bytes {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+pub fn acquire(
+    platform: &impl DesktopPlatform,
+    data: &Path,
+    agent: &str,
+    install: bool,
+    offline: Option<&Path>,
+    mut progress: impl FnMut(usize, usize) -> io::Result<()>,
+) -> Result<Value> {
+    let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+    let asset = &catalog["adapters"][agent]["artifacts"][0];
+    let sha = asset["sha256"].as_str().ok_or("unknown_agent")?;
+    let size = asset["size_bytes"].as_u64().unwrap() as usize;
+    let base = data.join("adapters");
+    fs::create_dir_all(&base).map_err(|_| IO)?;
+    if base.canonicalize().map_err(|_| IO)?.parent() != Some(&data.canonicalize().map_err(|_| IO)?)
+    {
+        return Err(IO);
+    }
+    let dest = base.join(sha);
+    let archive = dest.join("package.zip");
+    let bytes = if !install {
+        if !archive.is_file() {
+            return Err("not_installed");
+        }
+        read(&archive, size)?
+    } else if let Some(path) = offline {
+        read(path, size)?
+    } else {
+        let mut bytes = Vec::with_capacity(size);
+        let mut cancelled = false;
+        platform
+            .download(asset["url"].as_str().unwrap(), &mut |chunk| {
+                if bytes.len() + chunk.len() > size {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                bytes.extend_from_slice(chunk);
+                if let Err(e) = progress(bytes.len(), size) {
+                    cancelled = true;
+                    return Err(e);
+                }
+                Ok(())
+            })
+            .map_err(|_| {
+                if cancelled {
+                    "cancelled"
+                } else {
+                    "download_failed"
+                }
+            })?;
+        bytes
+    };
+    if bytes.len() != size || platform.sha256(&bytes).map_err(|_| IO)? != sha {
+        return Err(BAD);
+    }
+    let mut files = entries(&bytes).ok_or(BAD)?;
+    files.insert("package.zip", &bytes);
+    let response = json!({"adapter":dest.join(asset["entry"].as_str().unwrap()),"adapter_version":catalog["catalog_version"]});
+    if dest.is_dir()
+        && dest.canonicalize().map_err(|_| IO)? == base.canonicalize().map_err(|_| IO)?.join(sha)
+    {
+        let mut expected = files.clone();
+        if matches_tree(&dest, &dest, &mut expected).is_some() && expected.is_empty() {
+            return Ok(response);
+        }
+    }
+    if !install {
+        return Err(BAD);
+    }
+    let stage = tempfile::tempdir_in(&base).map_err(|_| IO)?;
+    for (name, content) in files {
+        let file = stage.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).map_err(|_| IO)?;
+        fs::write(&file, content).map_err(|_| IO)?;
+        let mut mode = file.metadata().map_err(|_| IO)?.permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(file, mode).map_err(|_| IO)?;
+    }
+    // Never replace a running verified tree. Isolate damaged copies before publishing.
+    if dest.exists() {
+        fs::rename(&dest, base.join(crate::ipc::random_hex().map_err(|_| IO)?)).map_err(|_| IO)?
+    }
+    fs::rename(stage.path(), dest).map_err(|_| IO)?;
+    Ok(response)
+}

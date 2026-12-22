@@ -8,7 +8,17 @@ use std::{
 
 pub const PROTOCOL: &str = "desktop_ipc_v1";
 pub const MAX_FRAME: usize = 1024 * 1024;
-pub const CAPABILITIES: [&str; 3] = ["service.ready", "browser.open", "service.shutdown"];
+pub const CAPABILITIES: [&str; 9] = [
+    "service.ready",
+    "browser.open",
+    "service.shutdown",
+    "discovery.scan",
+    "picker.installation",
+    "picker.workspace",
+    "picker.adapter",
+    "adapter.install",
+    "adapter.verify",
+];
 
 // Deliberately no Debug implementation: hello contains a bearer credential.
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -130,6 +140,9 @@ impl Session {
         Ok(None)
     }
 
+    pub(crate) fn finished(&self, id: &str) -> bool {
+        self.requests.get(id) == Some(&State::Finished)
+    }
     pub fn reply(&mut self, frame: &Frame) -> io::Result<()> {
         match frame {
             Frame::Progress { id, .. } if self.requests.get(id) == Some(&State::Active) => Ok(()),

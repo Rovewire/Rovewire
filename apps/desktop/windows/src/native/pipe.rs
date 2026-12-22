@@ -266,6 +266,20 @@ impl Write for Transport<'_> {
 }
 
 impl OwnedService for Service {
+    fn pending_input(&self) -> io::Result<bool> {
+        let mut n = 0;
+        unsafe {
+            check(PeekNamedPipe(
+                self.data.file.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut n,
+                null_mut(),
+            ))?;
+        }
+        Ok(n > 0)
+    }
     fn receive(&mut self, starting: bool, wake: &mut dyn FnMut()) -> io::Result<Frame> {
         let deadline = starting.then_some(self.startup);
         let mut io = Transport {

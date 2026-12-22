@@ -1,3 +1,4 @@
+mod capabilities;
 mod pipe;
 mod process;
 
@@ -117,6 +118,18 @@ impl Drop for Windows {
 }
 
 impl DesktopPlatform for Windows {
+    fn picker(&self, method: &str) -> io::Result<Option<PathBuf>> {
+        capabilities::pick(method)
+    }
+    fn system_paths(&self, s: &rovewire_desktop_launcher::platform::Metadata) -> Vec<PathBuf> {
+        capabilities::paths(s)
+    }
+    fn sha256(&self, b: &[u8]) -> io::Result<String> {
+        capabilities::hash(b)
+    }
+    fn download(&self, url: &str, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        capabilities::download(url, sink)
+    }
     type Guard = pipe::Wake;
     type Service = pipe::Service;
 

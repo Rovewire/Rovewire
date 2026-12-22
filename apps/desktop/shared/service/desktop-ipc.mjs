@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { once } from 'node:events';
 
@@ -21,7 +22,7 @@ export async function connectDesktop(path) {
   const socket = net.connect(path);
   await once(socket, 'connect');
   const pending = new Map();
-  let serial = 0;
+  let serial = 0, capabilities;
   const decoder = new TextDecoder('utf-8', {fatal:true});
   let buffer = Buffer.alloc(0);
   socket.on('error', () => socket.destroy());
@@ -42,7 +43,7 @@ export async function connectDesktop(path) {
         const id = hello ? '' : msg.id;
         const waiter = pending.get(id);
         if (!waiter || (!hello && !id)) throw Error();
-        if (!hello && msg.type === 'progress') continue;
+        if (!hello && msg.type === 'progress') { waiter.progress?.(msg.progress); continue; }
         if (!hello && !['result','error'].includes(msg.type)) throw Error();
         pending.delete(id);
         waiter.resolve(msg);
@@ -50,13 +51,13 @@ export async function connectDesktop(path) {
     } catch { socket.destroy(); }
   });
 
-  function send(frame) {
+  function send(frame, progress) {
     if (socket.destroyed) throw Error('Launcher disconnected');
     const raw = Buffer.from(JSON.stringify(frame));
     const header = Buffer.alloc(4);
     header.writeUInt32BE(raw.length);
     const reply = Promise.withResolvers();
-    pending.set(frame.id ?? '', reply);
+    pending.set(frame.id ?? '', {...reply,progress});
     socket.write(Buffer.concat([header, raw]));
     return reply.promise;
   }
@@ -70,6 +71,7 @@ export async function connectDesktop(path) {
     if (ack.protocol !== protocol || !Array.isArray(ack.capabilities) ||
         !['service.ready','service.shutdown'].every(name => ack.capabilities.includes(name)))
       throw Error('Invalid Launcher capabilities');
+    capabilities = ack.capabilities;
     socket.setTimeout(0);
   } catch (error) {
     socket.destroy();
@@ -82,8 +84,31 @@ export async function connectDesktop(path) {
     if (!pending.size) socket.setTimeout(0);
     return reply;
   }
+  // The pipe carries at most one native operation plus its advisory cancellation.
+  let tail = Promise.resolve();
+  function invoke(method, params = {}, {signal, progress} = {}) {
+    const task = tail.then(async () => {
+      if (signal?.aborted) throw failure('cancelled');
+      const id = String(++serial);
+      const cancel = () => {
+        const bytes = Buffer.from(JSON.stringify({type:'cancel',id}));
+        const size = Buffer.alloc(4);
+        size.writeUInt32BE(bytes.length);
+        if (!socket.destroyed) socket.write(Buffer.concat([size,bytes]));
+      };
+      signal?.addEventListener('abort',cancel,{once:true});
+      try {
+        const msg = await send({type:'request',id,method,params},progress);
+        if (signal?.aborted) throw failure('cancelled');
+        if (msg.type === 'error') throw failure(msg.code);
+        return msg.result;
+      } finally { signal?.removeEventListener('abort',cancel); }
+    });
+    tail = task.catch(()=>{});
+    return task;
+  }
   return {
-    socket,
+    socket, invoke: capabilities.includes('discovery.scan') ? invoke : undefined,
     async ready(url) {
       let response = await request('service.ready', {url});
       if (response.type === 'error' && response.code === 'browser_open_failed')
@@ -95,6 +120,73 @@ export async function connectDesktop(path) {
         const response = await request('service.shutdown');
         if (response.type !== 'result') throw Error('Launcher rejected shutdown');
       } finally { socket.destroy(); }
+    },
+  };
+}
+
+const failure = code => Object.assign(Error(code),{code});
+
+// The bridge handles public exchanges. Only this private pair of pipes can
+// mutate managed hosts. A lost frame invalidates the entire owner connection.
+export async function openOwner(gateway, config, cwd, env, lost) {
+  const child = spawn(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  let buffer = Buffer.alloc(0), current, closed = false;
+  function disconnected() {
+    if (closed) return;
+    closed = true;
+    current?.reject(failure('gateway_unavailable'));
+    child.stdin.destroy();
+    lost();
+  }
+  child.on('error',disconnected);
+  child.stdin.on('error',disconnected);
+  child.stdout.on('error',disconnected);
+  child.on('close',disconnected);
+  child.stdout.on('data', chunk => {
+    try {
+      buffer = Buffer.concat([buffer,chunk]);
+      if (buffer.length < 4) return;
+      const length = buffer.readUInt32BE();
+      if (!current || !length || length > limit || buffer.length > length+4) return disconnected();
+      if (buffer.length < length+4) return;
+      const value = JSON.parse(buffer.subarray(4));
+      buffer = Buffer.alloc(0);
+      if (value.error) current.reject(failure(value.error));
+      else current.resolve(value);
+      current = undefined;
+    } catch { disconnected(); }
+  });
+  async function exchange(command) {
+    if (closed) throw failure('gateway_unavailable');
+    const pending = current = Promise.withResolvers();
+    const deadline = setTimeout(disconnected,command?.op==='host.register'?155000:90000);
+    try {
+      if (command) {
+        const bytes = Buffer.from(JSON.stringify(command));
+        const size = Buffer.alloc(4);
+        size.writeUInt32BE(bytes.length);
+        child.stdin.write(Buffer.concat([size,bytes]));
+      }
+      return await pending.promise;
+    } finally { clearTimeout(deadline); }
+  }
+  await exchange();
+  let queue = Promise.resolve();
+  return {
+    command(input) {
+      const result = queue.then(()=>exchange(input));
+      queue = result.catch(()=>{});
+      return result;
+    },
+    async close() {
+      if (closed) return;
+      await queue;
+      if (closed) return;
+      closed = true;
+      const exit = once(child,'close');
+      child.stdin.end();
+      const deadline = setTimeout(()=>child.kill(),15000);
+      try { await exit; } finally { clearTimeout(deadline); }
     },
   };
 }

@@ -48,6 +48,7 @@ export function productionLayout(program, data) {
   for (const key of Object.keys(process.env)) {
     if (/^(ROVEWIRE_|NODE_OPTIONS$|NODE_PATH$)/i.test(key)) delete process.env[key];
   }
+  layout.nativeHome = process.env.USERPROFILE || process.env.HOME;
   Object.assign(process.env, {TMPDIR:tmp, TMP:tmp, TEMP:tmp, HOME:join(root,'home'),
     USERPROFILE:join(root,'home'), ROVEWIRE_GATEWAY_DATA_DIR:gatewayDir});
   Object.assign(layout, {

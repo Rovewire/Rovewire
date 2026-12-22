@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "agent_id": "codex",
+  "adapter_id": "codex",
+  "display_name": "Codex",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${LOCALAPPDATA}/Programs/OpenAI/Codex/bin/codex.exe"},
+        {"type": "known_path", "path": "~/.local/bin/codex.exe"},
+        {
+          "type": "appx",
+          "name": "OpenAI.Codex",
+          "publisher_id": "2p2nqsd0c76g0",
+          "publisher": "CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B",
+          "entry": "app/resources/codex.exe"
+        },
+        {"type": "app_paths", "name": "codex.exe"},
+        {"type": "path", "names": ["codex.exe", "codex.cmd", "codex.ps1"]},
+        {"type": "winget", "package_id": "OpenAI.Codex", "entry": "codex-${target}.exe"},
+        {
+          "type": "npm",
+          "package": "@openai/codex",
+          "platform_package": "@openai/codex-win32-x64",
+          "roots": ["nested", "hoisted", "package"],
+          "entries": ["vendor/${target}/bin/codex.exe", "vendor/${target}/codex/codex.exe"]
+        }
+      ],
+      "identity": {"executable": "codex.exe", "package": "@openai/codex"}
+    }
+  ]
+}

@@ -19,6 +19,7 @@ pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
     let mut child =
         platform.spawn_owned(guard, layout, &ipc::random_hex()?, session.credential())?;
     let mut browser = Browser::default();
+    let mut offline = None;
     loop {
         let frame = child.receive(browser.url.is_none(), &mut || {
             // The initial open also fulfils any wake during startup.
@@ -26,12 +27,88 @@ pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
                 let _ = platform.open_browser(url);
             }
         })?;
+        if matches!(&frame,Frame::Cancel{id} if session.finished(id)) {
+            continue;
+        }
         if let Some(ack) = session.accept(&frame)? {
             child.send(&ack)?;
             continue;
         }
         let (reply, shutdown) = match frame {
             Frame::Request { id, method, params } => {
+                if browser.url.is_some() && ipc::CAPABILITIES[3..].contains(&method.as_str()) {
+                    let result = match method.as_str() {
+                        "discovery.scan" => {
+                            let mut rows = if params["only"] == true {
+                                Vec::new()
+                            } else {
+                                crate::discovery::scan(platform, None)
+                            };
+                            if let Some(entries) = params["entries"].as_array() {
+                                for path in entries.iter().filter_map(Value::as_str).take(256) {
+                                    for row in crate::discovery::scan(platform, Some(path.as_ref()))
+                                    {
+                                        if !rows
+                                            .iter()
+                                            .any(|r| r["installation_id"] == row["installation_id"])
+                                        {
+                                            rows.push(row);
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(json!(rows))
+                        }
+                        "adapter.install" | "adapter.verify" => {
+                            let import = method == "adapter.install" && params["offline"] == true;
+                            let path = if import { offline.take() } else { None };
+                            if import && path.is_none() {
+                                Err("picker_required")
+                            } else {
+                                crate::adapters::acquire(
+                                    platform,
+                                    layout.data(),
+                                    params["agent_id"].as_str().unwrap_or(""),
+                                    method == "adapter.install",
+                                    path.as_deref(),
+                                    |received, total| {
+                                        if child.pending_input()? {
+                                            return Err(io::ErrorKind::Interrupted.into());
+                                        }
+                                        let update = Frame::Progress {
+                                            id: id.clone(),
+                                            progress: json!({ "received":received,"total":total }),
+                                        };
+                                        session.reply(&update)?;
+                                        child.send(&update)
+                                    },
+                                )
+                            }
+                        }
+                        _ => match platform.picker(&method) {
+                            Ok(Some(file)) => match method.as_str() {
+                                "picker.workspace" => Ok(json!({"path":file})),
+                                "picker.adapter" => {
+                                    offline = Some(file);
+                                    Ok(json!({"selected":true}))
+                                }
+                                _ => Ok(json!(crate::discovery::scan(platform, Some(&file)))),
+                            },
+                            Ok(None) => Err("cancelled"),
+                            Err(_) => Err("picker_failed"),
+                        },
+                    };
+                    let reply = match result {
+                        Ok(result) => Frame::Result { id, result },
+                        Err(code) => Frame::Error {
+                            id,
+                            code: code.into(),
+                        },
+                    };
+                    session.reply(&reply)?;
+                    child.send(&reply)?;
+                    continue;
+                }
                 match browser.request(platform, &method, params) {
                     Ok(()) => (
                         Frame::Result {

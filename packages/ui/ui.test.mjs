@@ -970,3 +970,22 @@ test('authenticated shutdown accepts a terminal HTTP response after the SSE clie
   assert.deepEqual(await transport.shutdown(),{status:'stopping'});
   assert.equal(stopped,true);
 });
+
+test('connection store uses service onboarding and refreshes only after commit',async()=>{
+  const {AgentConnectionStore}=await import('./agent-connections.js');
+  let refresh=0;
+  const model=new AgentConnectionStore({
+    async connections(action,id) {
+      if (action==='offline') throw Object.assign(Error('private'),{code:'invalid_package'});
+      return {connections:{showOnboarding:action==='scan',installations:[{id,connected:action==='connect'}]}};
+    },
+  },()=>refresh++);
+  await model.act('scan');
+  assert.equal(model.data.showOnboarding,true);
+  assert.equal(await model.act('offline','A'),false);
+  assert.match(model.error,/校验失败/);
+  assert.equal(refresh,0);
+  assert.equal(await model.act('connect','A'),true);
+  assert.equal(refresh,1);
+  assert.equal(model.data.showOnboarding,false);
+});

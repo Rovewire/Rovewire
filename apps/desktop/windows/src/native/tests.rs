@@ -35,6 +35,33 @@ struct Harness {
 }
 
 impl DesktopPlatform for Harness {
+    fn sha256(&self, bytes: &[u8]) -> io::Result<String> {
+        self.os.sha256(bytes)
+    }
+    fn download(&self, url: &str, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let filename = url.rsplit('/').next().unwrap();
+        let bytes = fs::read(self.data.join(filename))?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            let (mut socket, _) = listener.accept()?;
+            let mut buf = [0; 4096];
+            assert!(socket.read(&mut buf)? > 0);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )?;
+            socket.write_all(&bytes)
+        });
+        let result = capabilities::fetch("127.0.0.1", port, "/", 0, sink);
+        let sent = server.join().unwrap();
+        result.and(sent)
+    }
     type Guard = pipe::Wake;
     type Service = pipe::Service;
     fn user_data_dir(&self) -> io::Result<PathBuf> {
@@ -130,5 +157,88 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
             WAIT_OBJECT_0
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the five pinned ZIPs in ROVEWIRE_TEST_ADAPTERS"]
+fn verified_offline_packages_reject_damage_and_repair() -> io::Result<()> {
+    use rovewire_desktop_launcher::adapters::acquire;
+    let os = isolated()?;
+    let source = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_ADAPTERS").unwrap());
+    let tmp = tempfile::tempdir()?;
+    for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
+        let zip = source.join(format!("{agent}-windows-x64-v0.0.1.zip"));
+        let run = |file: Option<&Path>| {
+            acquire(&os, tmp.path(), agent, file.is_some(), file, |_, _| Ok(()))
+        };
+        let mut bytes = fs::read(&zip)?;
+        bytes[20] ^= 1;
+        let corrupt = tmp.path().join("bad.zip");
+        fs::write(&corrupt, &bytes)?;
+        assert_eq!(run(Some(&corrupt)).unwrap_err(), "invalid_package");
+        let http = Harness {
+            os: isolated()?,
+            data: source.clone(),
+            opens: Cell::new(0),
+            descendant: RefCell::new(None),
+        };
+        if agent == "dsh" {
+            let failure = acquire(&http, tmp.path(), agent, true, None, |_, _| {
+                Err(io::ErrorKind::Interrupted.into())
+            });
+            assert_eq!(failure.unwrap_err(), "cancelled");
+            assert_eq!(run(None).unwrap_err(), "not_installed");
+        }
+        let mut received = 0;
+        let online = acquire(&http, tmp.path(), agent, true, None, |n, total| {
+            assert!(n > received && n <= total);
+            received = n;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(received, bytes.len());
+        let result = run(Some(&zip)).unwrap();
+        assert_eq!(online, result);
+        assert_eq!(result, run(None).unwrap());
+        let entry = Path::new(result["adapter"].as_str().unwrap());
+        assert!(entry.is_file());
+        fs::write(entry.with_file_name("extra.js"), "unexpected")?;
+        assert_eq!(run(None).unwrap_err(), "invalid_package");
+        assert_eq!(result, run(Some(&zip)).unwrap());
+    }
+    Ok(())
+}
+
+#[test]
+fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
+    use rovewire_desktop_launcher::discovery::scan;
+    let os = isolated()?;
+    let tmp = tempfile::tempdir()?;
+    let shim = tmp.path().join("dsh.cmd");
+    fs::write(&shim, "exit 1")?;
+    assert!(scan(&os, Some(&shim)).is_empty());
+    let pkg = tmp.path().join("node_modules/@deepseek-ai/dsh");
+    fs::create_dir_all(pkg.join("lib"))?;
+    fs::write(pkg.join("lib/bin.js"), "throw Error()")?;
+    fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5","bin":{"dsh":"lib/bin.js"},"engines":{"node":">=24.9.0"}}"#,
+    )?;
+    let rows = scan(&os, Some(&shim));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["installation_id"],
+        scan(&os, Some(&pkg.join("lib/bin.js")))[0]["installation_id"]
+    );
+    let exe = tmp.path().join("codex.exe");
+    fs::write(&exe, "invalid")?;
+    let alias = tmp.path().join("other/codex.exe");
+    fs::create_dir(alias.parent().unwrap())?;
+    fs::hard_link(&exe, &alias)?;
+    assert_eq!(
+        scan(&os, Some(&exe))[0]["installation_id"],
+        scan(&os, Some(&alias))[0]["installation_id"]
+    );
     Ok(())
 }

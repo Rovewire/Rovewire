@@ -1,3 +1,4 @@
+import { AgentConnectionStore, AgentConnectionsView } from '../../packages/ui/agent-connections.js';
 import { sendMode } from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
@@ -25,6 +26,11 @@ const STATIC_LOCAL_COMMANDS = [
 
 const transport = createHttpTransport();
 const store = createStore();
+const connections = new AgentConnectionStore(transport, async () => {
+  await recovery.check();
+  await fetchCatalog();
+});
+const connectionView = new AgentConnectionsView(connections);
 
 const shellRoot = document.querySelector('#app-shell');
 const sidebarRoot = document.querySelector('#sidebar-root');
@@ -83,6 +89,7 @@ function showView() {
 }
 
 function renderAll() {
+  connectionView.sync(store.status);
   visibility();
   sidebarRoot.inert = store.diagnosticsOpen;
   conversationRoot.inert = store.diagnosticsOpen || Boolean(store.activeKey && !store.bindingReady);
@@ -394,6 +401,7 @@ async function selectSession(host, action, request) {
     store.notice = null;
     activateSession(session);
     void fetchCatalog();
+    return session;
   } catch (err) {
     if (gen !== store.selectionGen) return;
     store.selectingSession = false;
@@ -417,6 +425,31 @@ async function updateWorkspaces(input) {
     setNotice('error', '工作区未能应用，请检查目录、安装路径和登录状态。');
   } finally {
     updatingWorkspaces = false;
+    renderAll();
+  }
+}
+
+async function startWithFolder(host, text) {
+  if (store.selectingSession) return;
+  store.selectingSession=true;
+  closeAllPopovers();
+  renderAll();
+  try {
+    const {workspaceId}=await transport.pickWorkspace(host);
+    await fetchCatalog();
+    store.selectingSession=false;
+    if (text===undefined) return;
+    const session=await createSession(host,workspaceId);
+    if (session?.key && session.key===store.activeKey && session.host===host && session.workspaceId===workspaceId && text.trim()) {
+      store.saveDraft(session.key,text);
+      delete store.initialDrafts[host];
+      await handleSend({});
+    }
+  } catch(e) {
+    if (e.code==='workspace_unregistered') setNotice('warn','该目录尚未出现在 Agent 中。请先在本机 Agent 打开该目录，或选择已有项目。');
+    else if (e.code!=='cancelled') setNotice('warn','无法授权，请选择项目目录，或在设置中重新连接 Agent。');
+  } finally {
+    store.selectingSession=false;
     renderAll();
   }
 }
@@ -1238,6 +1271,7 @@ async function handleSaveFileCopy(resourceId) {
 const sidebarView = createSidebarView(sidebarRoot, {
   onSelectSession: (item) => void openCatalogSession(item),
   onWorkspaces: updateWorkspaces,
+  onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSearchChange: (q) => {
@@ -1280,6 +1314,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     sidebarView.render(store);
   },
   onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
+  onConnections: () => { closeAllPopovers(); connectionView.open(); },
   onToggleSettings: () => {
     togglePopover('settingsOpen');
     sidebarRoot.querySelector(store.settingsOpen ? '#theme-select' : '#settings-btn')?.focus({ preventScroll: true });
@@ -1309,6 +1344,7 @@ const conversationView = createConversationView(conversationRoot, {
     store.saveActivePointer(store.sessions.get(store.activeKey));
   },
   onWorkspaces: updateWorkspaces,
+  onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSyncSession: () => void syncActiveSession(),
@@ -1522,8 +1558,16 @@ const events = transport.connectEvents({
   onShutdown: showShutdown,
   onError: recovery.disconnect,
   onEvent: (type, msg) => {
-    if (type === 'status.changed') {
-      void recovery.check();
+    if (type === 'connections.changed') {
+      connections.update(msg);
+    } else if (type === 'status.changed') {
+      const active = store.sessions.get(store.activeKey);
+      if (msg.connections && active && msg.agents?.[active.host]?.hostRef !== active.hostRef) {
+        store.activeKey = null;
+        store.bindingReady = false;
+        transport.subscribe(null);
+      }
+      void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
       void syncActiveSession();
     }

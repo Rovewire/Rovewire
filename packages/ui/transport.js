@@ -64,6 +64,8 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
 
   return {
     subscribe,
+    connections(action,id) { return post('/api/connections',{action,id}); },
+    pickWorkspace(agent) { return post('/api/agents/'+encodeURIComponent(agent)+'/pick-workspace'); },
     shutdown() { return post('/api/shutdown'); },
     async getStatus() {
       const status = await get('/status');
@@ -215,7 +217,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
         handlers.onShutdown?.();
       });
       es.onerror = () => { resetClient(null); handlers.onError?.(); };
-      const eventNames = ['changed', 'status.changed'];
+      const eventNames = ['changed', 'status.changed','connections.changed'];
       for (const name of eventNames) {
         es.addEventListener(name, (event) => {
           try {

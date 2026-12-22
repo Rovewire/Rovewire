@@ -35,13 +35,13 @@ placeholder with the inherited credential.
 
 ~~~json
 {"type":"hello","protocol":"desktop_ipc_v1","token":"<credential>"}
-{"type":"hello_ack","protocol":"desktop_ipc_v1","capabilities":["service.ready","browser.open","service.shutdown"]}
+{"type":"hello_ack","protocol":"desktop_ipc_v1","capabilities":["service.ready","browser.open","service.shutdown","discovery.scan","picker.installation","picker.workspace","picker.adapter","adapter.install","adapter.verify"]}
 {"type":"request","id":"1","method":"service.ready","params":{"url":"http://127.0.0.1:4000/"}}
 {"type":"result","id":"1","result":{}}
 {"type":"request","id":"2","method":"browser.open"}
 {"type":"result","id":"2","result":{}}
 {"type":"request","id":"3","method":"discovery.scan"}
-{"type":"error","id":"3","code":"unsupported_capability"}
+{"type":"result","id":"3","result":[]}
 {"type":"request","id":"4","method":"service.shutdown"}
 {"type":"result","id":"4","result":{}}
 ~~~
@@ -51,13 +51,13 @@ connection. Each request has one terminal result or error. The codec also
 supports launcher progress and service cancellation for pending requests.
 
 ~~~json
-{"type":"progress","id":"5","progress":{"completed":1}}
+{"type":"progress","id":"5","progress":{"received":16384,"total":330283}}
 {"type":"cancel","id":"5"}
 {"type":"error","id":"5","code":"cancelled"}
 ~~~
 
-Cancellation is advisory. P1 operations complete synchronously. Reusing
-an ID, cancelling a finished request, sending malformed data or failing
+Cancellation is advisory. A late cancellation racing a terminal result is ignored. P1 operations complete synchronously. Reusing
+an ID, sending malformed data or failing
 authentication closes the connection and ends the owned process tree.
 
 Send service.ready once the HTTP listener is serving the workbench, within
@@ -67,3 +67,42 @@ Later browser.open requests and secondary launches reuse that exact URL.
 If the first open returns browser_open_failed, retry with browser.open.
 After the service.shutdown response, exit within five seconds. Windows
 closes the job on all exit paths, including unexpected disconnection.
+
+## Native operations
+
+Use these methods only after readiness. The launcher embeds the Windows x64
+rules and trusted catalog from the adapter release. Update the files in
+[the rules directory](rules/) together before changing release versions.
+The v1 packager's empty resource catalog is not an installation authority.
+
+| Method | Parameters and result |
+| --- | --- |
+| discovery.scan | Optional entries array of remembered manual entry paths. Set only to true for selection revalidation. Returns native installation facts deduplicated by agent and volume plus FileID |
+| picker.installation | Returns facts for the selected file. Discovery reads metadata only |
+| picker.workspace | Returns path for the selected directory |
+| picker.adapter | Retains the selected ZIP for the next offline install |
+| adapter.install | Pass agent_id and optional offline flag. Streams received and total bytes. Returns adapter entry path and adapter_version after publication |
+| adapter.verify | Pass agent_id. Rehashes the cached ZIP and compares the installed files before returning the same descriptor |
+
+Both sources use a pinned size and SHA-256 before reading ZIP headers. Only
+the stored-entry format of this catalog is supported. Publication uses a
+fresh staging directory on the same volume. Damaged trees are quarantined.
+Do not pass paths or URLs from the browser into this channel.
+
+## Workbench integration
+
+The authenticated local service supplies connections in GET /status and
+publishes connections.changed on the existing event stream. Use the
+same-origin session header for POST /api/connections with action scan,
+add, later, ignore, restore, connect, offline, confirm or cancel. Include
+the installation id for row actions. POST /api/agents/{agent}/pick-workspace
+uses the native folder dialog and sends the entire updated grant set to
+the current generation. A directory absent from the host catalog returns
+workspace_unregistered. Open that project in the native agent first.
+
+Empty profiles keep the original bridge startup path. The first managed
+registration promotes the service to Gateway owner and uses an attach-only
+bridge for R3. See [managed host control](../../../../docs/managed-host-control.md).
+The service stores schema version 1 installations, connections, settings
+and switch journals under config. The committed selection map is authoritative
+on restart. No in-flight prompt or incomplete switch is replayed.

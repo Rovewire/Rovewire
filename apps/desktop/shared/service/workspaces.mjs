@@ -10,7 +10,7 @@ const load = (host, module) => import(pathToFileURL(resolve(packages,host,'dist'
 const invalid = () => Object.assign(Error('工作目录不可用，请检查路径和授权范围'), {code:'workspace_unavailable'});
 export function settings() {
   if (!existsSync(registry)) {
-    const defaults = {schema_version:1, roots:[], scopes:{}};
+    const defaults = {schema_version:1, onboarding_completed:false, roots:[], scopes:{}};
     saveSettings(defaults);
     return defaults;
   }

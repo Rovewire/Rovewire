@@ -1,11 +1,11 @@
-import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
-import { randomBytes, createHash } from 'node:crypto';
+import { realpathSync, statSync, renameSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicJson as json } from './layout.mjs';
-import {mounts,scopes,localGrants} from './workspaces.mjs';
+import {settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
 import { development, common, gatewayDir, here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
@@ -187,4 +187,272 @@ export function configure(identity, hosts) {
   });
   return { dsh:id, ...Object.fromEntries(isolated.map(h => [h, 'local'])),
     ...Object.fromEntries(hosts.filter(h => installations.some(i => i.host === h)).map(h => [h, 'local-pi'])) };
+}
+
+const problem = code => Object.assign(Error(code),{code});
+const agentNames = new Set(['dsh','pi','antigravity','codex','claude-code']);
+const fence = ({generation,host_ref}) => ({generation,host_ref});
+
+// Connections are the commit record. After a process loss the old owner pipes
+// are gone. Recreate only committed selections, never replay an unfinished B.
+export class ManagedConnections {
+  jobs = new Map();
+  live = new Map();
+  errors = new Map();
+  constructor({dir,desktop,command,identity,changed,busy}) {
+    Object.assign(this,{dir,desktop,command,identity,changed,busy});
+    this.rows = this.read('installations',[]);
+    this.connections = this.read('connections',{});
+    this.journal = this.read('switches',{});
+    if (!existsSync(resolve(dir,'config/connections.json'))) this.save('connections',this.connections);
+  }
+  read(name,fallback) {
+    const file = resolve(this.dir,'config',name+'.json');
+    if (!existsSync(file)) return fallback;
+    const value = JSON.parse(readFileSync(file,'utf8'));
+    if (value.schema_version !== 1 || !value[name]) throw problem('invalid_settings');
+    return value[name];
+  }
+  save(name,value) {
+    json(resolve(this.dir,'config',name+'.json'),{schema_version:1,[name]:value});
+  }
+  snapshot() {
+    const enabled = Object.values(this.connections).some(c=>c.enabled);
+    return {
+      showOnboarding: !settings().onboarding_completed && !enabled && !this.live.size,
+      scanning: !!this.scanning,
+      installations: this.rows.map(r=>{
+        const job = this.jobs.get(r.agent_id);
+        const active = this.live.get(r.agent_id);
+        return {id:r.installation_id, agent:r.agent_id, label:r.label, path:r.display_path,
+          version:r.version, ignored:r.ignored, missing:r.presence!=='present',
+          connected:active?.installation_id===r.installation_id && active.state==='connected',
+          error:this.errors.get(r.installation_id),
+          ...(job?.id===r.installation_id && {phase:job.phase,percent:job.percent})};
+      }),
+    };
+  }
+  async scan(manual=false) {
+    if (this.scanning) throw problem('session_busy');
+    this.scanning = true;
+    this.changed();
+    try {
+      const entries = this.rows.filter(r=>r.manual).map(r=>r.entry_path);
+      const found = await this.desktop.invoke(manual?'picker.installation':'discovery.scan',{entries});
+      if (manual && !found.length) throw problem('invalid_host_binary');
+      const byId = new Map(this.rows.map(r=>[r.installation_id,r]));
+      if (!manual) for (const r of this.rows) r.presence='missing';
+      for (const r of found) {
+        const old = byId.get(r.installation_id);
+        if (old) Object.assign(r,{ignored:old.ignored,ignored_at:old.ignored_at,
+          manual:old.manual||r.manual,qualification:old.qualification,
+          version:r.version??old.version,version_source:r.version? r.version_source:old.version_source});
+        byId.set(r.installation_id,r);
+      }
+      this.rows = [...byId.values()];
+      this.save('installations',this.rows);
+    } finally { this.scanning=false; this.changed(); }
+  }
+  async action({action,id,agent}) {
+    if (action==='scan'||action==='add') return this.scan(action==='add');
+    if (action==='later') {
+      saveSettings({...settings(),onboarding_completed:true});
+      return this.changed();
+    }
+    const row=this.rows.find(r=>r.installation_id===id);
+    if (action==='workspace') return this.workspace(agent);
+    if (!row || !agentNames.has(row.agent_id)) throw problem('invalid_request');
+    const job=this.jobs.get(row.agent_id);
+    if (action==='cancel' || action==='confirm') {
+      if (job?.id!==id || job.phase==='workspace') throw problem('stale_generation');
+      if (action==='cancel') job.controller.abort();
+      job.decision?.resolve(action==='confirm');
+      return;
+    }
+    if (job) throw problem('session_busy');
+    if (action==='ignore'||action==='restore') {
+      if (this.live.get(row.agent_id)?.installation_id===id) throw problem('session_busy');
+      row.ignored=action==='ignore';
+      row.ignored_at=row.ignored?new Date().toISOString():null;
+      this.save('installations',this.rows);
+      this.changed();
+      return;
+    }
+    if (!['connect','offline'].includes(action)||row.ignored) throw problem('invalid_request');
+    return this.switchTo(row,action==='offline');
+  }
+  async recover() {
+    for (const [agent,c] of Object.entries(this.connections)) {
+      if (!c.enabled) continue;
+      const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===c.installation_id);
+      if (row) await this.switchTo(row,false,true).catch(()=>{});
+    }
+    for (const agent of Object.keys(this.journal)) if (!this.connections[agent]) delete this.journal[agent];
+    this.save('switches',this.journal);
+  }
+  grants(id) {
+    return (settings().grants?.[id]??[]).map(({workspace_id,path})=>({
+      workspace_id,path,read:[this.identity],write:[this.identity],create:[this.identity],
+    }));
+  }
+  async register(row,asset) {
+    const {agent_id,installation_id,kind,entry_path,package_root}=row;
+    if (!/^[a-z0-9-]{1,120}$/.test(installation_id)) throw problem('invalid_request');
+    const state_dir=resolve(this.dir,'hosts',installation_id);
+    mkdirSync(state_dir,{recursive:true,mode:0o700});
+    if (realpathSync.native(state_dir)!==state_dir) throw problem('invalid_request');
+    const token_file=resolve(state_dir,'access');
+    const temporary=token_file+'.'+randomUUID();
+    writeFileSync(temporary,secret(),{flag:'wx',mode:0o600});
+    renameSync(temporary,token_file);
+    const workspaces=this.grants(installation_id);
+    const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
+      installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
+    const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
+    if (status.state!=='connected'||status.installation_id!==installation_id) throw problem('bad_ready');
+    this.live.set(agent_id,status);
+    return status;
+  }
+  async switchTo(row,offline,recovering=false) {
+    const {agent_id:agent,installation_id:id}=row;
+    if (this.jobs.has(agent)) throw problem('session_busy');
+    const job={id,controller:new AbortController()};
+    const {signal}=job.controller;
+    const check=()=>{if(signal.aborted) throw problem('cancelled')};
+    const phase=name=>{
+      job.phase=name;
+      this.journal[agent]={from:this.connections[agent]?.installation_id,to:id,phase:name};
+      this.save('switches',this.journal);
+      this.changed();
+    };
+    this.jobs.set(agent,job);
+    this.errors.delete(id);
+    const send=(op,slot)=>this.command({op:'host.'+op,agent_id:agent,...(slot&&fence(slot))});
+    const params={agent_id:agent};
+    let before, touched=false, committed=false;
+    try {
+      phase('prepare');
+      let asset;
+      if (!offline) {
+        try { asset=await this.desktop.invoke('adapter.verify',params,{signal}); }
+        catch (e) { if (recovering||!['not_installed','invalid_package'].includes(e.code)) throw e; }
+      }
+      if (!asset) {
+        if (offline) await this.desktop.invoke('picker.adapter',{}, {signal});
+        phase(offline?'offline':'download');
+        asset=await this.desktop.invoke('adapter.install',{...params,offline},{signal,progress:({received,total})=>{
+          job.percent=Math.floor(received*100/total);
+          this.changed();
+        }});
+      }
+      check();
+      const candidates=await this.desktop.invoke('discovery.scan',{entries:[row.entry_path],only:true},{signal});
+      if (!candidates.some(r=>r.installation_id===id && r.entry_path===row.entry_path)) throw problem('invalid_host_binary');
+      before=await send('status');
+      check();
+      if (before.state!=='stopped') {
+        phase('drain');
+        touched=true;
+        try {
+          if (this.busy(agent)) throw problem('wait_confirmation');
+          await send('drain',before);
+        } catch(e) {
+          if (e.code!=='wait_confirmation') throw e;
+          check();
+          job.decision=Promise.withResolvers();
+          phase('wait_confirmation');
+          if (!await job.decision.promise) throw problem('cancelled');
+          check();
+          if (this.busy(agent)) throw problem('session_busy');
+          await send('drain',before);
+        }
+        check();
+        phase('settle');
+        if (this.busy(agent)) throw problem('session_busy');
+        phase('release');
+        await send('unregister',before);
+        this.live.delete(agent);
+      }
+      check();
+      phase('start');
+      touched=true;
+      const status=await this.register(row,asset);
+      check();
+      const next={...this.connections,[agent]:{enabled:true,installation_id:id,runtime_env:'native',
+        adapter_id:agent,adapter_version:asset.adapter_version,generation:status.generation}};
+      phase('commit');
+      this.save('connections',next);
+      this.connections=next;
+      committed=true;
+      const fact=this.rows.find(r=>r.installation_id===id);
+      Object.assign(fact,{qualification:'qualified',version:status.version,version_source:'adapter'});
+      this.save('installations',this.rows);
+    } catch(error) {
+      if (touched&&!committed) {
+        try {
+          const slot=await send('status');
+          const old=before.state!=='stopped' && this.rows.find(r=>r.installation_id===before.installation_id);
+          if (old && slot.host_ref===before.host_ref) {
+            if (slot.state==='draining') this.live.set(agent,await send('resume',slot));
+            else if (slot.state!=='connected') throw problem('recovery_required');
+          } else {
+            if (slot.state!=='stopped') await send('unregister',slot);
+            this.live.delete(agent);
+            if (old) {
+              const asset=await this.desktop.invoke('adapter.verify',params);
+              const restored=await this.register(old,asset);
+              this.connections[agent].generation=restored.generation;
+              this.save('connections',this.connections);
+            }
+          }
+        } catch {
+          this.live.delete(agent);
+          error=problem('recovery_required');
+        }
+      }
+      if (error.code!=='cancelled') {
+        this.errors.set(id,error.code||'failed');
+        if (job.phase==='start'||error.code==='invalid_host_binary') {
+          const fact=this.rows.find(r=>r.installation_id===id);
+          fact.qualification='failed';
+          this.save('installations',this.rows);
+        }
+      }
+      throw error;
+    } finally {
+      this.jobs.delete(agent);
+      if (this.errors.get(id)!=='recovery_required') delete this.journal[agent];
+      this.save('switches',this.journal);
+      this.changed(true);
+    }
+  }
+  async workspace(agent) {
+    const slot=this.live.get(agent);
+    if (!slot || this.jobs.has(agent) || this.busy(agent)) throw problem('session_busy');
+    this.jobs.set(agent,{id:slot.installation_id,phase:'workspace',controller:new AbortController()});
+    let attempted=false;
+    try {
+      const {path}=await this.desktop.invoke('picker.workspace');
+      const folder=realpathSync.native(path);
+      if (!statSync(folder).isDirectory()||this.busy(agent)) throw problem('workspace_unavailable');
+      const grants=this.grants(slot.installation_id);
+      const existing=grants.find(g=>g.path===folder);
+      if (existing) return {workspaceId:existing.workspace_id};
+      const workspaceId=randomUUID();
+      const peer=[this.identity];
+      grants.push({workspace_id:workspaceId,path:folder,read:peer,write:peer,create:peer});
+      attempted=true;
+      const next=await this.command({op:'host.update_grants',agent_id:agent,...fence(slot),
+        expected_grants_revision:slot.grants_revision,grants_revision:slot.grants_revision+1,workspaces:grants});
+      if (!next.chat_ready || next.grants_revision!==slot.grants_revision+1) throw problem('bad_ready');
+      const prefs=settings();
+      (prefs.grants??={})[slot.installation_id]=grants.map(({workspace_id,path})=>({workspace_id,path}));
+      saveSettings(prefs);
+      this.live.set(agent,next);
+      return {workspaceId};
+    } catch(e) {
+      if (attempted) { this.live.delete(agent); this.errors.set(slot.installation_id,'recovery_required'); }
+      throw e;
+    } finally { this.jobs.delete(agent); this.changed(true); }
+  }
 }

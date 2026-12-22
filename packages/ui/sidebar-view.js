@@ -236,6 +236,7 @@ export function createSidebarView(rootEl, callbacks) {
       }, ...Object.entries(THEME_LABELS).map(([value, text]) =>
         el('option', { value, text, selected: value === store.theme })))),
     el('div', { class: 'settings-environment', text: store.catalog?.environment || '本机' }),
+    store.status?.connections && el('button',{type:'button',class:'btn-ghost settings-row',text:'Agent 与连接',onclick:callbacks.onConnections}),
     el('button', {
       id: 'sidebar-diag-btn', class: 'btn-ghost settings-row', type: 'button',
       title: hosts.map(h => `${h.label} · ${h.connected ? '已连接' : '离线'}`).join('\n'),
