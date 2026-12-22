@@ -68,7 +68,7 @@ def main():
     from fixtures import examples
     if json.loads((ROOT / "contract-fixtures.json").read_text()) != list(examples()):
         raise ValueError("Stale cross-language vector corpus")
-    if len(OPS) != 51 or {k for k in OPS if OPS[k]["kind"] == "P"} != {"history.revert", "workspace.restore"}:
+    if len(OPS) != 52 or {k for k in OPS if OPS[k]["kind"] == "P"} != {"history.revert", "workspace.restore"}:
         raise ValueError("Unexpected operation set")
     required = {(op, h) for op, row in OPS.items() for h, v in row["hosts"].items() if v in ("1", "S")}
     missing = [op for op, row in OPS.items() if not any(v != "0" for v in row["hosts"].values())]

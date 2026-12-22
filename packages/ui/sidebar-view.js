@@ -15,6 +15,7 @@ import {
 } from './icons.js';
 import {
   formatRelativeTime, waitingForAgent,
+  forkOriginLabel,
   getHostEntries,
   groupSessionsByWorkspace,
   hostLabel,
@@ -165,7 +166,11 @@ export function createSidebarView(rootEl, callbacks) {
         el('span', { class: 'sr-only', text: '运行中' })
       );
     } else if (item.isReadOnly || item.occupancy?.startsWith('external_')) {
-      trailing = el('span', { class: 'session-readonly-tag', text: item.externalLabel || '只读' });
+      trailing = el('span', {
+        class: 'session-readonly-tag',
+        text: item.externalLabel || '只读',
+        title: item.externalLabel || '只读',
+      });
     } else {
       const rel = formatRelativeTime(item.lastActivity);
       if (rel) trailing = el('span', { class: 'session-time', text: rel });
@@ -183,7 +188,7 @@ export function createSidebarView(rootEl, callbacks) {
         'aria-current': isActive ? 'true' : null,
         'data-host': item.host,
         'data-mode': item.mode,
-        title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : ''}`,
+        title: `${hostLabel(item.host, store.status)} · ${item.title || '未命名会话'}${item.isReadOnly ? '（外部只读）' : item.externalLabel ? '（' + item.externalLabel + '）' : ''}`,
         onclick: () => callbacks.onSelectSession?.(item),
       },
       el('span', { class: 'session-agent-slot' }, agentIcon(hostLabel(item.host, store.status), 16, { announce: true })),
@@ -191,6 +196,9 @@ export function createSidebarView(rootEl, callbacks) {
         'span',
         { class: 'session-row-main' },
         el('span', { class: 'session-row-title', text: item.title || '未命名会话' }),
+        forkOriginLabel(item) && el('span', {
+          class: 'session-fork-badge', text: '分叉', title: forkOriginLabel(item),
+        }),
         item.hasDraft ? el('span', { class: 'session-draft-dot', title: '有未发送草稿' }) : null
       ),
       trailing

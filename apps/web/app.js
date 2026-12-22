@@ -1,5 +1,5 @@
 import { AgentConnectionStore, AgentConnectionsView } from '../../packages/ui/agent-connections.js';
-import { sendMode } from '../../packages/ui/session-stream.js';
+import { sendMode, externalLockedCopy, canForkSession, occupancyRetryNotice } from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
  *
@@ -12,6 +12,7 @@ import { createSessionRecovery } from '../../packages/ui/session-recovery.js';
 import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
+  canSelectSessionModel,
   createStore, gatewayReady, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
@@ -383,6 +384,9 @@ function activateSession(session, view = 'conversation') {
   store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
   store.saveActivePointer(session);
   renderAll();
+  // A fresh (empty) session must be able to list and pick a model before the
+  // first message: prefetch the adapter-provided catalog on activation.
+  if (canSelectSessionModel(session)) void loadSessionModels(session.key);
 }
 
 async function selectSession(host, action, request) {
@@ -475,23 +479,100 @@ function openCatalogSession(item) {
   });
 }
 
-async function syncActiveSession() {
-  if (!store.activeKey || !store.bindingReady || store.selectingSession) return;
+async function syncActiveSession({ occupancyRetry = false } = {}) {
+  if (!store.activeKey || !store.bindingReady || store.selectingSession) return null;
   const key = store.activeKey;
   const gen = store.selectionGen;
   try {
     const res = await transport.getSnapshot(key);
-    if (gen !== store.selectionGen || store.activeKey !== key) return;
+    if (gen !== store.selectionGen || store.activeKey !== key) return null;
     installSnapshot(res.session);
     // Clear stale volatile changes cache entries on manual sync so restarted sessions report honest availability
     for (const ck of [...store.changesCache.keys()]) {
       if (ck.startsWith(`${key}:`)) store.changesCache.delete(ck);
     }
     renderAll();
+    if (occupancyRetry) {
+      const current = store.sessions.get(key);
+      if (current) {
+        const notice = occupancyRetryNotice(current);
+        setNotice(notice.kind, notice.text);
+      }
+    }
+    return res.session;
   } catch (err) {
-    if (gen !== store.selectionGen || store.activeKey !== key) return;
-    if (err.code === 'stale_binding') return recovery.open(true);
+    if (gen !== store.selectionGen || store.activeKey !== key) return null;
+    if (err.code === 'stale_binding') { void recovery.open(true); return null; }
     setNotice('error', `同步失败（${err.code}）：${err.message}`);
+    return null;
+  }
+}
+
+const forkingSessions = new Set();
+
+function forkCatalogEntry(session) {
+  return {
+    host: session.host, hostRef: session.hostRef, workspaceId: session.workspaceId,
+    nativeHandle: session.nativeHandle, title: session.title || '新会话', mode: session.mode,
+    occupancy: session.occupancy, boundKey: session.key, sessionId: session.sessionId,
+    running: Boolean(session.running), catalogState: session.running ? 'busy' : 'idle',
+    awaiting: false, pendingCount: 0, lastActivity: Date.now(),
+    forkedFrom: session.forkedFrom ?? session.forked_from ?? null,
+  };
+}
+
+async function handleForkSession() {
+  const source = store.activeKey ? store.sessions.get(store.activeKey) : null;
+  if (!source || !canForkSession(source) || store.selectingSession) return null;
+  const sourceKey = source.key;
+  if (store.forking.has(sourceKey) || forkingSessions.has(sourceKey)) return null;
+  forkingSessions.add(sourceKey);
+  store.forking.add(sourceKey);
+  const draft = store.drafts[sourceKey] ?? '';
+  const selectedCount = (store.selectedFiles[sourceKey] || []).length;
+  store.notice = { kind: 'info', text: '正在从最后一条已完成回合分叉…' };
+  conversationView.render(store);
+  try {
+    const res = await transport.forkSession(sourceKey);
+    const forked = res?.session;
+    if (!forked?.key) throw new Error('分叉未返回新会话');
+    if (forked.key === sourceKey) throw new Error('分叉没有产生新会话');
+    if (!forked.forkedFrom) forked.forkedFrom = { title: source.title || '原会话' };
+    installSnapshot(forked);
+    if (draft && !store.drafts[forked.key]) store.saveDraft(forked.key, draft);
+    if (store.catalog && Array.isArray(store.catalog.sessions) &&
+        !store.catalog.sessions.some(item => item.boundKey === forked.key ||
+          (item.host === forked.host && item.workspaceId === forked.workspaceId &&
+           item.nativeHandle && item.nativeHandle === forked.nativeHandle))) {
+      store.catalog.sessions.unshift(forkCatalogEntry(forked));
+    }
+    activateSession(forked);
+    const extras = [];
+    if (draft) extras.push('草稿已带入新会话');
+    if (selectedCount) extras.push('原附件的选择未复制，请在新会话重新添加');
+    setNotice('good', '已分叉为新会话，可以继续对话。' + (extras.length ? extras.join('；') + '。' : ''));
+    void fetchCatalog().then(() => {
+      // Keep the new conversation visible even if the catalog page lags behind.
+      if (store.activeKey !== forked.key || !store.catalog?.sessions) return;
+      if (!store.catalog.sessions.some(item => item.boundKey === forked.key ||
+          (item.host === forked.host && item.workspaceId === forked.workspaceId &&
+           item.nativeHandle && item.nativeHandle === forked.nativeHandle))) {
+        store.catalog.sessions.unshift(forkCatalogEntry(forked));
+        sidebarView.render(store);
+      }
+    });
+    return forked;
+  } catch (err) {
+    if (store.activeKey === sourceKey) {
+      setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
+    } else {
+      store.notice = { kind: 'error', text: `分叉失败：${err?.message || '请稍后重试'}` };
+    }
+    return null;
+  } finally {
+    forkingSessions.delete(sourceKey);
+    store.forking.delete(sourceKey);
+    if (store.activeKey === sourceKey) renderAll();
   }
 }
 
@@ -560,7 +641,8 @@ async function handleSend(options) {
 }
 async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read' || session.occupancy === 'external_locked') return;
+  if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read') return;
+  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend);
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
@@ -741,9 +823,13 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       await syncActiveSession();
       if (store.activeKey !== key) return;
       const current = store.sessions.get(key);
-      setNotice('warn', current?.running && sendMode(current)
-        ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
-        : '暂时无法连接当前轮次。草稿已保留，请刷新后重试。');
+      if (err.code === 'external_locked' || current?.occupancy === 'external_locked') {
+        setNotice('warn', externalLockedCopy.blockedSend);
+      } else {
+        setNotice('warn', current?.running && sendMode(current)
+          ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
+          : '暂时无法连接当前轮次。草稿已保留，请刷新后重试。');
+      }
       renderAll();
       return;
     }
@@ -942,6 +1028,7 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
         scope: scopeEffect, requestId: crypto.randomUUID(), confirm: true,
       });
       if (res.snapshot) installSnapshot(res.snapshot);
+      else await syncActiveSession();
       if (res.result?.receipt?.state === 'accepted') {
         notify('info', effort ? '模型将在下次发送时生效，生效后请再选择思考等级。' : '模型将在下次发送时生效。');
         return;
@@ -1351,6 +1438,8 @@ const conversationView = createConversationView(conversationRoot, {
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSyncSession: () => void syncActiveSession(),
+  onRetryOccupied: () => void syncActiveSession({ occupancyRetry: true }),
+  onForkSession: () => void handleForkSession(),
   onLoadOlder: () => void loadOlderHistory(),
   onToggleDiagnostics: (tab = 'session') => {
     if (store.diagnosticsOpen && store.diagnosticsTab === tab) {

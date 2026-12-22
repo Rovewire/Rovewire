@@ -524,6 +524,7 @@ const web = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
+        if (op === 'fork') return sendJson(res, 200, { status: 'ok', session: await hub.forkSession(sessionKey, body) });
         if (['models', 'permissions', 'changes','pending','release','reasoning'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
         if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
         if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));

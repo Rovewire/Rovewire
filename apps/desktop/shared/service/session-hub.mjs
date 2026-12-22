@@ -191,7 +191,7 @@ export class SessionHub {
           if (e) { seen.add(e.key); e.persisted = true; }
           const pending = item.pending_interactions_summary;
           sessions.push({host, hostRef, workspaceId:item.workspace_id, nativeHandle:item.native_handle,
-            title:item.title, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
+            title:item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
             lastActivity:Number(item.updated_at || 0)});
@@ -203,6 +203,7 @@ export class SessionHub {
         hostFilter && hostFilter !== e.host || workspaceFilter && workspaceFilter !== e.workspaceId ||
         query && !e.title.toLowerCase().includes(query.toLowerCase())) continue;
       sessions.unshift({host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, title:e.title, ephemeral:true,
+        forkedFrom:e.state?.forked_from ?? e.forkedFrom ?? null,
         mode:e.mode, boundKey:e.key, sessionId:e.target.session_id, occupancy:e.state?.occupancy});
     }
     return {environment:'本机 · ' + process.platform, gateway:this.state.gateway, hosts, sessions, workspaces};
@@ -255,6 +256,7 @@ export class SessionHub {
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
       title:opened.session.title || "新会话", nativeHandle:opened.session.native_handle, persisted:opened.persisted,
+      forkedFrom:opened.session.forked_from ?? null,
       target:{binding_id:key, session_id:opened.session_id}, features:enabled(opened.manifest), pending:[],
       changes:new Map(), generation:0};
     this.#makeRoom();
@@ -274,6 +276,25 @@ export class SessionHub {
   }
   createSession(input) { return this.open(input, 'session.create', {profile:{}}); }
   bindSession(input) { return this.open(input, 'session.bind', {native_handle:input.nativeHandle, mode:input.mode}); }
+  async forkSession(key, body = {}) {
+    // Fork the latest completed turn of the bound session into a new gateway
+    // binding. The parent stays untouched and the new binding gets its own slot.
+    const source = this.requireSession(key);
+    if (!source.state) fail('stale_binding');
+    if (source.mode === 'read' || !source.features?.has('session.fork_latest')) fail('unsupported_capability');
+    const requestId = body?.requestId ?? randomUUID();
+    if (typeof requestId !== 'string' || !requestId) fail('invalid_request');
+    const target = {session_id:source.target.session_id, binding_id:source.key};
+    const where = {host_ref:source.hostRef, workspace_id:source.workspaceId};
+    const {entry} = await this.openExchange({op:'session.fork_latest', target:where, body:{}}, async () => {
+      const result = await this.call('session.fork_latest', target, {}, requestId,
+        {profile_epoch:source.state.profile_epoch});
+      if (result.manifest?.host_ref !== source.hostRef || result.session?.workspace_id !== source.workspaceId)
+        fail('outcome_unknown');
+      return {result};
+    }, {sync:true});
+    return this.snapshot(entry);
+  }
   requireSession(key) {
     const e = this.sessions.get(key) ?? fail('stale_binding');
     this.sessions.delete(key);
@@ -314,6 +335,7 @@ export class SessionHub {
       (profile.imageInput !== true || state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
     Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
+      forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
   }
 
@@ -334,6 +356,7 @@ export class SessionHub {
     return {
       key:e.key, host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, nativeHandle:e.nativeHandle,
       sessionId:e.target.session_id, bindingId:e.key, title:e.title, mode:e.mode, persisted:e.persisted,
+      forkedFrom:s.forked_from ?? e.forkedFrom ?? null,
       epoch:s.profile_epoch, head:s.head, viewId:h.view_id, generation:e.generation, features:[...e.features],
       controls:c, source:c.source, activeAttemptId:c.active_attempt_id, occupancy:s.occupancy, running:e.running,
       runningEnterMode:this.labels[e.host]?.runningEnterMode,

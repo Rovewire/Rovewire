@@ -14,6 +14,14 @@ Use host.describe first. Inspect failures even when hosts is nonempty. Select a 
 
 Managed activity and cooling describe execution owned by this instance. Release is possible only after work, interactions and queues settle. A successful handoff requires process exit evidence. External locks are read-only. Unknown occupancy permits explicit revalidation. Never infer an interruption from a cold read. Detached idle still requires continuation authority.
 
+## Forking and lineage
+
+`session.fork_latest` forks the source session at its last completed turn. Its target is `{session_id, binding_id}`, its body is empty, and `if_match` carries only `profile_epoch`. A successful result contains the Open fields plus the required `parent_session_id`. The host advertises availability with the `session.fork_latest` manifest feature.
+
+A fork excludes any in-progress turn and does not require the caller to choose an anchor. It is an ordinary fork, not an attached or auxiliary thread, and it leaves the source session and its history unchanged. It does not acquire the source writer lock: a fork remains available while the source session is `external_locked` by another application.
+
+`Entry` and `State` may carry `forked_from: {title, native_id?}` for a forked session. `title` is a display title of the source session and `native_id` is the optional native identifier of that source. Later catalog and state reads retain the same origin.
+
 ## Recovery and flow control
 
 Reserve a request identity and intent fingerprint before admission. For a lost response query the original request ID. Accepted, queued and completed represent different effects. An ambiguous result prohibits automatic replay. Match attempts and turns before accepting cancellation evidence. Treat model, reasoning and permission requests as pending until verified. Never log native credentials, raw approvals or private transcripts.

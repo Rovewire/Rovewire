@@ -9,7 +9,7 @@
   "Size": "{limit?:N,max_bytes?:N}",
   "More": "{next?:I,has_more:B}",
   "Workspace": "{workspace_id,label:S}",
-  "Entry": "{native_handle,workspace_id,title:S,read_only:B,occupancy:Occupancy,state:busy|idle|unknown,pending_interactions_summary:Summary,updated_at?:D}",
+  "Entry": "{native_handle,workspace_id,title:S,read_only:B,occupancy:Occupancy,state:busy|idle|unknown,pending_interactions_summary:Summary,updated_at?:D,forked_from?:ForkOrigin}",
   "Open": "{session_id,binding_id,mode:read|continue,session:Entry,manifest:Manifest,view_id,head,persisted:B,import_after?:I}",
   "Anchor": "{kind:message|turn|head,ref:I,revision,boundary:through|before|at-head}",
   "Impact": "{head,anchor:Anchor,affected:N}",
@@ -29,7 +29,7 @@
   "Occupancy": "managed_active|managed_cooling|external_locked|detached_idle|external_unknown",
   "Summary": "{count:N|null,kinds:I[],blocking:B|null,claimable:B,unclaimed:B}",
   "Controls": "{source:panel|native|unknown,active_attempt_id?:I,turn_id?,can_submit:B,can_cancel:B,can_steer:B,can_respond:B,can_release:B}",
-  "State": "{revision,head,profile_epoch,occupancy:Occupancy,state:busy|idle|unknown,pending_interactions_summary:Summary,controls:Controls,capabilities:Manifest,pending?:Interaction[],queue?:Queue,model?:Current,permissions?:Policy,plan?:(Plan+{revision}),truncated:B}",
+  "State": "{revision,head,profile_epoch,occupancy:Occupancy,state:busy|idle|unknown,pending_interactions_summary:Summary,controls:Controls,capabilities:Manifest,pending?:Interaction[],queue?:Queue,model?:Current,permissions?:Policy,plan?:(Plan+{revision}),truncated:B,forked_from?:ForkOrigin}",
   "Decision": "allow_once|allow_session|allow_rule|decline|cancel",
   "Choice": "{id:I,label:S,description?:S}",
   "Question": "{id:I,text:S,header?:S,options:Choice[],multiple:B,allow_custom:B,is_secret:B}",
@@ -73,5 +73,6 @@
   "Closed": "{interaction_id,reason:answered|resolved_externally|withdrawn|expired|unavailable}",
   "Turn": "{turn_id,status:running|completed|failed|interrupted|unknown}",
   "Projection": "{key:I,revision,value:Summary|Controls|Queue|Current|Policy|Plan|Occupancy}",
-  "DeltaText": "{block_id,order:D,kind:text|reasoning,text:S}"
+  "DeltaText": "{block_id,order:D,kind:text|reasoning,text:S}",
+  "ForkOrigin": "{title:S,native_id?:I}"
 }

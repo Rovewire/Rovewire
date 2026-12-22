@@ -110,6 +110,7 @@ fn restricted(op: &str) -> bool {
             | "catalog.search"
             | "session.create"
             | "session.bind"
+            | "session.fork_latest"
             | "history.page"
             | "sync.snapshot"
             | "sync.pull"
@@ -478,7 +479,8 @@ impl Route<'_> {
         let h = &s(route, "host");
         let w = &s(route, "workspace");
         let op = &s(route, "op");
-        self.allowed(h, w, route["write"] == true, op == "session.create")?;
+        let create = matches!(op.as_str(), "session.create" | "session.fork_latest");
+        self.allowed(h, w, route["write"] == true, create)?;
         if !self.grant(h, w, op) {
             return Err("grant_denied");
         }
@@ -597,7 +599,10 @@ impl Route<'_> {
                 h,
                 w,
                 write,
-                matches!(op, "session.create" | "session.fork" | "session.clone"),
+                matches!(
+                    op,
+                    "session.create" | "session.fork" | "session.fork_latest" | "session.clone"
+                ),
             )?
         }
         if !self.grant(h, w, op) || write && bound.as_ref().is_some_and(|b| b.mode != "continue") {
@@ -844,7 +849,11 @@ impl Route<'_> {
                 if data.get("result").is_some() {
                     let r = &mut data["result"];
                     match op {
-                        "session.create" | "session.bind" | "session.fork" | "session.clone" => {
+                        "session.create"
+                        | "session.bind"
+                        | "session.fork"
+                        | "session.fork_latest"
+                        | "session.clone" => {
                             if r["session"]["workspace_id"] != *w
                                 || r["manifest"]["host_ref"] != *h
                                 || op == "session.bind"
@@ -963,7 +972,7 @@ impl Route<'_> {
             &b.host,
             &b.workspace,
             b.mode == "continue",
-            x.op == "session.create",
+            matches!(x.op.as_str(), "session.create" | "session.fork_latest"),
         )?;
         b.generation = s(&m, "profile_id");
         self.project(&mut m, &b.host, &b.workspace, b.mode == "continue");
@@ -973,6 +982,7 @@ impl Route<'_> {
         self.rt.db(move|j|j.finish_binding(&peer,&id,&b,|winner|{
             let mut result=json!({"receipt":receipt(&x),"session_id":winner.session,"binding_id":winner.binding,"mode":winner.mode,"session":entry,"manifest":m,"view_id":winner.view,"head":head,"persisted":persisted});
             if matches!(x.op.as_str(),"session.clone"|"session.fork"){result["parent_session_id"]=x.target["session_id"].clone();result["anchor"]=x.body["anchor"].clone()}
+            if x.op == "session.fork_latest" { result["parent_session_id"] = x.target["session_id"].clone(); }
             x.reply(Ok(result))
         })).await
     }

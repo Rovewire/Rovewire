@@ -111,6 +111,10 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return get(`/api/sessions/${encodeURIComponent(sessionKey)}/snapshot`);
     },
 
+    forkSession(sessionKey) {
+      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/fork`, {});
+    },
+
     getHistoryOlder(sessionKey, { before = '', through = '' } = {}) {
       const params = new URLSearchParams();
       if (before) params.set('before', before);

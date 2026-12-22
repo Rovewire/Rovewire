@@ -562,6 +562,23 @@
       "codex": "0"
     }
   },
+  "session.fork_latest": {
+    "target": "B",
+    "body": "{}",
+    "result": "Rct+Open+{parent_session_id}",
+    "kind": "M",
+    "match": [
+      "profile_epoch"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "1"
+    }
+  },
   "session.clone": {
     "target": "B",
     "body": "{anchor:Anchor,allow_migration:false}",

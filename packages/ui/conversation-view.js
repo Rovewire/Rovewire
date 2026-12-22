@@ -1,4 +1,4 @@
-import { sendMode, occupancyLabels } from './session-stream.js';
+import { sendMode, occupancyLabels, occupancyNotice, occupancyHint, occupancyCompactHint } from './session-stream.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -31,7 +31,7 @@ import {
 import { renderMarkdown } from './markdown.js';
 import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
 import { renderSessionLauncher } from './session-launcher.js';
-import { workbenchHint, hasUserEcho, hostLabel, resolveSessionModel, resolveWorkspaceName } from './state.js';
+import { workbenchHint, hasUserEcho, hostLabel, resolveModelDisplay, canSelectSessionModel, canSwitchSessionModel, canSetSessionEffort, canListSessionModels, forkOriginLabel, resolveWorkspaceName } from './state.js';
 
 /**
  * Renders unified diff text with subtle color-coded added/removed/hunk lines.
@@ -142,7 +142,7 @@ export function createConversationView(rootEl, callbacks) {
     const compact = singleLine && width >= 84 && probe.scrollWidth + 10 <= width &&
       !box.querySelector('.composer-chips');
     box.classList.toggle('is-compact', compact);
-    ta.placeholder = compact ? '输入消息' : ta.dataset.hint;
+    ta.placeholder = compact ? (ta.dataset.shortHint || '输入消息') : ta.dataset.hint;
     ta.style.width = compact ? `${width}px` : '';
     ta.style.height = 'auto';
     if (!compact) ta.style.height = `${ta.scrollHeight}px`;
@@ -1321,22 +1321,25 @@ export function createConversationView(rootEl, callbacks) {
   function renderModelControl(session, store) {
     const hostStatus = store.status?.hosts?.[session.host];
     const modelState = store.modelCatalog.get(session.key);
-    const resolved = resolveSessionModel(session, modelState, hostStatus);
-    const canSelectCap = session.capabilities?.modelSelect ?? (Array.isArray(session.features) && session.features.includes('model.select'));
-    const canInteractiveSelect = Boolean(canSelectCap) && session.mode !== 'read';
+    const display = resolveModelDisplay(session, modelState, hostStatus);
+    const resolved = display ? { ...display } : null;
+    const canInteractiveSelect = canSelectSessionModel(session);
+    const canSetEffort = canSetSessionEffort(session);
     const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
 
     const level = session.thinkingLevel?.trim();
-    const canSetEffort = session.mode !== 'read' && session.features?.includes('reasoning.select') &&
-      session.capabilities?.operations?.['reasoning.select']?.enabled !== false;
     if (!canInteractiveSelect && !canSetEffort && !resolved?.modelId && !level) return null;
-    const label = resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
-    const canSwitch = canInteractiveSelect && !session.running && session.capabilities?.operations?.['model.select']?.enabled !== false;
+    const label = display?.label || resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
+    const providerHint = [display?.name || display?.modelId || label, display?.provider]
+      .filter((value, index, all) => Boolean(value) && all.indexOf(value) === index).join(' · ');
+    const canSwitch = canSwitchSessionModel(session);
     const models = modelState?.models || [];
-    const current = models.find(m => m.model_id === session.model?.model_id &&
-      (m.provider_id || m.provider) === (session.model?.provider_id || session.model?.provider));
+    const current = display?.current || null;
     const available = canSwitch ? models : current ? [current] : [];
+    const providerNeeded = m => Boolean(m?.provider) && models.some(other => other !== m &&
+      (other.provider_id || other.provider || '') !== (m.provider_id || m.provider || '') &&
+      (other.model_id === m.model_id || (other.name || other.label || other.model_id) === (m.name || m.label || m.model_id)));
     const detail = available.find(m => m === store.effortModel && canSetEffort && m.efforts?.length);
     const effortName = value => new Map([
       ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'],
@@ -1434,7 +1437,7 @@ export function createConversationView(rootEl, callbacks) {
             },
             el('span', { class: 'model-option-main' },
               el('span', { class: 'popover-option-title', text: m.name || m.model_id }),
-              m.provider && models.some(other => other !== m && other.model_id === m.model_id) &&
+              providerNeeded(m) &&
                 el('span', { class: 'model-option-provider', text: m.provider })),
             m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
               : selected && el('span', { class: 'model-level-label' }, level ? effortName(level) : '当前', checkIcon(13)),
@@ -1455,18 +1458,18 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'model-selector-btn',
-            'aria-label': `模型：${label}`,
+            'aria-label': `模型：${providerHint || label}`,
             class: `btn-ghost compact model-capsule${store.modelPopoverOpen ? ' is-active' : ''}`,
             type: 'button',
             title: !canSwitch
-              ? [label, level && '思考等级 · ' + level].filter(Boolean).join(' · ')
+              ? [providerHint || label, level && '思考等级 · ' + level].filter(Boolean).join(' · ')
               : isHostDefaultScope
                 ? '切换模型（同时修改宿主默认模型）'
                 : '切换当前会话模型（仅当前会话生效）',
             'aria-expanded': String(Boolean(popoverBody)),
             onclick: (e) => {
               e.stopPropagation();
-              callbacks.onToggleModelPopover?.(session.key, canSwitch || canSetEffort);
+              callbacks.onToggleModelPopover?.(session.key, canSwitch || canSetEffort || canListSessionModels(session));
             },
           },
           modelIcon(13),
@@ -1475,6 +1478,43 @@ export function createConversationView(rootEl, callbacks) {
         ),
         popoverBody
       )
+    );
+  }
+
+  function renderOccupancyNotice(session, store) {
+    const notice = occupancyNotice(session);
+    if (!notice) return null;
+    const busy = store.forking?.has(session.key) || store.selectingSession;
+    const actions = [
+      el('button', {
+        id: 'occupancy-retry-btn',
+        class: 'btn-secondary compact',
+        type: 'button',
+        text: notice.retryLabel,
+        title: '重新检查会话是否仍被外部应用占用',
+        disabled: busy,
+        onclick: (e) => { e.stopPropagation(); callbacks.onRetryOccupied?.(); },
+      }),
+    ];
+    if (notice.canFork) {
+      actions.push(el('button', {
+        id: 'fork-session-btn',
+        class: 'btn-secondary compact',
+        type: 'button',
+        text: notice.forkLabel,
+        title: notice.forkTitle,
+        disabled: busy,
+        onclick: (e) => { e.stopPropagation(); callbacks.onForkSession?.(); },
+      }));
+    }
+    return el('section', { class: 'occupancy-notice', role: 'status', 'aria-label': notice.label },
+      el('div', { class: 'occupancy-notice-head' },
+        lockIcon(14),
+        el('span', { class: 'occupancy-notice-title', text: notice.title })
+      ),
+      el('div', { class: 'occupancy-notice-body', text: notice.hint }),
+      notice.independence && el('div', { class: 'occupancy-notice-body is-subtle', text: notice.independence }),
+      el('div', { class: 'occupancy-notice-actions' }, ...actions)
     );
   }
 
@@ -1580,13 +1620,16 @@ export function createConversationView(rootEl, callbacks) {
       'aria-label': '输入消息',
       rows: 1,
       disabled: store.selectingSession,
-      dataset: { hint: session.occupancy === 'external_locked'
-        ? '另一端正在使用，可先写草稿'
-        : session.occupancy === 'external_unknown'
-        ? '外部状态未知，发送以尝试续聊'
-        : store.claimedCommand
-          ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
-          : hints.join('，') },
+      dataset: (() => {
+        const statusHint = occupancyHint(session);
+        const compactHint = occupancyCompactHint(session);
+        return {
+          hint: statusHint || (store.claimedCommand
+            ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
+            : hints.join('，')),
+          ...(compactHint ? { shortHint: compactHint } : {}),
+        };
+      })(),
       oninput: (e) => {
         if (queueActions) queueActions.hidden = !e.target.value.trim();
         sizeComposer(true);
@@ -1637,6 +1680,11 @@ export function createConversationView(rootEl, callbacks) {
         }, sendIcon(20)));
       rightActions.push(queueActions);
     } else if (!canCancel && !isCancelling) {
+      const unmanaged = session.occupancy === 'external_unknown' || session.occupancy === 'detached_idle';
+      const sendTitle = store.claimedCommand ? '执行命令'
+        : session.occupancy === 'external_locked' ? '外部占用中，请回外部应用停止或分叉'
+        : unmanaged ? '未接管，发送即续聊'
+        : '发送 (Enter)';
       rightActions.push(
         el(
           'button',
@@ -1644,8 +1692,9 @@ export function createConversationView(rootEl, callbacks) {
             id: 'send-btn',
             class: 'btn-primary composer-circle-btn',
             type: 'button',
-            disabled: !hostOnline || !mode || uploadingHere || store.selectingSession || sending,
-            title: store.claimedCommand ? '执行命令' : session.occupancy === 'external_unknown' ? '尝试续聊' : '发送 (Enter)',
+            disabled: !hostOnline || !mode || session.occupancy === 'external_locked' ||
+              uploadingHere || store.selectingSession || sending,
+            title: sendTitle,
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
           },
@@ -1718,6 +1767,7 @@ export function createConversationView(rootEl, callbacks) {
       : !store.status?.hosts?.[session.host]?.connected ? '未连接' : '';
     const indicator = connection || statusTitle;
     const context = dirName?.endsWith(` · ${host}`) ? dirName : [host, dirName].filter(Boolean).join(' / ');
+    const forkOrigin = forkOriginLabel(session);
 
     return el(
       'header',
@@ -1740,6 +1790,9 @@ export function createConversationView(rootEl, callbacks) {
         el('h1', {
           class: 'chat-title', text: session.title || '会话',
           title: [context, session.title].filter(Boolean).join(' / '),
+        }),
+        forkOrigin && el('span', {
+          class: 'chat-fork-origin', text: forkOrigin, title: forkOrigin, role: 'note',
         })
       ),
       el(
@@ -1937,28 +1990,28 @@ export function createConversationView(rootEl, callbacks) {
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
     const summary = session.summary;
     const canRead = session.mode !== 'read' && (summary?.claimable || session.controls?.can_respond);
-    const ownership = session.mode === 'read' || session.occupancy === 'external_locked' || session.occupancy === 'detached_idle' ||
+    const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
-    const dockNodes = [
-      el('div',{class:'session-ownership'},
+    const ownershipNode = el('div',{class:'session-ownership'},
         el('span',{role:'status',text:[ownership,session.notice].filter(Boolean).join(' · ')}),
-        session.controls?.can_release && session.features.includes('session.release') &&
+        session.controls?.can_release && session.features?.includes('session.release') &&
           el('button',{class:'btn-secondary',type:'button',text:'立即交回桌面版',onclick:() => control('release')}),
-        session.occupancy === 'external_unknown' && session.controls.can_submit &&
+        session.occupancy === 'external_unknown' && session.controls?.can_submit &&
           el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
         session.mode !== 'read' && session.occupancy === 'external_unknown' &&
           el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
         summary?.count > 0 && !session.pending?.length &&
           el('button',{class:'btn-secondary',type:'button',disabled:!canRead,
             text:(canRead ? summary.claimable ? '接手作答' : '查看待答' : '只读待答')+' · '+summary.count,
-            onclick:() => control('pending')})),
+            onclick:() => control('pending')}));
+    if (!ownershipNode.textContent && !ownershipNode.querySelector('button, select')) ownershipNode.remove();
+    dockCardsHostEl.replaceChildren(...[
+      renderOccupancyNotice(session, store),
+      ownershipNode,
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
       renderInteractions(session, store),
-    ].filter(Boolean);
-    const owner = dockNodes[0];
-    if (!owner.textContent && !owner.querySelector('button, select')) dockNodes.shift();
-    dockCardsHostEl.replaceChildren(...dockNodes);
+    ].filter(Boolean));
 
     if (!switchingSession && !store.modelPopoverOpen && !store.permissionsPopoverOpen && !store.sendPopoverOpen) {
       retirePanel(composerHostEl.querySelector('.composer-bar .popover-panel'), document.body);

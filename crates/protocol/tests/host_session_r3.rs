@@ -18,7 +18,7 @@ fn decode(mut x: Value) -> Exchange {
 #[test]
 fn paired_contracts_are_closed_and_correlated() {
     let vectors = corpus();
-    assert_eq!(vectors.len(), 51);
+    assert_eq!(vectors.len(), 52);
     for v in vectors {
         let mut request = decode(v["request"].clone());
         let mut answer = v["data"].clone();
