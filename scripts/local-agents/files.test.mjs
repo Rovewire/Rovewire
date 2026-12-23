@@ -1,10 +1,11 @@
+import './test-ui.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { checkAttachments, deliver, grantAttachments, saveCopy, saveName } from './files.mjs';
+import { checkAttachments, deliver, grantAttachments, saveCopy, saveName } from '../../apps/desktop/shared/service/files.mjs';
 
 test('delivery classifies verified bytes and keeps the original name across chunk boundaries', async () => {
   for (const picture of [true, false]) {

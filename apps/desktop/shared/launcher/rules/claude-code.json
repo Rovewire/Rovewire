@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "agent_id": "claude-code",
+  "adapter_id": "claude-code",
+  "display_name": "Claude Code",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${USERPROFILE}/.local/bin/claude.exe"},
+        {"type": "known_path", "path": "${USERPROFILE}/.local/share/claude/versions", "version_depth": 1},
+        {"type": "winget", "package_id": "Anthropic.ClaudeCode", "entry": "claude.exe"},
+        {"type": "npm", "package": "@anthropic-ai/claude-code"},
+        {"type": "path", "names": ["claude.exe", "claude.cmd", "claude.ps1"]}
+      ],
+      "identity": {"executable": "claude.exe", "package": "@anthropic-ai/claude-code"}
+    }
+  ]
+}

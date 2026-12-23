@@ -1,8 +1,9 @@
+import './development.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {gateway,repoRoot} from './paths.mjs';
-import {localGrants,planMounts,prepareMounts} from './workspaces.mjs';
+import {localGrants,planMounts,prepareMounts} from '../../apps/desktop/shared/service/workspaces.mjs';
 
 const integration={skip:!process.env.ROVEWIRE_GATEWAY_BIN && 'requires a built Gateway'};
 const dir=name=>resolve(repoRoot,name);

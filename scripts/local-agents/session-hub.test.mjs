@@ -1,8 +1,9 @@
+import './test-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {SessionHub, renderHistoryRecords} from './session-hub.mjs';
-import {grantAttachments} from './files.mjs';
+import {SessionHub, renderHistoryRecords} from '../../apps/desktop/shared/service/session-hub.mjs';
+import {grantAttachments} from '../../apps/desktop/shared/service/files.mjs';
 import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
 import {preflightFiles} from '../../packages/ui/attachments.js';
 import {hasUserEcho} from '../../packages/ui/state.js';
@@ -415,4 +416,184 @@ test('a native active turn allows steering and queueing without granting cancell
     ['steer',{head:'head-a',profile_epoch:'1',turn_id:'turn-a',attempt_id:'attempt-a'}],
     ['queue',{head:'head-a',profile_epoch:'1',queue_revision:'q1',turn_id:'turn-a',attempt_id:'attempt-a'}]
   ]);
+});
+
+const summary = {count:0,kinds:[],blocking:false,claimable:false,unclaimed:false};
+
+function manifest(fork = true) {
+  return {
+    host_ref: 'codex:host', profile_epoch: 'epoch-1', content: ['text'],
+    operations: {
+      'session.create': {enabled:false},
+      'message.submit': {enabled:true, modes:['start'], placements:[]},
+      'model.select': {enabled:false, scopes:[]},
+      'session.fork_latest': {enabled:fork},
+    },
+  };
+}
+
+function sessionState(sessionId, extra = {}) {
+  return {
+    revision: '1', head: '0', profile_epoch: 'epoch-1', occupancy: 'detached_idle', state: 'idle',
+    pending_interactions_summary: summary,
+    controls: {source:'native', can_submit:true, can_cancel:false, can_steer:false, can_respond:false, can_release:false},
+    capabilities: manifest(), truncated: false, ...extra,
+  };
+}
+
+const lineage = {title:'Parent session', native_id:'parent-native'};
+
+test('forkSession registers a new binding, syncs it, and returns a snapshot with lineage', async () => {
+  const capabilities = manifest();
+  const exchanges = [];
+  const states = {
+    'parent-session': sessionState('parent-session', {occupancy:'managed_active'}),
+    'child-session': sessionState('child-session', {forked_from:lineage}),
+  };
+  const hub = new SessionHub({
+    refs: {codex:'codex:host'}, state: {gateway:'connected'},
+    call: async (op, target, body, requestId, ifMatch) => {
+      if (op === 'state.read') return states[target.session_id];
+      if (op === 'history.page') {
+        assert.equal(body.limit, 50);
+        return {view_id:target.session_id === 'child-session' ? 'child-view' : 'parent-view',
+          records: [], cut: '0', has_more: false};
+      }
+      assert.equal(op, 'session.fork_latest');
+      exchanges.push({op, target, body, requestId, ifMatch});
+      assert.deepEqual(target, {session_id:'parent-session', binding_id:'parent-key'});
+      assert.deepEqual(body, {});
+      assert.equal(requestId, 'fork-1');
+      assert.deepEqual(ifMatch, {profile_epoch:'epoch-1'});
+      return {
+        receipt: {receipt_id:requestId, state:'completed', effect:'applied'},
+        session_id: 'child-session', binding_id: 'child-binding', mode: 'continue',
+        session: {native_handle:'child-native', workspace_id:'workspace', title:'Forked session',
+          read_only:false, occupancy:'detached_idle', state:'idle', pending_interactions_summary:summary,
+          forked_from:lineage},
+        manifest: capabilities, view_id:'child-view', head:'0', persisted:true,
+        parent_session_id: 'parent-session',
+      };
+    },
+  });
+  hub.manifests.set('codex:host', capabilities);
+  const parent = hub.register({host_ref:'codex:host', workspace_id:'workspace'},
+    {binding_id:'parent-key', session_id:'parent-session', mode:'continue', persisted:true, manifest:capabilities,
+     session:{title:'Parent session', native_handle:'parent-native'}});
+  await hub.syncSession(parent);
+  assert.equal(hub.snapshot(parent).forkedFrom, null);
+
+  const view = await hub.forkSession('parent-key', {requestId:'fork-1'});
+
+  assert.equal(exchanges.length, 1);
+  assert.equal(view.key, 'child-binding');
+  assert.equal(view.bindingId, 'child-binding');
+  assert.equal(view.sessionId, 'child-session');
+  assert.equal(view.mode, 'continue');
+  assert.equal(view.title, 'Forked session');
+  assert.equal(view.nativeHandle, 'child-native');
+  assert.equal(view.persisted, true);
+  assert.equal(view.workspaceId, 'workspace');
+  assert.equal(view.head, '0');
+  assert.equal(view.viewId, 'child-view');
+  assert.deepEqual(view.rows, []);
+  assert.deepEqual(view.forkedFrom, lineage);
+  assert.equal(view.features.includes('session.fork_latest'), true);
+  assert.equal(hub.sessions.has('child-binding'), true);
+  assert.equal(hub.sessions.has('parent-key'), true);
+  assert.equal(hub.sessions.get('child-binding').target.session_id, 'child-session');
+  assert.equal(hub.snapshot(parent).forkedFrom, null);
+});
+
+test('forkSession can fall back to the open result Entry for lineage before state reports it', async () => {
+  const capabilities = manifest();
+  const hub = new SessionHub({
+    refs: {codex:'codex:host'},
+    call: async (op, target) => {
+      if (op === 'state.read') return sessionState(target.session_id);
+      if (op === 'history.page') return {view_id:'v', records:[], cut:'0', has_more:false};
+      return {
+        receipt: {receipt_id:'fork-2', state:'completed', effect:'applied'},
+        session_id:'entry-only-session', binding_id:'entry-only-binding', mode:'continue',
+        session: {native_handle:'entry-only-native', workspace_id:'workspace', title:'Entry lineage',
+          read_only:false, occupancy:'detached_idle', state:'idle', pending_interactions_summary:summary,
+          forked_from:lineage},
+        manifest:capabilities, view_id:'v', head:'0', persisted:true, parent_session_id:'parent-session',
+      };
+    },
+  });
+  hub.manifests.set('codex:host', capabilities);
+  const parent = hub.register({host_ref:'codex:host', workspace_id:'workspace'},
+    {binding_id:'parent-key', session_id:'parent-session', mode:'continue', manifest:capabilities,
+     session:{title:'Parent session', native_handle:'parent-native'}});
+  await hub.syncSession(parent);
+  const view = await hub.forkSession('parent-key');
+  assert.equal(view.key, 'entry-only-binding');
+  assert.deepEqual(view.forkedFrom, lineage);
+});
+
+test('catalog reports forkedFrom on host entries and local ephemeral windows', async () => {
+  const capabilities = manifest();
+  const hub = new SessionHub({
+    refs: {codex:'codex:host'}, state: {gateway:'connected'},
+    call: async (op) => {
+      if (op === 'host.describe') {
+        return {hosts:[{host_ref:'codex:host', operations:capabilities.operations}], failures:[]};
+      }
+      assert.equal(op, 'catalog.list');
+      return {has_more:false, workspaces:[{workspace_id:'workspace', label:'Workspace'}], sessions:[
+        {workspace_id:'workspace', native_handle:'child-native', title:'Forked', read_only:false,
+          occupancy:'detached_idle', state:'idle', pending_interactions_summary:{count:0},
+          forked_from:lineage},
+        {workspace_id:'workspace', native_handle:'plain-native', title:'Plain', read_only:false,
+          occupancy:'detached_idle', state:'idle', pending_interactions_summary:{count:0}},
+      ]};
+    },
+  });
+  hub.register({host_ref:'codex:host', workspace_id:'workspace'},
+    {binding_id:'local-key', session_id:'local-session', mode:'continue', manifest:capabilities,
+     session:{title:'Fresh fork', native_handle:'fresh-native', forked_from:{title:'Fresh parent'}}});
+  const data = await hub.catalog();
+  const byHandle = Object.fromEntries(data.sessions.filter(s => s.nativeHandle).map(s => [s.nativeHandle, s]));
+  const ephemeral = data.sessions.find(s => s.ephemeral);
+  assert.deepEqual(byHandle['child-native'].forkedFrom, lineage);
+  assert.equal(byHandle['plain-native'].forkedFrom, null);
+  assert.equal(ephemeral.boundKey, 'local-key');
+  assert.equal(ephemeral.title, 'Fresh fork');
+  assert.deepEqual(ephemeral.forkedFrom, {title:'Fresh parent'});
+});
+
+test('forkSession refuses read-only, incapable, missing and malformed requests without a host write', async () => {
+  const exchanges = [];
+  const hub = new SessionHub({
+    refs: {codex:'codex:host'},
+    call: async (op, target) => {
+      if (op === 'history.page') return {view_id:'v', records:[], cut:'0', has_more:false};
+      if (op === 'state.read') {
+        const fork = target.session_id !== 'plain-session';
+        const state = sessionState(target.session_id);
+        state.capabilities = manifest(fork);
+        return state;
+      }
+      exchanges.push(op);
+      throw Error('unexpected host write');
+    },
+  });
+  hub.manifests.set('codex:host', manifest());
+  const register = (key, sessionId, mode) => hub.register({host_ref:'codex:host', workspace_id:'workspace'},
+    {binding_id:key, session_id:sessionId, mode, manifest:manifest(), session:{title:'T', native_handle:sessionId}});
+  const readonly = register('read-key', 'read-session', 'read');
+  const plain = register('plain-key', 'plain-session', 'continue');
+  const good = register('good-key', 'good-session', 'continue');
+  const unsynced = register('unsynced-key', 'unsynced-session', 'continue');
+  for (const entry of [readonly, plain, good]) await hub.syncSession(entry);
+
+  await assert.rejects(hub.forkSession('read-key', {requestId:'r1'}), {code:'unsupported_capability'});
+  await assert.rejects(hub.forkSession('plain-key', {requestId:'r2'}), {code:'unsupported_capability'});
+  await assert.rejects(hub.forkSession('unsynced-key', {requestId:'r3'}), {code:'stale_binding'});
+  await assert.rejects(hub.forkSession('missing-key', {requestId:'r4'}), {code:'stale_binding'});
+  await assert.rejects(hub.forkSession('good-key', {requestId:7}), {code:'invalid_request'});
+  await assert.rejects(hub.forkSession('good-key', {requestId:''}), {code:'invalid_request'});
+  assert.deepEqual(exchanges, []);
+  assert.equal(hub.sessions.has('good-key'), true);
 });

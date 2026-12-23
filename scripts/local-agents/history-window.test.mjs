@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readHistoryWindow } from './history-window.mjs';
+import { readHistoryWindow } from '../../apps/desktop/shared/service/history-window.mjs';
 
 const record = (cursor, fields = {}) => ({
   view_id: 'view', session_id: 'session', cursor: String(cursor), ...fields,

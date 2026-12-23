@@ -16,7 +16,7 @@ mod media;
 
 pub(super) struct Runtime {
     store: Arc<Mutex<Journal>>,
-    registry: Registry,
+    pub(super) registry: Registry,
     pulls: Mutex<HashSet<String>>,
     media_slots: Arc<Semaphore>,
     grants: Vec<ControlGrant>,
@@ -110,6 +110,7 @@ fn restricted(op: &str) -> bool {
             | "catalog.search"
             | "session.create"
             | "session.bind"
+            | "session.fork_latest"
             | "history.page"
             | "sync.snapshot"
             | "sync.pull"
@@ -239,7 +240,7 @@ impl Route<'_> {
         }
         Ok(())
     }
-    fn connection(&self, host: &str) -> R<&LocalConnection> {
+    fn connection(&self, host: &str) -> R<Arc<LocalConnection>> {
         self.rt.registry.get(host, self.link.conn.remote_id())
     }
     fn allowed(&self, h: &str, w: &str, write: bool, create: bool) -> R<()> {
@@ -249,7 +250,16 @@ impl Route<'_> {
             .ok_or("grant_denied")
     }
     fn grant(&self, h: &str, w: &str, op: &str) -> bool {
+        // Managed Pi uses generation-scoped host refs. Its workspace writer
+        // can resolve its own blocking native dialog. Never grant by prefix.
+        let dialog = matches!(op, "interaction.read" | "interaction.respond")
+            && !w.is_empty()
+            && self.connection(h).is_ok_and(|conn| {
+                matches!(&*conn,LocalConnection::Executor(rt) if rt.managed())
+                    && conn.permits(self.link.conn.remote_id(), w, true, false)
+            });
         !restricted(op)
+            || dialog
             || self.rt.grants.iter().any(|g| {
                 g.host == h
                     && (w.is_empty() || g.workspace == w)
@@ -369,7 +379,11 @@ impl Route<'_> {
                     ) == x.body["native_handle"]
                 })
                 .ok_or("not_found")?;
-            if entry.workspace_id != w || mode == HostAccessMode::Continue && !entry.owned {
+            let managed =
+                matches!(&*self.connection(h)?,LocalConnection::Executor(rt) if rt.managed());
+            if entry.workspace_id != w
+                || mode == HostAccessMode::Continue && (!entry.owned && !managed || entry.busy)
+            {
                 return Err("grant_denied");
             }
             let native = entry.native_session_id.clone();
@@ -465,7 +479,8 @@ impl Route<'_> {
         let h = &s(route, "host");
         let w = &s(route, "workspace");
         let op = &s(route, "op");
-        self.allowed(h, w, route["write"] == true, op == "session.create")?;
+        let create = matches!(op.as_str(), "session.create" | "session.fork_latest");
+        self.allowed(h, w, route["write"] == true, create)?;
         if !self.grant(h, w, op) {
             return Err("grant_denied");
         }
@@ -478,7 +493,8 @@ impl Route<'_> {
                 return Err("stale_binding");
             }
             let conn = self.connection(h)?;
-            let result = if matches!(conn, LocalConnection::Executor(_)) && route["mode"] == "start"
+            let result = if matches!(&*conn, LocalConnection::Executor(_))
+                && route["mode"] == "start"
             {
                 let origin = start_origin(digest, client, &b);
                 self.state
@@ -530,7 +546,7 @@ impl Route<'_> {
         if op == "host.describe" {
             let mut hosts = vec![];
             let mut failures = vec![];
-            for h in self.rt.registry.visible(remote) {
+            for h in &self.rt.registry.visible(remote) {
                 if x.body.get("host_refs").is_some() && !includes(&x.body["host_refs"], h) {
                     continue;
                 }
@@ -583,7 +599,10 @@ impl Route<'_> {
                 h,
                 w,
                 write,
-                matches!(op, "session.create" | "session.fork" | "session.clone"),
+                matches!(
+                    op,
+                    "session.create" | "session.fork" | "session.fork_latest" | "session.clone"
+                ),
             )?
         }
         if !self.grant(h, w, op) || write && bound.as_ref().is_some_and(|b| b.mode != "continue") {
@@ -615,7 +634,7 @@ impl Route<'_> {
                 return Err("unsupported_semantics");
             }
         }
-        let executor = matches!(conn, LocalConnection::Executor(_));
+        let executor = matches!(&*conn, LocalConnection::Executor(_));
         if op == "resource.begin" {
             media::check_begin(&profile, &x.body, executor)?;
         }
@@ -684,7 +703,7 @@ impl Route<'_> {
             resources,
             slot,
         } = if op == "message.submit" {
-            self.prepare_media(x, bound.as_ref().ok_or("stale_binding")?, &profile, conn)
+            self.prepare_media(x, bound.as_ref().ok_or("stale_binding")?, &profile, &conn)
                 .await?
         } else {
             media::Batch::default()
@@ -750,7 +769,16 @@ impl Route<'_> {
                     .skip(offset)
                     .take(limit + 1)
                     .map(|v| {
-                        self.entry(h, &v.workspace_id, &v.native_session_id, &v.title, !v.owned)
+                        let granted = conn.permits(remote, &v.workspace_id, true, false);
+                        let managed =
+                            matches!(&*conn,LocalConnection::Executor(rt) if rt.managed());
+                        self.entry(
+                            h,
+                            &v.workspace_id,
+                            &v.native_session_id,
+                            &v.title,
+                            !granted || v.busy || (!managed && !v.owned),
+                        )
                     })
                     .collect::<Vec<_>>();
                 let more = sessions.len() > limit;
@@ -821,7 +849,11 @@ impl Route<'_> {
                 if data.get("result").is_some() {
                     let r = &mut data["result"];
                     match op {
-                        "session.create" | "session.bind" | "session.fork" | "session.clone" => {
+                        "session.create"
+                        | "session.bind"
+                        | "session.fork"
+                        | "session.fork_latest"
+                        | "session.clone" => {
                             if r["session"]["workspace_id"] != *w
                                 || r["manifest"]["host_ref"] != *h
                                 || op == "session.bind"
@@ -897,6 +929,9 @@ impl Route<'_> {
             }
         };
         drop(slot);
+        if !Arc::ptr_eq(&conn, &self.connection(h)?) {
+            return Err("grant_denied");
+        }
         self.check().await?;
         if !x.matches(&reply) {
             return Err(if x.is_mutation() {
@@ -933,6 +968,12 @@ impl Route<'_> {
         head: String,
     ) -> R<Value> {
         self.check().await?;
+        self.allowed(
+            &b.host,
+            &b.workspace,
+            b.mode == "continue",
+            matches!(x.op.as_str(), "session.create" | "session.fork_latest"),
+        )?;
         b.generation = s(&m, "profile_id");
         self.project(&mut m, &b.host, &b.workspace, b.mode == "continue");
         b.profile_epoch = s(&m, "profile_epoch");
@@ -941,6 +982,7 @@ impl Route<'_> {
         self.rt.db(move|j|j.finish_binding(&peer,&id,&b,|winner|{
             let mut result=json!({"receipt":receipt(&x),"session_id":winner.session,"binding_id":winner.binding,"mode":winner.mode,"session":entry,"manifest":m,"view_id":winner.view,"head":head,"persisted":persisted});
             if matches!(x.op.as_str(),"session.clone"|"session.fork"){result["parent_session_id"]=x.target["session_id"].clone();result["anchor"]=x.body["anchor"].clone()}
+            if x.op == "session.fork_latest" { result["parent_session_id"] = x.target["session_id"].clone(); }
             x.reply(Ok(result))
         })).await
     }

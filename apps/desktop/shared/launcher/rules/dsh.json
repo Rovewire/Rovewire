@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "agent_id": "dsh",
+  "adapter_id": "dsh",
+  "display_name": "DSH",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "npm", "package": "@deepseek-ai/dsh"},
+        {"type": "path", "names": ["dsh.exe", "dsh.cmd", "dsh.ps1"]}
+      ],
+      "identity": {
+        "require_package": true,
+        "package": "@deepseek-ai/dsh",
+        "bin": {"dsh": "lib/bin.js"},
+        "engines": {"node": ">=24.9.0"}
+      },
+      "exclusions": {"segments": ["_npx"],"unowned_commands": true}
+    }
+  ]
+}

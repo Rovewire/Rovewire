@@ -20,7 +20,26 @@ export function renderSessionLauncher(store, callbacks) {
     }
     launcher.append(controls);
   }
+  if (store.status?.connections && !store.catalogError) {
+    store.initialDrafts ??= {};
+    for (const host of getHostEntries(store.status,store.catalog).filter(h=>h.connected)) {
+      const scoped = store.catalog?.workspaces?.some(w=>w.host===host.host);
+      const row = el('div',{class:'agent-start'});
+      const input = el('textarea',{'aria-label':'给 '+host.label+' 发送第一条消息',
+        placeholder:'输入第一条消息，发送时选择工作目录',rows:2,
+        oninput:e=>{store.initialDrafts[host.host]=e.target.value;}});
+      input.value=store.initialDrafts[host.host]||'';
+      if (!scoped) row.append(input);
+      row.append(el('button',{type:'button',class:'btn-secondary',disabled:store.selectingSession,
+        text:host.label+(scoped?' · 添加工作目录':' · 选择目录查看会话'),
+        onclick:()=>callbacks.onPickWorkspace(host.host)}));
+      if (!scoped) row.append(el('button',{type:'button',class:'btn-secondary',disabled:store.selectingSession,
+        text:'新建并发送',onclick:()=>callbacks.onPickWorkspace(host.host,input.value)}));
+      launcher.append(row);
+    }
+  }
   const directories = workspaceChoices(store.catalog?.workspaces);
+  if (store.status?.connections && !directories.length && launcher.childElementCount) return launcher;
   if (store.catalogError || !directories.length) {
     const loading = !store.catalog && !store.catalogError;
     const message = store.catalogError ? '无法获取工作目录' : loading ? '正在加载工作目录…' : '尚未发现工作目录';

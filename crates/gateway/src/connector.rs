@@ -11,13 +11,19 @@ pub(crate) enum Connection {
 impl Connection {
     pub fn visible(&self, peer: EndpointId) -> bool {
         match self {
-            Self::Framed(_) => true,
-            Self::Executor(rt) => rt.settings().authorized_peers().contains(&peer.to_string()),
+            Self::Framed(h) => h.visible(peer),
+            Self::Executor(rt) => {
+                rt.managed() || rt.settings().authorized_peers().contains(&peer.to_string())
+            }
         }
     }
     pub fn permits(&self, peer: EndpointId, w: &str, write: bool, create: bool) -> bool {
         match self {
-            Self::Framed(h) => h.can_access(peer, w, write) && (!create || h.can_create(peer, w)),
+            Self::Framed(h) => {
+                h.can_access(peer, w)
+                    && (!write || h.can_write(peer, w))
+                    && (!create || h.can_create(peer, w))
+            }
             Self::Executor(rt) => {
                 let p = rt.settings();
                 p.can_read(w, peer)
@@ -50,5 +56,39 @@ impl Connection {
                     .map_err(|_| GatewayError::unavailable())?
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn framed_access_requires_an_explicit_workspace_and_peer() {
+        let peer = crate::SecretKey::generate().public();
+        let other = crate::SecretKey::generate().public();
+        let host =
+            |grants| DshHost::new("127.0.0.1:1".parse().unwrap(), "a".repeat(64), grants).unwrap();
+        let framed = |host| Connection::Framed(Arc::new(host));
+        let grants = HashMap::from([("w".into(), vec![peer])]);
+        for denied in [
+            framed(host(HashMap::new())),
+            framed(host(grants.clone()).scoped(HashMap::new())),
+            framed(host(grants.clone()).scoped(HashMap::from([("w".into(), vec![])]))),
+        ] {
+            assert!(!denied.visible(peer));
+            assert!(!denied.permits(peer, "w", false, false));
+            assert!(!denied.permits(peer, "w", true, false));
+            assert!(!denied.permits(peer, "w", true, true));
+        }
+        let legacy = framed(host(grants.clone()));
+        assert!(legacy.permits(peer, "w", true, true));
+        assert!(!legacy.permits(peer, "other", false, false));
+        assert!(!legacy.visible(other));
+        assert!(!legacy.permits(other, "w", true, false));
+        let scoped = framed(host(HashMap::new()).scoped(grants));
+        assert!(scoped.permits(peer, "w", true, false));
+        assert!(!scoped.permits(peer, "w", true, true));
     }
 }

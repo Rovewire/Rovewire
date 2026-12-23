@@ -21,6 +21,7 @@ use rovewire_gateway::{
 use rovewire_host_adapter::GatewayLifecycleEvent;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+#[cfg(not(feature = "node-core"))]
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -423,8 +424,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .first()
         .map_or(PiStatus::Disabled, |s| PiStatus::Attach(s.address()));
     #[cfg(feature = "node-core")]
-    let pi_enabled = !pi_settings.is_empty() && configuration.database.is_some();
-    #[cfg(feature = "node-core")]
     let host_runtime = HostRuntime::group(&pi_settings)?;
     // Bind the control endpoint first, then take the per-data-directory lock.
     // A concurrent starter therefore sees either no lock or a lock whose
@@ -537,7 +536,14 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .collect();
 
     #[cfg(feature = "node-core")]
-    let gateway = if let Some(database) = configuration.database {
+    let gateway = if let Some(database) = configuration.database.or_else(|| {
+        owned.then(|| {
+            data_dir
+                .join("owner-core.db")
+                .to_string_lossy()
+                .into_owned()
+        })
+    }) {
         let mut authority = Authority::default();
         for peer in configuration.allowed_peers {
             authority.add_member(&peer.to_string());
@@ -574,7 +580,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     #[cfg(not(feature = "node-core"))]
     let gateway = Gateway::bind(config).await?;
 
-    let configured = configuration.dsh_host.is_some() || !configuration.session_hosts.is_empty();
     let gateway = if let Some(dsh) = configuration.dsh_host {
         let token = std::fs::read_to_string(dsh.token_file)?;
         gateway.with_dsh_host(DshHost::new(
@@ -592,7 +597,6 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         None => gateway,
     };
 
-    #[cfg(feature = "node-core")]
     let mut gateway = gateway;
     for (key, cfg) in configuration.session_hosts {
         let token = std::fs::read_to_string(config_dir.join(cfg.token_file))?;
@@ -603,11 +607,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         )?;
     }
     #[cfg(feature = "node-core")]
-    let gateway = if configured || pi_enabled {
-        gateway.with_r3(&data_dir.join("sessions-r3.db"))?
-    } else {
-        gateway
-    };
+    let gateway = gateway.with_r3(&data_dir.join("sessions-r3.db"))?;
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     let mut supervisors = Vec::new();
     for settings in pi_settings {
@@ -677,9 +677,15 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         let _ = stop_rx.changed().await;
     };
     tokio::pin!(control_stop);
+    #[cfg(feature = "node-core")]
+    let mut hosts = rovewire_gateway::HostControl::new(handle.clone());
     if owned {
+        #[cfg(feature = "node-core")]
+        let input = owner_commands(&mut hosts);
+        #[cfg(not(feature = "node-core"))]
+        let input = stdin_closed();
         tokio::select! {
-            _ = stdin_closed() => {},
+            _ = input => {},
             _ = &mut control_stop => {},
             result = &mut shutdown => result?,
         }
@@ -693,6 +699,8 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     // orderly stop. Abrupt exits cannot send this; the adapter observes the
     // closed connection instead.
     listeners.shutdown().await;
+    #[cfg(feature = "node-core")]
+    hosts.shutdown().await;
     {
         let notifier = LifecycleNotifier {
             gateway_instance: &fingerprint,
@@ -725,6 +733,32 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[cfg(feature = "node-core")]
+async fn owner_commands(hosts: &mut rovewire_gateway::HostControl) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut input = tokio::io::stdin();
+    let mut output = tokio::io::stdout();
+    while let Ok(size) = input.read_u32().await {
+        if size > 1024 * 1024 {
+            break;
+        }
+        let mut data = vec![0; size as usize];
+        if input.read_exact(&mut data).await.is_err() {
+            break;
+        }
+        let Ok(request) = serde_json::from_slice(&data) else {
+            break;
+        };
+        let response = hosts.command(request).await.to_string();
+        if output.write_u32(response.len() as u32).await.is_err()
+            || output.write_all(response.as_bytes()).await.is_err()
+            || output.flush().await.is_err()
+        {
+            break;
+        }
+    }
+}
+#[cfg(not(feature = "node-core"))]
 async fn stdin_closed() {
     let (done, wait) = oneshot::channel();
     std::thread::spawn(move || {

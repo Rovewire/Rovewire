@@ -33,7 +33,11 @@ use crate::{
 use crate::{connector::Connection as LocalConnection, host_registry::Registry};
 
 #[cfg(feature = "node-core")]
+mod control;
+#[cfg(feature = "node-core")]
 mod exchange;
+#[cfg(feature = "node-core")]
+pub use control::HostControl;
 use rovewire_protocol::exchange::{CAPABILITY, Exchange};
 const MAX_LINKS: usize = 16;
 const MAX_CALLS_PER_DIRECTION: usize = 8;
@@ -211,11 +215,11 @@ impl Gateway {
         Ok(self)
     }
 
-    /// Enable only for explicitly configured R3 local bridges.
+    /// Open the R3 journal even when there are no local installations.
     #[cfg(feature = "node-core")]
     pub fn with_r3(mut self, path: &std::path::Path) -> Result<Self, GatewayError> {
         let state = Arc::get_mut(&mut self.handle.0).ok_or_else(GatewayError::unavailable)?;
-        let mut registry = Registry::default();
+        let registry = Registry::default();
         for (key, bridge) in &state.bridges {
             registry.register(key.clone(), LocalConnection::Framed(bridge.clone()))?;
         }

@@ -44,6 +44,6 @@ pub use lifecycle::{
 pub use pi_host::{PiHostConfiguration, PiHostSettings, PiHostSupervisor};
 pub use process::OwnedGatewayProcess;
 #[cfg(feature = "node-core")]
-pub use transport::CoreClient;
+pub use transport::{CoreClient, HostControl};
 pub use transport::{DirectMode, Gateway, GatewayConfig, GatewayHandle, Peer};
 pub use wire::ALPN;

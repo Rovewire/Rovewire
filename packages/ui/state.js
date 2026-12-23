@@ -1,4 +1,4 @@
-import { occupancyLabels } from './session-stream.js';
+import { occupancyLabels, featureEnabled } from './session-stream.js';
 /**
  * Decoupled State Store, Dynamic Host Helpers & Path-Safe Workspace Grouping.
  */
@@ -15,12 +15,12 @@ export const STORAGE_KEYS = {
 const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|local-[a-z0-9_-]+)$/i;
 
 /**
- * Dynamically enumerates host entries from `status.hosts` (with fallback to `catalog.hosts`).
+ * An explicit agents map supersedes previous catalogs, including when it is empty.
  * Eliminates hardcoded host arrays across all views.
  */
 export function getHostEntries(status, catalog = null) {
-  const statusHosts = status?.hosts && typeof status.hosts === 'object' ? status.hosts : null;
-  const catalogHosts = catalog?.hosts && typeof catalog.hosts === 'object' ? catalog.hosts : null;
+  const statusHosts = status?.agents ?? status?.hosts;
+  const catalogHosts = status?.agents ? null : catalog?.hosts;
 
   const entries = [];
   const seen = new Set();
@@ -71,7 +71,7 @@ export function getHostEntries(status, catalog = null) {
 export function hostLabel(host, status = null) {
   const raw = String(host || '').trim();
   if (!raw) return 'Agent';
-  const fromStatus = status?.hosts?.[raw]?.label;
+  const fromStatus = (status?.agents ?? status?.hosts)?.[raw]?.label;
   if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim();
   return raw.toUpperCase();
 }
@@ -226,6 +226,7 @@ export function getSessionStatus(item, boundSession) {
   const occupancy = boundSession?.occupancy ?? item.occupancy;
   const externalRunning = occupancy === 'external_locked' || (isReadOnly && item.catalogState === 'busy');
   const lastActivity = boundSession?.lastActivity || item.lastActivity || 0;
+  const forkedFrom = boundSession?.forkedFrom ?? item.forkedFrom ?? boundSession?.forked_from ?? item.forked_from ?? null;
 
   return {
     running,
@@ -237,6 +238,7 @@ export function getSessionStatus(item, boundSession) {
     externalLabel: occupancyLabels[occupancy] ?? (isReadOnly ? (item.catalogState === 'busy' ? '外部运行中' : '只读') : ''),
     externalRunning,
     lastActivity,
+    forkedFrom,
   };
 }
 
@@ -396,6 +398,70 @@ export function resolveSessionModel(session, modelState, hostStatus) {
   return null;
 }
 
+// Model selection is advertised both through the derived features list and
+// through the operations map. A legacy capabilities.modelSelect remains a
+// fallback for older snapshots; an explicit operations flag always wins.
+export function canSelectSessionModel(session) {
+  if (!session || session.mode === 'read') return false;
+  const op = session.capabilities?.operations?.['model.select'];
+  if (op && typeof op.enabled === 'boolean') return op.enabled;
+  if (typeof session.capabilities?.modelSelect === 'boolean') return session.capabilities.modelSelect;
+  return Array.isArray(session.features) && session.features.includes('model.select');
+}
+
+export function canSwitchSessionModel(session) {
+  return canSelectSessionModel(session) && !session?.running;
+}
+
+export function canSetSessionEffort(session) {
+  return session?.mode !== 'read' && featureEnabled(session, 'reasoning.select');
+}
+
+export function canListSessionModels(session) {
+  return featureEnabled(session, 'model.list') || canSelectSessionModel(session);
+}
+
+// The capsule always names the effective model. Provider is appended only
+// when the same model id is offered by more than one provider in this list.
+export function resolveModelDisplay(session, modelState, hostStatus) {
+  const resolved = resolveSessionModel(session, modelState, hostStatus);
+  if (!resolved) return null;
+  const models = Array.isArray(modelState?.models) ? modelState.models : [];
+  const matching = models.filter(m => m?.model_id === resolved.modelId);
+  const current = matching.find(m => !resolved.provider || (m.provider_id || m.provider) === resolved.provider)
+    || matching[0] || null;
+  const provider = current?.provider || current?.provider_id || resolved.provider || '';
+  const name = current?.name || current?.label || resolved.modelId;
+  const ambiguous = Boolean(provider) && models.some(m => {
+    if (!m || (m.provider_id || m.provider || '') === provider) return false;
+    return m.model_id === resolved.modelId || (m.name || m.label || m.model_id) === name;
+  });
+  return {
+    ...resolved,
+    name,
+    provider,
+    label: ambiguous ? name + ' · ' + provider : name,
+    current,
+  };
+}
+
+// Fork origin survives snapshot/catalog mapping and is rendered as one
+// restrained line in the conversation header.
+export function forkOriginOf(session) {
+  const raw = session?.forkedFrom ?? session?.forked_from;
+  if (!raw || typeof raw !== 'object') return null;
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  if (!title) return null;
+  const nativeId = typeof raw.native_id === 'string' ? raw.native_id
+    : typeof raw.nativeId === 'string' ? raw.nativeId : '';
+  return { title, nativeId };
+}
+
+export function forkOriginLabel(session) {
+  const origin = forkOriginOf(session);
+  return origin ? '分叉自：' + origin.title : '';
+}
+
 // A host can assign its own message ID. Only match text beyond the history
 // cut observed at submit time, never an older identical prompt.
 export function hasUserEcho(rows, send) {
@@ -465,6 +531,7 @@ export function createStore() {
     // Process-step manual expansion overrides (groupId/stepId -> boolean)
     expandedGroups: new Map(),
     expandedSteps: new Map(),
+    forking: new Set(), // session keys whose fork request is in flight
     // Composer trigger menu, claimed command & confirmations
     trigger: { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' },
     claimedCommand: null,
@@ -543,4 +610,21 @@ export function createStore() {
       return { host: saved.host, workspaceId: saved.workspaceId, nativeHandle: saved.nativeHandle, mode };
     },
   };
+}
+
+export function gatewayReady(status) {
+  return status?.gateway?.state ? status.gateway.state === 'ready' : Boolean(status?.ready);
+}
+
+export function waitingForAgent(status) {
+  return status?.workbench?.state === 'ready' &&
+    (!gatewayReady(status) || Object.keys(status.agents ?? status.hosts ?? {}).length === 0);
+}
+
+export function workbenchHint(status) {
+  if (!waitingForAgent(status)) return '';
+  if (status.gateway?.state === 'error') return '本机网关不可用，请打开「设置」中的「连接与诊断」查看原因。';
+  if (status.gateway?.state === 'starting') return '正在连接本机网关…';
+  if (status.agents && !Object.keys(status.agents).length) return '尚未配置 Agent。接入 Agent 后即可新建会话。';
+  return '';
 }

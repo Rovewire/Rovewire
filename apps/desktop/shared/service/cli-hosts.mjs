@@ -1,5 +1,6 @@
-import { accessSync, constants, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { atomicJson } from './layout.mjs';
 import { packages, root } from './paths.mjs';
 
 const installations = {
@@ -68,10 +69,10 @@ export function cliHostSpec(host, identity, claudeEnvironment, workspaces, impor
     throw Object.assign(Error('Build the matching CLI adapter'), { code: 'adapter_unavailable' });
   }
   const file = join(root, host + '-installation.json');
-  writeFileSync(file, JSON.stringify({
+  atomicJson(file, {
     home, state, exe, token_file: root + '/' + host + '-auth', port, host: host + ':local',
     workspaces: workspaces ?? { local: { root: workspace, read: [identity], write: [identity], create: [identity] } },
-  }), { mode: 0o600 });
+  });
   const env = {
     HOME: home, USERPROFILE: home, PATH: process.env.PATH,
     TMPDIR: state, TEMP: state, TMP: state,

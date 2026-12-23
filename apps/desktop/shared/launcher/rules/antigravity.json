@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "agent_id": "antigravity",
+  "adapter_id": "antigravity",
+  "display_name": "Antigravity",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${LOCALAPPDATA}/agy/bin/agy.exe"},
+        {"type": "path", "names": ["agy.exe"]},
+        {"type": "winget", "package_id": "Google.AntigravityCLI", "entry": "agy.exe"},
+        {"type": "app_paths", "name": "agy.exe"}
+      ],
+      "identity": {"executable": "agy.exe"},
+      "exclusions": {"filenames": ["Antigravity.exe"]}
+    }
+  ]
+}

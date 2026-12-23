@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "catalog_version": "0.0.1",
+  "protocol_revision": 3,
+  "adapters": {
+    "codex": {
+      "qualification": {
+        "status": "discoverable",
+        "supported_installations": []
+      },
+      "artifacts": [
+        {
+          "os": "windows",
+          "arch": "x64",
+          "runtime_env": "native",
+          "format": "zip",
+          "entry": "launch.mjs",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/codex-windows-x64-v0.0.1.zip",
+          "size_bytes": 378788,
+          "sha256": "49594cd59c7c246a3574b44153c480c8c7a4dc808bcbcbc8ecd0135390d24522"
+        }
+      ]
+    },
+    "claude-code": {
+      "qualification": {
+        "status": "discoverable",
+        "supported_installations": []
+      },
+      "artifacts": [
+        {
+          "os": "windows",
+          "arch": "x64",
+          "runtime_env": "native",
+          "format": "zip",
+          "entry": "launch.mjs",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/claude-code-windows-x64-v0.0.1.zip",
+          "size_bytes": 337047,
+          "sha256": "d9b9c2a43c5ee34dbb04ea9bc6e067f153fc1213690d10f99f652d7cbf98b039"
+        }
+      ]
+    },
+    "antigravity": {
+      "qualification": {
+        "status": "discoverable",
+        "supported_installations": []
+      },
+      "artifacts": [
+        {
+          "os": "windows",
+          "arch": "x64",
+          "runtime_env": "native",
+          "format": "zip",
+          "entry": "launch.mjs",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/antigravity-windows-x64-v0.0.1.zip",
+          "size_bytes": 336687,
+          "sha256": "af372677c6f6a881d7357129d899f08fa70d743b35ca3e91ef35e17826fc9094"
+        }
+      ]
+    },
+    "dsh": {
+      "qualification": {
+        "status": "discoverable",
+        "supported_installations": []
+      },
+      "artifacts": [
+        {
+          "os": "windows",
+          "arch": "x64",
+          "runtime_env": "native",
+          "format": "zip",
+          "entry": "launch.mjs",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/dsh-windows-x64-v0.0.1.zip",
+          "size_bytes": 826020,
+          "sha256": "e87a3d5ab2b066ef01942cd471a117a8e96903d95a14a587c712cb4521d66758"
+        }
+      ]
+    },
+    "pi": {
+      "qualification": {
+        "status": "discoverable",
+        "supported_installations": []
+      },
+      "artifacts": [
+        {
+          "os": "windows",
+          "arch": "x64",
+          "runtime_env": "native",
+          "format": "zip",
+          "entry": "launch.mjs",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/pi-windows-x64-v0.0.1.zip",
+          "size_bytes": 536539,
+          "sha256": "5f0c7a6268c4293556c27cf7d7d97c05da655a74e22c90889e9cee5038f2c564"
+        }
+      ]
+    }
+  }
+}

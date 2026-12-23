@@ -802,6 +802,9 @@
                 "truncated": {
                   "$ref": "#/$defs/B"
                 },
+                "forked_from": {
+                  "$ref": "#/$defs/ForkOrigin"
+                },
                 "reason": {
                   "enum": [
                     "changed",
@@ -1773,6 +1776,81 @@
               "$ref": "#/$defs/U"
             },
             "op": {
+              "const": "session.fork_latest"
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "$ref": "#/$defs/Receipt"
+                },
+                "session_id": {
+                  "$ref": "#/$defs/I"
+                },
+                "binding_id": {
+                  "$ref": "#/$defs/I"
+                },
+                "mode": {
+                  "enum": [
+                    "read",
+                    "continue"
+                  ]
+                },
+                "session": {
+                  "$ref": "#/$defs/Entry"
+                },
+                "manifest": {
+                  "$ref": "#/$defs/Manifest"
+                },
+                "view_id": {
+                  "$ref": "#/$defs/I"
+                },
+                "head": {
+                  "$ref": "#/$defs/I"
+                },
+                "persisted": {
+                  "$ref": "#/$defs/B"
+                },
+                "import_after": {
+                  "$ref": "#/$defs/I"
+                },
+                "parent_session_id": {
+                  "$ref": "#/$defs/I"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "receipt",
+                "session_id",
+                "binding_id",
+                "mode",
+                "session",
+                "manifest",
+                "view_id",
+                "head",
+                "persisted",
+                "parent_session_id"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "revision",
+            "request_id",
+            "op",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "const": 3
+            },
+            "request_id": {
+              "$ref": "#/$defs/U"
+            },
+            "op": {
               "const": "session.clone"
             },
             "result": {
@@ -2511,6 +2589,7 @@
                 "changes.diff",
                 "context.compact",
                 "session.fork",
+                "session.fork_latest",
                 "session.clone",
                 "history.revert",
                 "workspace.restore",
@@ -2675,6 +2754,9 @@
             "session.fork": {
               "$ref": "#/$defs/Feature"
             },
+            "session.fork_latest": {
+              "$ref": "#/$defs/Feature"
+            },
             "session.clone": {
               "$ref": "#/$defs/Feature"
             },
@@ -2759,6 +2841,7 @@
             "changes.diff",
             "context.compact",
             "session.fork",
+            "session.fork_latest",
             "session.clone",
             "history.revert",
             "workspace.restore",
@@ -3297,6 +3380,9 @@
         },
         "updated_at": {
           "$ref": "#/$defs/D"
+        },
+        "forked_from": {
+          "$ref": "#/$defs/ForkOrigin"
         }
       },
       "additionalProperties": false,
@@ -3368,6 +3454,21 @@
     "D": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "ForkOrigin": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/S"
+        },
+        "native_id": {
+          "$ref": "#/$defs/I"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ]
     },
     "Receipt": {
       "type": "object",
@@ -6116,6 +6217,9 @@
         },
         "truncated": {
           "$ref": "#/$defs/B"
+        },
+        "forked_from": {
+          "$ref": "#/$defs/ForkOrigin"
         }
       },
       "additionalProperties": false,
@@ -6862,6 +6966,60 @@
             "persisted",
             "parent_session_id",
             "anchor"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "$ref": "#/$defs/Receipt"
+            },
+            "session_id": {
+              "$ref": "#/$defs/I"
+            },
+            "binding_id": {
+              "$ref": "#/$defs/I"
+            },
+            "mode": {
+              "enum": [
+                "read",
+                "continue"
+              ]
+            },
+            "session": {
+              "$ref": "#/$defs/Entry"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Manifest"
+            },
+            "view_id": {
+              "$ref": "#/$defs/I"
+            },
+            "head": {
+              "$ref": "#/$defs/I"
+            },
+            "persisted": {
+              "$ref": "#/$defs/B"
+            },
+            "import_after": {
+              "$ref": "#/$defs/I"
+            },
+            "parent_session_id": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "receipt",
+            "session_id",
+            "binding_id",
+            "mode",
+            "session",
+            "manifest",
+            "view_id",
+            "head",
+            "persisted",
+            "parent_session_id"
           ]
         },
         {

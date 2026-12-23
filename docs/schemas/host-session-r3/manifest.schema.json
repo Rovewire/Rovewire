@@ -131,6 +131,9 @@
             "session.fork": {
               "$ref": "#/$defs/Feature"
             },
+            "session.fork_latest": {
+              "$ref": "#/$defs/Feature"
+            },
             "session.clone": {
               "$ref": "#/$defs/Feature"
             },
@@ -215,6 +218,7 @@
             "changes.diff",
             "context.compact",
             "session.fork",
+            "session.fork_latest",
             "session.clone",
             "history.revert",
             "workspace.restore",

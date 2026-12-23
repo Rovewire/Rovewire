@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { stage } from '../local-agents/stage.mjs';
+import { webAssets } from '../../apps/desktop/shared/service/web-assets.mjs';
+import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
+import node from './node-windows-x64.json' with {type:'json'};
+
+const root = resolve(import.meta.dirname,'../..');
+const version = '0.0.1';
+const manifest = 'resources/build.json';
+const launcher = 'Rovewire.exe', gateway = 'runtime/rovewire-gateway.exe', nodeExe = 'runtime/node.exe';
+const empty = ['web/assets','resources/discovery'];
+const MiB = 1024 * 1024;
+const digest = data => ({bytes:data.length, sha256:createHash('sha256').update(data).digest('hex')});
+const json = value => Buffer.from(JSON.stringify(value,null,2) + '\n');
+
+// Only ship runtime code. Recreate the reference from trusted inputs on verification,
+// so editing both a payload file and its manifest cannot add a file to the ZIP.
+async function reference(dir, integration) {
+  await stage(dir, integration);
+  const files = new Map();
+  const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
+  for (const name of ['cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
+    'paths','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+  for (const [route] of webAssets()) if (route !== '/') add('web'+route);
+  add('service/integration.json');
+  add('service/common/package.json');
+  for (const name of readdirSync(join(dir,'service/common/dist'))) {
+    if (name.endsWith('.js')) add('service/common/dist/'+name);
+  }
+  add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
+  files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
+  files.set('resources/catalog.json',json({schema_version:1,catalog_version:version,protocol_revision:3,adapters:{}}));
+  return files;
+}
+
+function imports(file, data, dumpbin) {
+  const pe = data.readUInt32LE(0x3c);
+  assert.equal(data.readUInt32LE(pe),0x4550);
+  assert.equal(data.readUInt16LE(pe+4),0x8664,'Expected x64 PE');
+  const output = execFileSync(dumpbin,['/nologo','/dependents',file],{encoding:'utf8'});
+  const names = [...new Set(output.split(/\r?\n/).map(line=>line.trim().toLowerCase()).filter(line=>line.endsWith('.dll')))];
+  assert(names.length && !/UPX[0-9]/i.test(output),'Invalid import table or packed executable');
+  const system = new Set(('advapi32 bcrypt bcryptprimitives cfgmgr32 combase comctl32 comdlg32 crypt32 cryptbase '+
+    'dbghelp dnsapi gdi32 iphlpapi kernel32 kernelbase msvcrt ncrypt netapi32 normaliz ntdll '+
+    'ole32 oleaut32 powrprof propsys psapi rpcrt4 secur32 shell32 shlwapi synchronization '+
+    'ucrtbase user32 userenv version winhttp winmm wintrust ws2_32 wtsapi32').split(' '));
+  for (const dll of names) {
+    assert(system.has(dll.slice(0,-4)) || /^api-ms-win-(core|crt|security)-[\w-]+\.dll$/.test(dll),
+      'Unexpected import in '+file+': '+dll);
+  }
+  return names;
+}
+
+function extract(zip, dest) {
+  // ZipFile checks destination containment. Reject duplicates, ADS and NTFS aliases
+  // before extraction and cap expansion even when the package manifest lies.
+  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',String.raw`
+    $ErrorActionPreference='Stop'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z=[IO.Compression.ZipFile]::OpenRead($env:CHECK_ZIP)
+    try {
+      $seen=@{}
+      $bytes=0L
+      foreach($entry in $z.Entries) {
+        $name=$entry.FullName
+        $bytes+=$entry.Length
+        if ($name -notmatch '^[\w.-]+(/[\w.-]+)*/?$' -or $name -match '\.(/|$)' -or
+            $seen.ContainsKey($name) -or $bytes -gt 512MB) { throw "Unsafe ZIP entry $name" }
+        $seen[$name]=$true
+      }
+      [IO.Compression.ZipFileExtensions]::ExtractToDirectory($z,$env:CHECK_DIR)
+    } finally { $z.Dispose() }
+  `], {env:{...process.env,CHECK_ZIP:zip,CHECK_DIR:dest}});
+}
+
+function inventory(dir, prefix='') {
+  const paths = [];
+  for (const entry of readdirSync(dir,{withFileTypes:true})) {
+    const path = prefix + entry.name;
+    if (entry.isDirectory()) paths.push(path+'/',...inventory(join(dir,entry.name),path+'/'));
+    else {
+      assert(entry.isFile(),path);
+      paths.push(path);
+    }
+  }
+  return paths;
+}
+
+const str = {type:'string'};
+const {values:args} = parseArgs({options:{
+  assemble:str,zip:str,bin:str,license:str,git:str,integration:str,dumpbin:str,development:{type:'boolean'},
+}});
+assert(Boolean(args.assemble) !== Boolean(args.zip),'Specify --assemble or --zip');
+assert.match(args.git,/^[a-f0-9]{40}$/);
+assert.equal(process.versions.node,node.version);
+const scratch = mkdtempSync(join(dirname(resolve(args.zip || args.assemble)),'.verify-'));
+try {
+  const files = await reference(join(scratch,'reference'),args.integration);
+  const program = args.assemble || join(scratch,'unpacked');
+  const build = {version,git_sha:args.git,adapter_sha:adapter.commit,adapter_sha256:adapter.sha256,
+    r3_contract_sha256:adapter.r3_contract_sha256,node_version:node.version,
+    development_override:!!args.development,files:{}};
+  if (args.zip) {
+    extract(resolve(args.zip),program);
+    const actual = JSON.parse(readFileSync(join(program,manifest)));
+    assert.equal(actual.development_override,build.development_override,'Development/release mode mismatch');
+  } else {
+    mkdirSync(program);
+    for (const name of empty) mkdirSync(join(program,name),{recursive:true});
+  }
+  const dlls = {};
+  for (const [name,source] of [[launcher,launcher],[gateway,'rovewire-gateway.exe'],
+    [nodeExe,process.execPath],['licenses/Node.txt',args.license]]) {
+    const file = args.zip ? join(program,name) : name.endsWith('.exe') && name !== nodeExe ? join(args.bin,source) : source;
+    const data = readFileSync(file);
+    if (name === nodeExe) assert.deepEqual(digest(data),{bytes:node.bytes,sha256:node.sha256});
+    if (name === 'licenses/Node.txt') assert.deepEqual(digest(data),{bytes:node.license_bytes,sha256:node.license_sha256});
+    if (args.zip && name.endsWith('.exe')) dlls[name] = imports(file,data,args.dumpbin);
+    files.set(name,data);
+  }
+  for (const [name,data] of files) build.files[name] = digest(data);
+  files.set(manifest,json(build));
+  const paths = new Set(empty.map(name=>name+'/'));
+  const sizes = {};
+  for (const [name,data] of files) {
+    const file = join(program,name);
+    paths.add(name);
+    for (let path=name;path.includes('/');) {
+      path = path.slice(0,path.lastIndexOf('/'));
+      paths.add(path+'/');
+    }
+    const group = name.endsWith('.exe') ? name : name.split('/')[0];
+    sizes[group] = (sizes[group] ?? 0) + data.length;
+    if (args.zip) assert.deepEqual(digest(readFileSync(file)),digest(data),name);
+    else {
+      mkdirSync(dirname(file),{recursive:true});
+      writeFileSync(file,data,{flag:'wx'});
+    }
+  }
+  assert.deepEqual(inventory(program).sort(),[...paths].sort(),'Unexpected or missing paths');
+  if (args.zip) {
+    const zip = digest(readFileSync(args.zip));
+    const unpacked = Object.values(sizes).reduce((a,b)=>a+b,0);
+    console.log(JSON.stringify({zip,unpacked,sizes,dlls,files:files.size,git:args.git,development:!!args.development},null,2));
+    assert(zip.bytes <= 65*MiB && unpacked <= 160*MiB,'Over budget. Review runtime size and Rust release optimization.');
+  }
+} finally { rmSync(scratch,{recursive:true,force:true}); }

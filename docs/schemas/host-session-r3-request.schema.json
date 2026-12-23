@@ -2755,6 +2755,74 @@
           "$ref": "#/$defs/U"
         },
         "op": {
+          "const": "session.fork_latest"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/I"
+          },
+          "uniqueItems": true
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "$ref": "#/$defs/I"
+            },
+            "binding_id": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "session_id",
+            "binding_id"
+          ]
+        },
+        "body": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false,
+          "required": []
+        },
+        "if_match": {
+          "type": "object",
+          "properties": {
+            "profile_epoch": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "profile_epoch"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "revision",
+        "request_id",
+        "op",
+        "target",
+        "body",
+        "if_match"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "host_exchange"
+        },
+        "revision": {
+          "const": 3
+        },
+        "request_id": {
+          "$ref": "#/$defs/U"
+        },
+        "op": {
           "const": "session.clone"
         },
         "requires": {

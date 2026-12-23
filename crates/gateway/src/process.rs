@@ -37,8 +37,11 @@ impl OwnedGatewayProcess {
             .map_err(|_| GatewayError::unavailable())?;
 
         let readiness = deadline(STARTUP_TIMEOUT, async {
-            let mut stdout = child.stdout.take().ok_or_else(GatewayError::unavailable)?;
-            let bytes = read_frame(&mut stdout, MAX_HELLO_BYTES).await?;
+            let stdout = child
+                .stdout
+                .as_mut()
+                .ok_or_else(GatewayError::unavailable)?;
+            let bytes = read_frame(stdout, MAX_HELLO_BYTES).await?;
             decode(&bytes)
         })
         .await;
@@ -52,6 +55,30 @@ impl OwnedGatewayProcess {
         }
     }
 
+    /// Serialized owner-only control. No credential travels over the public endpoint.
+    pub async fn host_command(
+        &mut self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, GatewayError> {
+        let data = crate::wire::encode(request, 1024 * 1024)?;
+        crate::wire::write_frame(
+            self.child
+                .stdin
+                .as_mut()
+                .ok_or_else(GatewayError::unavailable)?,
+            &data,
+        )
+        .await?;
+        let bytes = read_frame(
+            self.child
+                .stdout
+                .as_mut()
+                .ok_or_else(GatewayError::unavailable)?,
+            1024 * 1024,
+        )
+        .await?;
+        decode(&bytes)
+    }
     pub fn addr(&self) -> &EndpointAddr {
         &self.addr
     }

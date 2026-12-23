@@ -1,6 +1,6 @@
 /* ==========================================================================
    Rovewire Local Multi-Agent Workbench — Dual-Theme Design System
-   L0-L3 surface hierarchy, glacier blue accents, and motion tiers
+   L0-L3 surface hierarchy, teal accents, and motion tiers
    ========================================================================== */
 
 :root {
@@ -56,12 +56,12 @@
   --text-secondary: #545454;
   --text-muted: #626262;
 
-  /* Glacier blue on neutral surfaces */
-  --accent: #285fc2;
-  --accent-bright: #2058d9;
-  --accent-hover: #164ac5;
+  /* Teal on neutral surfaces */
+  --accent: #0f766e;
+  --accent-bright: #0f766e;
+  --accent-hover: #115e59;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(35, 92, 226, 0.08);
+  --accent-soft: rgba(13, 148, 136, 0.08);
 
   /* Functional Status Colors (Restrained) */
   --good: #187350;
@@ -108,11 +108,11 @@
     --text-secondary: #c2c2c2;
     --text-muted: #aaaaaa;
 
-    --accent: #3169c7;
-    --accent-bright: #8bb6ff;
-    --accent-hover: #295eb9;
+    --accent: #0f766e;
+    --accent-bright: #5eead4;
+    --accent-hover: #0c6963;
     --accent-ink: #ffffff;
-    --accent-soft: rgba(129, 174, 255, 0.12);
+    --accent-soft: rgba(45, 212, 191, 0.12);
 
 
     --good: #69d3a3;
@@ -159,11 +159,11 @@
   --text-secondary: #c2c2c2;
   --text-muted: #aaaaaa;
 
-  --accent: #3169c7;
-  --accent-bright: #8bb6ff;
-  --accent-hover: #295eb9;
+  --accent: #0f766e;
+  --accent-bright: #5eead4;
+  --accent-hover: #0c6963;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(129, 174, 255, 0.12);
+  --accent-soft: rgba(45, 212, 191, 0.12);
 
 
   --good: #69d3a3;
@@ -751,7 +751,23 @@ button:disabled {
 .session-readonly-tag {
   font-size: 12px;
   color: var(--text-muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-fork-badge {
   flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-l1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-l1);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 .sidebar-more-wrap {
@@ -1106,9 +1122,24 @@ button:disabled {
 }
 .chat-title {
   margin: 0;
+  min-width: 0;
   font-size: 17px;
   font-weight: 600;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-fork-origin {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 38%;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--surface-l1);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1838,6 +1869,36 @@ button:disabled {
 .composer-notice.is-good { background: var(--good-soft); color: var(--good); border-color: rgba(22, 163, 74, 0.25); }
 .composer-notice.is-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
 .composer-notice.is-error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
+
+/* External occupancy: actionable, calm, directly above the composer. */
+.occupancy-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-l2);
+  border-radius: var(--radius-md);
+  background: var(--surface-l2);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.occupancy-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+}
+.occupancy-notice-head .rw-icon { flex: none; color: var(--text-secondary); }
+.occupancy-notice-title { font-size: 13px; font-weight: 550; }
+.occupancy-notice-body { color: var(--text-secondary); overflow-wrap: anywhere; }
+.occupancy-notice-body.is-subtle { color: var(--text-muted); font-size: 12px; }
+.occupancy-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
 
 /* History can repaint on every snapshot. Keep settled results legible from the first frame. */
 .composer-notice[data-turn-status] {
@@ -2994,3 +3055,75 @@ button, input, select, textarea { accent-color: var(--accent); }
 .workspace-settings input { width: 100%; margin-bottom: 6px; }
 .workspace-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .workspace-choice span { margin-right: auto; }
+
+.agent-dialog {
+  width: min(660px, 94vw);
+  max-height: 88dvh;
+  background: var(--surface-l3);
+  color: var(--text-primary);
+  border: 1px solid var(--border-l3);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-l3);
+  padding: clamp(16px, 4vw, 30px);
+}
+.agent-dialog[open] { display: flex; flex-direction: column; }
+.agent-dialog::backdrop { background: var(--scrim); }
+.agent-heading, .agent-row, .agent-choice, .agent-actions, .agent-tools, .agent-footer, .agent-start {
+  display: flex; align-items: center; gap: 10px;
+}
+.agent-heading { gap: 16px; }
+.agent-heading h1 { font-size: 21px; margin: 0; }
+.agent-heading p, .agent-path, .agent-empty, .agent-state {
+  color: var(--text-secondary); font-size: 13px; line-height: 1.6;
+}
+.agent-heading p { margin: 4px 0 0; }
+.agent-tools { margin: 20px 0 12px; justify-content: flex-end; }
+.agent-list {
+  overflow: auto; background: var(--surface-l1);
+  border: 1px solid var(--border-l1); border-radius: var(--radius-md);
+}
+.agent-empty { text-align: center; padding: 28px 12px; }
+.agent-row { padding: 8px; }
+.agent-row + .agent-row { border-top: 1px solid var(--border-l1); }
+.agent-choice {
+  min-width: 0; text-align: left; flex: 1; padding: 10px; background: transparent;
+  color: inherit; border: 0; border-radius: var(--radius-sm); font: inherit;
+}
+.agent-choice:enabled:hover { background: var(--surface-l2); color: var(--accent-bright); cursor: pointer; }
+.agent-choice svg, .agent-heading svg { flex: none; }
+.agent-copy { display: grid; gap: 3px; min-width: 0; }
+.agent-path { overflow-wrap: anywhere; }
+.agent-ok, .agent-error { font-size: 13px; }
+.agent-ok { color: var(--good); }
+.agent-error { color: var(--danger); }
+.agent-footer { justify-content: space-between; padding-top: 16px; }
+.agent-start { flex-wrap: wrap; margin-bottom: 12px; }
+.agent-start textarea {
+  width: 100%; font: inherit; padding: 12px; resize: vertical;
+  background: var(--surface-l2); color: var(--text-primary);
+  border: 1px solid var(--border-l2); border-radius: var(--radius-md);
+}
+@media (max-width: 540px) {
+  .agent-row { flex-direction: column; align-items: stretch; gap: 0; }
+  .agent-actions { justify-content: flex-end; }
+}
+
+.workspace-tools, .workspace-empty > div {
+  display: flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 13px;
+}
+.workspace-tools { margin: 10px 0 0 5px; }
+.workspace-tools > span, .workspace-empty > div > span { margin-right: auto; }
+.workspace-tools [hidden] { display: none; }
+.folder-add, .dir-group { position: relative; }
+.folder-add svg + svg { position: absolute; top: 3px; right: 2px; background: var(--surface-l1); }
+.sync-folders { display: inline-flex; flex-direction: column; height: auto; gap: 3px; padding: 6px; }
+.sync-folders small { color: var(--text-secondary); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.workspace-empty { padding: 6px; display: grid; gap: 6px; }
+.workspace-empty > div { gap: 8px; }
+.workspace-empty > div > span { min-width: 0; overflow-wrap: anywhere; }
+.workspace-remove { position: absolute; right: 0; top: 1px; }
+.dir-group:has(.workspace-remove) .dir-group-head { padding-right: 32px; }
+@media (hover:hover) {
+  .dir-group:not(:hover,:focus-within) .workspace-remove { opacity: 0; }
+}
+.agent-tools { flex-wrap: wrap; }

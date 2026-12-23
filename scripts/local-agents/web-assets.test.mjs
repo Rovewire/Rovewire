@@ -1,9 +1,10 @@
+import './development.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { webAppDir, uiPackageDir } from './paths.mjs';
-import { workbenchAsset } from './web-assets.mjs';
+import { workbenchAsset } from '../../apps/desktop/shared/service/web-assets.mjs';
 
 test('the default workbench loads the production transport and shared UI from the same origin', () => {
   const origin = 'http://127.0.0.1:17860';

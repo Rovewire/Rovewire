@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "agent_id": "pi",
+  "adapter_id": "pi",
+  "display_name": "Pi",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "npm", "package": "@earendil-works/pi-coding-agent"},
+        {"type": "npm", "package": "@mariozechner/pi-coding-agent", "legacy": true},
+        {
+          "type": "managed_package",
+          "package": "@earendil-works/pi-coding-agent",
+          "version_file": "~/.pi/agent/install/current-version",
+          "package_root": "~/.pi/agent/install/releases/${version}/node_modules/@earendil-works/pi-coding-agent"
+        },
+        {"type": "path", "names": ["pi.exe", "pi.cmd", "pi.ps1"]}
+      ],
+      "identity": {
+        "require_package": true,
+        "package": "@earendil-works/pi-coding-agent",
+        "legacy_package": "@mariozechner/pi-coding-agent",
+        "bin_key": "pi"
+      },
+      "exclusions": {"packages": ["pi"],"unowned_commands": true}
+    }
+  ]
+}
