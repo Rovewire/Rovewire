@@ -1,13 +1,19 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { attachmentKind, attachmentPolicy, checkAttachments, preflightFiles } from './attachments.js';
+import { attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, checkAttachments, createMediaReader, preflightFiles } from './attachments.js';
 import { createConversationView } from './conversation-view.js';
-import { canForkSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels, occupancyNotice, occupancyRetryNotice, sendMode, sendModes } from './session-stream.js';
-import { agentMark } from './icons.js';
-import { createSessionRecovery } from './session-recovery.js';
+import {
+  canForkSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels,
+  occupancyNotice, occupancyRetryNotice, reconcileHistory, sendMode, sendModes,
+} from './session-stream.js';
+import { agentKind, agentMark } from './icons.js';
+import { diagnosticsView } from './diagnostics-drawer.js';
+import { workspaceRequest } from './session-launcher.js';
+import { createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
 import { createHttpTransport } from './transport.js';
 import {
   formatFileReference,
@@ -16,17 +22,24 @@ import {
 } from './markdown.js';
 import {
   buildTimelineSegments,
+  buildTurnIndex,
   extractLiveDrafts,
   formatToolArguments,
   formatToolError,
+  historyPages,
   partitionTimelineRows,
 } from './timeline-model.js';
 import {
+  activeSessionHint,
+  addedWorkspaceKey,
   canListSessionModels,
   canSelectSessionModel,
   canSetSessionEffort,
   canSwitchSessionModel,
   createStore,
+  emptyConversationText,
+  firstDraftKey,
+  firstMessageTarget,
   forkOriginLabel,
   forkOriginOf,
   getHostEntries,
@@ -34,7 +47,12 @@ import {
   hasUserEcho,
   groupSessionsByWorkspace,
   launchTarget,
+  modelGrants,
+  modelPickerState,
+  sameModel,
+  sessionTitle,
   workspaceChoices,
+  workspaceParent,
   resolveModelDisplay,
   resolveSessionModel,
   resolveWorkspaceGroupKey,
@@ -44,7 +62,7 @@ import {
 const uiDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(uiDir, '../../apps/web');
 
-function recoveryFixture(mode = 'continue') {
+function recoveryFixture(mode = 'continue', readLink) {
   const store = createStore();
   const original = { host: 'agent', hostRef: 'agent:local', nativeHandle: 'native', workspaceId: 'local',
     key: 'before', mode, generation: 35 };
@@ -68,7 +86,7 @@ function recoveryFixture(mode = 'continue') {
     },
   };
   const recovery = createSessionRecovery({
-    store, transport,
+    store, transport, readLink,
     applyCatalog(data) { store.catalog = data; },
     activate(session, view) {
       store.activeKey = session.key;
@@ -111,8 +129,8 @@ test('a restarted workbench waits for readiness and rebinds only the original na
   assert.deepEqual(store.selectedFiles, { before: ['previous-resource'] });
 });
 
-function pagedFixture(mode = 'continue') {
-  const fixture = recoveryFixture(mode);
+function pagedFixture(mode = 'continue', readLink) {
+  const fixture = recoveryFixture(mode, readLink);
   const { catalog, original, transport } = fixture;
   const [target] = catalog.sessions;
   const workspace = {host: original.host, hostRef: original.hostRef, workspaceId: original.workspaceId,
@@ -132,6 +150,116 @@ function pagedFixture(mode = 'continue') {
   };
   return {...fixture, requests, target, page};
 }
+
+test('session links scope messages without exposing handles, paths, titles or transient bindings', async () => {
+  const session = { host: 'pi', workspaceId: 'project-a', hostRef: 'private:host', nativeHandle: 'private/path',
+    key: 'secret-binding', title: 'private title' };
+  const path = await sessionPath(session, 'first');
+  assert.match(path, /^#\/workspaces\/project-a\/hosts\/pi\/sessions\/[\w-]{22}$/);
+  assert.doesNotMatch(path, /private|secret/);
+  assert.equal(await sessionPath({ ...session, key: 'new-binding' }, 'restart'), path);
+  assert.notEqual(await sessionPath({ ...session, hostRef: 'other' }, 'first'), path);
+  assert.notEqual(await sessionPath({ ...session, workspaceId: 'project-b' }, 'first'), path);
+  assert.doesNotMatch(await sessionPath({ ...session, workspaceId: 'private/path' }), /private/);
+  const transient = { ...session, persisted: false };
+  assert.notEqual(await sessionPath(transient, 'first'), await sessionPath(transient, 'restart'));
+  assert.deepEqual(parseSessionLink(path + '/messages/18446744073709551615'), {
+    path, workspace: 'project-a', host: 'pi', cursor: '18446744073709551615',
+  });
+  for (const suffix of ['/messages/2.5', '/messages/-2', '/messages/1/extra', '/messages/1?mode=continue', '/%2f']) {
+    assert.equal(parseSessionLink(path + suffix).invalid, true);
+  }
+  assert.equal(parseSessionLink(''), null);
+});
+
+test('a direct link resolves the authorized catalog entry, preserving independent drafts and resources', async () => {
+  let link;
+  const { original, catalog, store, recovery, calls, transport } = pagedFixture('continue', () => link);
+  const requested = { ...original, key: 'another', boundKey: 'another', nativeHandle: 'other-handle' };
+  catalog.sessions.push(requested);
+  link = parseSessionLink(await sessionPath(requested, 'new') + '/messages/13');
+  store.drafts.another = 'second draft';
+  transport.getSnapshot = async key => {
+    calls.push(['snapshot', key]);
+    return { session: { ...requested } };
+  };
+  await recovery.open();
+  assert.equal(store.activeKey, 'another');
+  assert.equal(store.narrowView, 'conversation');
+  assert.deepEqual(calls, ['status', ['snapshot', 'another']]);
+  assert.deepEqual(store.drafts, { before: 'unsent text', another: 'second draft' });
+  assert.deepEqual(store.selectedFiles, { before: ['previous-resource'] });
+  assert.deepEqual(store.pendingRequests, { before: { requestId: 'unsettled' } });
+});
+
+test('the first message promotes a session while preserving its instance-local link', async () => {
+  let link;
+  const { original, catalog, store, transport, recovery, status } = pagedFixture('continue', () => link);
+  const session = { ...original, key: 'live', sessionId: 'live-id', nativeHandle: 'new-session' };
+  link = parseSessionLink(await sessionPath({ ...session, persisted: false }, status.instance));
+  catalog.sessions.push({ ...session, boundKey: session.key });
+  transport.getSnapshot = async key => {
+    assert.equal(key, session.key);
+    return { session };
+  };
+  await recovery.open();
+  assert.equal(store.activeKey, session.key);
+  status.instance = 'another-instance';
+  await recovery.open();
+  assert.equal(store.activeKey, null);
+});
+
+test('a link to an older catalog entry respects the workspace ceiling and leaves the sidebar cursor alone', async () => {
+  let link;
+  const { catalog, target, store, recovery, requests, calls, transport } = pagedFixture('continue', () => link);
+  target.nativeHandle = 'old-thread';
+  catalog.workspaces[0].canContinue = false;
+  link = parseSessionLink(await sessionPath(target, 'new'));
+  transport.bindSession = async input => {
+    calls.push(['bind', input]);
+    return { session: { ...target, key: 'after', mode: input.mode } };
+  };
+  await recovery.open();
+  assert.equal(requests.length, 2);
+  assert.equal(catalog.hosts.agent.next, 'all-50');
+  assert.equal(store.activeKey, 'after');
+  assert.equal(calls.at(-1)[1].mode, 'read');
+  assert.equal(store.drafts.before, 'unsent text');
+  assert.equal(store.drafts.after, undefined);
+});
+
+test('a saved pointer cannot make a revoked workspace readable through a link', async () => {
+  let link;
+  const { catalog, original, store, recovery, calls } = pagedFixture('continue', () => link);
+  link = parseSessionLink(await sessionPath(original, 'original'));
+  catalog.workspaces[0].canRead = false;
+  await recovery.open();
+  assert.equal(store.activeKey, null);
+  assert.equal(store.drafts.before, 'unsent text');
+  assert.deepEqual(calls, ['status']);
+});
+
+test('foreign, malformed and unauthorized links fail closed instead of reopening a recent session', async () => {
+  for (const reason of ['invalid', 'workspace', 'host', 'unreadable', 'missing']) {
+    let link;
+    const { catalog, store, target, calls, recovery } = pagedFixture('continue', () => link);
+    const entry = { ...target, nativeHandle: 'other', boundKey: 'second' };
+    catalog.sessions.push(entry);
+    catalog.hosts.agent.hasMore = false;
+    link = parseSessionLink(await sessionPath(entry, 'new'));
+    if (reason === 'invalid') link = parseSessionLink('#/sessions/malformed');
+    if (reason === 'workspace') catalog.workspaces[0].workspaceId = 'elsewhere';
+    if (reason === 'host') catalog.hosts.agent.hostRef = 'different';
+    if (reason === 'unreadable') catalog.workspaces[0].canRead = false;
+    if (reason === 'missing') catalog.sessions.pop();
+    await recovery.open();
+    assert.equal(store.activeKey, null);
+    assert.equal(store.bindingReady, false);
+    assert.equal(store.notice.kind, 'warn');
+    assert.equal(store.drafts.before, 'unsent text');
+    assert.deepEqual(calls, ['status']);
+  }
+});
 
 test('the 51st session keeps continuation access after a restart without consuming the sidebar cursor', async () => {
   const { store, recovery, requests, calls, catalog } = pagedFixture();
@@ -384,6 +512,183 @@ test('DSH preflight uses R3 transfer limits and shares the batch budget with che
   await assert.rejects(preflightFiles([larger], session), /32 KiB/);
 });
 
+test('attachment presentation distinguishes wire kind from media and hides unavailable records', () => {
+  const file = { kind: 'file', name: 'walk.webm', resource_id: 'r', bytes: '1024', media_type: 'application/octet-stream' };
+  const ref = { type: 'file', resourceId: 'r', availability: 'available' };
+  const video = attachmentDetails(ref, [file]);
+  assert.equal(video.name, 'walk.webm');
+  assert.equal(video.type, 'video');
+  assert.equal(video.detail, '视频文件 · 1 KiB');
+  assert.equal(file.kind, 'file');
+  assert.equal(attachmentDetails({ ...ref, name: 'folder/note.txt' }).preview, 'text');
+  assert.equal(attachmentDetails({ ...ref, name: 'song.ogg' }).type, 'audio');
+  assert.equal(attachmentDetails({ ...ref, name: 'x.svg' }).preview, null);
+  assert.equal(attachmentDetails({ ...ref, name: 'scan.bin', media_type: 'image/png' }).preview, 'image');
+  assert.equal(attachmentDetails({ ...ref, type: 'image' }, [file]).name, '图片');
+  assert.equal(attachmentDetails({ ...ref, availability: undefined }, [file]).resourceId, undefined);
+  for (const availability of ['restricted', 'not_recorded', 'unknown']) {
+    const item = attachmentDetails({ ...ref, availability, name: 'private', url: 'https://invalid.test' }, [file]);
+    assert.equal(item.unavailable, true);
+    assert.equal(item.resourceId, undefined);
+    assert.doesNotMatch(JSON.stringify(item), /private|invalid|walk/);
+  }
+  assert.equal(attachmentAccept({ attachmentPolicy: { images: true } }), 'image/png,image/jpeg,image/gif,image/webp');
+  assert.equal(attachmentAccept({ attachmentPolicy: { images: true, files: true } }), '');
+});
+
+test('typed attachments remain in assistant block order without duplicating flat media', () => {
+  const image = { kind: 'image', resource_id: 'i', availability: 'available' };
+  const { segments } = buildTimelineSegments([
+    { kind: 'user', cursor: '1', text: 'show', media: [image] },
+    { kind: 'assistant', cursor: '2', media: [image], blocks: [
+      { kind: 'text', text: 'before' }, image, { kind: 'text', text: 'after' },
+      { kind: 'video', resource_id: 'v', availability: 'available' },
+    ] },
+  ]);
+  assert.deepEqual(segments.map(s => [s.type, s.text, s.media?.[0]?.kind]), [
+    ['user', 'show', 'image'], ['assistant', 'before', undefined], ['assistant', '', 'image'],
+    ['assistant', 'after', undefined], ['assistant', '', 'video'],
+  ]);
+});
+
+test('media reads use the R3 session target and validate every chunk and the full content', async () => {
+  const data = Buffer.alloc(262145, 113);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const session = { key: 'k', sessionId: 's', bindingId: 'b', features: ['resource.read'] };
+  const item = attachmentDetails({ type: 'file', resourceId: 'r', availability: 'available',
+    name: 'report.txt', bytes: data.length, sha256 });
+  const http = createHttpTransport();
+  const reader = createMediaReader(http);
+  const calls = [];
+  const signal = new AbortController().signal;
+  http.exchange = async request => {
+    const { body, target } = request;
+    assert.equal(request.op, 'resource.read');
+    assert.equal(body.expected_sha256, sha256);
+    assert.deepEqual(target, { binding_id: 'b', session_id: 's' });
+    assert.equal(body.resource_id, 'r');
+    calls.push([body.offset, body.max_bytes]);
+    const end = Number(body.offset) + body.max_bytes;
+    return { data: data.subarray(Number(body.offset), end).toString('base64'), offset: body.offset,
+      next_offset: String(end), sha256, eof: end === data.length };
+  };
+  assert.equal(reader.canRead({ ...session, features: [] }, item), false);
+  assert.equal(reader.canRead(session, { ...item, sha256: undefined }), false);
+  assert.equal(reader.canRead(session, { ...item, bytes: 8388609 }), false);
+  assert.equal(reader.canRead(session, { ...item, unavailable: true }), false);
+  const blob = await reader.read(session, item, signal);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), data);
+  assert.deepEqual(calls, [['0', 262144], ['262144', 1]]);
+  const valid = { offset: '0', next_offset: '1', data: 'YQ==', sha256, eof: true };
+  for (const corrupt of [{ offset: '1' }, { next_offset: '0' }, { data: '', next_offset: '0', eof: false },
+    { sha256: 'wrong' }, { eof: 'true' }, {}]) {
+    http.exchange = async () => ({ ...valid, ...corrupt });
+    await assert.rejects(reader.read(session, item, signal), /附件/);
+  }
+  http.exchange = async () => ({ ...valid, next_offset: '1' });
+  await assert.rejects(reader.read(session, { ...item, bytes: 1 }, signal), /校验失败/);
+});
+
+test('verified local media is bounded and native file actions receive scoped IDs only', async () => {
+  const data = Buffer.from('local');
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const meta = { kind: 'file', name: 'clip.mp4', resource_id: 'local', sha256, bytes: data.length, availability: 'available' };
+  const session = { key: 'k', viewId: 'v' };
+  const item = attachmentDetails(meta);
+  const calls = [];
+  const transport = { canFileAction: op => op === 'showInFolder', showInFolder: ref => calls.push(ref) };
+  const reader = createMediaReader(transport);
+  const signal = new AbortController().signal;
+  assert.equal(reader.canRead(session, item), false);
+  reader.remember(meta, data);
+  data[0] = 33;
+  assert.equal(await (await reader.read(session, item, signal)).text(), 'local');
+  assert.equal(reader.canRead(session, { ...item, sha256: 'wrong' }), false);
+  assert.equal(reader.canPreview(session, item), false);
+  transport.mediaPlayback = true;
+  assert.equal(reader.canPreview(session, item), true);
+  const actions = reader.fileActions(session, item);
+  assert.deepEqual(actions.map(a => a.label), ['在文件夹中显示']);
+  actions[0].run();
+  assert.deepEqual(calls, [{ sessionKey: 'k', viewId: 'v', resourceId: 'local' }]);
+  transport.canFileAction = () => false;
+  assert.throws(actions[0].run, /不可用/);
+  assert.equal(reader.fileActions(session, { ...item, unavailable: true }).length, 0);
+  for (let i = 0; i < 8; i++) reader.remember({ ...meta, resource_id: 'another-' + i }, data);
+  assert.equal(reader.canRead(session, item), false);
+  reader.clear();
+  assert.equal(reader.canRead(session, { ...item, resourceId: 'another-7' }), false);
+});
+
+test('concurrent media tiles share work within a view and stop after the last consumer leaves', async () => {
+  const signals = [];
+  const reader = createMediaReader({
+    canReadMedia: () => true,
+    readMedia: ({ signal }) => new Promise((resolve, reject) => {
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+  });
+  const a = new AbortController(), b = new AbortController();
+  const get = (viewId, signal) => reader.read({ key: 'k', viewId }, { resourceId: 'r' }, signal);
+  const requests = [get('1', a.signal), get('1', b.signal), get('2', b.signal), get('3', b.signal), get('4', b.signal)];
+  const finished = Promise.allSettled(requests);
+  assert.equal(signals.length, 3);
+  a.abort();
+  assert.equal(signals[0].aborted, false);
+  b.abort();
+  assert.equal(signals[0].aborted, true);
+  assert.ok((await finished).every(r => r.status === 'rejected' && r.reason.name === 'AbortError'));
+  assert.equal(signals.length, 3);
+});
+
+test('render pages keep a leading fragment and every question with its steps and final answer', () => {
+  const segments = [{ type: 'assistant', text: 'a prior page' }];
+  for (let i = 0; i < 37; i++) {
+    segments.push({ type: 'user', id: String(i) }, { type: 'process-group' }, { type: 'assistant', text: String(i) });
+  }
+  const pages = historyPages(segments);
+  assert.deepEqual(pages.map(p => [p.first, p.count]), [[0, 12], [12, 12], [24, 12], [36, 1]]);
+  assert.deepEqual(pages.flatMap(p => segments.slice(p.start, p.end)), segments);
+  for (const page of pages) {
+    assert.equal(segments[page.end - 1].text, String(page.first + page.count - 1));
+    if (page.first) assert.equal(segments[page.start].id, String(page.first));
+  }
+});
+
+test('explicitly expanded history survives overlapping snapshots but never joins distinct views', () => {
+  const old = { key: 'key', viewId: 'v', sessionId: 's', epoch: 'e', mode: 'continue', expandedHistory: true,
+    hasMore: true, cut: '23', next: '20', rows: ['20', '21', '22', '23'].map(cursor => ({ cursor })) };
+  const fresh = { ...old, expandedHistory: false, cut: '24', next: '22',
+    rows: [{ cursor: '22', text: 'revised' }, { cursor: '23' }, { cursor: '24' }] };
+  const next = structuredClone(fresh);
+  reconcileHistory(old, next);
+  assert.deepEqual(next.rows.map(r => r.cursor), ['20', '21', '22', '23', '24']);
+  assert.equal(next.rows[2].text, 'revised');
+  assert.equal(next.next, '20');
+  for (const change of [{ key: 'other' }, { sessionId: 'other' }, { viewId: 'v2' }, { epoch: 'e2' },
+    { mode: 'read' }, { next: '30' }, { cut: '22' }, { hasMore: false }, { next: 'bad' }, { next: '15' }]) {
+    const divergent = { ...fresh, ...change };
+    reconcileHistory(old, divergent);
+    assert.deepEqual(divergent, { ...fresh, ...change });
+  }
+});
+
+test('unchanged media rows retain their playback state without hiding edits or a changed view', () => {
+  const snapshot = { key: 'key', sessionId: 'id', viewId: 'v', epoch: 'epoch', cut: '42', mode: 'continue',
+    rows: [{ cursor: '41', media: [{ type: 'file', availability: 'available' }] }] };
+  const sync = structuredClone(snapshot);
+  reconcileHistory(snapshot, sync);
+  assert.equal(sync.rows, snapshot.rows);
+  for (const change of [{ mode: 'read' }, { viewId: 'other' }, { epoch: 'restart' },
+    { rows: [{ cursor: '41', media: [{ type: 'file', availability: 'restricted' }] }] }]) {
+    const next = { ...structuredClone(snapshot), ...change };
+    const rows = next.rows;
+    reconcileHistory(snapshot, next);
+    assert.equal(next.rows, rows);
+  }
+});
+
 test('image detection distinguishes common screen captures from ordinary binary files', () => {
   for (const [content, type] of [
     [Uint8Array.of(255, 216, 255), 'image/jpeg'],
@@ -488,6 +793,42 @@ test('extractLiveDrafts eliminates literal null/undefined and carries liveTools 
 
   const idleEmpty = extractLiveDrafts([], false);
   assert.equal(idleEmpty.visible, false);
+});
+
+test('the turn index pairs each prompt with public prose until the next prompt', () => {
+  const { segments } = buildTimelineSegments([
+    { kind: 'assistant', cursor: '1', text: 'previous page' },
+    { kind: 'user', cursor: '2', text: '  repeat\nthis ' },
+    { kind: 'assistant', cursor: '3', text: 'First', reasoning: 'internal', reasoningState: 'available' },
+    { kind: 'tool', cursor: '4', name: 'read', output: 'tool result', availability: 'available' },
+    { kind: 'gap', cursor: '5', code: 'adaptation_incomplete' },
+    { kind: 'assistant', cursor: '6', text: 'part two' },
+    { kind: 'user', cursor: '7', text: 'repeat this' },
+    { kind: 'user', cursor: '8', text: 'next' },
+    { kind: 'assistant', cursor: '9', text: 'latest' },
+  ]);
+  assert.deepEqual(buildTurnIndex(segments), [
+    { id: 'user:2', cursor: '2', prompt: 'repeat this', reply: 'First part two' },
+    { id: 'user:7', cursor: '7', prompt: 'repeat this', reply: '' },
+    { id: 'user:8', cursor: '8', prompt: 'next', reply: 'latest' },
+  ]);
+});
+
+test('the turn index handles media, interrupted turns and bounded Unicode excerpts', () => {
+  const { segments } = buildTimelineSegments([
+    { kind: 'user', cursor: '1', media: [{ type: 'image' }] },
+    { kind: 'assistant', cursor: '2', media: [{ type: 'file' }] },
+    { kind: 'user', cursor: '3', text: 'x'.repeat(179) + '𠮷野' },
+    { kind: 'turn', cursor: '4', turnId: 'stopped', status: 'interrupted' },
+    { kind: 'user', cursor: '5', text: 'go' },
+    { kind: 'assistant', cursor: '6', text: 'a'.repeat(200) },
+  ]);
+  assert.deepEqual(buildTurnIndex(segments), [
+    { id: 'user:1', cursor: '1', prompt: '附件消息', reply: '附件回复' },
+    { id: 'user:3', cursor: '3', prompt: 'x'.repeat(179) + '…', reply: '本轮已中断。' },
+    { id: 'user:5', cursor: '5', prompt: 'go', reply: 'a'.repeat(180) + '…' },
+  ]);
+  assert.deepEqual(buildTurnIndex([]), []);
 });
 
 test('partitionTimelineRows isolates adaptation_incomplete gaps out of normal chat flow', () => {
@@ -698,6 +1039,98 @@ test('workspace grouping keys by normalized full path, disambiguates colliding b
   );
 });
 
+test('global search finds a host by its display label and retains scoped drafts', () => {
+  const status = { hosts: { home: { label: 'Office Pi' }, local: { label: 'Studio' } } };
+  const sessions = ['home', 'local'].map(host => ({
+    host, workspaceId: 'shared', nativeHandle: 'same', title: 'Shared title', boundKey: host,
+  }));
+  const { groups, counts } = groupSessionsByWorkspace(sessions, [], {
+    searchQuery: '  office PI ', status, drafts: { home: 'a draft' },
+  });
+  assert.equal(counts.all, 1);
+  assert.equal(groups[0].items[0].host, 'home');
+  assert.equal(groups[0].items[0].hasDraft, true);
+  assert.equal(groupSessionsByWorkspace(sessions, [], { searchQuery: 'missing', status }).groups.length, 0);
+  assert.equal(sessions[0].hasDraft, undefined);
+});
+
+test('pending summaries count before the host discloses interaction details', () => {
+  const result = getSessionStatus({}, { summary: { count: 3 }, pending: [], pendingKinds: [], mode: 'read' });
+  assert.equal(result.awaiting, true);
+  assert.equal(result.pendingCount, 3);
+  assert.equal(result.isReadOnly, true);
+  assert.equal(result.running, false);
+});
+
+test('empty conversations keep pending, disconnected and read-only states distinct from idle', () => {
+  const store = { sseConnected: true, bindingReady: true, pendingRequests: {}, status: { hosts: { a: { connected: true } } } };
+  const session = { key: 'k', host: 'a', mode: 'continue', controls: { can_submit: true } };
+  assert.match(emptyConversationText(session, store), /已就绪/);
+  assert.match(emptyConversationText({ ...session, mode: 'read' }, store), /只读/);
+  assert.match(emptyConversationText({ ...session, summary: { count: 1 } }, store), /待处理/);
+  assert.match(emptyConversationText(session, { ...store, bindingReady: false }), /恢复连接/);
+  assert.match(emptyConversationText(session, { ...store, pendingRequests: { k: {} } }), /回执/);
+  assert.match(emptyConversationText({ ...session, controls: { can_submit: false } }, store), /无法发送/);
+});
+
+test('sidebar activity follows the active stream and the refreshed inactive catalog independently', () => {
+  const boundSessions = new Map([
+    ['active', { running: true, summary: { count: 1 }, pending: [] }],
+    ['other', { running: true, pending: [{}] }],
+    ['temporary', { running: true, pending: [] }],
+  ]);
+  const rows = [
+    { host: 'local', boundKey: 'active', catalogState: 'idle', running: false },
+    { host: 'office', boundKey: 'other', catalogState: 'idle', running: false, pendingCount: 0 },
+    { host: 'local', boundKey: 'temporary', ephemeral: true },
+  ];
+  const options = { boundSessions, activeKey: 'active' };
+  const { counts, groups } = groupSessionsByWorkspace(rows, [], { ...options, statusFilter: 'running' });
+  assert.deepEqual(counts, { all: 3, running: 2, awaiting: 1 });
+  assert.deepEqual(groups[0].items.map(item => item.boundKey), ['active', 'temporary']);
+  const refreshed = groupSessionsByWorkspace(rows, [], { ...options, hostFilter: 'office' });
+  assert.deepEqual(refreshed.counts, { all: 1, running: 0, awaiting: 0 });
+});
+
+test('known host labels reuse existing marks without collapsing numbered installations', () => {
+  assert.equal(agentKind('DeepSeek Harness'), 'dsh');
+  assert.equal(agentKind('DEEPSEEK'), 'dsh');
+  assert.equal(agentKind('Claude Code'), 'claude-code');
+  assert.equal(agentKind('Pi'), 'pi');
+  assert.equal(agentKind('Pi 2'), null);
+  assert.equal(agentKind('Research Tool'), null);
+});
+
+test('host and protocol tabs always share the main stage, independent of host count', () => {
+  for (const hosts of [{}, { a: {} }, { a: {}, b: {} }]) {
+    for (const diagnosticsTab of ['overview', 'session']) {
+      const view = diagnosticsView({ activeKey: 'bound', diagnosticsTab, status: { hosts }, catalog: { hosts } });
+      assert.equal(view.layout, 'page');
+      assert.deepEqual(view.tabs, ['overview', 'session']);
+    }
+  }
+});
+
+test('the session rail keeps its own tabs as the inbox grows', () => {
+  for (const length of [0, 6, 7, 100]) {
+    for (const diagnosticsTab of ['activity', 'files']) {
+      const view = diagnosticsView({ activeKey: 'bound', diagnosticsTab, inbox: Array(length).fill({}) });
+      assert.equal(view.layout, 'rail');
+      assert.deepEqual(view.tabs, ['activity', 'files']);
+    }
+  }
+});
+
+test('settings and workbench entry points do not expose the conversation rail', () => {
+  for (const state of [{ activeKey: 'bound', settingsOpen: true }, { activeKey: null }]) {
+    for (const diagnosticsTab of ['overview', 'session', 'activity', 'files']) {
+      const view = diagnosticsView({ ...state, diagnosticsTab });
+      assert.equal(view.layout, 'page');
+      assert.deepEqual(view.tabs, diagnosticsTab === 'files' ? ['files'] : ['overview', 'session']);
+    }
+  }
+});
+
 test('host marks distinguish dynamic labels and numbered installations without a registry', () => {
   const marks = ['Claude Code', 'Antigravity', 'Pi', 'Pi 2', 'DSH', 'My-host'].map(agentMark);
   assert.deepEqual(marks.map(mark => mark.initials), ['CC', 'A', 'P', 'P2', 'D', 'MH']);
@@ -712,6 +1145,39 @@ test('host marks keep Unicode initials intact and fall back for missing names', 
   assert.equal(agentMark('ßeta code').initials, 'SC');
   assert.equal(agentMark('  --- ').initials, '');
   assert.equal(agentMark().initials, '');
+});
+
+test('first-message drafts follow an agent installation within the current service instance', () => {
+  const host = { host: 'pi', hostRef: 'pi-local' };
+  const status = { instance: 'primary' };
+  const key = firstDraftKey(status, host);
+  assert.equal(firstDraftKey(status, { ...host, label: 'Pi' }), key);
+  assert.notEqual(firstDraftKey(status, { ...host, host: 'pi2' }), key);
+  assert.notEqual(firstDraftKey(status, { ...host, hostRef: 'replacement' }), key);
+  assert.notEqual(firstDraftKey({ instance: 'secondary' }, host), key);
+});
+
+test('a first message requires one live grant for the selected agent and directory', () => {
+  const host = { host: 'pi', hostRef: 'pi-local', connected: true };
+  const workspace = { ...host, workspaceId: 'notes', groupId: 'notes', label: 'Notes', canCreate: true };
+  const status = { ready: true, agents: { pi: host }, connections: { directories: [{ id: 'notes' }] } };
+  const store = { status, catalog: { workspaces: [workspace] }, sseConnected: true, bindingReady: true };
+  const target = options => firstMessageTarget({ ...store, ...options }, host, 'notes');
+  assert.equal(target().byHost.get('pi'), 'notes');
+  assert.equal(target({ status: { ...status, connections: undefined } }).byHost.get('pi'), 'notes');
+  for (const patch of [{ sseConnected: false }, { bindingReady: false }, { catalogError: true }]) {
+    assert.equal(target(patch), null);
+  }
+  for (const directories of [[], [{ id: 'other' }], [{ id: 'notes', offline: true }]]) {
+    assert.equal(target({ status: { ...status, connections: { directories } } }), null);
+  }
+  for (const patch of [{ hostRef: 'replacement' }, { connected: false }]) {
+    assert.equal(target({ status: { ...status, agents: { pi: { ...host, ...patch } } } }), null);
+  }
+  for (const patch of [{ hostRef: 'other' }, { canCreate: false }, { canRead: false }, { canContinue: false }]) {
+    assert.equal(target({ catalog: { workspaces: [{ ...workspace, ...patch }] } }), null);
+  }
+  assert.equal(target({ catalog: { workspaces: [workspace, { ...workspace, hostRef: 'old' }] } }), null);
 });
 
 test('getHostEntries dynamically enumerates hosts without hardcoding dsh/pi/pi2', () => {
@@ -745,6 +1211,52 @@ test('session counters respect the search and host across status changes', () =>
   }
 });
 
+test('adding an existing workspace never grants creation on a typo', () => {
+  assert.deepEqual(workspaceRequest('  /team/client files  '), { path: '/team/client files', create: false });
+  for (const path of ['', '   ', '/', 'relative/child', './app', '/app\n/subfolder']) {
+    assert.equal(workspaceRequest(path), null);
+  }
+});
+
+test('a new workspace requires one folder name and an absolute parent', () => {
+  assert.deepEqual(workspaceRequest('/team/', 'client files'), { path: '/team/client files', create: true });
+  assert.deepEqual(workspaceRequest('/', 'app'), { path: '/app', create: true });
+  const drive = 'Q:' + '\\';
+  assert.deepEqual(workspaceRequest(drive + 'team\\', 'work'), { path: drive + 'team\\work', create: true });
+  assert.equal(workspaceRequest('relative', 'app'), null);
+  for (const name of ['', ' ', '.', '..', '../escape', 'a/b', 'a\\b', 'folder\nchild']) {
+    assert.equal(workspaceRequest('/team', name), null);
+  }
+});
+
+test('workspace selection follows only a unique directory in the refreshed catalog', () => {
+  const one = { host: 'pi', workspaceId: 'one', path: '/team/app', groupId: 'shared', canCreate: true };
+  const other = { ...one, host: 'dsh', workspaceId: 'two' };
+  const sameName = { ...one, workspaceId: 'three', path: '/other/app', groupId: 'other' };
+  assert.equal(addedWorkspaceKey('/team/app/', [one, other, sameName]), 'group:shared');
+  assert.equal(addedWorkspaceKey('/team/app', [sameName]), null);
+  assert.equal(addedWorkspaceKey('/team/app', [one, { ...other, groupId: 'different' }]), null);
+  assert.equal(addedWorkspaceKey('/team/app', []), null);
+});
+
+test('the quick parent choice requires an explicit path and a matching create grant', () => {
+  const entry = { host: 'pi', workspaceId: 'one', path: '/team/app', canCreate: true };
+  const [directory] = workspaceChoices([entry]);
+  assert.equal(workspaceParent(directory, [entry]), entry.path);
+  for (const stale of [
+    { ...entry, canCreate: false },
+    { ...entry, host: 'dsh' },
+    { ...entry, workspaceId: 'two' },
+    { ...entry, path: '/other/app' },
+    { ...entry, path: undefined, label: entry.path },
+  ]) {
+    assert.equal(workspaceParent(directory, [stale]), '');
+  }
+  assert.equal(workspaceParent(undefined, [entry]), '');
+  const ambiguous = [entry, { ...entry, workspaceId: 'two' }];
+  assert.equal(workspaceParent(workspaceChoices(ambiguous)[0], ambiguous), '');
+});
+
 test('session launch resolves the selected directory for each connected host', () => {
   const [shared, limited] = workspaceChoices([
     { host: 'a', workspaceId: 'a1', path: '/team/build', canCreate: true },
@@ -773,6 +1285,163 @@ test('session launch rejects missing, ambiguous and non-creatable targets even w
     assert.equal(target.workspaceId, undefined);
     assert.ok(target.reason);
   }
+});
+
+test('empty sessions use the same display and search title without changing the native title', () => {
+  const row = { host: 'dsh', title: '', boundKey: 'bound', nativeHandle: 'native' };
+  const snapshot = { host: row.host, key: row.boundKey, title: '  ' };
+  const result = groupSessionsByWorkspace([row], [], {
+    boundSessions: new Map([[row.boundKey, snapshot]]), searchQuery: '新会话',
+  });
+  assert.equal(result.totalFiltered, 1);
+  const [item] = result.groups[0].items;
+  assert.equal(item.displayTitle, sessionTitle(snapshot));
+  assert.equal(item.displayTitle, '新会话');
+  assert.equal(item.title, '');
+  assert.equal(row.title, '');
+});
+
+test('untitled sessions get the same short label in navigation, search and the active header', () => {
+  const workspaces = [
+    { host: 'dsh', workspaceId: 'a', path: '/team/workspace' },
+    { host: 'dsh', workspaceId: 'alias', path: '/team/workspace/' },
+    { host: 'dsh', workspaceId: 'b', path: '/local/workspace' },
+    { host: 'pi', workspaceId: 'a', path: '/team/workspace' },
+  ];
+  const row = Object.freeze({ host: 'dsh', workspaceId: 'a', title: '', boundKey: 'a1', sessionId: 'session-31ab', lastActivity: 0 });
+  const rows = [
+    row,
+    { ...row, workspaceId: 'alias', title: '  ', boundKey: 'a2', sessionId: 'session-7cde', running: true },
+    { ...row, workspaceId: 'b', boundKey: 'b', sessionId: 'session-1234' },
+    { ...row, host: 'pi', boundKey: 'pi', title: '新会话', sessionId: 'session-1235' },
+    { ...row, boundKey: 'named', title: 'Work', sessionId: 'session-1236' },
+  ];
+  const session = { ...row, key: 'a1', title: '新会话' };
+  const boundSessions = new Map([[session.key, session]]);
+  const catalog = { sessions: rows, workspaces };
+  const items = filters => groupSessionsByWorkspace(rows, workspaces, { boundSessions, ...filters })
+    .groups.flatMap(group => group.items);
+  const all = items({});
+  assert.deepEqual(all.filter(item => item.displayHint).map(item => item.displayHint), ['#7cde', '#31ab']);
+  assert.equal(activeSessionHint(session, { catalog, sessions: boundSessions }), '#31ab');
+  assert.equal(items({ statusFilter: 'running' })[0].displayHint, '#7cde');
+  const [result] = items({ searchQuery: '#31AB' });
+  assert.equal(result.boundKey, 'a1');
+  assert.equal(result.displayTitle, '新会话');
+  assert.equal(result.displayHint, '#31ab');
+  assert.deepEqual(items({ searchQuery: '新会话 #31ab' }), [result]);
+  assert.equal(result.title, '');
+  assert.equal(row.displayHint, undefined);
+  assert.equal(session.title, '新会话');
+  boundSessions.set('a2', { key: 'a2', host: 'dsh', title: 'Renamed' });
+  assert.equal(activeSessionHint(session, { catalog, sessions: boundSessions }), '');
+  assert.ok(items({}).every(item => !item.displayHint));
+});
+
+test('missing or colliding session suffixes stay distinct without revealing handles', () => {
+  const row = { host: 'dsh', workspaceId: 'shared', title: '' };
+  const sessions = [
+    { ...row, nativeHandle: 'private-b', sessionId: 'first-aaaa' },
+    { ...row, nativeHandle: 'private-c', sessionId: 'second-AAAA' },
+    { ...row, nativeHandle: 'private-a' },
+  ];
+  const labels = rows => Object.fromEntries(groupSessionsByWorkspace(rows, []).groups[0].items
+    .map(item => [item.nativeHandle, item.displayHint]));
+  for (const subset of [sessions.slice(0, 2), sessions]) {
+    const hints = labels(subset);
+    assert.equal(new Set(Object.values(hints)).size, subset.length);
+    assert.ok(Object.values(hints).every(value => /^#[a-z0-9]+$/i.test(value) && !value.includes('private')));
+    assert.deepEqual(labels([...subset].reverse()), hints);
+  }
+  const bound = { ...row, nativeHandle: 'private-d', boundKey: 'd', sessionId: 'session-1fbb' };
+  const mixed = [...sessions, bound];
+  assert.equal(labels(mixed)['private-d'], '#1fbb');
+  const current = { ...bound, key: 'd' };
+  const store = { catalog: { sessions: [bound], workspaces: [] }, sessions: new Map([['d', current]]) };
+  assert.equal(activeSessionHint(current, store), '');
+  store.catalog.sessions.push(...sessions);
+  assert.equal(activeSessionHint(current, store), '#1fbb');
+  assert.equal(activeSessionHint({ ...row, nativeHandle: 'private-b' }, store), labels(mixed)['private-b']);
+});
+
+test('numeric session IDs cannot collide with generated display numbers in a large catalog', () => {
+  const rows = Array.from({ length: 1000 }, (_, i) => ({ host: 'dsh', workspaceId: 'a', nativeHandle: 'item-' + i }));
+  rows.push({ host: 'dsh', workspaceId: 'a', sessionId: 'session-1000' });
+  const { groups } = groupSessionsByWorkspace(rows, []);
+  assert.equal(new Set(groups[0].items.map(row => row.displayHint)).size, rows.length);
+});
+
+test('a blank catalog title can use only its matching bound session', () => {
+  const row = { host: 'pi', title: ' ', boundKey: 'bound' };
+  const snapshot = { host: row.host, key: row.boundKey, title: '  Triage  ' };
+  assert.equal(sessionTitle(row, snapshot), 'Triage');
+  assert.equal(sessionTitle({ ...row, title: 'Pinned' }, snapshot), 'Pinned');
+  assert.equal(sessionTitle(row, { ...snapshot, host: 'dsh' }), '新会话');
+  assert.equal(sessionTitle(row, { ...snapshot, key: 'other' }), '新会话');
+  assert.equal(sessionTitle({ host: 'pi' }, { host: 'pi', title: 'Other' }), '新会话');
+});
+
+test('model grants distinguish an unsupported operation from a disabled or missing grant', () => {
+  const model = { provider: 'rw-local', model_id: 'local-model', efforts: ['low'] };
+  const session = {
+    mode: 'continue', model, features: ['model.list', 'model.select'],
+    capabilities: { operations: { 'reasoning.select': { enabled: false, reason: 'unsupported_capability' } } },
+  };
+  assert.deepEqual(modelGrants(session), { list: true, select: true, reasoning: false });
+  const picker = modelPickerState(session, [model]);
+  assert.equal(picker.offersLevels(model), false);
+  assert.equal(picker.hasLevels, false);
+  assert.match(picker.effortNote, /不支持/);
+  assert.match(modelPickerState({ ...session, capabilities: {} }, [model]).effortNote, /未开放/);
+  assert.equal(modelPickerState({ ...session, running: true }, [model]).effortNote, '');
+});
+
+test('reasoning choices depend on the individual available model and its advertised levels', () => {
+  const model = { provider: 'rw-local', model_id: 'local-model', efforts: [] };
+  const other = { ...model, model_id: 'other', efforts: ['off', 'high'] };
+  const session = { mode: 'continue', model, features: ['model.list', 'model.select', 'reasoning.select'] };
+  const picker = modelPickerState(session, [model, other]);
+  assert.equal(picker.hasLevels, true);
+  assert.equal(picker.offersLevels(model), false);
+  assert.equal(picker.offersLevels(other), true);
+  assert.equal(picker.offersLevels({ ...other, available: false }), false);
+  assert.equal(picker.offersLevels({ ...other, efforts: undefined }), false);
+  assert.match(picker.effortNote, /当前模型未提供/);
+  assert.equal(modelPickerState({ ...session, model: other }, [model, other]).effortNote, '');
+  assert.deepEqual(modelGrants({ ...session, running: true }), modelGrants(session));
+});
+
+test('reasoning-only access stays on the provider and model confirmed by the session', () => {
+  const models = ['first', 'second'].map(provider => ({ provider, model_id: 'shared', efforts: ['low', 'high'] }));
+  const session = {
+    mode: 'continue', model: { provider_id: 'second', model_id: 'shared' },
+    features: ['model.list', 'reasoning.select'],
+  };
+  const picker = modelPickerState(session, models);
+  assert.equal(picker.current, models[1]);
+  assert.equal(picker.canSwitch, false);
+  assert.equal(picker.hasLevels, true);
+  assert.deepEqual(picker.available, [models[1]]);
+  assert.equal(sameModel(session.model, models[0]), false);
+  assert.equal(sameModel(undefined, undefined), false);
+  assert.equal(modelPickerState({ ...session, model: null }, models).hasLevels, false);
+});
+
+test('model and reasoning menus require independent grants and an idle, writable session', () => {
+  const models = [{ provider: 'p', model_id: 'x', efforts: ['low'] }];
+  const session = { mode: 'continue', features: ['model.list', 'model.select', 'reasoning.select'] };
+  assert.equal(modelPickerState(session, models).hasLevels, true);
+  assert.equal(modelPickerState(session, models).canSwitch, true);
+  for (const override of [{ mode: 'read' }, { running: true }, { features: ['model.select'] }]) {
+    const picker = modelPickerState({ ...session, ...override }, models);
+    assert.equal(picker.canSwitch, false);
+    assert.equal(picker.canSetEffort, false);
+  }
+  const disabled = { operations: { 'reasoning.select': { enabled: false } } };
+  const picker = modelPickerState({ ...session, capabilities: disabled }, models);
+  assert.equal(picker.canSwitch, true);
+  assert.equal(picker.hasLevels, false);
+  assert.equal(modelPickerState(session, [{ ...models[0], available: false }]).hasLevels, false);
 });
 
 test('resolveSessionModel prefers authoritative R3 session.model and never guesses first model', () => {
@@ -1117,6 +1786,10 @@ test('model entry and current model display work for new and existing sessions',
   assert.equal(canSelectSessionModel({ mode: 'continue', features: ['model.select'], capabilities: { operations: { 'model.select': { enabled: false } } } }), false);
   assert.equal(canSelectSessionModel({ ...fresh, mode: 'read' }), false);
   assert.equal(canSwitchSessionModel({ ...existing, running: true }), false);
+  const denied = { ...fresh, capabilities: { operations: { 'model.list': { enabled: false } } } };
+  assert.equal(canListSessionModels(denied), false);
+  assert.equal(canSwitchSessionModel(denied), false);
+  assert.equal(canListSessionModels({ ...fresh, capabilities: { operations: {} } }), true);
   assert.equal(canSetSessionEffort({ ...existing, features: ['model.select', 'reasoning.select'], capabilities: { operations: { ...operations, 'reasoning.select': { enabled: true } } } }), true);
   assert.equal(canSetSessionEffort({ ...existing, features: [], capabilities: { operations: { 'reasoning.select': { enabled: true } } } }), true);
   assert.equal(canSetSessionEffort({ ...existing, mode: 'read' }), false);
@@ -1364,6 +2037,7 @@ function createFakeDom() {
     createElementNS: (ns, tag) => new FakeNode(tag, ns),
     createTextNode: (text) => ({ nodeType: 3, textContent: String(text), parentNode: null }),
     body: new FakeNode('body'),
+    getElementById(id) { return this.body.querySelector('#' + id); },
     activeElement: null,
   };
   const root = doc.createElement('div');
@@ -1375,6 +2049,7 @@ function useFakeDom(t) {
   const previous = {
     document: globalThis.document, window: globalThis.window, matchMedia: globalThis.matchMedia,
     getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver,
+    IntersectionObserver: globalThis.IntersectionObserver, MutationObserver: globalThis.MutationObserver,
   };
   const { doc, root } = createFakeDom();
   const media = () => ({ matches: true, addEventListener() {} });
@@ -1383,6 +2058,13 @@ function useFakeDom(t) {
   globalThis.matchMedia = media;
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.IntersectionObserver = class {
+    targets = new Set();
+    observe(element) { this.targets.add(element); }
+    unobserve(element) { this.targets.delete(element); }
+    disconnect() { this.targets.clear(); }
+  };
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete globalThis[key];

@@ -1,5 +1,5 @@
 import { sendMode, occupancyLabels, occupancyNotice, occupancyHint, occupancyCompactHint } from './session-stream.js';
-import { IMAGE_INPUT_DISABLED } from './attachments.js';
+import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
  *
@@ -9,6 +9,7 @@ import { IMAGE_INPUT_DISABLED } from './attachments.js';
 import { el, reveal, toggleDisclosure, retirePanel } from './dom.js';
 import {
   agentIcon,
+  agentKind,
   alertIcon,
   arrowDownIcon,
   backIcon,
@@ -19,19 +20,24 @@ import {
   lockIcon,
   modelIcon,
   plusIcon,
-  pulseIcon,
   refreshIcon,
   rovewireMark,
   sendIcon,
   shieldIcon,
+  sidePanelIcon,
   sparkIcon,
   stopIcon,
   terminalIcon,
 } from './icons.js';
-import { renderMarkdown } from './markdown.js';
-import { buildTimelineSegments, extractLiveDrafts } from './timeline-model.js';
-import { renderSessionLauncher } from './session-launcher.js';
-import { workbenchHint, hasUserEcho, hostLabel, resolveModelDisplay, canSelectSessionModel, canSwitchSessionModel, canSetSessionEffort, canListSessionModels, forkOriginLabel, resolveWorkspaceName } from './state.js';
+import { createMessageMedia, renderMarkdown } from './markdown.js';
+import { buildTimelineSegments, buildTurnIndex, extractLiveDrafts, historyPages } from './timeline-model.js';
+import { createSessionLauncher } from './session-launcher.js';
+import { createConversationTabs, diagnosticsView } from './diagnostics-drawer.js';
+import {
+  activeSessionHint, canListSessionModels, canSwitchSessionModel, emptyConversationText,
+  forkOriginLabel, hasUserEcho, hostLabel, modelPickerState, resolveModelDisplay,
+  resolveWorkspaceName, sessionTitle,
+} from './state.js';
 
 /**
  * Renders unified diff text with subtle color-coded added/removed/hunk lines.
@@ -88,21 +94,334 @@ function formatHunksAsUnifiedDiff(diffData) {
   return '';
 }
 
+// The gateway already pages records. Group long, loaded histories into
+// separate DOM pages so off-screen Markdown, tool details and media stay cold.
+function createHistoryWindow(scroller, host, onLayout) {
+  let turns = [];
+  let pages = [];
+  let owners = [];
+  let sessionKey;
+  let renderPage;
+  const observed = new Map();
+
+  function mount(page) {
+    if (!page.targets) {
+      page.box.style.removeProperty('height');
+      page.box.replaceChildren(...renderPage(page));
+      page.targets = page.box.querySelectorAll(':scope > .turn-user');
+    }
+    return page;
+  }
+
+  function target(index) {
+    const page = mount(owners[index]);
+    return page.targets[index - page.first];
+  }
+
+  function position(index) {
+    const page = owners[index];
+    const i = index - page.first;
+    if (page.targets) return page.targets[i].getBoundingClientRect().top;
+    const rect = page.box.getBoundingClientRect();
+    return rect.top + rect.height * i / page.count;
+  }
+
+  // Materializing an earlier page can change its estimated height. Keep
+  // the page touching the top of the viewport at the same screen position.
+  const observer = new IntersectionObserver(entries => {
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = pages.find(p => p.box.getBoundingClientRect().bottom > top);
+    const before = anchor?.box.getBoundingClientRect().top;
+    const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+    let changed = false;
+    for (const entry of entries) {
+      const page = observed.get(entry.target);
+      if (!page) continue;
+      if (entry.isIntersecting && !page.targets) {
+        mount(page);
+        changed = true;
+      } else if (!entry.isIntersecting && page.targets && !page.box.contains(document.activeElement)) {
+        page.box.style.height = page.box.getBoundingClientRect().height + 'px';
+        page.box.replaceChildren();
+        page.targets = null;
+      }
+    }
+    if (!changed) return;
+    if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+    else if (anchor) scroller.scrollTop += anchor.box.getBoundingClientRect().top - before;
+    onLayout();
+  }, { root: scroller, rootMargin: '700px 0px' });
+
+  function update(key, segments, next, pinned, render) {
+    const same = key === sessionKey;
+    const heights = new Map();
+    const visible = new Set();
+    let anchor;
+    const top = scroller.getBoundingClientRect().top;
+    if (same) {
+      for (const page of pages) {
+        const id = turns[page.first]?.id;
+        if (page.box !== host) heights.set(id, page.box.getBoundingClientRect().height);
+        if (!page.targets || pinned) continue;
+        visible.add(id);
+        if (anchor || page.box.getBoundingClientRect().bottom < top) continue;
+        let i = 0;
+        while (i + 1 < page.count && position(page.first + i + 1) <= top) i++;
+        if (page.count) anchor = { id: turns[page.first + i].id, y: position(page.first + i) };
+      }
+    }
+    observer.disconnect();
+    observed.clear();
+    sessionKey = key;
+    turns = next;
+    renderPage = p => render(segments.slice(p.start, p.end), p.first === 0);
+    const index = anchor ? turns.findIndex(t => t.id === anchor.id) : -1;
+    if (turns.length <= 36) {
+      host.replaceChildren(...render(segments, true));
+      pages = [{ first: 0, count: turns.length, box: host, targets: host.querySelectorAll(':scope > .turn-user') }];
+    } else {
+      pages = historyPages(segments);
+      for (const page of pages) {
+        const id = turns[page.first].id;
+        page.box = el('div', { class: 'history-page' });
+        if ((pinned && page === pages.at(-1)) || visible.has(id) ||
+            (index >= page.first && index < page.first + page.count)) {
+          mount(page);
+        } else {
+          page.box.style.height = (heights.get(id) || page.count * 190) + 'px';
+        }
+        observed.set(page.box, page);
+        observer.observe(page.box);
+      }
+      host.replaceChildren(...observed.keys());
+    }
+    owners = pages.flatMap(page => Array(page.count).fill(page));
+    if (index >= 0) scroller.scrollTop += position(index) - anchor.y;
+  }
+
+  return { update, target, position, get paged() { return pages.length > 1; }, disconnect: () => observer.disconnect() };
+}
+
+function createTurnNavigation(scroller, history, onPick) {
+  const rail = el('nav', { class: 'turn-index', 'aria-label': '对话记录', hidden: true });
+  const prompt = el('strong');
+  const reply = el('span');
+  const preview = el('div', { class: 'turn-preview', role: 'tooltip', hidden: true }, prompt, reply);
+  const marks = new Map();
+  let turns = [];
+  let current = -1;
+  let picked;
+  let previewing;
+  let sessionKey;
+  let pitch = 17;
+
+  function dismiss() {
+    preview.hidden = true;
+    previewing = undefined;
+  }
+
+  function show(index) {
+    const mark = marks.get(index);
+    if (!mark || rail.hidden) return;
+    previewing = index;
+    prompt.textContent = turns[index].prompt;
+    reply.textContent = turns[index].reply || '暂无回复';
+    preview.hidden = false;
+    const y = mark.getBoundingClientRect().top - rail.parentElement.getBoundingClientRect().top;
+    const top = y + (mark.offsetHeight - preview.offsetHeight) / 2;
+    preview.style.top = Math.max(6, Math.min(top, rail.parentElement.clientHeight - preview.offsetHeight - 6)) + 'px';
+  }
+
+  // Keep the tab stop and the focused button mounted when the index scrolls.
+  function paint(refresh = false) {
+    if (rail.hidden) return;
+    const first = Math.max(0, Math.floor(rail.scrollTop / pitch) - 6);
+    const end = Math.min(turns.length, Math.ceil((rail.scrollTop + rail.clientHeight) / pitch) + 6);
+    for (const [i, mark] of marks) {
+      if (i >= turns.length || ((i < first || i >= end) && i !== current && mark !== document.activeElement)) {
+        if (previewing === i) dismiss();
+        mark.remove();
+        marks.delete(i);
+      }
+    }
+    function ensure(i) {
+      const existed = marks.has(i);
+      const mark = marks.get(i) || makeMark(i);
+      if (!existed || refresh) {
+        mark.setAttribute('aria-label', '第 ' + (i + 1) + ' 轮，' + turns[i].prompt);
+        mark.setAttribute('aria-description', turns[i].reply || '暂无回复');
+      }
+      if (!existed) {
+        marks.set(i, mark);
+        mark.style.setProperty('--mark-index', i);
+        rail.append(mark);
+      }
+    }
+    for (let i = first; i < end; i++) ensure(i);
+    if (current >= 0) ensure(current);
+  }
+
+  function revealMark(index) {
+    const top = index * pitch;
+    if (top < rail.scrollTop || top + pitch > rail.scrollTop + rail.clientHeight) {
+      rail.scrollTop = top - (rail.clientHeight - pitch) / 2;
+    }
+    paint();
+  }
+
+  rail.addEventListener('scroll', () => {
+    paint();
+    if (previewing !== undefined) {
+      const top = previewing * pitch - rail.scrollTop;
+      if (top + pitch <= 0 || top >= rail.clientHeight) dismiss();
+      else show(previewing);
+    }
+  });
+
+  function sync() {
+    const height = rail.parentElement.clientHeight;
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    rail.hidden = !turns.length || (turns.length === 1 && bottom < 48);
+    if (rail.hidden || !height) return dismiss();
+
+    if (picked && Math.abs(scroller.scrollTop - picked.top) > 1) picked = undefined;
+    let index = turns.length - 1;
+    if (picked) index = picked.index;
+    else if (bottom - scroller.scrollTop > 1) {
+      const anchor = scroller.getBoundingClientRect().top + Math.min(72, height / 5);
+      let lo = 0;
+      let hi = index;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (history.position(mid) > anchor) hi = mid - 1;
+        else lo = mid;
+      }
+      index = lo;
+    }
+    if (current === index && marks.has(index)) return;
+    const previous = marks.get(current);
+    if (previous) {
+      previous.removeAttribute('aria-current');
+      previous.tabIndex = -1;
+    }
+    current = index;
+    if (previewing === undefined && !rail.matches(':hover')) revealMark(index);
+    else paint();
+    const mark = marks.get(index);
+    mark.setAttribute('aria-current', 'location');
+    mark.tabIndex = 0;
+  }
+
+  function resize() {
+    dismiss();
+    if (picked) alignTurn(picked.index);
+    if (rail.hidden || current < 0) return;
+    pitch = parseFloat(getComputedStyle(rail).getPropertyValue('--mark-step'));
+    const focused = rail.querySelector(':focus-visible');
+    revealMark(focused ? Number(focused.style.getPropertyValue('--mark-index')) : current);
+  }
+
+  function alignTurn(index) {
+    const target = history.target(index);
+    const offset = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTo({ top: scroller.scrollTop + offset - 16, behavior: 'instant' });
+    picked = { index, top: scroller.scrollTop };
+    return target;
+  }
+
+  function jump(index) {
+    dismiss();
+    const target = alignTurn(index);
+    sync();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      target.querySelector('.user-bubble')?.animate?.([
+        { backgroundColor: 'var(--accent-soft)' },
+        { backgroundColor: 'var(--surface-user-bubble)' },
+      ], 700);
+    }
+  }
+
+  function locate(cursor, ordinal) {
+    const index = cursor ? turns.findIndex(t => t.cursor === cursor) : ordinal - 1;
+    if (!turns[index]?.cursor) return null;
+    jump(index);
+    return turns[index].cursor;
+  }
+
+  function makeMark(index) {
+    return el('button', {
+      type: 'button', class: 'turn-mark', tabindex: '-1',
+      onpointerenter: event => { if (event.pointerType !== 'touch') show(index); },
+      onpointerleave: dismiss,
+      onfocus: event => {
+        if (!event.currentTarget.matches(':focus-visible')) return;
+        revealMark(index);
+        show(index);
+      },
+      onblur: dismiss,
+      onclick: () => {
+        jump(index);
+        onPick?.(turns[index].cursor);
+      },
+      onkeydown: event => {
+        if (event.key === 'Escape' && !preview.hidden) {
+          event.preventDefault();
+          dismiss();
+          return;
+        }
+        const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: turns.length - 1 }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        if (next < 0 || next >= turns.length) return;
+        revealMark(next);
+        marks.get(next).focus({ preventScroll: true });
+      },
+    });
+  }
+
+  function update(key, next) {
+    if (turns.length !== next.length) picked = undefined;
+    if (sessionKey !== key || turns.some((turn, i) => turn.id !== next[i]?.id)) {
+      dismiss();
+      sessionKey = key;
+      picked = undefined;
+      current = -1;
+      marks.clear();
+      rail.replaceChildren();
+    }
+    turns = next;
+    rail.style.setProperty('--mark-count', turns.length);
+    sync();
+    paint(true);
+    if (previewing !== undefined) show(previewing);
+  }
+
+  return { rail, preview, update, sync, dismiss, resize, locate };
+}
+
 export function createConversationView(rootEl, callbacks) {
+  const mediaView = createMessageMedia(rootEl, callbacks.mediaReader);
   let stageMounted = false;
   let headerHostEl = null;
+  let conversationTabs;
   let scrollEl = null;
   let historyHostEl = null;
+  let historyWindow;
   let liveHostEl = null;
   let outgoingHostEl = null;
   let steeringHostEl = null;
   let projection = null;
   let backToBottomEl = null;
+  let turnNavigation;
   let dockCardsHostEl = null;
   let composerHostEl = null;
   let textareaEl = null;
   let stickyBottom = true;
+  let lastScrollTop = 0;
   let composerObserver;
+  let modelScroll = 0;
+  let effortScroll = 0;
+  let effortOwner;
   let timelineObserver;
   let lastRenderedSessionKey = null;
   let lastHistorySig = '';
@@ -110,20 +429,49 @@ export function createConversationView(rootEl, callbacks) {
 
   function updateBackToBottomVisibility() {
     if (!scrollEl || !backToBottomEl) return;
-    const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+    lastScrollTop = scrollEl.scrollTop;
+    const distance = scrollEl.scrollHeight - lastScrollTop - scrollEl.clientHeight;
     stickyBottom = distance < 48;
-    backToBottomEl.tabIndex = stickyBottom ? -1 : 0;
-    backToBottomEl.classList.toggle('is-visible', !stickyBottom && scrollEl.scrollHeight > scrollEl.clientHeight + 120);
+    backToBottomEl.inert = stickyBottom;
+    backToBottomEl.classList.toggle('is-visible', !stickyBottom);
+    turnNavigation.sync();
   }
 
   function scrollToBottom(smooth = false) {
     if (!scrollEl) return;
+    // A long animated scroll would mount every intervening page and its
+    // changing height could interrupt the browser's animation.
+    if (historyWindow.paged) smooth = false;
     stickyBottom = true;
     scrollEl.scrollTo({
       top: scrollEl.scrollHeight,
       behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
     });
-    if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
+    if (!smooth) updateBackToBottomVisibility();
+  }
+
+  function placeModelMenu(panel, trigger, bar) {
+    const gap = 8;
+    const minLevelsWidth = 112;
+    // Measure relative to the pane so its entrance animation cancels out.
+    const pane = rootEl.getBoundingClientRect();
+    const edge = Math.min(trigger.getBoundingClientRect().right, pane.right - gap);
+    const roomRight = pane.right - edge - 2 * gap;
+    const openLeft = panel.classList.contains('has-levels') && roomRight < minLevelsWidth;
+    // Keep the model list anchored even when the level list opens or closes.
+    const roomLeft = edge - pane.left - 2 * gap;
+    const maxWidth = openLeft ? roomLeft - Math.min(minLevelsWidth, roomLeft / 2) : edge - pane.left - gap;
+    panel.style.right = (bar.getBoundingClientRect().right - edge) + 'px';
+    panel.style.maxWidth = Math.max(0, maxWidth) + 'px';
+    panel.style.transformOrigin = 'right bottom';
+
+    const levels = panel.querySelector('.model-levels');
+    if (levels) {
+      const available = openLeft ? 'calc(' + roomLeft + 'px - 100%)' : roomRight + 'px';
+      panel.style.setProperty('--effort-width', 'min(190px, ' + available + ')');
+      levels.style.left = openLeft ? 'auto' : '';
+      levels.style.right = openLeft ? 'calc(100% + ' + gap + 'px)' : '';
+    }
   }
 
   // The empty flex slot measures the real space between the tools. It stays
@@ -154,18 +502,20 @@ export function createConversationView(rootEl, callbacks) {
       const trigger = panel.previousElementSibling;
       const bar = panel.offsetParent;
       if (bar && trigger) {
-        const edge = trigger.offsetLeft + trigger.offsetWidth;
-        const left = Math.max(0, Math.min(edge + 8, bar.clientWidth) - panel.offsetWidth);
-        panel.style.left = left + 'px';
-        panel.style.bottom = (bar.clientHeight - trigger.offsetTop + 8) + 'px';
-        panel.style.transformOrigin = (edge - trigger.offsetWidth / 2 - left) + 'px bottom';
+        if (panel.classList.contains('model-popover')) {
+          placeModelMenu(panel, trigger, bar);
+        } else {
+          const edge = trigger.offsetLeft + trigger.offsetWidth;
+          const left = Math.max(0, Math.min(edge + 8, bar.clientWidth) - panel.offsetWidth);
+          panel.style.left = left + 'px';
+          panel.style.transformOrigin = (edge - trigger.offsetWidth / 2 - left) + 'px bottom';
+        }
+        panel.style.bottom = (bar.clientHeight - trigger.offsetTop + 14) + 'px';
       }
     }
     if (animate) {
       const dy = top - box.getBoundingClientRect().top;
       if (dy) {
-        const cap = box.querySelector('.composer-cap');
-        reveal(cap, `translateY(${dy}px)`, false, 1);
         reveal(ta, `translateY(${Math.sign(dy) * Math.min(8, Math.abs(dy))}px)`, true);
       }
     }
@@ -173,24 +523,30 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function retryButton(notice) {
-    return notice?.retry && el('button',{type:'button',class:'btn-secondary compact',text:'重试',onclick:notice.retry});
+    return notice?.retry && el('button', { type: 'button', class: 'btn-secondary compact', text: '重试', onclick: notice.retry });
   }
 
+  let launcher;
   function renderEmptyStage(store) {
-    const hint = workbenchHint(store.status);
-    return el('div', { class: 'empty-stage' },
-      el('div', { class: 'launch-panel' },
-        rovewireMark(50),
-        el('h1', { text: hint ? 'Rovewire' : '新建会话' }),
-        el('p', { text: hint || '选择工作目录，然后选择要使用的 Agent。' }),
-        !hint && renderSessionLauncher(store, callbacks),
-        store.notice && el('div', {
-          class: 'launch-message',
-          role: store.notice.kind === 'error' ? 'alert' : 'status',
-          text: store.notice.text,
-        },retryButton(store.notice))
-      )
-    );
+    if (!launcher) {
+      launcher = createSessionLauncher(callbacks, { startPage: true });
+      rootEl.replaceChildren(el('div', { class: 'empty-stage' },
+        el('button', {
+          type: 'button', class: 'btn-ghost icon-only compact mobile-back-btn start-back',
+          title: '返回会话列表', 'aria-label': '返回会话列表', onclick: () => callbacks.onBackToList?.(),
+        }, backIcon(19)),
+        el('div', { class: 'launch-panel' },
+          el('div', { class: 'launch-heading' }, launcher.back, rovewireMark(34), el('h1', {}, launcher.title)),
+          launcher.root)));
+    }
+    launcher.render(store);
+    const panel = launcher.root.parentElement;
+    panel.querySelector('.launch-notice')?.remove();
+    if (store.notice) panel.append(el('div', {
+      class: 'launch-message launch-notice',
+      role: store.notice.kind === 'error' ? 'alert' : 'status',
+      text: store.notice.text,
+    }, retryButton(store.notice)));
   }
 
   function renderStepRow(step, store, sessionKey) {
@@ -585,12 +941,16 @@ export function createConversationView(rootEl, callbacks) {
     for (const [k, v] of store.expandedChanges) if (k.startsWith(prefix) && v) expParts.push(`c:${k}`);
     for (const [k, v] of store.expandedChangeFiles) if (k.startsWith(prefix) && v) expParts.push(`f:${k}`);
 
-    const emptyFlag = !segments.length && !hasLiveVisible ? 'empty' : 'nonempty';
+    const emptyFlag = !segments.length && !hasLiveVisible ? emptyConversationText(session, store) : 'nonempty';
     return [
       key,
       session.hasMore ? 1 : 0,
+      store.loadingHistory?.key === key ? 1 : 0,
       session.mode || '',
+      store.bindingReady ? 1 : 0,
       canSwitchSessionModel(session) ? 1 : 0,
+      session.features?.includes('resource.read') ? 1 : 0,
+      session.capabilities?.operations?.['resource.read']?.enabled === false ? 0 : 1,
       session.capabilities?.changes === false ? 0 : 1,
       emptyFlag,
       segParts.join('|'),
@@ -615,21 +975,20 @@ export function createConversationView(rootEl, callbacks) {
     ].join('\x1f');
   }
 
-  function userBubble(text, media, status) {
-    const tags = media.map((m) => el('span', { class: 'msg-media-tag', text: `附件 · ${m.type}` }));
+  function userBubble(text, attachments, status) {
     return el('div', { class: 'turn-user' },
-      el('div', { class: 'user-bubble' },
-        el('div', { class: 'user-bubble-text', text }),
-        tags.length ? el('div', { class: 'msg-media-row' }, ...tags) : null,
+      attachments,
+      text || status || !attachments ? el('div', { class: 'user-bubble' },
+        text ? el('div', { class: 'user-bubble-text', text }) : null,
         status ? el('div', { class: 'send-status', role: 'status', text: status }) : null
-      )
+      ) : null
     );
   }
 
-  function renderHistoryNodes(session, store, segments, hasLiveVisible) {
+  function renderHistoryNodes(session, store, segments, hasLiveVisible, firstPage) {
     const nodes = [];
 
-    if (session.hasMore) {
+    if (firstPage && session.hasMore) {
       nodes.push(
         el(
           'div',
@@ -638,7 +997,8 @@ export function createConversationView(rootEl, callbacks) {
             id: 'load-older-btn',
             class: 'btn-ghost compact',
             type: 'button',
-            text: '加载更早历史',
+            disabled: store.loadingHistory?.key === session.key,
+            text: store.loadingHistory?.key === session.key ? '正在加载更早历史…' : '加载更早历史',
             onclick: () => callbacks.onLoadOlder?.(),
           })
         )
@@ -647,7 +1007,7 @@ export function createConversationView(rootEl, callbacks) {
 
     for (const seg of segments) {
       if (seg.type === 'user') {
-        nodes.push(userBubble(seg.text, seg.media));
+        nodes.push(userBubble(seg.text, mediaView.row(session, store, seg.media, 'user')));
       } else if (seg.type === 'turn-outcome') {
         const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
         nodes.push(el('div', {
@@ -665,15 +1025,12 @@ export function createConversationView(rootEl, callbacks) {
         // Formal prose: NEVER collapsed, NEVER reordered, high-contrast Markdown!
         const proseEl = el('div', { class: 'assistant-prose md-body' });
         proseEl.append(renderMarkdown(seg.text));
-        const mediaTags = (seg.media || []).map((m) =>
-          el('span', { class: 'msg-media-tag', text: `资源 · ${m.type}` })
-        );
         nodes.push(
           el(
             'article',
             { class: 'turn-assistant' },
-            proseEl,
-            mediaTags.length ? el('div', { class: 'msg-media-row' }, ...mediaTags) : null
+            seg.text ? proseEl : null,
+            mediaView.row(session, store, seg.media, 'assistant')
           )
         );
       }
@@ -685,7 +1042,7 @@ export function createConversationView(rootEl, callbacks) {
           'div',
           { class: 'timeline-empty' },
           agentIcon(hostLabel(session.host, store.status), 28, { announce: true }),
-          el('p', { text: '对话已就绪，输入内容即可开始交流。' })
+          el('p', { text: emptyConversationText(session, store) })
         )
       );
     }
@@ -753,17 +1110,9 @@ export function createConversationView(rootEl, callbacks) {
     if (live.text) {
       const mdHost = el('div', { class: 'assistant-prose md-body is-streaming' });
       mdHost.append(renderMarkdown(live.text));
-      mdHost.append(el('span', { class: 'stream-caret', 'aria-hidden': 'true' }));
       liveChildren.push(mdHost);
     } else if (live.waitingForFirstChunk) {
-      liveChildren.push(
-        el(
-          'div',
-          { class: 'live-waiting', role: 'status' },
-          el('span', { class: 'waiting-dots' }, el('i'), el('i'), el('i')),
-          el('span', { text: '正在思考并等待回复…' })
-        )
-      );
+      liveChildren.push(el('div', { class: 'live-waiting', role: 'status', text: '等待回复…' }));
     }
     return [el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren)];
   }
@@ -775,7 +1124,7 @@ export function createConversationView(rootEl, callbacks) {
     for (const item of session.queue || []) {
       if (item.placement !== 'next_step') continue;
       const text = item.content?.filter(p => p.type === 'text').map(p => p.text).join(' ') || item.text;
-      const bubble = userBubble(text || '引导消息', [], '等待接收');
+      const bubble = userBubble(text || '引导消息', null, '等待接收');
       if (session.features?.includes('queue.update') && session.mode !== 'read') {
         bubble.querySelector('.send-status').append(el('button', {
           class: 'steer-remove', type: 'button', text: '移除',
@@ -786,7 +1135,7 @@ export function createConversationView(rootEl, callbacks) {
     }
     const pending = store.pendingRequests[session.key];
     if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
-      nodes.push(userBubble(pending.text, [], store.sending.has(session.key) ? '发送中…' : '等待确认'));
+      nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '发送中…' : '等待确认'));
     }
     steeringHostEl.replaceChildren(...nodes);
   }
@@ -1327,37 +1676,31 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function renderModelControl(session, store) {
-    const hostStatus = store.status?.hosts?.[session.host];
+    const hostStatus = (store.status?.agents ?? store.status?.hosts)?.[session.host];
     const modelState = store.modelCatalog.get(session.key);
-    const display = resolveModelDisplay(session, modelState, hostStatus);
-    const resolved = display ? { ...display } : null;
-    const canInteractiveSelect = canSelectSessionModel(session);
-    const canSetEffort = canSetSessionEffort(session);
+    const resolved = resolveModelDisplay(session, modelState, hostStatus);
+    const providerHint = [resolved?.name, resolved?.provider].filter(Boolean).join(' · ');
+    const models = modelState?.models || [];
+    const { canSwitch, canSetEffort, current, available, hasLevels, offersLevels, effortNote } =
+      modelPickerState(session, models);
     const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
-
     const level = session.thinkingLevel?.trim();
-    if (!canInteractiveSelect && !canSetEffort && !resolved?.modelId && !level) return null;
-    const label = display?.label || resolved?.modelId || (canInteractiveSelect ? '选择模型' : '模型');
-    const providerHint = [display?.name || display?.modelId || label, display?.provider]
-      .filter((value, index, all) => Boolean(value) && all.indexOf(value) === index).join(' · ');
-    const canSwitch = canSwitchSessionModel(session);
-    const models = modelState?.models || [];
-    const current = display?.current || null;
-    const available = canSwitch ? models : current ? [current] : [];
-    const providerNeeded = m => Boolean(m?.provider) && models.some(other => other !== m &&
-      (other.provider_id || other.provider || '') !== (m.provider_id || m.provider || '') &&
-      (other.model_id === m.model_id || (other.name || other.label || other.model_id) === (m.name || m.label || m.model_id)));
-    const detail = available.find(m => m === store.effortModel && canSetEffort && m.efforts?.length);
+    if (!canSwitch && !canSetEffort && !resolved?.modelId && !level) return null;
+    const label = resolved?.label || (canSwitch ? '选择模型' : '模型');
+    const providerMark = provider => agentKind(provider) ? agentIcon(provider, 16) : null;
+    const detail = hasLevels && available.find(m => m === store.effortModel && offersLevels(m));
     const effortName = value => new Map([
       ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'],
       ['off', '关闭'], ['none', '关闭'], ['default', '默认'], ['auto', '自动'],
     ]).get(value) || value;
+    const effortLabel = level ? '思考：' + effortName(level) : '';
     const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
       ? store.pendingModelConfirm
       : null;
 
     let popoverBody = null;
+    let effortPanel = null;
     if (store.modelPopoverOpen) {
       if (confirmTarget) {
         const targetModel = confirmTarget.model;
@@ -1398,65 +1741,93 @@ export function createConversationView(rootEl, callbacks) {
             })
           )
         );
-      } else if (detail) {
-        const selected = detail === current ? level : null;
-        const choose = effort => callbacks.onRequestSelectModel?.(session.key, detail, scopeEffect, effort, detail === current);
-        popoverBody = el('div', {
-          id: 'model-popover', class: 'popover-panel model-popover model-levels',
-          role: 'group', 'aria-label': '思考等级', onclick: e => e.stopPropagation(),
-        },
-        el('button', {
-          class: 'popover-option model-back', type: 'button', title: '返回模型列表',
-          onclick: () => callbacks.onShowEfforts?.(null),
-        }, backIcon(16), el('span', { class: 'popover-option-title', text: detail.name || detail.model_id })),
-        el('div', { class: 'popover-label', text: '思考等级' }),
-        ...detail.efforts.map(value => el('button', {
-          type: 'button', class: 'popover-option effort-option' + (selected === value ? ' is-selected' : ''),
-          'data-effort': value, 'aria-pressed': String(selected === value),
-          onclick: () => choose(value),
-        }, el('span', { class: 'popover-option-title', text: effortName(value) }),
-        value === detail.default_effort && el('span', { class: 'model-level-label', text: '默认' }),
-        value === selected && checkIcon(15))),
-        detail !== current && el('button', {
-          class: 'popover-option model-only', type: 'button', text: '仅切换模型', onclick: () => choose(),
-        }));
       } else {
+        if (detail) {
+          const selected = detail === current ? level : null;
+          const choose = effort => callbacks.onRequestSelectModel?.(session.key, detail, scopeEffect, effort, detail === current);
+          effortPanel = el('div', {
+            id: 'effort-panel', class: 'model-levels',
+            role: 'group', 'aria-label': '思考等级',
+            onkeydown: event => {
+              if (event.key !== 'ArrowLeft') return;
+              event.preventDefault();
+              callbacks.onShowEfforts?.(null);
+            },
+          },
+          el('button', {
+            class: 'popover-option model-back', type: 'button', title: '返回模型列表',
+            onclick: () => callbacks.onShowEfforts?.(null),
+          }, backIcon(16), el('span', { class: 'popover-option-title', text: detail.name || detail.model_id })),
+          el('div', { class: 'popover-label', text: '思考等级' }),
+          ...detail.efforts.map(value => el('button', {
+            type: 'button', class: 'popover-option effort-option' + (selected === value ? ' is-selected' : ''),
+            'data-effort': value, 'aria-pressed': String(selected === value),
+            onclick: () => choose(value),
+          }, el('span', { class: 'popover-option-title', text: effortName(value) }),
+          value === detail.default_effort && el('span', { class: 'model-level-label', text: '默认' }),
+          value === selected && checkIcon(15))),
+          detail !== current && el('button', {
+            class: 'popover-option model-only', type: 'button', text: '仅切换模型', onclick: () => choose(),
+          }));
+        }
+        const canLoadMore = Boolean(modelState?.hasMore && modelState.next);
+        const showOptions = available.length > 0 || canLoadMore;
+        const changesDefault = showOptions && canSwitch && isHostDefaultScope &&
+          available.some(model => model !== current && model.available !== false);
         const message = modelState?.loading ? '正在读取模型…'
           : modelState?.error ? '无法读取模型 · ' + modelState.error
-          : !canSwitch ? session.running ? '本轮结束后可切换模型' : '当前模型只读'
-          : !models.length ? '暂无可切换的模型' : '';
+          : session.running ? '运行中，暂不可调整'
+          : !canSwitch && !canSetEffort ? '当前模型只读'
+          : !available.length && canLoadMore ? '当前页没有可选模型，可继续加载。'
+          : !models.length ? '暂无可切换的模型'
+          : !available.length ? '当前模型不在可用列表中'
+          : effortNote;
         popoverBody = el('div', {
-          id: 'model-popover', class: 'popover-panel model-popover', role: 'group',
+          id: 'model-popover', class: 'popover-panel model-popover' + (hasLevels ? ' has-levels' : ''), role: 'group',
           'aria-label': '模型与思考等级', onclick: e => e.stopPropagation(),
         },
-        el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · 模型' }),
-        canSwitch && isHostDefaultScope && el('div', { class: 'popover-warn-banner' },
-          alertIcon(13), el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })),
-        (!modelState?.loading || models.length>0) && el('div', { class: 'model-option-list' },
-          ...available.map(m => {
-            const selected = m === current;
-            const levels = canSetEffort && m.efforts?.length > 0;
-            const disabled = m.available === false || (!canSwitch && !levels);
-            return el('button', {
-              type: 'button', disabled, 'data-model-id': m.model_id, 'aria-pressed': String(selected),
-              class: 'popover-option model-option' + (selected ? ' is-selected' : ''),
-              onclick: () => levels ? callbacks.onShowEfforts?.(m)
-                : callbacks.onRequestSelectModel?.(session.key, m, scopeEffect, undefined, selected),
-            },
-            el('span', { class: 'model-option-main' },
-              el('span', { class: 'popover-option-title', text: m.name || m.model_id }),
-              providerNeeded(m) &&
-                el('span', { class: 'model-option-provider', text: m.provider })),
-            m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
-              : selected && el('span', { class: 'model-level-label' }, level ? effortName(level) : '当前', checkIcon(13)),
-            !disabled && levels && chevronIcon(13));
-          }),
-          canSwitch && modelState?.hasMore && modelState.next && el('button',{
-            type:'button',class:'popover-option',text:'加载更多模型',disabled:modelState.loading,
-            onclick:()=>callbacks.onMoreModels?.(session.key,modelState.next),
-          })),
-        !available.length && !canSwitch && el('div', { class: 'popover-label', text: [label, level && effortName(level)].filter(Boolean).join(' · ') }),
-        message && el('div', { class: 'trigger-note', text: message }));
+        el('div', { class: 'model-picker' },
+          el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · 模型' }),
+          changesDefault && el('div', { class: 'popover-warn-banner' },
+            alertIcon(13), el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })),
+          showOptions && el('div', { class: 'model-option-list' },
+            ...available.map(m => {
+              const selected = m === current;
+              const levels = offersLevels(m);
+              const disabled = m.available === false || (!levels && (selected || !canSwitch));
+              return el('button', {
+                type: 'button', disabled, 'data-model-id': m.model_id, 'aria-pressed': String(selected),
+                'data-provider': m.provider_id || m.provider || '',
+                'aria-expanded': levels ? String(detail === m) : null,
+                'aria-controls': detail === m ? 'effort-panel' : null,
+                class: 'popover-option model-option' + (selected ? ' is-selected' : ''),
+                onkeydown: event => {
+                  if (!levels || event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  callbacks.onShowEfforts?.(m);
+                },
+                onclick: () => levels ? callbacks.onShowEfforts?.(m)
+                  : callbacks.onRequestSelectModel?.(session.key, m, scopeEffect, undefined, selected),
+              },
+              providerMark(m.provider_id || m.provider),
+              el('span', { class: 'model-choice' },
+                el('span', { class: 'model-option-main' },
+                  el('span', { class: 'popover-option-title', text: m.name || m.model_id, title: m.name || m.model_id }),
+                  (m.provider_id || m.provider) && models.some(other => other !== m &&
+                    (other.model_id === m.model_id || (m.name && other.name === m.name))) &&
+                    el('span', { class: 'model-option-provider', text: m.provider || m.provider_id })),
+                m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
+                  : selected && el('span', { class: 'model-level-label' }, effortLabel || '当前', checkIcon(13))),
+              !disabled && levels && chevronIcon(13));
+            }),
+            canLoadMore && el('button', {
+              class: 'popover-option', type: 'button', text: modelState.error ? '重试加载更多' : '加载更多模型',
+              onclick: () => callbacks.onMoreModels?.(session.key, modelState.next),
+            })),
+          modelState?.failures?.length > 0 &&
+            el('div', { class: 'trigger-note', text: '部分提供方的模型未能加载' }),
+          !available.length && !canSwitch && el('div', { class: 'popover-label', text: [label, effortLabel].filter(Boolean).join(' · ') }),
+          message && el('div', { class: 'trigger-note', text: message })), effortPanel);
       }
     }
 
@@ -1474,7 +1845,7 @@ export function createConversationView(rootEl, callbacks) {
             class: `btn-ghost compact model-capsule${store.modelPopoverOpen ? ' is-active' : ''}`,
             type: 'button',
             title: !canSwitch
-              ? [providerHint || label, level && '思考等级 · ' + level].filter(Boolean).join(' · ')
+              ? [label, effortLabel].filter(Boolean).join(' · ')
               : isHostDefaultScope
                 ? '切换模型（同时修改宿主默认模型）'
                 : '切换当前会话模型（仅当前会话生效）',
@@ -1484,9 +1855,9 @@ export function createConversationView(rootEl, callbacks) {
               callbacks.onToggleModelPopover?.(session.key, canSwitch || canSetEffort || canListSessionModels(session));
             },
           },
-          modelIcon(13),
+          providerMark(resolved?.provider) || modelIcon(15),
           el('span', { class: 'model-chip-text', text: label }),
-          chevronIcon(11, store.modelPopoverOpen ? 'is-open' : '')
+          chevronIcon(16, store.modelPopoverOpen ? 'is-open' : '')
         ),
         popoverBody
       )
@@ -1531,7 +1902,7 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function renderComposer(session, store) {
-    const hostOnline = store.status?.hosts?.[session.host]?.connected !== false;
+    const hostOnline = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected !== false;
     const isReadOnly = session.mode === 'read';
     const isRunning = Boolean(session.running);
     const isCancelling = store.cancelling.has(session.key);
@@ -1587,15 +1958,18 @@ export function createConversationView(rootEl, callbacks) {
       );
     }
     for (const file of attachedFiles) {
+      const item = attachmentDetails(file.kind ? { availability: 'available', ...file } : { name: file.name });
       chipItems.push(
         el(
-          'span',
-          { class: 'composer-chip is-file', title: file.bytes == null ? file.name : `${file.name} (${file.bytes} B)` },
-          el('span', { text: file.name }),
+          'div',
+          { class: 'composer-chip is-file' },
+          mediaView.render(session, item, 'composer'),
           el(
             'button',
             {
               type: 'button',
+              class: 'remove-attachment',
+              'aria-label': '移除 ' + item.name,
               title: '移除此附件',
               onclick: () => callbacks.onToggleFileAttachment?.(session.key, file.resource_id, false),
             },
@@ -1606,12 +1980,11 @@ export function createConversationView(rootEl, callbacks) {
     }
     const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
 
-    const surface = el('div', { class: 'composer-surface', 'aria-hidden': 'true' }, el('div', { class: 'composer-cap' }));
     if (isReadOnly) {
       textareaEl = null;
       const label = session.occupancy === 'external_locked' ? '外部占用 · 只读' : '只读会话';
       return el('div', { class: 'composer-shell' }, noticeBar,
-        el('div', { class: 'composer-box is-compact is-readonly' }, surface,
+        el('div', { class: 'composer-box is-compact is-readonly' },
           el('div', { class: 'composer-bar' },
             el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
             pendingReq && el('button', { class: 'btn-ghost compact', type: 'button', text: '查回执',
@@ -1634,8 +2007,8 @@ export function createConversationView(rootEl, callbacks) {
       rows: 1,
       disabled: store.selectingSession,
       dataset: (() => {
-        const statusHint = occupancyHint(session);
-        const compactHint = occupancyCompactHint(session);
+        const statusHint = session.occupancy !== 'detached_idle' && occupancyHint(session);
+        const compactHint = session.occupancy !== 'detached_idle' && occupancyCompactHint(session);
         return {
           hint: statusHint || (store.claimedCommand
             ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
@@ -1648,6 +2021,11 @@ export function createConversationView(rootEl, callbacks) {
         sizeComposer(true);
         callbacks.onInputDraft?.(e.target.value, e.target.selectionStart);
       },
+      // Textareas match :focus-visible even when clicked.
+      onpointerdown: e => {
+        if (e.button === 0) e.currentTarget.classList.add('pointer-focused');
+      },
+      onblur: e => e.currentTarget.classList.remove('pointer-focused'),
       onclick: (e) => callbacks.onCursorMove?.(e.target.selectionStart),
       onkeydown: (e) => callbacks.onComposerKeyDown?.(e),
     });
@@ -1728,8 +2106,10 @@ export function createConversationView(rootEl, callbacks) {
             id: 'attach-btn',
             class: 'btn-ghost icon-only compact',
             type: 'button',
-            disabled: store.selectingSession || store.uploading || !attachments,
-            title: session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
+            disabled: store.selectingSession || store.uploading || !attachments || isRunning ||
+              (!attachments.files && session.imageInputDisabled),
+            title: isRunning ? '当前轮次结束后可添加附件'
+              : session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
               : !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
@@ -1760,7 +2140,6 @@ export function createConversationView(rootEl, callbacks) {
       el(
         'div',
         { inert: store.selectingSession, class: 'composer-box' },
-        surface,
         chipRow,
         textareaEl,
         bottomBar
@@ -1768,19 +2147,19 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
-  function renderHeader(session, store, gapCount) {
+  function renderHeader(session, store) {
     const dirName = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
     const isCancelling = store.cancelling.has(session.key);
 
     const statusTitle = isCancelling ? '正在停止'
-      : session.pending?.length || session.pendingKinds?.length ? '待处理'
-      : '';
+      : session.summary?.count || session.pending?.length || session.pendingKinds?.length ? '待处理'
+      : session.running ? '运行中' : '';
     const host = hostLabel(session.host, store.status);
     const connection = !store.sseConnected ? '正在重连'
-      : !store.status?.hosts?.[session.host]?.connected ? '未连接' : '';
+      : !(store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected ? '未连接' : '';
     const indicator = connection || statusTitle;
-    const context = dirName?.endsWith(` · ${host}`) ? dirName : [host, dirName].filter(Boolean).join(' / ');
-    const forkOrigin = forkOriginLabel(session);
+    const railOpen = store.diagnosticsOpen && !store.settingsOpen && diagnosticsView(store).layout === 'rail';
+    const title = sessionTitle(session);
 
     return el(
       'header',
@@ -1798,15 +2177,11 @@ export function createConversationView(rootEl, callbacks) {
           },
           backIcon(19)
         ),
-        agentIcon(host, 20, { announce: true }),
-        dirName && el('span', { class: 'chat-workspace', text: dirName, title: dirName }),
-        el('h1', {
-          class: 'chat-title', text: session.title || '会话',
-          title: [context, session.title].filter(Boolean).join(' / '),
-        }),
-        forkOrigin && el('span', {
-          class: 'chat-fork-origin', text: forkOrigin, title: forkOrigin, role: 'note',
-        })
+        agentIcon(host, 18, { announce: true }),
+        el('h1', { class: 'chat-title', text: title, title: [title, host, dirName, forkOriginLabel(session)].filter(Boolean).join(' · ') }),
+        forkOriginLabel(session) && el('span', { class: 'chat-fork-origin sr-only', text: forkOriginLabel(session) }),
+        el('span', { class: 'session-hint', text: activeSessionHint(session, store) }),
+        dirName && el('span', { class: 'chat-workspace', text: dirName, title: dirName })
       ),
       el(
         'div',
@@ -1825,26 +2200,21 @@ export function createConversationView(rootEl, callbacks) {
             title: '同步当前会话状态与历史',
             onclick: () => callbacks.onSyncSession?.(),
           },
-          refreshIcon(17)
+          refreshIcon(21)
         ),
-        el(
-          'button',
-          {
-            id: 'chat-diag-btn',
-            class: `btn-ghost icon-only compact${store.diagnosticsOpen ? ' is-active' : ''}`,
-            type: 'button',
-            title: gapCount > 0 ? `诊断与文件抽屉（含 ${gapCount} 条已隔离适配记录）` : '诊断与文件抽屉',
-            onclick: () => callbacks.onToggleDiagnostics?.('session'),
-          },
-          pulseIcon(17)
-        )
+        el('button', {
+          id: 'chat-tools-btn', type: 'button', title: '会话与文件', 'aria-label': '会话与文件',
+          class: 'btn-ghost icon-only compact' + (railOpen ? ' is-active' : ''),
+          'aria-controls': 'diagnostics-root', 'aria-expanded': String(railOpen),
+          onclick: () => callbacks.onToggleDiagnostics?.('activity', 'chat-tools-btn'),
+        }, sidePanelIcon(21))
       )
     );
   }
 
   function ensureStageMounted() {
     if (stageMounted) return;
-    headerHostEl = el('div', { class: 'chat-header-host' });
+    headerHostEl = el('div');
     historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
     outgoingHostEl = el('div', { class: 'timeline-outgoing' });
     liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
@@ -1854,42 +2224,60 @@ export function createConversationView(rootEl, callbacks) {
       {
         id: 'timeline-wrap',
         class: 'timeline-scroll',
-        onscroll: () => updateBackToBottomVisibility(),
+        onscroll: event => {
+          // A queued scroll from pinning the last message can arrive after
+          // the drawer rewraps the text but before the resize callback.
+          if (event.currentTarget.scrollTop !== lastScrollTop) updateBackToBottomVisibility();
+        },
       },
       el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl, steeringHostEl)
     );
+    historyWindow = createHistoryWindow(scrollEl, historyHostEl, updateBackToBottomVisibility);
+    turnNavigation = createTurnNavigation(scrollEl, historyWindow, callbacks.onPickMessage);
     backToBottomEl = el(
       'button',
       {
         id: 'back-to-bottom-btn',
         class: 'btn-secondary back-to-bottom-btn',
         type: 'button',
-        title: '回到底部',
-        onclick: () => scrollToBottom(true),
+        title: '回到底部', 'aria-label': '回到底部', inert: true,
+        onclick: () => {
+          scrollToBottom(true);
+          callbacks.onPickMessage?.();
+        },
       },
-      arrowDownIcon(13),
-      el('span', { text: '回到底部' })
+      arrowDownIcon(20)
     );
     dockCardsHostEl = el('div', { class: 'composer-dock-cards' });
     composerHostEl = el('div', { class: 'composer-host' });
 
+    const timeline = el('div', {
+      class: 'timeline-region', id: 'conversation-transcript', role: 'tabpanel',
+      'aria-labelledby': 'main-tab-chat',
+    }, scrollEl, backToBottomEl, turnNavigation.rail, turnNavigation.preview);
+    conversationTabs = createConversationTabs(timeline, callbacks.onMainTab);
+    const dock = el('div', { class: 'composer-dock' },
+      el('div', { class: 'composer-column' }, dockCardsHostEl, composerHostEl)
+    );
     const stage = el(
       'div',
       { class: 'chat-stage' },
-      headerHostEl,
-      el('div', { class: 'timeline-region' }, scrollEl, backToBottomEl),
-      el(
-        'div',
-        { class: 'composer-dock' },
-        el('div', { class: 'composer-column' }, dockCardsHostEl, composerHostEl)
-      )
+      el('div', { class: 'chat-header-host' }, headerHostEl, conversationTabs.bar),
+      conversationTabs.body,
+      dock
     );
     rootEl.replaceChildren(stage);
-    timelineObserver = new ResizeObserver(() => {
+    timelineObserver = new ResizeObserver(entries => {
+      const dockSize = entries.find(entry => entry.target === dock);
+      if (dockSize) {
+        timeline.style.setProperty('--dock-height', dockSize.borderBoxSize[0].blockSize + 'px');
+      }
       if (stickyBottom) scrollToBottom();
       else updateBackToBottomVisibility();
+      turnNavigation.resize();
     });
-    timelineObserver.observe(scrollEl);
+    timelineObserver.observe(timeline);
+    timelineObserver.observe(dock, { box: 'border-box' });
     stageMounted = true;
   }
 
@@ -1897,11 +2285,17 @@ export function createConversationView(rootEl, callbacks) {
     if (!scrollEl) return;
     if (forceBottom || stickyBottom) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
-      if (backToBottomEl) backToBottomEl.classList.remove('is-visible');
-    } else {
-      // User is scrolled up reading history: NEVER mutate scrollTop!
-      updateBackToBottomVisibility();
     }
+    updateBackToBottomVisibility();
+  }
+
+  // Catalog-only updates can add or remove a namesake while the composer has focus.
+  function refreshSessionHint(store) {
+    const hint = headerHostEl?.querySelector('.session-hint');
+    if (!hint || lastRenderedSessionKey !== store.activeKey) return;
+    const value = activeSessionHint(store.sessions.get(store.activeKey), store);
+    if (hint.textContent !== value) hint.textContent = value;
+    if (store.mainTab !== 'chat') conversationTabs.render(store, projection.diagnosticsGaps.length);
   }
 
   function renderLive(store) {
@@ -1911,7 +2305,8 @@ export function createConversationView(rootEl, callbacks) {
       return;
     }
 
-    updateTimeline(session, store, true);
+    const gapCount = updateTimeline(session, store, true);
+    if (store.mainTab === 'session') conversationTabs.render(store, gapCount);
   }
 
   function updateTimeline(session, store, liveOnly = false) {
@@ -1935,15 +2330,20 @@ export function createConversationView(rootEl, callbacks) {
     if (!liveOnly || rebuild || projection.occupied !== occupied) {
       const historySig = computeHistorySignature(session, store, projection.segments, occupied);
       if (historySig !== lastHistorySig) {
-        historyHostEl.replaceChildren(...renderHistoryNodes(session, store, projection.segments, occupied));
+        const turns = buildTurnIndex(projection.segments);
+        historyWindow.update(session.key, projection.segments, turns, stickyBottom,
+          (segments, firstPage) => renderHistoryNodes(session, store, segments, occupied, firstPage));
+        turnNavigation.update(session.key, turns);
         lastHistorySig = historySig;
       }
       projection.occupied = occupied;
       if (send) {
         const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
           : store.pendingRequests[session.key] ? '等待确认' : '已受理';
-        const media = send.files.map((_, index) => ({ type: send.fileKinds?.[index] === 'image' ? 'image' : 'file' }));
-        outgoingHostEl.replaceChildren(userBubble(send.text, media, status));
+        const media = send.files.map((resourceId, index) => ({
+          resourceId, type: send.fileKinds?.[index] || 'file', availability: 'available',
+        }));
+        outgoingHostEl.replaceChildren(userBubble(send.text, mediaView.row(session, store, media, 'user'), status));
       } else {
         outgoingHostEl.replaceChildren();
       }
@@ -1961,28 +2361,37 @@ export function createConversationView(rootEl, callbacks) {
 
   function render(store) {
     const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
+    if (!session || !store.bindingReady || store.settingsOpen || lastRenderedSessionKey !== session.key) mediaView.close();
     if (!session) {
       composerObserver?.disconnect();
       timelineObserver?.disconnect();
+      historyWindow?.disconnect();
+      historyWindow = null;
       stageMounted = false;
       lastRenderedSessionKey = null;
       lastHistorySig = '';
       lastLiveSig = '';
       headerHostEl = null;
+      conversationTabs = null;
       scrollEl = null;
       historyHostEl = null;
       liveHostEl = null;
       outgoingHostEl = null;
       steeringHostEl = null;
       projection = null;
+      turnNavigation = null;
       backToBottomEl = null;
       dockCardsHostEl = null;
       composerHostEl = null;
       textareaEl = null;
-      rootEl.replaceChildren(renderEmptyStage(store));
+      renderEmptyStage(store);
       return;
     }
 
+    if (launcher) {
+      launcher.root.querySelector(':popover-open')?.hidePopover();
+      launcher = null;
+    }
     const switchingSession = lastRenderedSessionKey !== session.key;
     if (switchingSession) {
       stickyBottom = true;
@@ -1992,18 +2401,22 @@ export function createConversationView(rootEl, callbacks) {
     }
 
     const wasInputFocused = Boolean(textareaEl && document.activeElement === textareaEl);
+    const pointerFocused = wasInputFocused && textareaEl.classList.contains('pointer-focused');
     const selStart = wasInputFocused ? textareaEl.selectionStart : null;
     const selEnd = wasInputFocused ? textareaEl.selectionEnd : null;
 
     ensureStageMounted();
 
     const gapCount = updateTimeline(session, store);
-    headerHostEl.replaceChildren(renderHeader(session, store, gapCount));
+    headerHostEl.replaceChildren(renderHeader(session, store));
+    conversationTabs.render(store, gapCount);
 
+    if (store.mainTab !== 'chat' || store.settingsOpen) turnNavigation.dismiss();
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
     const summary = session.summary;
     const canRead = session.mode !== 'read' && (summary?.claimable || session.controls?.can_respond);
     const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
+      session.occupancy === 'detached_idle' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
     const ownershipNode = el('div',{class:'session-ownership'},
         el('span',{role:'status',text:[ownership,session.notice].filter(Boolean).join(' · ')}),
@@ -2017,10 +2430,9 @@ export function createConversationView(rootEl, callbacks) {
           el('button',{class:'btn-secondary',type:'button',disabled:!canRead,
             text:(canRead ? summary.claimable ? '接手作答' : '查看待答' : '只读待答')+' · '+summary.count,
             onclick:() => control('pending')}));
-    if (!ownershipNode.textContent && !ownershipNode.querySelector('button, select')) ownershipNode.remove();
     dockCardsHostEl.replaceChildren(...[
       renderOccupancyNotice(session, store),
-      ownershipNode,
+      (ownershipNode.textContent || ownershipNode.querySelector('button, select')) && ownershipNode,
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
       renderInteractions(session, store),
@@ -2030,7 +2442,25 @@ export function createConversationView(rootEl, callbacks) {
       retirePanel(composerHostEl.querySelector('.composer-bar .popover-panel'), document.body);
     }
     composerObserver?.disconnect();
-    composerHostEl.replaceChildren(renderComposer(session, store));
+    // The scope confirmation replaces both panels temporarily. Keep the two
+    // scroll positions separate and discard them on close or session change.
+    const previous = composerHostEl.querySelector('#model-popover');
+    const preserve = store.modelPopoverOpen && !switchingSession;
+    const focus = !switchingSession && composerHostEl.querySelector('.model-thinking-group button:focus');
+    modelScroll = preserve ? previous?.querySelector('.model-picker')?.scrollTop ?? modelScroll : 0;
+    effortScroll = preserve && store.effortModel === effortOwner
+      ? previous?.querySelector('.model-levels')?.scrollTop ?? effortScroll : 0;
+    effortOwner = store.effortModel;
+    const composer = renderComposer(session, store);
+    // Replacing the composer is not a new entrance for an already visible menu.
+    if (preserve && previous) {
+      const menu = composer.querySelector('#model-popover');
+      menu?.classList.add('is-retained');
+      if (previous.querySelector('.model-levels') || previous.role === 'alertdialog') {
+        menu?.querySelector('.model-levels')?.classList.add('is-retained');
+      }
+    }
+    composerHostEl.replaceChildren(composer);
 
     if (textareaEl) {
       sizeComposer();
@@ -2039,7 +2469,21 @@ export function createConversationView(rootEl, callbacks) {
       composerObserver.observe(composerHostEl.querySelector('.composer-bar-right'));
       const menu = composerHostEl.querySelector('.composer-bar .popover-panel');
       if (menu) composerObserver.observe(menu);
+      // A centered composer can stay the same size while its viewport margins change.
+      if (menu?.classList.contains('model-popover')) composerObserver.observe(rootEl);
+      const picker = menu?.querySelector('.model-picker');
+      const levels = menu?.querySelector('.model-levels');
+      if (picker) picker.scrollTop = modelScroll;
+      if (levels) levels.scrollTop = effortScroll;
+      if (focus) {
+        const target = focus.id ? document.getElementById(focus.id)
+          : [...(menu?.querySelectorAll('.model-option, .effort-option') || [])].find(button =>
+              button.dataset.modelId === focus.dataset.modelId && button.dataset.provider === focus.dataset.provider &&
+              button.dataset.effort === focus.dataset.effort);
+        (target || composerHostEl.querySelector('#model-selector-btn'))?.focus({ preventScroll: true });
+      }
       if (wasInputFocused && !switchingSession) {
+        if (pointerFocused) textareaEl.classList.add('pointer-focused');
         textareaEl.focus({ preventScroll: true });
         if (selStart !== null && selEnd !== null) {
           try { textareaEl.setSelectionRange(selStart, selEnd); } catch {}
@@ -2059,5 +2503,11 @@ export function createConversationView(rootEl, callbacks) {
     return textareaEl;
   }
 
-  return { render, renderLive, renderTrigger, focusComposer, getTextarea, scrollToBottom };
+  function locateMessage(cursor, ordinal) {
+    const found = turnNavigation?.locate(cursor, ordinal);
+    if (found) updateBackToBottomVisibility();
+    return found;
+  }
+
+  return { render, renderLive, renderTrigger, refreshSessionHint, focusComposer, getTextarea, scrollToBottom, locateMessage };
 }

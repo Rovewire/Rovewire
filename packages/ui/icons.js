@@ -55,9 +55,16 @@ export function agentMark(label) {
   return { initials, hue: (hash + 151) % 360 };
 }
 
+export function agentKind(label) {
+  // Numbered installations keep distinct initials and tints in compact rows.
+  const family = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
+  if (family === 'claude') return 'claude-code';
+  if (family === 'deepseek' || family === 'deepseek-harness') return 'dsh';
+  return agentMarks.has(family) ? family : null;
+}
+
 export function agentIcon(label, size = 18, { announce = false } = {}) {
-  const id = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
-  const mark = agentMarks.get(id === 'claude' ? 'claude-code' : id === 'deepseek' ? 'dsh' : id);
+  const mark = agentMarks.get(agentKind(label));
   const { initials, hue } = agentMark(label);
   const badge = svgEl('svg', {
     viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
@@ -82,10 +89,35 @@ export function agentIcon(label, size = 18, { announce = false } = {}) {
   return badge;
 }
 
+export function moreIcon(size = 16) {
+  return icon('0 0 20 20', size, '',
+    ...[4, 10, 16].map(cx => svgEl('circle', { cx, cy: 10, r: 1.35, fill: 'currentColor', stroke: 'none' }))
+  );
+}
+
+export function conversationIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M6 3.5h8a3.5 3.5 0 0 1 3.5 3.5v4a3.5 3.5 0 0 1-3.5 3.5H9L4.5 17v-2.84A3.5 3.5 0 0 1 2.5 11V7A3.5 3.5 0 0 1 6 3.5Z' })
+  );
+}
+
+export function settingsIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M3 5h3m4 0h7M3 10h8m4 0h2M3 15h2m4 0h8' }),
+    ...[[8, 5], [13, 10], [7, 15]].map(([cx, cy]) => svgEl('circle', { cx, cy, r: 1.9 }))
+  );
+}
+
 export function searchIcon(size = 15) {
   return icon('0 0 20 20', size, '',
     svgEl('circle', { cx: '9', cy: '9', r: '5.5' }),
     svgEl('path', { d: 'M13.4 13.4L17 17' })
+  );
+}
+
+export function historyIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M2.8 8a7.2 7.2 0 1 1 .6 5M2.8 3.8V8H7M10 6.2V10l2.7 1.6' })
   );
 }
 
@@ -167,13 +199,21 @@ export function closeIcon(size = 14) {
 
 export function arrowDownIcon(size = 14) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M10 4.5V15.2M5.5 10.8L10 15.5L14.5 10.8' })
+    svgEl('path', { d: 'M10 3V17M3.7 10.7L10 17L16.3 10.7', 'stroke-width': '1.75' })
   );
 }
 
 export function backIcon(size = 16) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M12.5 5L7.5 10L12.5 15' })
+  );
+}
+
+export function sidePanelIcon(size = 20) {
+  // Match the refresh icon's painted bounds and stroke, including its arrow.
+  return icon('0 0 20 20', size, '',
+    svgEl('rect', { x: '4.2', y: '2.8', width: '11.6', height: '12.4', rx: '2' }),
+    svgEl('path', { d: 'M11.4 3.2v11.6' })
   );
 }
 
@@ -230,6 +270,18 @@ export function themeIcon(pref, size = 14) {
 }
 
 export function fileTypeIcon(kind = 'generic', size = 13) {
+  if (kind === 'image') return icon('0 0 20 20', size, 'rw-file-icon',
+    svgEl('rect', { x: '2.5', y: '3', width: '15', height: '14', rx: '2.5' }),
+    svgEl('circle', { cx: '7', cy: '7.5', r: '1.35' }),
+    svgEl('path', { d: 'M3 14.5L6.7 11l2.4 2.3 4.1-4 4.2 4.1' })
+  );
+  if (kind === 'video') return icon('0 0 20 20', size, 'rw-file-icon',
+    svgEl('rect', { x: '2', y: '3.5', width: '16', height: '13', rx: '3' }),
+    svgEl('path', { d: 'M8.3 7.2l4.4 2.8-4.4 2.8Z' })
+  );
+  if (kind === 'audio') return icon('0 0 20 20', size, 'rw-file-icon',
+    svgEl('path', { d: 'M3 8v4m3-8v12m4-10v8m4-11v14m3-9v4' })
+  );
   return icon('0 0 20 20', size, `rw-file-icon file-kind-${kind}`,
     svgEl('path', { d: 'M5 3.2H11.6L15.2 6.8V16.8H5V3.2Z' }),
     svgEl('path', { d: 'M11.4 3.4V7H15' })

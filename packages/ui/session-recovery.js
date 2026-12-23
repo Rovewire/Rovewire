@@ -3,9 +3,65 @@ import { catalogSession, gatewayReady, waitingForAgent } from './state.js';
 const RECOVERY_PAGES = 8;
 const RECOVERY_TIMEOUT_MS = 5000;
 
+// A fragment stays in the browser. Never expose native handles, paths or
+// binding keys, and never use a link as authority to open an arbitrary target.
+const label = id => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id) ? id : '~';
+const routePattern = /^(#\/workspaces\/([\w.~-]{1,64})\/hosts\/([\w.~-]{1,64})\/sessions\/[\w-]{22})(?:\/messages\/(0|[1-9]\d{0,19}))?$/;
+
+export function parseSessionLink(hash) {
+  if (!hash || hash === '#/') return null;
+  const match = routePattern.exec(hash);
+  if (!match) return { invalid: true };
+  const [, path, workspace, host, cursor] = match;
+  return { path, workspace, host, cursor };
+}
+
+export async function sessionPath(item, instance) {
+  if (!item?.host || !item.workspaceId || !item.hostRef) return null;
+  const key = item.boundKey || item.key;
+  const native = item.nativeHandle && item.persisted !== false;
+  if (!native && (!instance || !key)) return null;
+  const identity = [item.host, item.hostRef, item.workspaceId,
+    native ? ['native', item.nativeHandle] : ['local', instance, key]];
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(identity)));
+  const id = btoa(String.fromCharCode(...new Uint8Array(digest, 0, 16)))
+    .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  return '#/workspaces/' + label(item.workspaceId) + '/hosts/' + label(item.host) + '/sessions/' + id;
+}
+
+function readableScopes(link, catalog) {
+  return catalog.workspaces?.filter(w => w.canRead === true &&
+    label(w.host) === link.host && label(w.workspaceId) === link.workspace &&
+    catalog.hosts?.[w.host]?.state === 'ready' && catalog.hosts[w.host].hostRef === w.hostRef) || [];
+}
+
+async function linkedSession(link, scopes, catalog, instance, transport, current) {
+  const find = async data => {
+    const entries = data.sessions.filter(s => scopes.some(w => s.host === w.host && s.hostRef === w.hostRef &&
+      s.workspaceId === w.workspaceId));
+    const paths = await Promise.all(entries.map(s => sessionPath(s, instance)));
+    const match = entries[paths.indexOf(link.path)];
+    if (match) return match;
+    // A first message may have promoted a temporary binding into history.
+    // Its former address remains an alias within the same service instance.
+    const bound = entries.filter(s => s.boundKey && s.nativeHandle);
+    const aliases = await Promise.all(bound.map(s => sessionPath({ ...s, persisted: false }, instance)));
+    return bound[aliases.indexOf(link.path)];
+  };
+  const entry = await find(catalog);
+  if (entry) {
+    const scope = scopes.find(w => w.host === entry.host && w.workspaceId === entry.workspaceId);
+    return { ...entry, mode: scope.canContinue && entry.mode === 'continue' ? 'continue' : 'read' };
+  }
+  if (current() && scopes.length === 1 && catalog.hosts[scopes[0].host].hasMore) {
+    return findPagedSession(transport, scopes[0], catalog, current, find);
+  }
+  return null;
+}
+
 // Workspace filtering changes cursor scope. Start a separate search without
 // advancing the sidebar or importing unrelated rows into its visible page.
-async function findPagedSession(transport, saved, catalog, current) {
+async function findPagedSession(transport, saved, catalog, current, find) {
   const workspace = data => data.workspaces?.find(item => item?.host === saved.host &&
     item.hostRef === saved.hostRef && item.workspaceId === saved.workspaceId && item.canRead === true);
   const original = workspace(catalog);
@@ -27,7 +83,8 @@ async function findPagedSession(transport, saved, catalog, current) {
     const scope = workspace(data);
     if (host?.state !== 'ready' || host.hostRef !== saved.hostRef || !scope) return null;
     writable &&= scope.canContinue === true;
-    const entry = catalogSession(data, saved);
+    const entry = find ? await find(data) : catalogSession(data, saved);
+    if (!current() || signal.aborted) return null;
     if (entry) {
       if (entry.hostRef !== saved.hostRef) return null;
       return { ...entry, mode: writable && entry.mode === 'continue' ? 'continue' : 'read' };
@@ -48,7 +105,7 @@ function matches(session, saved, mode) {
     (session.mode === 'read' || (mode === 'continue' && session.mode === 'continue'));
 }
 
-export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate,
+export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate, readLink,
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
   let saved = store.loadActivePointer();
@@ -148,28 +205,53 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         store.bindingReady = true;
         return render();
       }
-      if (!saved) {
+      const link = readLink?.();
+      let pointer = saved;
+      let linked;
+      if (link) {
+        if (link.invalid) return unavailable('会话链接格式有误，请从列表打开会话。');
+        const previous = await sessionPath(saved, saved?.instance);
+        if (!current()) return;
+        const scopes = readableScopes(link, catalog);
+        if (previous === link.path) {
+          const scope = scopes.find(w => w.host === saved.host && w.hostRef === saved.hostRef &&
+            w.workspaceId === saved.workspaceId);
+          if (!scope) return unavailable('此工作区当前不可读，请检查宿主和访问权限。');
+          if (!scope.canContinue || catalogSession(catalog, saved)?.mode === 'read') {
+            pointer = { ...saved, mode: 'read' };
+          }
+        } else {
+          linked = await linkedSession(link, scopes, catalog, status.instance, transport, current);
+          if (!current()) return;
+          if (!linked) return unavailable('此会话链接在当前工作台不可用，请检查工作区和访问权限。');
+          pointer = { ...linked, key: linked.boundKey, instance: status.instance };
+        }
+      }
+      if (!pointer) {
         store.bindingReady = true;
         return render();
       }
 
       let session;
       let paged;
-      let mode = saved.mode;
-      if (saved.instance && saved.instance === status.instance) {
+      let mode = pointer.mode;
+      if (pointer.key && pointer.instance && pointer.instance === status.instance) {
         try {
-          ({ session } = await transport.getSnapshot(saved.key));
-          if (session?.key !== saved.key) throw Error('Unexpected binding');
+          ({ session } = await transport.getSnapshot(pointer.key));
+          if (session?.key !== pointer.key || (linked?.sessionId && session.sessionId !== linked.sessionId)) {
+            throw Error('Unexpected binding');
+          }
         } catch (err) {
           if (err.code !== 'stale_binding') throw err;
         }
         if (!current()) return;
       }
       if (!session) {
-        const target = store.restoreBinding(saved);
-        if (!target) return unavailable('原会话暂不可用。请检查工作目录与访问权限后刷新列表，草稿仍保存在本机。');
-        if (saved.mode === 'continue' && !catalogSession(catalog, saved)) {
-          paged = await findPagedSession(transport, saved, catalog, current);
+        const target = linked ? { host: linked.host, workspaceId: linked.workspaceId,
+          nativeHandle: linked.nativeHandle, mode } : store.restoreBinding(pointer);
+        if (!target?.nativeHandle) return unavailable('原会话暂不可用。请检查工作目录与访问权限后刷新列表，草稿仍保存在本机。');
+        if (!linked && pointer.mode === 'continue' && !catalogSession(catalog, pointer)) {
+          paged = await findPagedSession(transport, pointer, catalog, current);
           if (!current()) return;
           if (!paged) return unavailable('未能确认原会话的访问权限。请在列表中加载更多会话后重新打开，草稿仍保存在本机。');
           target.mode = paged.mode;
@@ -179,24 +261,24 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         ({ session } = await transport.bindSession(target));
         if (!current()) return;
       }
-      if (!matches(session, saved, mode)) throw Error('Unexpected session identity or access');
-      if (session.key !== saved.key && (store.drafts[session.key] || store.pendingRequests[session.key] ||
+      if (!matches(session, pointer, mode)) throw Error('Unexpected session identity or access');
+      if (!linked && session.key !== pointer.key && (store.drafts[session.key] || store.pendingRequests[session.key] ||
           store.selectedFiles[session.key]?.length)) {
         return unavailable('新连接已有未处理的内容，无法自动合并。请重新打开会话，原草稿仍保存在本机。');
       }
-      if (binding) store.sessions.delete(saved.key);
-      const entry = catalogSession(catalog, saved);
+      if (binding && !linked) store.sessions.delete(pointer.key);
+      const entry = catalogSession(catalog, pointer);
       if (entry) entry.boundKey = session.key;
-      else if (paged) catalog.sessions.push({ ...paged, mode: session.mode, boundKey: session.key });
+      else if (paged || linked?.nativeHandle) catalog.sessions.push({ ...(paged || linked), mode: session.mode, boundKey: session.key });
 
       // A new binding may inherit only unsent text. Keep requests and file
       // resources tied to their original keys, even if their outcome is unknown.
-      const text = store.drafts[saved.key];
-      if (saved.key !== session.key && text) {
-        delete store.drafts[saved.key];
+      const text = !linked && store.drafts[pointer.key];
+      if (pointer.key !== session.key && text) {
+        delete store.drafts[pointer.key];
         store.saveDraft(session.key, text);
       }
-      const view = saved.narrowView;
+      const view = link ? 'conversation' : pointer.narrowView;
       saved = null;
       store.bindingReady = true;
       activate(session, view);
@@ -228,5 +310,16 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     cancel(timer);
   }
 
-  return { open, disconnect, check, select };
+  function navigate() {
+    select();
+    store.selectionGen++;
+    store.selectingSession = false;
+    store.activeKey = null;
+    store.bindingReady = false;
+    saved = readLink?.() ? store.loadActivePointer() : null;
+    render();
+    return check();
+  }
+
+  return { open, disconnect, check, select, navigate };
 }

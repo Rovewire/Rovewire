@@ -120,3 +120,29 @@ export function sendMode(session, modified = false) {
   if (session.running && modified) return modes.includes('steer') ? 'steer' : undefined;
   return modes.find(mode => mode === 'follow_up') ?? modes.find(mode => mode === 'queue') ?? modes[0];
 }
+
+// Preserve media playback on a no-op sync. A cursor alone does not identify
+// revisions, redactions or changes in resource availability.
+export function reconcileHistory(current, next) {
+  if (!current || !next.viewId || !Array.isArray(current.rows) || !Array.isArray(next.rows) ||
+      ['key', 'sessionId', 'viewId', 'epoch', 'mode'].some(field => current[field] !== next[field])) return;
+  retainOlderHistory(current, next);
+  if (current.cut === next.cut && current.rows.length === next.rows.length &&
+      current.rows.every((row, i) => row === next.rows[i] || JSON.stringify(row) === JSON.stringify(next.rows[i]))) {
+    next.rows = current.rows;
+  }
+}
+
+// Retain explicitly requested pages only while the new server window overlaps.
+function retainOlderHistory(current, next) {
+  if (!current.expandedHistory || !next.hasMore ||
+      ![next.next, current.cut, next.cut].every(id => typeof id === 'string' && /^\d+$/.test(id)) ||
+      BigInt(current.cut) > BigInt(next.cut) || BigInt(current.cut) < BigInt(next.next)) return;
+  const start = BigInt(next.next);
+  const earlier = current.rows.filter(row => /^\d+$/.test(row.cursor) && BigInt(row.cursor) < start);
+  if (!earlier.length) return;
+  next.rows = earlier.concat(next.rows);
+  next.next = current.next;
+  next.hasMore = current.hasMore;
+  next.expandedHistory = true;
+}

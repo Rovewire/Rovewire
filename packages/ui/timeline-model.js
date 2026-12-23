@@ -22,6 +22,51 @@ export function safeString(value) {
   return typeof value === 'string' ? value : '';
 }
 
+// Index the displayed history only. Process details, drafts and raw host
+// records must never become preview text.
+export function buildTurnIndex(segments) {
+  const turns = [];
+  const excerpt = text => {
+    const line = safeString(text).trim().replace(/\s+/g, ' ');
+    return line.length > 180 ? line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '') + '…' : line;
+  };
+  let turn;
+  for (const seg of segments) {
+    if (seg.type === 'user') {
+      const prompt = excerpt(seg.text) || (seg.media?.length ? '附件消息' : '空消息');
+      turn = { id: seg.id, cursor: seg.cursor, prompt, reply: '' };
+      turns.push(turn);
+    } else if (turn && seg.type === 'assistant' && turn.reply.length < 180) {
+      const text = excerpt(seg.text) || (seg.media?.length ? '附件回复' : '');
+      turn.reply = excerpt(turn.reply + ' ' + text);
+    } else if (turn && seg.type === 'turn-outcome' && !turn.reply) {
+      turn.reply = excerpt(seg.text);
+    }
+  }
+  return turns;
+}
+
+// Keep an exchange intact when paging the rendered transcript. A page may
+// also begin with a reply from the previous server-side history window.
+export function historyPages(segments, pageSize = 12) {
+  const pages = [];
+  let first = 0;
+  let count = 0;
+  let start = 0;
+  for (const [i, item] of segments.entries()) {
+    if (item.type !== 'user') continue;
+    if (count === pageSize) {
+      pages.push({ first, count, start, end: i });
+      first += count;
+      count = 0;
+      start = i;
+    }
+    count++;
+  }
+  pages.push({ first, count, start, end: segments.length });
+  return pages;
+}
+
 /**
  * Extracts sanitized live streaming drafts. Never yields literal "null"/"undefined".
  */
@@ -391,10 +436,18 @@ function orderedRows(rows, liveByCallId) {
       if (row.kind === 'assistant') for (const id of row.toolCalls || []) emitTool(id);
       continue;
     }
-    let media = row.media;
+    const inline = block => ['image', 'video', 'audio', 'file'].includes(block.kind);
+    // Hosts may deliver ordered media blocks alongside the flat list.
+    // Use the blocks as the source of placement without duplicating the list.
+    let media = row.blocks.some(inline) ? [] : row.media;
     for (const [index, block] of row.blocks.entries()) {
       if (block.kind === 'tool') {
         emitTool(block.callId);
+        continue;
+      }
+      if (inline(block)) {
+        result.push({ ...row, messageId: `${row.messageId || row.cursor}:${index}`,
+          text: '', reasoning: '', reasoningState: 'not_recorded', media: [block] });
         continue;
       }
       const prose = block.kind === 'text';

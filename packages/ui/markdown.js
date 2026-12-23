@@ -7,7 +7,8 @@
  * (100% safe against XSS and never breaks on unclosed streaming code fences).
  */
 import { el } from './dom.js';
-import { copyIcon, checkIcon, fileTypeIcon } from './icons.js';
+import { copyIcon, checkIcon, closeIcon, fileTypeIcon } from './icons.js';
+import { attachmentDetails, attachmentKind } from './attachments.js';
 
 const FILE_EXT_KINDS = {
   js: 'code', mjs: 'code', cjs: 'code', ts: 'code', tsx: 'code', jsx: 'code',
@@ -396,15 +397,28 @@ function renderInlineNodes(tokens) {
       );
     } else if (tok.type === 'file-ref') {
       const label = tok.lineLabel ? `${tok.shortName}:${tok.lineLabel}` : tok.shortName;
+      const copyable = navigator.clipboard?.writeText && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(tok.fullPath);
+      const caption = el('span', { class: 'md-file-ref-name', text: label });
       nodes.push(
         el(
-          'span',
+          copyable ? 'button' : 'span',
           {
             class: 'md-file-ref',
-            title: tok.lineLabel ? `${tok.fullPath}:${tok.lineLabel}` : tok.fullPath,
+            type: copyable ? 'button' : null,
+            title: (copyable ? '复制路径 · ' : '') + tok.fullPath,
+            'aria-label': copyable ? '复制路径 ' + label : null,
+            onclick: copyable ? async () => {
+              try {
+                await navigator.clipboard.writeText(tok.fullPath);
+                caption.textContent = '已复制路径';
+              } catch {
+                caption.textContent = '无法复制路径';
+              }
+              setTimeout(() => { caption.textContent = label; }, 1500);
+            } : null,
           },
           fileTypeIcon(tok.fileKind, 12),
-          el('span', { class: 'md-file-ref-name', text: label })
+          caption
         )
       );
     }
@@ -516,4 +530,193 @@ export function renderMarkdown(source) {
   const blocks = parseMarkdownBlocks(source);
   for (const node of renderBlocks(blocks)) frag.append(node);
   return frag;
+}
+
+// Binary content arrives through the active transport, never through a URL in
+// Markdown. Keep object URLs and decoded pixels local to a visible surface.
+export function createMessageMedia(root, reader) {
+  const surfaces = new Map();
+  let expanded;
+  const visible = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const surface = surfaces.get(target);
+      if (!surface) continue;
+      if (isIntersecting && target.isConnected) surface.show();
+      else surface.release();
+    }
+  }, { rootMargin: '160px 0px' });
+
+  // Virtual history pages and the composer can be replaced independently.
+  new MutationObserver(records => {
+    if (!surfaces.size && !expanded) return;
+    if (!records.some(r => r.removedNodes.length)) return;
+    for (const [node, surface] of surfaces) {
+      if (node.isConnected) continue;
+      visible.unobserve(node);
+      surface.release();
+      surfaces.delete(node);
+    }
+    if (expanded && !expanded.trigger.isConnected) expanded.dialog.close();
+  }).observe(root, { childList: true, subtree: true });
+
+  function surface(node, session, item, mode, onFailure) {
+    const poster = mode === 'thumb' && item.preview === 'video';
+    let controller;
+    let url;
+    function release() {
+      controller?.abort();
+      controller = null;
+      const player = node.querySelector('audio,video');
+      if (player) {
+        player.onerror = null;
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
+      if (url) URL.revokeObjectURL(url);
+      url = null;
+      node.replaceChildren();
+    }
+
+    async function show() {
+      if (controller) return;
+      controller = new AbortController();
+      const { signal } = controller;
+      const failed = () => {
+        if (signal.aborted) return;
+        release();
+        onFailure();
+      };
+      try {
+        const blob = await reader.read(session, item, signal);
+        if (item.preview === 'image') {
+          const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+          if (attachmentKind(header).kind !== 'image') throw Error('Unsupported image');
+          const bitmap = await createImageBitmap(blob);
+          try {
+            signal.throwIfAborted();
+            const max = mode === 'thumb' ? 260 : mode === 'full' ? 2560 : 1024;
+            const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+            const canvas = el('canvas', { role: 'img', 'aria-label': item.name,
+              width: Math.max(1, Math.round(bitmap.width * ratio)), height: Math.max(1, Math.round(bitmap.height * ratio)) });
+            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            node.replaceChildren(canvas);
+          } finally {
+            bitmap.close();
+          }
+        } else if (item.preview === 'text') {
+          const text = await blob.slice(0, 32768).text();
+          signal.throwIfAborted();
+          node.replaceChildren(el('pre', { text: text + (blob.size > 32768 ? '\n…（仅预览前 32 KiB）' : '') }));
+        } else {
+          const player = el(item.preview, { controls: !poster, playsinline: true, preload: 'metadata', 'aria-label': item.name });
+          player.onerror = failed;
+          if (poster) {
+            player.muted = true;
+            player.addEventListener('loadedmetadata', () => {
+              if (!signal.aborted) player.currentTime = Math.min(0.1, player.duration / 2);
+            }, { once: true });
+          }
+          url = URL.createObjectURL(blob);
+          player.src = url;
+          node.replaceChildren(player);
+        }
+      } catch {
+        failed();
+      }
+    }
+
+    return { show, release };
+  }
+
+  function openPreview(trigger, session, item) {
+    const content = el('div', { class: 'media-full', text: '正在读取…' });
+    const close = el('button', { type: 'button', class: 'btn-ghost icon-only', 'aria-label': '关闭预览',
+      onclick: () => dialog.close() }, closeIcon(16));
+    const dialog = el('dialog', { class: 'media-dialog', 'aria-label': item.name,
+      onkeydown: e => e.stopPropagation(), onclick: e => { if (e.target === dialog) dialog.close(); } },
+    el('header', {}, el('bdi', { text: item.name }), close), content);
+    const view = surface(content, session, item, 'full', () => { content.textContent = '此附件暂时无法预览'; });
+    dialog.addEventListener('close', () => {
+      view.release();
+      dialog.remove();
+      if (expanded?.dialog === dialog) expanded = null;
+    }, { once: true });
+    document.body.append(dialog);
+    expanded = { dialog, trigger };
+    dialog.showModal();
+    view.show();
+  }
+
+  function fileCard(session, item, compact, failed = false) {
+    const info = el('span', { class: 'media-description' },
+      el('bdi', { text: item.name }),
+      el('small', { text: failed ? '暂时无法预览' : item.size || item.detail }));
+    const card = el('div', { class: 'media-file', title: [item.name, item.detail].filter(Boolean).join(' · ') },
+      fileTypeIcon(item.type, 18), info);
+    if (item.unavailable || !item.resourceId) return card;
+    const actions = el('div', { class: 'media-actions' });
+    function action(label, run) {
+      const button = el('button', { type: 'button', class: 'media-action', text: label,
+        'aria-label': label + ' ' + item.name,
+        onclick: async () => {
+          try {
+            const pending = run(button);
+            if (pending) {
+              button.disabled = true;
+              await pending;
+            }
+          } catch {
+            info.querySelector('small').textContent = label + '失败，请重试';
+          } finally { button.disabled = false; }
+        } });
+      actions.append(button);
+    }
+    if (!failed && reader.canPreview(session, item)) {
+      action('预览', button => openPreview(button, session, item));
+    }
+    if (!compact) {
+      if (reader.canRead(session, item)) action('下载', async button => {
+        const blob = await reader.read(session, item, new AbortController().signal);
+        if (!button.isConnected) return;
+        const url = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
+        const link = el('a', { href: url, download: item.name });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      for (const { label, run } of reader.fileActions(session, item)) action(label, run);
+    }
+    if (actions.childElementCount) card.append(actions);
+    return card;
+  }
+
+  function render(session, item, role) {
+    const compact = role === 'composer';
+    const thumb = role !== 'assistant';
+    const playable = item.preview === 'video' || item.preview === 'audio';
+    if ((!playable && item.preview !== 'image') || (thumb && item.preview === 'audio') ||
+        !reader.canPreview(session, item)) return fileCard(session, item, compact);
+    const content = el('span', { class: 'media-content' });
+    const zoom = thumb || !playable;
+    const node = el(zoom ? 'button' : 'div', {
+      class: 'media-tile is-' + item.type + (thumb ? ' is-thumb' : ''),
+      title: item.name, type: zoom ? 'button' : null,
+      'aria-label': zoom ? '预览 ' + item.name : null,
+      onclick: zoom ? () => openPreview(node, session, item) : null,
+    }, content);
+    const view = surface(content, session, item, thumb ? 'thumb' : 'inline', () => {
+      if (node.isConnected) node.replaceWith(fileCard(session, item, compact, true));
+    });
+    surfaces.set(content, view);
+    visible.observe(content);
+    return node;
+  }
+
+  function row(session, store, media, role) {
+    if (!media?.length) return null;
+    return el('div', { class: 'msg-media-row' },
+      ...media.map(m => render(session, attachmentDetails(m, store.inbox), role)));
+  }
+
+  return { render, row, close: () => expanded?.dialog.close() };
 }
