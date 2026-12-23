@@ -16,8 +16,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/codex-windows-x64-v0.0.1.zip",
-          "size_bytes": 402344,
-          "sha256": "a53246d8d91eb48bfb82282af10e39840cd1fdf2d84ad05a948811d31a1410be"
+          "size_bytes": 403217,
+          "sha256": "abd5ae3976ccc80f62264d9c785912c845088ceb98242a22a2834bd2b49dec2d"
         }
       ]
     },
@@ -34,8 +34,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/claude-code-windows-x64-v0.0.1.zip",
-          "size_bytes": 341799,
-          "sha256": "779ac4b6aead9cb477c402351f519f76d5bdfc98fe9ae51e6ed31c4af637f35f"
+          "size_bytes": 346040,
+          "sha256": "d95f5a0c28812f1f7742785b3457f0d1fa1b4ba4a8c572f0514fc07a41ac30e1"
         }
       ]
     },
@@ -52,8 +52,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/antigravity-windows-x64-v0.0.1.zip",
-          "size_bytes": 341439,
-          "sha256": "d85e5ea00ee822fe99e25844d7f3779136d8738ab707fb10cb3ae0e1f1086002"
+          "size_bytes": 345680,
+          "sha256": "98c82f1c57cf46c816129b3ef0d7308878223765dfe925e4bc2e7a093543bd4f"
         }
       ]
     },
@@ -70,8 +70,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/dsh-windows-x64-v0.0.1.zip",
-          "size_bytes": 830772,
-          "sha256": "ea80d6ba21fdda0a9e4b1e1bac8d7a3b951917a96677b701bba31d147aadc9b2"
+          "size_bytes": 831035,
+          "sha256": "ed481a3f32077d7790917be779fd253a4b6ae7b667c1eac0e943a29cf54dbaa5"
         }
       ]
     },
@@ -88,8 +88,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/pi-windows-x64-v0.0.1.zip",
-          "size_bytes": 548959,
-          "sha256": "fa0d6dd5f9eb3c2d529bcfbd7ff185d6f0c963ccf24969519cafd5a78ba3366d"
+          "size_bytes": 549435,
+          "sha256": "99cb66c5832809e3b130b60c1ff3c63bdc53c4d704ba6691a9871939553be9de"
         }
       ]
     }

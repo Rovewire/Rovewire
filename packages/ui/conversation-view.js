@@ -491,6 +491,7 @@ export function createConversationView(rootEl, callbacks) {
       !box.querySelector('.composer-chips');
     box.classList.toggle('is-compact', compact);
     ta.placeholder = compact ? (ta.dataset.shortHint || '输入消息') : ta.dataset.hint;
+    ta.style.left = compact ? `${slot.getBoundingClientRect().left - box.getBoundingClientRect().left}px` : '';
     ta.style.width = compact ? `${width}px` : '';
     ta.style.height = 'auto';
     if (!compact) ta.style.height = `${ta.scrollHeight}px`;
@@ -1567,33 +1568,26 @@ export function createConversationView(rootEl, callbacks) {
     return el('div', { class: 'popover-panel trigger-popover', role: 'listbox', 'aria-label': '候选菜单' }, ...children);
   }
 
-  /**
-   * Dynamic Permissions Popover (hidden completely when `session.permissions === null`).
-   * Zero hardcoded presets — rendered strictly from live `items[]`.
-   */
   function renderPermissionsControl(session, store) {
-    const basePerm = session.permissions;
-    if (!basePerm) return null;
-
+    const ops = session.capabilities?.operations;
+    const supported = session.permissions && ops?.['permission.list']?.enabled !== false;
+    const basePerm = supported ? session.permissions : {};
     const catState = store.permissionsCatalog.get(session.key);
     const perm = catState?.data || basePerm;
     const items = Array.isArray(perm.items) ? perm.items : [];
     const currentItem = items.find((i) => i.id === perm.current);
-    const currentLabel = currentItem?.label || perm.current || '权限预设';
+    const currentLabel = currentItem?.label || perm.current || '宿主管理';
 
-    if (session.mode === 'read') {
-      return el(
-        'span',
-        { class: 'model-readonly-chip', title: '只读会话权限预设' },
-        shieldIcon(13),
-        el('span', { class: 'model-chip-text', text: currentLabel })
-      );
-    }
-
-    const disabled = Boolean(session.running);
-    const isLive = perm.live === true;
-
-    const popover = store.permissionsPopoverOpen && !disabled
+    const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false;
+    const isLive = perm.live === true && !disabled;
+    const unavailable = {
+      'claude-code':'当前仅接入文本对话，工具已关闭，暂不支持切换权限。',
+      antigravity:'当前连接使用 request-review，暂不支持切换权限。',
+    };
+    const reason = !supported ? unavailable[session.host] || '由宿主管理，暂不支持在此切换。'
+      : session.mode === 'read' ? '只读会话，仅可查看。'
+      : session.running ? '回合结束后可切换。' : '当前宿主仅支持查看。';
+    const popover = store.permissionsPopoverOpen
       ? el(
           'div',
           {
@@ -1603,11 +1597,11 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': '切换权限预设',
             onclick: (e) => e.stopPropagation(),
           },
-          el('div', { class: 'popover-label', text: '权限预设 · 仅当前会话生效' }),
+          el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · ' + (supported ? currentLabel : '宿主管理') }),
           !isLive
-            ? el('div', { class: 'popover-warn-banner', text: '当前会话尚未处于实时运行态，仅支持查看权限预设。' })
+            ? el('div', { class: 'popover-warn-banner', text: reason })
             : null,
-          catState?.loading
+          !supported ? null : catState?.loading
             ? el('div', { class: 'trigger-note', text: '正在拉取最新权限预设目录…' })
             : catState?.error
               ? el('div', { class: 'trigger-note', text: `目录拉取失败：${catState.error}` })
@@ -1618,7 +1612,7 @@ export function createConversationView(rootEl, callbacks) {
                     { class: 'model-option-list' },
                     ...items.map((item) => {
                       const isCurrent = item.id === perm.current;
-                      const canSelect = isLive && item.selectable === true;
+                      const canSelect = isLive && !catState?.loading && !isCurrent && item.selectable === true;
                       return el(
                         'button',
                         {
@@ -1640,8 +1634,8 @@ export function createConversationView(rootEl, callbacks) {
                         ),
                         isCurrent
                           ? checkIcon(13)
-                          : !canSelect
-                            ? el('span', { class: 'option-disabled-tag', text: item.selectable === false ? '不可选' : '非实时' })
+                          : !canSelect && item.selectable === false
+                            ? el('span', { class: 'option-disabled-tag', text: '不可选' })
                             : null
                       );
                     })
@@ -1659,17 +1653,14 @@ export function createConversationView(rootEl, callbacks) {
           'aria-label': `权限预设：${currentLabel}`,
           class: `btn-ghost compact model-capsule${store.permissionsPopoverOpen ? ' is-active' : ''}`,
           type: 'button',
-          disabled,
-          title: disabled ? '当前会话运行中，空闲后可切换权限预设' : `权限预设：${currentLabel}`,
+          title: '权限预设 · ' + currentLabel,
           'aria-expanded': String(Boolean(popover)),
           onclick: (e) => {
             e.stopPropagation();
-            callbacks.onTogglePermissionsPopover?.(session.key);
+            callbacks.onTogglePermissionsPopover?.(session.key, Boolean(supported));
           },
         },
-        shieldIcon(13),
-        el('span', { class: 'model-chip-text', text: currentLabel }),
-        chevronIcon(11, store.permissionsPopoverOpen ? 'is-open' : '')
+        shieldIcon(17)
       ),
       popover
     );
@@ -1686,7 +1677,9 @@ export function createConversationView(rootEl, callbacks) {
     const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
     const level = session.thinkingLevel?.trim();
-    if (!canSwitch && !canSetEffort && !resolved?.modelId && !level) return null;
+    if (!canSwitch && !canSetEffort && !resolved?.modelId && !level) return el('span', {
+      class: 'model-readonly-chip', text: session.mode === 'read' ? '模型只读' : '宿主暂不支持切换模型'
+    });
     const label = resolved?.label || (canSwitch ? '选择模型' : '模型');
     const providerMark = provider => agentKind(provider) ? agentIcon(provider, 16) : null;
     const detail = hasLevels && available.find(m => m === store.effortModel && offersLevels(m));
@@ -1986,6 +1979,7 @@ export function createConversationView(rootEl, callbacks) {
       return el('div', { class: 'composer-shell' }, noticeBar,
         el('div', { class: 'composer-box is-compact is-readonly' },
           el('div', { class: 'composer-bar' },
+            renderPermissionsControl(session, store),
             el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
             pendingReq && el('button', { class: 'btn-ghost compact', type: 'button', text: '查回执',
               onclick: () => callbacks.onLookupPending?.() }),
@@ -2116,9 +2110,9 @@ export function createConversationView(rootEl, callbacks) {
           },
           plusIcon(16)
         ),
+        renderPermissionsControl(session, store),
         el('span', { class: 'composer-space', 'aria-hidden': 'true' }, el('span')),
         renderModelControl(session, store),
-        renderPermissionsControl(session, store),
         pendingReq
           ? el('button', {
               id: 'lookup-btn',
@@ -2323,7 +2317,7 @@ export function createConversationView(rootEl, callbacks) {
         ...buildTimelineSegments(session.rows, session.commands, { isRunning: session.running, liveTools }),
       };
     }
-    const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools);
+    const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools, session.rows);
     const send = store.outgoing.get(session.key);
     if (!liveOnly || rebuild) renderSteering(session, store);
     const occupied = live.visible || Boolean(send) || steeringHostEl.childElementCount > 0;

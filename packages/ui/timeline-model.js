@@ -70,7 +70,15 @@ export function historyPages(segments, pageSize = 12) {
 /**
  * Extracts sanitized live streaming drafts. Never yields literal "null"/"undefined".
  */
-export function extractLiveDrafts(drafts, isRunning, liveTools = []) {
+export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) {
+  // A live baseline can overlap the committed prefix until the turn closes.
+  const committed = new Set();
+  for (let i = rows.length - 1; i >= 0 && rows[i].kind !== 'user'; i--) {
+    const row = rows[i];
+    if (row.kind !== 'assistant') continue;
+    if (row.reasoning) committed.add(row.reasoning.trim());
+    for (const b of row.blocks || []) if (b.kind === 'reasoning' && b.text) committed.add(b.text.trim());
+  }
   const list = Array.isArray(drafts) ? drafts : [];
   const textParts = [];
   const reasoningParts = [];
@@ -83,7 +91,10 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = []) {
       if (text) textParts.push(text);
     } else if (d.kind === 'reasoning' || d.kind === 'thinking') {
       if (text && !RESTRICTED_REASONING_MARKERS.has(text.trim())) {
-        reasoningParts.push(text);
+        if (!committed.has(text.trim())) {
+          reasoningParts.push(text);
+          committed.add(text.trim());
+        }
       }
     } else if (d.kind === 'tool' || d.kind === 'tool_call') {
       toolPlaceholders.push({
@@ -270,12 +281,16 @@ function summarizeProcessGroup(steps) {
   return `执行了 ${steps.length} 个步骤`;
 }
 
+function terminal(tool) {
+  return tool?.phase === 'tool_execution_end' || ['completed','failed','error','cancelled'].includes(tool?.status);
+}
+
 function buildToolStep(row, index, liveByCallId = new Map()) {
   const callId = safeString(row.callId);
   const live = callId ? liveByCallId.get(callId) : null;
   const name = safeString(row.name) || safeString(live?.name) || 'Tool';
   const rawStatus = safeString(row.status) || safeString(live?.status) || 'completed';
-  const status = (rawStatus === 'running' && live?.phase === 'tool_execution_end' && live?.status)
+  const status = (['running','proposed','pending'].includes(rawStatus) && terminal(live) && live.status)
     ? live.status
     : rawStatus;
 
@@ -490,10 +505,12 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   }
 
   const liveByCallId = new Map();
+  const anonymous = [];
   for (const t of Array.isArray(liveTools) ? liveTools : []) {
-    if (t && typeof t === 'object' && typeof t.call_id === 'string' && t.call_id) {
-      liveByCallId.set(t.call_id, t);
-    }
+    if (!t || typeof t !== 'object') continue;
+    const id = safeString(t.call_id || t.callId);
+    if (!id) anonymous.push(t);
+    else if (!terminal(liveByCallId.get(id))) liveByCallId.set(id, t);
   }
   const persistedToolCallIds = new Set();
 
@@ -648,8 +665,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
 
   // Deduplicated liveTools that have not yet appeared in persisted rows
   const unmatchedLiveTools = [];
-  for (const t of Array.isArray(liveTools) ? liveTools : []) {
-    if (!t || typeof t !== 'object') continue;
+  for (const t of [...liveByCallId.values(), ...anonymous]) {
     const cid = safeString(t.call_id || t.callId);
     if (cid && persistedToolCallIds.has(cid)) continue;
     unmatchedLiveTools.push({

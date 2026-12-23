@@ -167,6 +167,9 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                                     Some(&file)
                                                 ))),
                                             },
+                                            Ok(None) if method == "picker.adapter" => {
+                                                Err("no_file_selected")
+                                            }
                                             Ok(None) => Err("cancelled"),
                                             Err(_) => Err("picker_failed"),
                                         },

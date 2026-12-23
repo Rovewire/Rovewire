@@ -26,9 +26,29 @@ function restrictedUserTail(parts) {
   }
 }
 
+function mergeTool(prior, next) {
+  const terminal = ['completed','failed','error','cancelled'].includes(prior.status);
+  if (terminal && !['completed','failed','error','cancelled'].includes(next.status)) {
+    if (!prior.arguments && next.arguments) {
+      prior.arguments = next.arguments;
+      prior.argumentsState = next.argumentsState;
+    }
+    if (prior.name === 'tool' && next.name) prior.name = next.name;
+    return;
+  }
+  if (!next.name || next.name === 'tool') next.name = prior.name;
+  if (terminal && next.output == null) next.output = prior.output;
+  if (next.arguments == null && prior.arguments != null) {
+    next.arguments = prior.arguments;
+    next.argumentsState = prior.argumentsState;
+  }
+  Object.assign(prior, next);
+}
+
 export function renderHistoryRecords(records) {
   const rows = [];
   const toolsByCall = new Map();
+  const messages = new Set();
   const usageById = new Map();
 
   for (const rec of records) {
@@ -45,12 +65,17 @@ export function renderHistoryRecords(records) {
     const occurredAt = Number.isFinite(Number(rec.occurred_at)) ? Number(rec.occurred_at) : undefined;
 
     if (rec.kind === 'message.committed') {
+      if (p.message_id) {
+        const key = JSON.stringify([p.role, p.message_id, p.revision ?? '1']);
+        if (messages.has(key)) continue;
+        messages.add(key);
+      }
       const blocks = [], media = [], toolCalls = [], textParts = [], reasoningParts = [];
       for (const part of p.blocks || []) {
         if (part.tool) {
           const row = toolRow(part);
           const previous = toolsByCall.get(row.callId);
-          if (previous) Object.assign(previous, row);
+          if (previous) mergeTool(previous, row);
           else {
             toolsByCall.set(row.callId, row);
             toolCalls.push(row.callId);
@@ -92,11 +117,7 @@ export function renderHistoryRecords(records) {
       const row = toolRow(p);
       const prior = toolsByCall.get(row.callId);
       if (prior) {
-        if (row.arguments == null && prior.arguments != null) {
-          row.arguments = prior.arguments;
-          row.argumentsState = prior.argumentsState;
-        }
-        Object.assign(prior,row);
+        mergeTool(prior, row);
       } else {
         toolsByCall.set(row.callId,row);
         rows.push(Object.assign(row,{cursor}));
@@ -493,6 +514,7 @@ export class SessionHub {
     const name = {models:'model', permissions:'permission', reasoning:'reasoning'}[op];
     if (!name) fail('invalid_request');
     if (body.action === 'select') {
+      if (e.running) fail('session_busy');
       if (!body.confirm || !body.requestId) fail('invalid_request');
       const scope = body.scope || s.capabilities.operations[name+'.select'].scopes[0];
       const input = name === 'permission' ? {selection:{preset_id:body.id}} :
