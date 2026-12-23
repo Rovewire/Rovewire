@@ -256,26 +256,60 @@ async fn relay(
     requests: &mut mpsc::Receiver<Vec<u8>>,
     stdout: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut hello = true;
-    while let Some(request) = requests.recv().await {
-        let limit = if hello { HELLO_LIMIT } else { REPLY_LIMIT };
-        if hello && request.len() > HELLO_LIMIT {
-            return Err("Hello exceeds frame limit".into());
-        }
-        let (mut send, mut receive) = conn
-            .open_bi()
-            .await
-            .map_err(|_| GatewayError::disconnected())?;
-        write_frame(&mut send, &request).await?;
-        send.finish()?;
-        let reply = read_frame(&mut receive, limit).await?;
-        if receive.read(&mut [0]).await?.is_some() {
-            return Err("trailing Native API reply data".into());
-        }
-        write_frame(stdout, &reply).await?;
-        hello = false;
+    // The handshake must complete before opening concurrent streams. Older
+    // callers continue to receive plain FIFO frames.
+    let Some(hello) = requests.recv().await else {
+        return Ok(());
+    };
+    if hello.len() > HELLO_LIMIT {
+        return Err("Hello exceeds frame limit".into());
     }
-    Ok(())
+    write_frame(stdout, &roundtrip(conn, hello, HELLO_LIMIT).await?).await?;
+    if std::env::var("ROVEWIRE_BRIDGE_TAGGED").as_deref() != Ok("1") {
+        while let Some(request) = requests.recv().await {
+            write_frame(stdout, &roundtrip(conn, request, REPLY_LIMIT).await?).await?;
+        }
+        return Ok(());
+    }
+    // Only the private stdio reply carries the eight-byte sequence prefix.
+    let mut calls = tokio::task::JoinSet::new();
+    let mut seq = 0u32;
+    loop {
+        tokio::select! {
+            request=requests.recv(), if calls.len()<8 => {
+                let Some(request)=request else {return Ok(())};
+                seq=seq.wrapping_add(1);
+                let conn=conn.clone();
+                calls.spawn(async move {(seq,roundtrip(&conn,request,REPLY_LIMIT).await)});
+            }
+            Some(reply)=calls.join_next(), if !calls.is_empty() => {
+                let (id,reply)=reply?;
+                let reply=reply?;
+                stdout.write_u32((reply.len()+8) as u32).await?;
+                stdout.write_all(format!("{id:08x}").as_bytes()).await?;
+                stdout.write_all(&reply).await?;
+                stdout.flush().await?;
+            }
+        }
+    }
+}
+
+async fn roundtrip(
+    conn: &iroh::endpoint::Connection,
+    request: Vec<u8>,
+    limit: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    let (mut send, mut receive) = conn
+        .open_bi()
+        .await
+        .map_err(|_| GatewayError::disconnected())?;
+    write_frame(&mut send, &request).await?;
+    send.finish()?;
+    let reply = read_frame(&mut receive, limit).await?;
+    if receive.read(&mut [0]).await?.is_some() {
+        return Err("trailing Native API reply data".into());
+    }
+    Ok(reply)
 }
 
 async fn read_frame(reader: &mut (impl AsyncRead + Unpin), limit: usize) -> io::Result<Vec<u8>> {

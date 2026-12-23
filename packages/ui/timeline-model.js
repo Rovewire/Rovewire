@@ -10,6 +10,8 @@
  * 7. Controlled reasoning (`reasoningState`: `available` | `restricted` | `not_recorded`).
  */
 
+import { hostProblem } from './agent-connections.js';
+
 const RESTRICTED_REASONING_MARKERS = new Set(['[思考内容受限]', 'restricted']);
 const FAILURE_GUIDANCE = new Map([
   ['authentication', '本轮认证失败。请在当前宿主的独立环境中登录或更新凭据，然后重试。'],
@@ -428,7 +430,10 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
     const matches = previous?.kind === 'gap' && row.turnId && previous.failureTurnId === row.turnId &&
       previous.attemptId === row.attemptId &&
       /^\d+$/.test(previous.cursor) && String(BigInt(previous.cursor) + 1n) === row.cursor;
-    outcomes.set(row.turnId, { row, guidance: matches ? FAILURE_GUIDANCE.get(previous.code) : undefined });
+    const code = matches ? previous.code : null;
+    const guidance = FAILURE_GUIDANCE.get(code);
+    outcomes.set(row.turnId, { row, guidance: guidance ? guidance + '（' + code + '）'
+      : code ? hostProblem(code) : undefined, switchModel: Boolean(code && !guidance) });
   }
 
   const liveByCallId = new Map();
@@ -445,11 +450,12 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       const latest = outcomes.get(row.turnId);
       if (latest?.row !== row || row.status === 'completed') continue;
       const text = {
-        failed: latest.guidance ?? '本轮执行失败，请在宿主中查看执行记录。',
+        failed: latest.guidance ?? '本轮执行失败，宿主未提供原因。请检查模型和服务配置，核对会话记录后重试。',
         interrupted: '本轮已中断。',
         unknown: '本轮结果未确认，请先核对宿主记录，避免重复执行。',
       }[row.status];
-      if (text) rawItems.push({ type: 'turn-outcome', cursor: row.cursor, status: row.status, text });
+      if (text) rawItems.push({ type: 'turn-outcome', cursor: row.cursor, status: row.status, text,
+        ...(row.status === 'failed' && latest.switchModel && {switchModel:true}) });
       continue;
     }
 

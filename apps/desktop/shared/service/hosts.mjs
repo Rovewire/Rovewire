@@ -202,6 +202,9 @@ export class ManagedConnections {
   counts = new Map();
   directories = [];
   updating = false;
+  grantTasks = new Map();
+  deferred = new Set();
+  applied = new Map();
   constructor({dir,desktop,command,identity,changed,busy}) {
     Object.assign(this,{dir,desktop,command,identity,changed,busy});
     const prefs=settings();
@@ -285,7 +288,7 @@ export class ManagedConnections {
     if (!row || !agentNames.has(row.agent_id)) throw problem('invalid_request');
     const job=this.jobs.get(row.agent_id);
     if (action==='cancel' || action==='confirm') {
-      if (job?.id!==id || job.phase==='workspace') throw problem('stale_generation');
+      if (job?.id!==id || ['workspace','sync'].includes(job.phase)) throw problem('stale_generation');
       if (action==='cancel') job.controller.abort();
       job.decision?.resolve(action==='confirm');
       return;
@@ -303,13 +306,13 @@ export class ManagedConnections {
     return this.switchTo(row,action==='offline');
   }
   async recover() {
-    for (const [agent,c] of Object.entries(this.connections)) {
-      if (!c.enabled) continue;
+    this.journal={};
+    this.save('switches',this.journal);
+    await Promise.all(Object.entries(this.connections).map(async ([agent,c])=>{
+      if (!c.enabled) return;
       const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===c.installation_id);
       if (row) await this.switchTo(row,false,true).catch(()=>{});
-    }
-    for (const agent of Object.keys(this.journal)) if (!this.connections[agent]) delete this.journal[agent];
-    this.save('switches',this.journal);
+    }));
   }
   grants(items=this.directories) {
     return items.filter(d=>!d.offline).map(({workspace_id,path})=>({
@@ -326,7 +329,8 @@ export class ManagedConnections {
     const temporary=token_file+'.'+randomUUID();
     writeFileSync(temporary,secret(),{flag:'wx',mode:0o600});
     renameSync(temporary,token_file);
-    const workspaces=this.grants();
+    const snapshot=this.directories;
+    const workspaces=this.grants(snapshot);
     for(const d of this.directories)if(!d.offline&&directory(d.path).identity!==d.identity)throw problem('workspace_unavailable');
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
@@ -334,11 +338,14 @@ export class ManagedConnections {
     if (status.state==='waiting_for_desktop_exit') throw problem('external_locked');
     if (status.state!=='connected'||status.installation_id!==installation_id) throw problem('bad_ready');
     this.live.set(agent_id,status);
-    return status;
+    this.applied.set(agent_id,snapshot);
+    this.deferred.delete(agent_id);
+    if (snapshot!==this.directories) await this.reconcile(agent_id);
+    return this.live.get(agent_id);
   }
   async switchTo(row,offline,recovering=false) {
     const {agent_id:agent,installation_id:id}=row;
-    if (this.updating||this.jobs.has(agent)) throw problem('session_busy');
+    if (this.revoking||this.jobs.has(agent)) throw problem('session_busy');
     const job={id,controller:new AbortController()};
     const {signal}=job.controller;
     const check=()=>{if(signal.aborted) throw problem('cancelled')};
@@ -355,13 +362,15 @@ export class ManagedConnections {
     let before, touched=false, committed=false;
     try {
       phase('prepare');
+      await this.grantTasks.get(agent)?.catch(()=>{});
+      check();
       let asset;
       if (!offline) {
         try { asset=await this.desktop.invoke('adapter.verify',params,{signal}); }
         catch (e) { if (recovering||!['not_installed','invalid_package'].includes(e.code)) throw e; }
       }
       if (!asset) {
-        if (offline) await this.desktop.invoke('picker.adapter',{}, {signal});
+        if (offline) await this.desktop.invoke('picker.adapter',params, {signal});
         phase(offline?'offline':'download');
         asset=await this.desktop.invoke('adapter.install',{...params,offline},{signal,progress:({received,total})=>{
           job.percent=Math.floor(received*100/total);
@@ -445,6 +454,8 @@ export class ManagedConnections {
       throw error;
     } finally {
       this.jobs.delete(agent);
+      if(this.live.has(agent) && this.applied.get(agent)!==this.directories)
+        this.reconcile(agent).catch(()=>{});
       if (this.errors.get(id)!=='recovery_required') delete this.journal[agent];
       this.save('switches',this.journal);
       this.changed(true);
@@ -475,11 +486,38 @@ export class ManagedConnections {
       if(next.state!=='connected'||next.grants_revision!==revision||
         next.generation!==slot.generation||next.host_ref!==slot.host_ref)throw problem('bad_ready');
       this.live.set(agent,next);
+      this.applied.set(agent,items);
+      this.deferred.delete(agent);
     }catch(e){
+      if(e.code==='wait_confirmation' && !this.revoking){
+        this.deferred.add(agent);
+        throw e;
+      }
       this.live.delete(agent);
       this.errors.set(slot.installation_id,'recovery_required');
       throw e;
     }
+  }
+  resumeGrants(agent){
+    if(this.deferred.has(agent) && !this.jobs.has(agent) && !this.busy(agent) && this.live.has(agent))
+      this.reconcile(agent).catch(()=>{});
+  }
+  // A grant revision belongs to one live generation. Coalesce additions made
+  // during an in-flight update, always reading the latest durable directory set.
+  reconcile(agent,force=false){
+    const current=this.grantTasks.get(agent);
+    if(current)return current;
+    const task=(async()=>{
+      while(this.live.has(agent) && (force||this.applied.get(agent)!==this.directories)){
+        force=false;
+        await this.applyGrants(agent,this.directories);
+      }
+    })().finally(()=>{
+      this.grantTasks.delete(agent);
+      this.changed(true);
+    });
+    this.grantTasks.set(agent,task);
+    return task;
   }
   persist(items){
     const prefs=settings();
@@ -489,45 +527,61 @@ export class ManagedConnections {
     this.directories=items;
   }
   async workspace(agent,removeId,sync=false) {
-    if (this.updating||this.jobs.size) throw problem('session_busy');
+    if (this.revoking || (removeId && (this.jobs.size || this.updating)) ||
+        (agent ? this.jobs.has(agent) : this.updating)) throw problem('session_busy');
     if (agent&&!this.live.has(agent)) throw problem('invalid_request');
-    this.updating=true;
+    if(agent)this.jobs.set(agent,{id:this.live.get(agent).installation_id,phase:sync?'sync':'workspace'});
+    else this.updating=true;
+    this.revoking=!!removeId;
     this.changed();
     try{
+      const roots=removeId?[]:sync?await this.inventory(agent):
+        [directory((await this.desktop.invoke('picker.workspace')).path)];
+      // Rebase after the potentially slow inventory/picker. No await between
+      // reading and persisting, so concurrent imports cannot lose directories.
       const previous=this.directories;
       let items=previous.slice(),workspaceId;
       if(removeId){
         items=items.filter(d=>d.workspace_id!==removeId);
         if(items.length===previous.length)throw problem('invalid_request');
-      }else{
-        const roots=sync?await this.inventory(agent):[directory((await this.desktop.invoke('picker.workspace')).path)];
-        for(const pin of roots){
-          let entry=items.find(d=>d.identity===pin.identity);
-          if(!entry){
-            entry={...pin,workspace_id:randomUUID()};
-            items.push(entry);
-          }else if(entry.offline)items[items.indexOf(entry)]={...pin,workspace_id:entry.workspace_id};
-          workspaceId=entry.workspace_id;
-        }
+      }
+      for(const pin of roots){
+        let entry=items.find(d=>d.identity===pin.identity);
+        if(!entry){
+          entry={...pin,workspace_id:randomUUID()};
+          items.push(entry);
+        }else if(entry.offline)items[items.indexOf(entry)]={...pin,workspace_id:entry.workspace_id};
+        workspaceId=entry.workspace_id;
       }
       for(const d of items)if(!d.offline&&directory(d.path).identity!==d.identity)throw problem('workspace_unavailable');
       const changed=items.length!==previous.length||items.some((item,i)=>previous[i]!==item);
-      // Persist a revocation before contacting hosts. A crash cannot resurrect it.
-      if(removeId){
+      if(changed){
         this.persist(items);
-        this.changed(true);
+        if(removeId)this.changed(true);
       }
-      const targets=[...this.live.keys()].filter(h=>changed||h===agent||!agent);
-      const results=await Promise.allSettled(targets.map(h=>this.applyGrants(h,items)));
-      const failed=results.find(r=>r.status==='rejected');
-      try{
-        if(failed)throw failed.reason;
-        if(!removeId)this.persist(items);
-      }catch(e){
-        if(!removeId&&changed)await Promise.allSettled(targets.filter(h=>this.live.has(h)).map(h=>this.applyGrants(h,previous)));
-        throw e;
+      const required=[];
+      for(const h of this.live.keys()){
+        if(h!==agent && this.jobs.has(h))continue;
+        if(!changed&&agent&&h!==agent)continue;
+        if(!removeId && h==='pi' && this.busy(h)){
+          this.deferred.add(h);
+          if(h===agent)required.push(Promise.reject(problem('wait_confirmation')));
+          continue;
+        }
+        const task=this.reconcile(h,!changed);
+        if(!agent||agent===h)required.push(task);
+        else task.catch(()=>{}); // failure is published against the affected installation
       }
+      const failed=(await Promise.allSettled(required)).find(r=>r.status==='rejected');
+      if(failed)throw failed.reason;
       return {workspaceId};
-    }finally{this.updating=false;this.changed(true)}
+    }finally{
+      if(agent){
+        this.jobs.delete(agent);
+        if(!this.deferred.has(agent)&&this.live.has(agent)&&this.applied.get(agent)!==this.directories)this.reconcile(agent).catch(()=>{});
+      }else this.updating=false;
+      if(removeId)this.revoking=false;
+      this.changed(true);
+    }
   }
 }

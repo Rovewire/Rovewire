@@ -48,6 +48,11 @@ impl DshHost {
         self.writes = Some(writes);
         self
     }
+    #[cfg(feature = "node-core")]
+    pub(crate) fn is_managed(&self) -> bool {
+        self.writes.is_some()
+    }
+
     pub(crate) fn can_write(&self, peer: EndpointId, w: &str) -> bool {
         self.writes
             .as_ref()

@@ -9,6 +9,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { openOwner } from '../../apps/desktop/shared/service/desktop-ipc.mjs';
+import { pathToFileURL } from 'node:url';
 import { stage } from './stage.mjs';
 import { unpack } from './integration.mjs';
 import { here, ip } from './paths.mjs';
@@ -293,3 +295,49 @@ test('development wrapper starts the shared zero-agent service with an explicit 
     assert.equal(spawnSync('/bin/bash',[runner,'stop'],{env,timeout:20000}).status,0);
     assert.deepEqual(await exited,[0,null]);
   });
+
+test('a stalled managed adapter leaves the owner, a second agent and the tagged bridge usable',integration,async t=>{
+  const dir=scratch(t), config=join(dir,'gateway.json');
+  await unpack(zip,dir);
+  const {GatewayTransport}=await import(pathToFileURL(join(dir,'common/dist/index.js')));
+  const env={...process.env,ROVEWIRE_GATEWAY_DATA_DIR:dir};
+  const identity=spawnSync(binary,['bridge','--config',config,'--print-identity'],{cwd:dir,env,encoding:'utf8'}).stdout.trim();
+  assert.match(identity,/^[a-f0-9]{64}$/);
+  writeFileSync(config,JSON.stringify({allowed_peers:[identity],database:join(dir,'core.db'),bind_addr:'127.0.0.1:0',relay:false}));
+  const owner=await openOwner(binary,config,dir,env,()=>{});
+  const link=new GatewayTransport({gatewayCommand:binary,gatewayArgs:['bridge','--config',config,'--attach-only'],
+    cwd:dir,identity,env:{...env,ROVEWIRE_BRIDGE_TAGGED:'1'}});
+  const gate=net.createServer();
+  try{
+    await link.connect();
+    gate.listen(0,ip);
+    await once(gate,'listening');
+    const incoming=once(gate,'connection');
+    const adapter=join(dir,'wait.mjs');
+    writeFileSync(adapter,[
+      "import {connect} from 'node:net';",
+      "process.stdin.once('data',()=>connect("+gate.address().port+",'127.0.0.1').once('data',()=>{",
+      "const bytes=Buffer.from(JSON.stringify({error:'timeout'}));",
+      "const head=Buffer.alloc(4);head.writeUInt32BE(bytes.length);process.stdout.write(Buffer.concat([head,bytes]));",
+      "}));"
+    ].join('\n'));
+    const register=()=>owner.command({op:'host.register',agent_id:'codex',node:process.execPath,adapter,
+      launch:{agent_id:'codex',installation_id:'fixture',runtime_env:'native',schema_version:1,
+        state_dir:dir,token_file:config,installation:{entry_path:process.execPath},
+        listen:{host:ip,port:0},workspaces:[]}});
+    const pending=assert.rejects(register(),{code:'timeout'});
+    const [socket]=await incoming;
+    try{
+      assert.equal((await owner.command({op:'host.status',agent_id:'pi'})).state,'stopped');
+      const requests=Array.from({length:3},()=>link.hostExchange({op:'host.describe',target:{},body:{},request_id:randomUUID()}));
+      for(const reply of await Promise.all(requests))assert.deepEqual(reply.result.hosts,[]);
+      socket.end('release');
+      await pending;
+      assert.equal((await owner.command({op:'host.status',agent_id:'codex'})).state,'stopped');
+    }finally{socket.destroy();}
+  }finally{
+    gate.close();
+    await link.close();
+    await owner.close();
+  }
+});

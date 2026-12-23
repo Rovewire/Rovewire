@@ -27,6 +27,42 @@ const THEME_LABELS = {
   light: '亮色',
 };
 
+export function themePicker(theme,choose) {
+  const entries=Object.entries(THEME_LABELS);
+  const current=Math.max(0,entries.findIndex(([value])=>value===theme));
+  function show(open,index=current){
+    menu.hidden=!open;
+    trigger.setAttribute('aria-expanded',String(open));
+    if(open){
+      options[index].focus({preventScroll:true});
+      reveal(menu,'translateY(-4px)',true);
+    }
+  }
+  const options=entries.map(([value,text])=>el('button',{
+    type:'button',role:'menuitemradio','aria-checked':String(value===theme),tabindex:'-1',
+    class:'popover-option',text,onclick:()=>{show(false);choose?.(value);},
+  }));
+  const menu=el('div',{class:'theme-menu',id:'theme-menu',role:'menu','aria-label':'外观',hidden:true},...options);
+  const trigger=el('button',{id:'theme-select',class:'theme-trigger',type:'button',
+    'aria-label':'外观，'+entries[current][1],'aria-haspopup':'menu','aria-controls':'theme-menu',
+    'aria-expanded':'false',onclick:()=>show(menu.hidden)},entries[current][1],chevronIcon(12));
+  const picker=el('div',{class:'theme-picker',onfocusout:event=>{
+    if(!picker.contains(event.relatedTarget)) show(false);
+  },onkeydown:event=>{
+    const i=options.indexOf(event.target);
+    const n=options.length;
+    if(event.key==='Escape'&&!menu.hidden){
+      show(false);
+      trigger.focus();
+    }else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){
+      show(true,event.key==='Home'?0:event.key==='End'?n-1:i<0?current:(i+n+(event.key==='ArrowDown'?1:-1))%n);
+    }else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }},trigger,menu);
+  return picker;
+}
+
 export function createSidebarView(rootEl, callbacks) {
   let searchOpen = false;
   let previousQuery = '';
@@ -243,12 +279,7 @@ export function createSidebarView(rootEl, callbacks) {
       class: 'popover-panel settings-panel', role: 'group', 'aria-label': '设置',
       onclick: event => event.stopPropagation(),
     },
-    el('label', { class: 'settings-row' },
-      themeIcon(store.theme, 18), '外观',
-      el('select', {
-        id: 'theme-select', 'aria-label': '外观', onchange: e => callbacks.onThemeChange?.(e.target.value),
-      }, ...Object.entries(THEME_LABELS).map(([value, text]) =>
-        el('option', { value, text, selected: value === store.theme })))),
+    el('div', { class: 'settings-row' },themeIcon(store.theme,18), '外观',themePicker(store.theme,callbacks.onThemeChange)),
     el('div', { class: 'settings-environment', text: store.catalog?.environment || '本机' }),
     store.status?.connections && el('button',{type:'button',class:'btn-ghost settings-row',text:'Agent 与连接',onclick:callbacks.onConnections}),
     el('button', {
@@ -335,14 +366,14 @@ export function createSidebarView(rootEl, callbacks) {
         class: 'launch-message mobile-notice',
         role: store.notice.kind === 'error' ? 'alert' : 'status',
         text: store.notice.text,
-      }));
+      },store.notice.retry && el('button',{type:'button',class:'btn-secondary compact',text:'重试',onclick:store.notice.retry})));
     }
 
     if(managed&&idle&&store.catalog&&!store.catalog.sessions.length){
       const agents=managed.installations.filter(r=>r.connected);
       if(agents.length)listChildren.push(el('div',{class:'workspace-empty'},
         ...agents.map(r=>el('div',{},agentIcon(r.label,17),el('span',{text:r.label}),
-          syncButton(r,callbacks.onDirectory,managed.updating))),
+          syncButton(r,callbacks.onDirectory,Boolean(r.phase)))),
         el('button',{type:'button',class:'btn-ghost',text:'添加工作区',disabled:managed.updating,
           onclick:()=>callbacks.onDirectory('workspace')})));
     }

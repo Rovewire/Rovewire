@@ -11,7 +11,24 @@ export function syncButton(row, run, disabled=false) {
 }
 
 const remedies = {
-  external_locked:'请关闭 Codex 桌面和其他正在使用该数据的进程后重试。',
+  external_locked:'目标对话被外部应用占用，请在占用解除后重试，或从会话中分叉。',
+  timeout:'等待宿主响应超时，请检查本机 Agent 后重试。',
+  auth_timeout:'登录验证超时，请在本机 Agent 确认登录后重试。',
+  permission_denied:'访问被拒绝，请检查程序和数据目录的权限后重试。',
+  unauthorized:'授权无效，请重新登录 Agent 后重试。',
+  grant_denied:'当前会话或目录没有所需权限，请重新授权工作区后重试。',
+  provider_denied:'提供商拒绝访问，请检查账号权限或切换模型。',
+  provider_timeout:'提供商响应超时，请重试或切换模型。',
+  provider_unavailable:'模型提供商暂时不可用，请检查服务配置或切换模型。',
+  model_unavailable:'当前模型不可用，请切换到可用模型。',
+  context_length_exceeded:'上下文超出模型限制，请压缩对话或切换到支持更长上下文的模型。',
+  rate_limited:'提供商限制了请求频率，请稍后重试或切换模型。',
+  bad_ready:'宿主未完成启动检查，请确认安装版本后重试。',
+  spawn_failed:'无法启动宿主，请检查安装路径和执行权限后重试。',
+  adapter_failed:'适配器未能启动，请检查安装并重新连接。',
+  disconnected:'宿主连接已断开，请重新连接后重试。',
+  outcome_unknown:'宿主尚未确认结果，请先刷新会话核对进度，避免重复操作。',
+  execution_failed:'宿主执行失败，请检查模型配置与访问权限后重试。',
   store_busy:'会话库正在使用中，请稍后重试。',
   workspace_unavailable:'请选择可访问的项目目录，避开主目录、系统目录和 Agent 配置。',
   inventory_unavailable:'未能读取工作区，请检查 Agent 状态后重试。',
@@ -23,13 +40,21 @@ const remedies = {
   credentials_required:'请检查 Agent 的服务商配置后重试。',
   incompatible_store:'暂时无法安全读取已有会话，请检查版本和数据目录。',
   recovery_required:'连接需要恢复，请退出并重新打开 Rovewire。',
-  session_busy:'仍有任务运行，请等任务结束后重试。',
+  session_busy:'此 Agent 正在处理其他任务，请稍后重试。',
+  wait_confirmation:'此 Agent 正在运行，结束后将继续同步工作区。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
   gateway_unavailable:'本机网关已断开，请重启 Rovewire。',
 };
-const remedy = code => remedies[code] || '连接失败，请检查安装版本和登录状态后重试。';
+export function hostProblem(code, reason='') {
+  const known=Object.hasOwn(remedies,code) && remedies[code];
+  const detail=reason && reason!==code && !/^(?:Host exchange failed|HTTP \d+|[a-z_]+)$/.test(reason) ? reason : '';
+  const message=detail && known && !known.includes(detail) ? detail+' · '+known
+    : known || detail || '宿主未给出详细原因，请检查安装版本和登录状态后重试。';
+  return /^[a-z0-9_-]{1,60}$/i.test(code||'') ? message+'（'+code+'）' : message;
+}
+const remedy = code => hostProblem(code);
 const phaseLabel = {
-  prepare:'正在检查安装', offline:'正在校验离线包', download:'正在下载', drain:'正在检查任务',
+  sync:'正在同步工作区', prepare:'正在检查安装', offline:'正在校验离线包', download:'正在下载', drain:'正在检查任务',
   wait_confirmation:'有任务正在运行，结束后可继续切换。', settle:'正在等待任务结束',
   release:'正在断开原连接', start:'正在连接', commit:'正在保存连接', workspace:'请选择工作目录',
 };
@@ -110,11 +135,11 @@ export class AgentConnectionsView {
       const actions=el('div',{class:'agent-actions'});
       if (r.phase) {
         if (r.phase==='wait_confirmation') actions.append(button('继续切换','confirm',r.id));
-        if (r.phase!=='workspace') actions.append(button('取消','cancel',r.id));
+        if (!['workspace','sync'].includes(r.phase)) actions.append(button('取消','cancel',r.id));
       } else if (r.ignored) actions.append(button('恢复','restore',r.id,busy));
       else if (r.connected) actions.append(syncButton(r,async(action,id)=>{
         if(await this.model.act(action,id)&&this.welcome)this.dialog.close();
-      },busy||data.updating));
+      },busy));
       else if (!r.connected) {
         if (!r.missing) actions.append(button('离线导入','offline',r.id,busy));
         actions.append(button('忽略','ignore',r.id,busy));

@@ -84,28 +84,32 @@ export async function connectDesktop(path) {
     if (!pending.size) socket.setTimeout(0);
     return reply;
   }
-  // The pipe carries at most one native operation plus its advisory cancellation.
-  let tail = Promise.resolve();
-  function invoke(method, params = {}, {signal, progress} = {}) {
-    const task = tail.then(async () => {
+  async function invoke(method, params = {}, {signal, progress} = {}) {
+    if (signal?.aborted) throw failure('cancelled');
+    const id = String(++serial);
+    let cancelled=false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled=true;
+      const bytes = Buffer.from(JSON.stringify({type:'cancel',id}));
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(bytes.length);
+      if (!socket.destroyed) socket.write(Buffer.concat([size,bytes]));
+    };
+    // Keep the decoder slot for a late result but release this transaction.
+    const timer=method.startsWith('picker.') ? undefined : setTimeout(()=>{
+      cancel();
+      const waiter=pending.get(id);
+      if(waiter)waiter.progress=undefined;
+      waiter?.reject(failure(signal?.aborted?'cancelled':'timeout'));
+    }, method==='adapter.install'?120000:30000);
+    signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      const msg = await send({type:'request',id,method,params},progress);
       if (signal?.aborted) throw failure('cancelled');
-      const id = String(++serial);
-      const cancel = () => {
-        const bytes = Buffer.from(JSON.stringify({type:'cancel',id}));
-        const size = Buffer.alloc(4);
-        size.writeUInt32BE(bytes.length);
-        if (!socket.destroyed) socket.write(Buffer.concat([size,bytes]));
-      };
-      signal?.addEventListener('abort',cancel,{once:true});
-      try {
-        const msg = await send({type:'request',id,method,params},progress);
-        if (signal?.aborted) throw failure('cancelled');
-        if (msg.type === 'error') throw failure(msg.code);
-        return msg.result;
-      } finally { signal?.removeEventListener('abort',cancel); }
-    });
-    tail = task.catch(()=>{});
-    return task;
+      if (msg.type === 'error') throw failure(msg.code);
+      return msg.result;
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort',cancel); }
   }
   return {
     socket, invoke: capabilities.includes('discovery.scan') ? invoke : undefined,
@@ -130,11 +134,13 @@ const failure = code => Object.assign(Error(code),{code});
 // mutate managed hosts. A lost frame invalidates the entire owner connection.
 export async function openOwner(gateway, config, cwd, env, lost) {
   const child = spawn(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
-  let buffer = Buffer.alloc(0), current, closed = false;
+  let buffer = Buffer.alloc(0), serial = 0, closed = false;
+  const pending = new Map();
   function disconnected() {
     if (closed) return;
     closed = true;
-    current?.reject(failure('gateway_unavailable'));
+    for (const waiter of pending.values()) waiter.reject(failure('gateway_unavailable'));
+    pending.clear();
     child.stdin.destroy();
     lost();
   }
@@ -145,44 +151,56 @@ export async function openOwner(gateway, config, cwd, env, lost) {
   child.stdout.on('data', chunk => {
     try {
       buffer = Buffer.concat([buffer,chunk]);
-      if (buffer.length < 4) return;
-      const length = buffer.readUInt32BE();
-      if (!current || !length || length > limit || buffer.length > length+4) return disconnected();
-      if (buffer.length < length+4) return;
-      const value = JSON.parse(buffer.subarray(4));
-      buffer = Buffer.alloc(0);
-      if (value.error) current.reject(failure(value.error));
-      else current.resolve(value);
-      current = undefined;
+      while (buffer.length >= 4) {
+        const length = buffer.readUInt32BE();
+        if (!length || length > limit) return disconnected();
+        if (buffer.length < length+4) return;
+        const value = JSON.parse(buffer.subarray(4, length+4));
+        buffer = buffer.subarray(length+4);
+        const id = value.control_id ?? 0;
+        delete value.control_id;
+        const waiter = pending.get(id);
+        if (!waiter) {
+          // An expired command may complete after its caller started rollback.
+          if (Number.isSafeInteger(id) && id > 0 && id <= serial) continue;
+          return disconnected();
+        }
+        pending.delete(id);
+        if (value.error) waiter.reject(failure(value.error));
+        else waiter.resolve(value);
+      }
     } catch { disconnected(); }
   });
   async function exchange(command) {
     if (closed) throw failure('gateway_unavailable');
-    const pending = current = Promise.withResolvers();
-    const deadline = setTimeout(disconnected,command?.op==='host.register'?155000:90000);
+    const id = command ? ++serial : 0;
+    const waiter = Promise.withResolvers();
+    pending.set(id, waiter);
+    // The owner's own startup timeout expires first, leaving this pipe usable
+    // for status and rollback. Never tear down other agents on a slow request.
+    const deadline = setTimeout(() => {
+      if (!command) return disconnected();
+      pending.delete(id);
+      waiter.reject(failure('timeout'));
+    }, command?.op === 'host.register' ? 155000 : 90000);
     try {
       if (command) {
-        const bytes = Buffer.from(JSON.stringify(command));
+        const bytes = Buffer.from(JSON.stringify({...command,control_id:id}));
         const size = Buffer.alloc(4);
         size.writeUInt32BE(bytes.length);
         child.stdin.write(Buffer.concat([size,bytes]));
       }
-      return await pending.promise;
+      return await waiter.promise;
     } finally { clearTimeout(deadline); }
   }
   await exchange();
-  let queue = Promise.resolve();
   return {
-    command(input) {
-      const result = queue.then(()=>exchange(input));
-      queue = result.catch(()=>{});
-      return result;
-    },
+    command: exchange,
     async close() {
       if (closed) return;
-      await queue;
-      if (closed) return;
       closed = true;
+      for (const waiter of pending.values()) waiter.reject(failure('gateway_unavailable'));
+      pending.clear();
       const exit = once(child,'close');
       child.stdin.end();
       const deadline = setTimeout(()=>child.kill(),15000);

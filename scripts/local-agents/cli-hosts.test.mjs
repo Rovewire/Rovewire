@@ -316,3 +316,19 @@ test('native sessions rebind by installation and handle without promoting read-o
     assert.equal(store.restoreBinding({...pointer,mode:'continue'}).mode,'read');
   }
 });
+
+test('provider failures retain their bounded code and offer a model switch only on the matching turn',()=>{
+  for(const code of ['provider_timeout','authentication_required','model_unavailable','rate_limited',
+    'context_length_exceeded','provider_denied','provider_unavailable']){
+    const gap={kind:'gap.recorded',entity_id:'t',cursor:'99',payload:{
+      path:'/provider',disposition:'not_recorded',recoverable:true,required:false,code,reason:'private'}};
+    const failed={kind:'turn.changed',cursor:'100',payload:{turn_id:'t',status:'failed'}};
+    const project=(a,b)=>buildTimelineSegments(renderHistoryRecords([a,b])).segments[0];
+    const segment=project(gap,failed);
+    assert.equal(segment.switchModel,true);
+    assert.ok(segment.text.includes(code));
+    assert.doesNotMatch(segment.text,/private|本轮执行失败/);
+    assert.equal(project({...gap,entity_id:'other'},failed).switchModel,undefined);
+    assert.equal(project({...gap,cursor:'98'},failed).switchModel,undefined);
+  }
+});

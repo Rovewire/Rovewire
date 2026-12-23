@@ -35,6 +35,14 @@ struct Harness {
 }
 
 impl DesktopPlatform for Harness {
+    fn worker() -> io::Result<Self> {
+        Ok(Self {
+            os: isolated()?,
+            data: std::env::temp_dir(),
+            opens: Cell::new(0),
+            descendant: RefCell::new(None),
+        })
+    }
     fn sha256(&self, bytes: &[u8]) -> io::Result<String> {
         self.os.sha256(bytes)
     }

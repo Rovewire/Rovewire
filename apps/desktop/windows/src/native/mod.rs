@@ -118,6 +118,9 @@ impl Drop for Windows {
 }
 
 impl DesktopPlatform for Windows {
+    fn worker() -> io::Result<Self> {
+        Self::new()
+    }
     fn picker(&self, method: &str) -> io::Result<Option<PathBuf>> {
         capabilities::pick(method)
     }

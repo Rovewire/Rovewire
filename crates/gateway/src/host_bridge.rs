@@ -145,7 +145,21 @@ enum LocalRequest<'a> {
 impl LocalRequest<'_> {
     fn response_start_timeout(&self) -> Duration {
         match self {
-            Self::Submit { .. } => SUBMIT_TIMEOUT,
+            Self::Submit { .. } | Self::Open { .. } | Self::Read { .. } => SUBMIT_TIMEOUT,
+            Self::HostExchange { exchange, .. }
+                if matches!(
+                    exchange["op"].as_str(),
+                    Some(
+                        "session.bind"
+                            | "history.page"
+                            | "sync.pull"
+                            | "sync.snapshot"
+                            | "state.read"
+                    )
+                ) =>
+            {
+                SUBMIT_TIMEOUT
+            }
             _ => RPC_TIMEOUT,
         }
     }
@@ -512,7 +526,7 @@ struct Inner {
     jobs: Arc<()>,
     settings: Arc<PiHostSettings>,
     bridge: PiBridge,
-    sessions: Mutex<HashMap<String, AdapterBinding>>,
+    sessions: Arc<Mutex<HashMap<String, AdapterBinding>>>,
     host_ref: Mutex<Option<String>>,
     outbox: PathBuf,
 }
@@ -551,12 +565,25 @@ impl HostRuntime {
                 settings,
                 jobs: Arc::new(()),
                 bridge,
-                sessions: Mutex::new(HashMap::new()),
+                sessions: Arc::default(),
                 host_ref: Mutex::new(None),
                 outbox,
             }),
             Vec::new(),
         ))
+    }
+
+    // Additive grants replace the authorization snapshot, not the instance.
+    // Keep in-flight binding updates and job pins visible to the new snapshot.
+    pub(crate) fn with_grants(&self, settings: Arc<PiHostSettings>) -> Result<Self, GatewayError> {
+        if !self.managed() || self.settings().instance_id() != settings.instance_id() {
+            return Err(GatewayError::unavailable());
+        }
+        let mut next = Self::attach(settings, true)?;
+        let inner = Arc::get_mut(&mut next.0).ok_or_else(GatewayError::unavailable)?;
+        inner.sessions = self.0.sessions.clone();
+        inner.jobs = self.0.jobs.clone();
+        Ok(next)
     }
 
     pub fn group(settings: &[Arc<PiHostSettings>]) -> Result<Option<Self>, GatewayError> {
@@ -941,7 +968,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_turn_submissions_wait_for_pi_settlement() {
+    fn session_loading_and_submission_have_extended_deadlines() {
         let submit = LocalRequest::Submit {
             session_id: "session",
             request_id: "request",
@@ -951,6 +978,12 @@ mod tests {
         };
         assert_eq!(submit.response_start_timeout(), Duration::from_secs(90));
         assert_eq!(LocalRequest::Catalog.response_start_timeout(), RPC_TIMEOUT);
+        let read = LocalRequest::Read {
+            session_id: "s",
+            after_native_position: 0,
+            max_entries: 128,
+        };
+        assert_eq!(read.response_start_timeout(), SUBMIT_TIMEOUT);
     }
 
     #[test]

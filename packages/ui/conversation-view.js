@@ -172,6 +172,10 @@ export function createConversationView(rootEl, callbacks) {
     if (stickyBottom) scrollToBottom();
   }
 
+  function retryButton(notice) {
+    return notice?.retry && el('button',{type:'button',class:'btn-secondary compact',text:'重试',onclick:notice.retry});
+  }
+
   function renderEmptyStage(store) {
     const hint = workbenchHint(store.status);
     return el('div', { class: 'empty-stage' },
@@ -184,7 +188,7 @@ export function createConversationView(rootEl, callbacks) {
           class: 'launch-message',
           role: store.notice.kind === 'error' ? 'alert' : 'status',
           text: store.notice.text,
-        })
+        },retryButton(store.notice))
       )
     );
   }
@@ -586,6 +590,7 @@ export function createConversationView(rootEl, callbacks) {
       key,
       session.hasMore ? 1 : 0,
       session.mode || '',
+      canSwitchSessionModel(session) ? 1 : 0,
       session.capabilities?.changes === false ? 0 : 1,
       emptyFlag,
       segParts.join('|'),
@@ -647,7 +652,10 @@ export function createConversationView(rootEl, callbacks) {
         const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
         nodes.push(el('div', {
           class: `composer-notice is-${tone}`, role: 'status', 'data-turn-status': seg.status, text: seg.text,
-        }));
+        }, seg.switchModel && canSwitchSessionModel(session) && el('button',{
+          type:'button',class:'btn-secondary compact',text:'切换模型',
+          onclick:event=>{event.stopPropagation();callbacks.onSwitchModel?.(session.key);},
+        })));
       } else if (seg.type === 'process-group') {
         nodes.push(renderProcessGroup(seg, store, session.key));
       } else if (seg.type === 'file-changes') {
@@ -1424,7 +1432,7 @@ export function createConversationView(rootEl, callbacks) {
         el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · 模型' }),
         canSwitch && isHostDefaultScope && el('div', { class: 'popover-warn-banner' },
           alertIcon(13), el('span', { text: '切换后，此 Agent 新建会话也会使用这个模型。' })),
-        !modelState?.loading && !modelState?.error && el('div', { class: 'model-option-list' },
+        (!modelState?.loading || models.length>0) && el('div', { class: 'model-option-list' },
           ...available.map(m => {
             const selected = m === current;
             const levels = canSetEffort && m.efforts?.length > 0;
@@ -1442,6 +1450,10 @@ export function createConversationView(rootEl, callbacks) {
             m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
               : selected && el('span', { class: 'model-level-label' }, level ? effortName(level) : '当前', checkIcon(13)),
             !disabled && levels && chevronIcon(13));
+          }),
+          canSwitch && modelState?.hasMore && modelState.next && el('button',{
+            type:'button',class:'popover-option',text:'加载更多模型',disabled:modelState.loading,
+            onclick:()=>callbacks.onMoreModels?.(session.key,modelState.next),
           })),
         !available.length && !canSwitch && el('div', { class: 'popover-label', text: [label, level && effortName(level)].filter(Boolean).join(' · ') }),
         message && el('div', { class: 'trigger-note', text: message }));
@@ -1541,6 +1553,7 @@ export function createConversationView(rootEl, callbacks) {
           'div',
           { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
           el('span', { class: 'composer-notice-text', text: store.notice.text }),
+          retryButton(store.notice),
           el(
             'button',
             {

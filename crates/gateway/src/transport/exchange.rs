@@ -250,16 +250,12 @@ impl Route<'_> {
             .ok_or("grant_denied")
     }
     fn grant(&self, h: &str, w: &str, op: &str) -> bool {
-        // Managed Pi uses generation-scoped host refs. Its workspace writer
-        // can resolve its own blocking native dialog. Never grant by prefix.
-        let dialog = matches!(op, "interaction.read" | "interaction.respond")
-            && !w.is_empty()
-            && self.connection(h).is_ok_and(|conn| {
-                matches!(&*conn,LocalConnection::Executor(rt) if rt.managed())
-                    && conn.permits(self.link.conn.remote_id(), w, true, false)
-            });
+        // Dynamic references cannot appear in the static startup grants.
+        // Resolve the live generation and its actual workspace writer instead.
         !restricted(op)
-            || dialog
+            || self
+                .connection(h)
+                .is_ok_and(|conn| conn.managed_control(self.link.conn.remote_id(), w, op))
             || self.rt.grants.iter().any(|g| {
                 g.host == h
                     && (w.is_empty() || g.workspace == w)
@@ -606,6 +602,12 @@ impl Route<'_> {
             )?
         }
         if !self.grant(h, w, op) || write && bound.as_ref().is_some_and(|b| b.mode != "continue") {
+            return Err("grant_denied");
+        }
+        if matches!(op, "model.select" | "reasoning.select")
+            && conn.managed_control(remote, w, op)
+            && x.body["scope"] != "session"
+        {
             return Err("grant_denied");
         }
         let mut profile = self.describe(h, x).await?;

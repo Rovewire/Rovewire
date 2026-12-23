@@ -438,7 +438,7 @@ impl Peer {
             .try_acquire()
             .map_err(|_| GatewayError::overloaded("outbound call limit reached"))?;
         let bytes = encode(&request, MAX_REQUEST_BYTES)?;
-        deadline(link.deadline, async {
+        deadline(request_deadline(link, &request), async {
             let (mut send, mut receive) = link
                 .conn
                 .open_bi()
@@ -558,6 +558,19 @@ async fn serve_link(link: Arc<Link>, state: Arc<State>, _slot: OwnedSemaphorePer
     }
 }
 
+fn request_deadline(link: &Link, request: &ApiRequest) -> Duration {
+    if let ApiRequest::HostExchange(x) = request
+        && matches!(
+            x.op.as_str(),
+            "session.bind" | "history.page" | "sync.pull" | "sync.snapshot" | "state.read"
+        )
+        && link.deadline == DEFAULT_DEADLINE
+    {
+        return Duration::from_secs(105);
+    }
+    link.deadline
+}
+
 async fn serve_call(
     link: Arc<Link>,
     state: Arc<State>,
@@ -572,7 +585,13 @@ async fn serve_call(
     )
     .await;
     let result = match request {
-        Ok(request) => deadline(link.deadline, dispatch(&link, &state, request)).await,
+        Ok(request) => {
+            deadline(
+                request_deadline(&link, &request),
+                dispatch(&link, &state, request),
+            )
+            .await
+        }
         Err(error) if error.code == ErrorCode::Disconnected => return,
         Err(error) => Err(error),
     };

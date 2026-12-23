@@ -678,10 +678,17 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
     tokio::pin!(control_stop);
     #[cfg(feature = "node-core")]
-    let mut hosts = rovewire_gateway::HostControl::new(handle.clone());
+    let hosts = ["codex", "pi", "dsh", "claude-code", "antigravity"].map(|agent| {
+        (
+            agent,
+            Arc::new(tokio::sync::Mutex::new(rovewire_gateway::HostControl::new(
+                handle.clone(),
+            ))),
+        )
+    });
     if owned {
         #[cfg(feature = "node-core")]
-        let input = owner_commands(&mut hosts);
+        let input = owner_commands(&hosts);
         #[cfg(not(feature = "node-core"))]
         let input = stdin_closed();
         tokio::select! {
@@ -700,7 +707,9 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     // closed connection instead.
     listeners.shutdown().await;
     #[cfg(feature = "node-core")]
-    hosts.shutdown().await;
+    for (_, host) in hosts {
+        host.lock().await.shutdown().await;
+    }
     {
         let notifier = LifecycleNotifier {
             gateway_instance: &fingerprint,
@@ -734,28 +743,59 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
 }
 
 #[cfg(feature = "node-core")]
-async fn owner_commands(hosts: &mut rovewire_gateway::HostControl) {
+type AgentControl = Arc<tokio::sync::Mutex<rovewire_gateway::HostControl>>;
+
+#[cfg(feature = "node-core")]
+async fn owner_commands(hosts: &[(&str, AgentControl)]) {
+    use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut input = tokio::io::stdin();
     let mut output = tokio::io::stdout();
-    while let Ok(size) = input.read_u32().await {
-        if size > 1024 * 1024 {
-            break;
-        }
-        let mut data = vec![0; size as usize];
-        if input.read_exact(&mut data).await.is_err() {
-            break;
-        }
-        let Ok(request) = serde_json::from_slice(&data) else {
-            break;
+    let mut replies = JoinSet::<Value>::new();
+    loop {
+        // Keep the partial read alive when another agent finishes first.
+        let read = async {
+            let size = input.read_u32().await.ok()?;
+            if !(1..=1048576).contains(&size) {
+                return None;
+            }
+            let mut data = vec![0; size as usize];
+            input.read_exact(&mut data).await.ok()?;
+            serde_json::from_slice::<Value>(&data).ok()
         };
-        let response = hosts.command(request).await.to_string();
-        if output.write_u32(response.len() as u32).await.is_err()
-            || output.write_all(response.as_bytes()).await.is_err()
-            || output.flush().await.is_err()
-        {
-            break;
-        }
+        tokio::pin!(read);
+        let mut request = loop {
+            tokio::select! {
+                frame = &mut read, if replies.len() < 32 => match frame {
+                    Some(request) => break request,
+                    None => return,
+                },
+                reply = replies.join_next(), if !replies.is_empty() => {
+                    let Some(Ok(reply)) = reply else { return };
+                    let bytes = reply.to_string();
+                    if output.write_u32(bytes.len() as u32).await.is_err()
+                        || output.write_all(bytes.as_bytes()).await.is_err()
+                        || output.flush().await.is_err() { return; }
+                }
+            }
+        };
+        let control = hosts
+            .iter()
+            .find(|(agent, _)| request["agent_id"] == *agent)
+            .map(|(_, host)| host.clone());
+        let id = request
+            .as_object_mut()
+            .and_then(|obj| obj.remove("control_id"));
+        replies.spawn(async move {
+            let mut reply = match control {
+                Some(host) => host.lock().await.command(request).await,
+                None => json!({"error":"invalid_request"}),
+            };
+            if let Some(id) = id {
+                reply["control_id"] = id;
+            }
+            reply
+        });
     }
 }
 #[cfg(not(feature = "node-core"))]

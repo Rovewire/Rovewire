@@ -29,6 +29,10 @@ pub trait OwnedService {
 }
 
 pub trait DesktopPlatform {
+    /// Construct thread-local platform state without transferring OS handles.
+    fn worker() -> io::Result<Self>
+    where
+        Self: Sized;
     type Guard;
     type Service: OwnedService;
 

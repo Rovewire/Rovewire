@@ -7,6 +7,8 @@
  * shell only requires swapping this module for an IPC transport.
  */
 
+import { hostProblem } from './agent-connections.js';
+
 export function createHttpTransport({ baseUrl = '' } = {}) {
   const prefix = baseUrl.replace(/\/+$/, '');
 
@@ -50,6 +52,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     if (!res.ok) {
       const err = new Error(data.body?.message || data.message || `HTTP ${res.status}`);
       err.code = data.body?.code || data.code || (res.status === 404 ? 'not_found' : 'http_error');
+      err.message = hostProblem(err.code, err.message);
       err.effect = data.effect;
       err.status = res.status;
       err.data = data;
@@ -103,12 +106,12 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post('/api/sessions/create', body);
     },
 
-    bindSession({ host, workspaceId, nativeHandle, title, mode }) {
-      return post('/api/sessions/bind', { requestId:crypto.randomUUID(), host, workspaceId, nativeHandle, title, mode });
+    bindSession({ host, workspaceId, nativeHandle, title, mode, signal }) {
+      return requestJson('POST','/api/sessions/bind', { requestId:crypto.randomUUID(), host, workspaceId, nativeHandle, title, mode },signal);
     },
 
-    getSnapshot(sessionKey) {
-      return get(`/api/sessions/${encodeURIComponent(sessionKey)}/snapshot`);
+    getSnapshot(sessionKey, signal) {
+      return requestJson('GET',`/api/sessions/${encodeURIComponent(sessionKey)}/snapshot`,undefined,signal);
     },
 
     forkSession(sessionKey) {
