@@ -281,6 +281,8 @@ export function createSidebarView(rootEl, callbacks) {
     },
     el('div', { class: 'settings-row' },themeIcon(store.theme,18), '外观',themePicker(store.theme,callbacks.onThemeChange)),
     el('div', { class: 'settings-environment', text: store.catalog?.environment || '本机' }),
+    store.status?.connections?.adapters && el('button',{type:'button',class:'btn-ghost settings-row',
+      text:'适配器更新',onclick:callbacks.onAdapterUpdates}),
     store.status?.connections && el('button',{type:'button',class:'btn-ghost settings-row',text:'Agent 与连接',onclick:callbacks.onConnections}),
     el('button', {
       id: 'sidebar-diag-btn', class: 'btn-ghost settings-row', type: 'button',

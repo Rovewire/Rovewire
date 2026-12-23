@@ -33,6 +33,7 @@ const remedies = {
   workspace_unavailable:'请选择可访问的项目目录，避开主目录、系统目录和 Agent 配置。',
   inventory_unavailable:'未能读取工作区，请检查 Agent 状态后重试。',
   download_failed:'下载失败，请检查网络或导入官方离线包。',
+  installation_io:'无法写入适配器，请检查磁盘空间和目录权限。',
   invalid_package:'安装包校验失败，请重新下载对应的官方 ZIP。',
   invalid_host_binary:'无法识别这个安装，请重新扫描或选择正确的程序文件。',
   incompatible_kernel:'版本不兼容，请更新 Agent 后重新扫描。',
@@ -99,13 +100,15 @@ export class AgentConnectionsView {
     this.model.update(status.connections);
     if (status.connections.showOnboarding) this.open(true);
   }
-  open(welcome=false) {
+  open(welcome=false,settings=false) {
+    this.settings=settings;
     this.welcome=welcome;
     this.model.error='';
     this.render();
     if (!this.dialog.open) this.dialog.showModal();
     reveal(this.dialog,'translateY(8px)');
-    void this.model.act('scan');
+    if (!settings) void this.model.act('scan');
+    else void this.model.act('check-updates');
   }
   async close() {
     if (this.welcome && this.model.data.showOnboarding && !await this.model.act('later')) return;
@@ -125,44 +128,79 @@ export class AgentConnectionsView {
       },
     });
     const list=el('div',{class:'agent-list','aria-live':'polite'});
-    const rows=[...data.installations].sort((a,b)=>Number(a.ignored)-Number(b.ignored)||a.label.localeCompare(b.label));
-    if (!rows.length) list.append(el('p',{class:'agent-empty',text:data.scanning?'正在查找本机安装…':'未发现支持的安装。可手动选择程序或软件包入口。'}));
-    for (const r of rows) {
-      const busy=rows.some(x=>x.agent===r.agent && x.phase);
-      const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
-        :r.phase?phaseLabel[r.phase]+(r.phase==='download'?' '+(r.percent||0)+'%':'')
-        :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':'';
-      const actions=el('div',{class:'agent-actions'});
-      if (r.phase) {
-        if (r.phase==='wait_confirmation') actions.append(button('继续切换','confirm',r.id));
-        if (!['workspace','sync'].includes(r.phase)) actions.append(button('取消','cancel',r.id));
-      } else if (r.ignored) actions.append(button('恢复','restore',r.id,busy));
-      else if (r.connected) actions.append(syncButton(r,async(action,id)=>{
-        if(await this.model.act(action,id)&&this.welcome)this.dialog.close();
-      },busy));
-      else if (!r.connected) {
-        if (!r.missing) actions.append(button('离线导入','offline',r.id,busy));
-        actions.append(button('忽略','ignore',r.id,busy));
+    const updates=data.adapters;
+    const updating=updates?.rows.some(a=>a.percent!=null);
+    const all=updates?.rows.some(a=>a.available) &&
+      button('全部更新','update','all',updating||updates.checking,'btn-secondary');
+    const update=a=>a?.percent!=null?el('span',{class:'agent-state',text:'正在更新 '+a.percent+'%'})
+      :a?.available&&button(a.error?'重试':'有新版本 '+a.latest,'update',a.id,updates.checking,'btn-secondary');
+    const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
+      :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:this.settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
+    const footer=el('div',{class:'agent-footer'},el('span',{role:'status',class:'agent-error',text:error||''}),
+      button(this.welcome&&data.showOnboarding?'稍后配置':'完成','close'));
+    if (this.settings && updates) {
+      const names={dsh:'DSH',pi:'Pi',codex:'Codex','claude-code':'Claude Code',antigravity:'Antigravity'};
+      for (const a of updates.rows) {
+        const version=a.current?'已安装 '+a.current:'未安装';
+        list.append(el('div',{class:'agent-row'},
+          el('div',{class:'agent-choice'},agentIcon(names[a.id],28),
+            el('div',{class:'agent-copy'},el('strong',{text:names[a.id]}),
+              el('span',{class:'agent-state',text:version+(a.active&&a.active!==a.current?' · 运行中 '+a.active:'')+
+                (a.available||!a.current&&a.latest?' · 可用 '+a.latest:'')}),
+              a.notes&&el('span',{class:'agent-path',text:a.notes}),result(a))),
+          update(a)));
       }
-      list.append(el('div',{class:'agent-row'},
-        el('button',{class:'agent-choice',type:'button',disabled:r.ignored||r.missing||r.connected||busy,
-          dataset:{focus:'connect'+r.id},onclick:()=>this.model.act('connect',r.id)},
-          agentIcon(r.label,28),
-          el('span',{class:'agent-copy'},el('strong',{text:r.label+(r.version?'  '+r.version:'')}),
-            el('span',{class:'agent-path',title:r.path,text:r.path}),
-            status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
-            r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)}))),
-        actions));
+      this.dialog.replaceChildren(
+        el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
+          el('h1',{id:'connections-title',text:'适配器更新'}),
+          el('p',{text:'更新后将在下次连接时生效，当前会话可继续使用。'}))),
+        el('div',{class:'agent-tools'},
+          updates.builtin&&el('span',{role:'status',class:'agent-state',
+            text:updates.invalid?'当前使用内置清单 · 索引校验失败':'当前使用内置清单'}),
+          updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all),
+        list,footer);
+    } else {
+      const rows=[...data.installations].sort((a,b)=>Number(a.ignored)-Number(b.ignored)||a.label.localeCompare(b.label));
+      if (!rows.length) list.append(el('p',{class:'agent-empty',text:data.scanning?'正在查找本机安装…':'未发现支持的安装。可手动选择程序或软件包入口。'}));
+      for (const r of rows) {
+        const busy=rows.some(x=>x.agent===r.agent && x.phase);
+        const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
+          :r.phase?phaseLabel[r.phase]+(r.phase==='download'?' '+(r.percent||0)+'%':'')
+          :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':'';
+        const actions=el('div',{class:'agent-actions'});
+        const adapter=updates?.rows.find(a=>a.id===r.agent);
+        if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
+        if (r.phase) {
+          if (r.phase==='wait_confirmation') actions.append(button('继续切换','confirm',r.id));
+          if (!['workspace','sync'].includes(r.phase)) actions.append(button('取消','cancel',r.id));
+        } else if (r.ignored) actions.append(button('恢复','restore',r.id,busy));
+        else if (r.connected) actions.append(syncButton(r,async(action,id)=>{
+          if(await this.model.act(action,id)&&this.welcome)this.dialog.close();
+        },busy));
+        else if (!r.connected) {
+          if (!r.missing) actions.append(button('离线导入','offline',r.id,busy));
+          actions.append(button('忽略','ignore',r.id,busy));
+        }
+        list.append(el('div',{class:'agent-row'},
+          el('button',{class:'agent-choice',type:'button',disabled:r.ignored||r.missing||r.connected||busy,
+            dataset:{focus:'connect'+r.id},onclick:()=>this.model.act('connect',r.id)},
+            agentIcon(r.label,28),
+            el('span',{class:'agent-copy'},el('strong',{text:r.label+(r.version?'  '+r.version:'')}),
+              el('span',{class:'agent-path',title:r.path,text:r.path}),
+              status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
+              r.connected && result(adapter),
+              r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)}))),
+          actions));
+      }
+      this.dialog.replaceChildren(
+        el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
+          el('h1',{id:'connections-title',text:this.welcome?'连接本机 Agent':'Agent 与连接'}),
+          el('p',{text:'连接后可同步工作区，或只添加一个文件夹。已连接的 Agent 可读写导入的目录。'}))),
+        el('div',{class:'agent-tools'},all,rows.some(r=>r.connected)&&button('添加工作区','workspace',null,data.updating),button(data.scanning?'扫描中…':'重新扫描','scan',null,data.scanning),
+          button('手动添加','add',null,data.scanning,'btn-secondary')),
+        list,
+        footer);
     }
-    this.dialog.replaceChildren(
-      el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
-        el('h1',{id:'connections-title',text:this.welcome?'连接本机 Agent':'Agent 与连接'}),
-        el('p',{text:'连接后可同步工作区，或只添加一个文件夹。已连接的 Agent 可读写导入的目录。'}))),
-      el('div',{class:'agent-tools'},rows.some(r=>r.connected)&&button('添加工作区','workspace',null,data.updating),button(data.scanning?'扫描中…':'重新扫描','scan',null,data.scanning),
-        button('手动添加','add',null,data.scanning,'btn-secondary')),
-      list,
-      el('div',{class:'agent-footer'},el('span',{role:'status',class:'agent-error',text:error||''}),
-        button(this.welcome&&data.showOnboarding?'稍后配置':'完成','close')));
     list.scrollTop=scroll;
     if (active) [...this.dialog.querySelectorAll('button')].find(b=>b.dataset.focus===active)?.focus({preventScroll:true});
   }

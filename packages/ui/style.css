@@ -3121,6 +3121,7 @@ button, input, select, textarea { accent-color: var(--accent); }
   color: var(--text-secondary); font-size: 13px; line-height: 1.6;
 }
 .agent-heading p { margin: 4px 0 0; }
+.agent-tools, .agent-actions { flex-wrap: wrap; }
 .agent-tools { margin: 20px 0 12px; justify-content: flex-end; }
 .agent-list {
   overflow: auto; background: var(--surface-l1);

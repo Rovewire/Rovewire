@@ -145,12 +145,13 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                             Err("picker_required")
                                         }
                                         "adapter.install" | "adapter.verify" => {
-                                            crate::adapters::acquire(
+                                            crate::adapters::acquire_selected(
                                                 &platform,
                                                 &data,
                                                 &agent,
                                                 method == "adapter.install",
                                                 path.as_deref(),
+                                                params.get("asset").filter(|v| !v.is_null()),
                                                 &mut progress,
                                             )
                                         }

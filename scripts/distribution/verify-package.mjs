@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -24,8 +24,20 @@ async function reference(dir, integration) {
   await stage(dir, integration);
   const files = new Map();
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
-  for (const name of ['cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
+  for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
     'paths','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+  const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
+  const keys=keyFiles.map(file=>{
+    const pem=readFileSync(file,'utf8');
+    assert.ok(pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'));
+    const key=createPublicKey(pem);
+    assert.equal(key.asymmetricKeyType,'ed25519');
+    return key.export({format:'pem',type:'spki'});
+  });
+  const module='service/adapter-updates.mjs';
+  const code=files.get(module).toString();
+  assert.ok(code.includes('const trusted = [];'));
+  files.set(module,Buffer.from(code.replace('const trusted = [];','const trusted = '+JSON.stringify(keys)+';')));
   for (const [route] of webAssets()) if (route !== '/') add('web'+route);
   add('service/integration.json');
   add('service/common/package.json');

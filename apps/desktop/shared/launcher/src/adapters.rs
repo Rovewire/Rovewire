@@ -1,5 +1,5 @@
 //! The v1 producer uses only stored entries. Parse local headers only after
-//! authenticating the entire archive against the compiled-in catalog.
+//! authenticating the entire archive against the built-in catalog or a service-authenticated release.
 use crate::platform::DesktopPlatform;
 use serde_json::{Value, json};
 use std::{
@@ -70,12 +70,55 @@ pub fn acquire(
     agent: &str,
     install: bool,
     offline: Option<&Path>,
+    progress: impl FnMut(usize, usize) -> io::Result<()>,
+) -> Result<Value> {
+    acquire_selected(platform, data, agent, install, offline, None, progress)
+}
+
+// Only the authenticated Local Service can supply a verified release.
+// Never accept download locations, directory names or entry points over IPC.
+pub fn acquire_selected(
+    platform: &impl DesktopPlatform,
+    data: &Path,
+    agent: &str,
+    install: bool,
+    offline: Option<&Path>,
+    selected: Option<&Value>,
     mut progress: impl FnMut(usize, usize) -> io::Result<()>,
 ) -> Result<Value> {
     let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
-    let asset = &catalog["adapters"][agent]["artifacts"][0];
-    let sha = asset["sha256"].as_str().ok_or("unknown_agent")?;
-    let size = asset["size_bytes"].as_u64().unwrap() as usize;
+    let builtin = &catalog["adapters"][agent]["artifacts"][0];
+    if builtin.is_null() {
+        return Err("unknown_agent");
+    }
+    let asset = selected.unwrap_or(builtin);
+    let sha = asset["sha256"].as_str().ok_or(BAD)?;
+    let size = asset["size_bytes"]
+        .as_u64()
+        .filter(|s| (1..=67108864).contains(s))
+        .ok_or(BAD)? as usize;
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BAD);
+    }
+    let version = if selected.is_some() {
+        asset["version"].as_str().ok_or(BAD)?
+    } else {
+        catalog["catalog_version"].as_str().unwrap()
+    };
+    if version.split('.').count() != 3
+        || !version
+            .split('.')
+            .all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(BAD);
+    }
+    let url = if selected.is_some() {
+        format!(
+            "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapter-{agent}-v{version}/{agent}-windows-x64-v{version}.zip"
+        )
+    } else {
+        builtin["url"].as_str().unwrap().to_owned()
+    };
     let base = data.join("adapters");
     fs::create_dir_all(&base).map_err(|_| IO)?;
     if base.canonicalize().map_err(|_| IO)?.parent() != Some(&data.canonicalize().map_err(|_| IO)?)
@@ -95,7 +138,7 @@ pub fn acquire(
         let mut bytes = Vec::with_capacity(size);
         let mut cancelled = false;
         platform
-            .download(asset["url"].as_str().unwrap(), &mut |chunk| {
+            .download(&url, &mut |chunk| {
                 if bytes.len() + chunk.len() > size {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
@@ -119,8 +162,24 @@ pub fn acquire(
         return Err(BAD);
     }
     let mut files = entries(&bytes).ok_or(BAD)?;
+    let manifest: Value =
+        serde_json::from_slice(files.get("adapter.json").ok_or(BAD)?).map_err(|_| BAD)?;
+    let package: Value =
+        serde_json::from_slice(files.get("package.json").ok_or(BAD)?).map_err(|_| BAD)?;
+    if package["version"] != version
+        || manifest["agent_id"] != agent
+        || manifest["adapter_id"] != agent
+        || manifest["version"] != version
+        || manifest["platform"] != "windows"
+        || manifest["arch"] != "x64"
+        || manifest["entry"] != "launch.mjs"
+        || manifest["protocol_revision"] != 3
+        || manifest["runtime"] != "node"
+    {
+        return Err(BAD);
+    }
     files.insert("package.zip", &bytes);
-    let response = json!({"adapter":dest.join(asset["entry"].as_str().unwrap()),"adapter_version":catalog["catalog_version"]});
+    let response = json!({"adapter":dest.join("launch.mjs"),"adapter_version":version});
     if dest.is_dir()
         && dest.canonicalize().map_err(|_| IO)? == base.canonicalize().map_err(|_| IO)?.join(sha)
     {
