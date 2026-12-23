@@ -863,21 +863,13 @@ button:disabled {
   font-weight: 600;
 }
 .theme-trigger:hover, .theme-trigger[aria-expanded="true"] { background-color: var(--surface-hover); }
-.theme-trigger, .theme-menu [aria-checked="true"] {
-  position: relative;
-  isolation: isolate;
+.theme-menu .popover-option { border-radius: var(--radius-md); }
+.theme-menu [aria-checked="true"] {
+  background: var(--surface-hover);
+  background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%));
+  color: var(--text-primary);
+  font-weight: 600;
 }
-.theme-trigger::before, .theme-menu [aria-checked="true"]::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 2px;
-  border-radius: inherit;
-  background: var(--accent-soft);
-  filter: blur(4px);
-  pointer-events: none;
-}
-.theme-menu [aria-checked="true"] { color: var(--accent-bright); }
 .theme-menu [aria-checked="true"]::after { content: "✓"; margin-left: auto; }
 @media (forced-colors: active) {
   .theme-picker button:focus-visible { outline: 2px solid Highlight; }
