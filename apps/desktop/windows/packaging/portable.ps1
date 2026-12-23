@@ -74,12 +74,17 @@ try {
         [Array]::Sort($paths, [StringComparer]::Ordinal)
         foreach ($path in $paths) {
             $name = [IO.Path]::GetRelativePath($stage, $path).Replace('\', '/')
-            if ([IO.Directory]::Exists($path)) {
-                $entry = $archive.CreateEntry($name + '/')
-            } else {
-                $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $path, $name, 'Optimal')
-            }
+            $directory = [IO.Directory]::Exists($path)
+            if ($directory) { $name += '/' }
+            $entry = $archive.CreateEntry($name, 'Optimal')
             $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            if (!$directory) {
+                $source = [IO.File]::OpenRead($path)
+                try {
+                    $destination = $entry.Open()
+                    try { $source.CopyTo($destination) } finally { $destination.Dispose() }
+                } finally { $source.Dispose() }
+            }
         }
     } finally { $archive.Dispose() }
     & $NodeExe "$tools\verify-package.mjs" @common --zip $zip --dumpbin $Dumpbin
