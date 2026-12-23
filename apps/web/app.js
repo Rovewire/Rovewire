@@ -1,5 +1,7 @@
-import { AgentConnectionStore, AgentConnectionsView } from '../../packages/ui/agent-connections.js';
-import { sendMode, externalLockedCopy, canForkSession, occupancyRetryNotice } from '../../packages/ui/session-stream.js';
+import { AgentConnectionStore, AgentConnectionsView, hostProblem } from '../../packages/ui/agent-connections.js';
+import {
+  canForkSession, externalLockedCopy, occupancyRetryNotice, reconcileHistory, sendMode,
+} from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
  *
@@ -8,24 +10,27 @@ import { sendMode, externalLockedCopy, canForkSession, occupancyRetryNotice } fr
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
-import { createSessionRecovery } from '../../packages/ui/session-recovery.js';
-import { checkAttachments, preflightFiles } from '../../packages/ui/attachments.js';
+import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
+import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
-  canSelectSessionModel,
-  createStore, gatewayReady, getHostEntries, hasUserEcho, hostLabel, launchTarget, reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
+  addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
+  hasUserEcho, hostLabel, launchTarget, modelPickerState,
+  reconcileCancelNotice, resolveWorkspaceGroupKey, sameModel, workspaceChoices,
 } from '../../packages/ui/state.js';
+import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
-import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
+import { createDiagnosticsDrawer, diagnosticsView } from '../../packages/ui/diagnostics-drawer.js';
 
 const STATIC_LOCAL_COMMANDS = [
   { id: 'sync', label: '/sync', description: '同步当前会话状态与历史' },
   { id: 'clear-draft', label: '/clear-draft', description: '清空当前草稿' },
-  { id: 'diag', label: '/diag', description: '打开或关闭诊断与协议抽屉' },
+  { id: 'diag', label: '/diag', description: '打开或关闭连接与诊断' },
 ];
 
 const transport = createHttpTransport();
+const mediaReader = createMediaReader(transport);
 const store = createStore();
 const connections = new AgentConnectionStore(transport, async () => {
   await recovery.check();
@@ -35,6 +40,7 @@ const connectionView = new AgentConnectionsView(connections);
 
 const shellRoot = document.querySelector('#app-shell');
 const sidebarRoot = document.querySelector('#sidebar-root');
+const settingsRoot = document.querySelector('#settings-root');
 const conversationRoot = document.querySelector('#conversation-root');
 const diagnosticsRoot = document.querySelector('#diagnostics-root');
 const filePicker = document.querySelector('#file-picker');
@@ -70,38 +76,41 @@ divider.addEventListener('lostpointercapture', () => { divider.onpointermove = n
 
 function visibility() {
   if (!store.sseConnected || !store.bindingReady) return;
-  const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation');
+  const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation' || store.diagnosticsOpen);
   void transport.subscribe(active ? store.activeKey || null : null);
 }
 document.addEventListener('visibilitychange', visibility);
 narrow.addEventListener('change', () => {
   visibility();
-  const showList = narrow.matches && store.narrowView === 'list';
+  const showList = narrow.matches && shellRoot.dataset.view === 'list';
   if (!narrow.matches || showList) reveal(sidebarRoot, 'translateX(-12px)');
-  if (!showList) reveal(conversationRoot, 'translateX(12px)');
+  if (!showList && !store.diagnosticsOpen && !store.settingsOpen) reveal(conversationRoot, 'translateX(12px)');
 });
 
 function showView() {
-  const changed = shellRoot.dataset.view !== store.narrowView;
-  shellRoot.dataset.view = store.narrowView;
-  if (!changed || !narrow.matches) return;
-  const back = store.narrowView === 'list';
+  const view = store.settingsOpen || store.diagnosticsOpen ? 'conversation' : store.narrowView;
+  const changed = shellRoot.dataset.view !== view;
+  shellRoot.dataset.view = view;
+  if (!changed || !narrow.matches || store.diagnosticsOpen || store.settingsOpen) return;
+  const back = view === 'list';
   reveal(back ? sidebarRoot : conversationRoot, back ? 'translateX(-18px)' : 'translateX(24px)');
 }
 
 function renderAll() {
   connectionView.sync(store.status);
   visibility();
-  sidebarRoot.inert = store.diagnosticsOpen;
-  conversationRoot.inert = store.diagnosticsOpen || Boolean(store.activeKey && !store.bindingReady);
+  conversationRoot.inert = store.settingsOpen || Boolean(store.activeKey && !store.bindingReady);
   showView();
   sidebarView.render(store);
+  settingsView.render(store);
   conversationView.render(store);
   diagnosticsDrawer.render(store);
 }
 
 function renderSidebarAndDrawer() {
   sidebarView.render(store);
+  if (store.activeKey) conversationView.refreshSessionHint(store);
+  if (store.settingsOpen) settingsView.render(store);
   if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
 }
 
@@ -117,10 +126,11 @@ function setNotice(kind, text) {
 
 function togglePopover(target) {
   const opening = target && !store[target];
-  const sidebar = ['settingsOpen', 'newSessionPopoverOpen', 'filterPopoverOpen'];
+  const sidebar = ['newSessionDialogOpen', 'filterPopoverOpen'];
   const composer = ['modelPopoverOpen', 'permissionsPopoverOpen', 'sendPopoverOpen'];
   const updateSidebar = sidebar.some(key => store[key] || key === target);
-  const updateComposer = composer.some(key => store[key] || key === target);
+  const updateComposer = composer.some(key => store[key] || key === target) ||
+    (store.newSessionDialogOpen && !store.activeKey);
   for (const key of [...sidebar, ...composer]) store[key] = Boolean(opening && key === target);
   store.pendingModelConfirm = null;
   store.effortModel = null;
@@ -130,6 +140,62 @@ function togglePopover(target) {
 
 function closeAllPopovers() {
   togglePopover();
+}
+
+// A resize can hide the opener while a dialog or subpage is active.
+function restoreWorkbenchFocus(trigger) {
+  const options = { preventScroll: true };
+  trigger?.focus(options);
+  if (trigger && document.activeElement === trigger) return;
+  const fallback = store.diagnosticsOpen
+    ? diagnosticsRoot.querySelector('[role="tab"][aria-selected="true"]') || diagnosticsRoot.querySelector('.settings-back')
+    : store.settingsOpen ? settingsRoot.querySelector('.settings-back')
+    : store.narrowView === 'list' ? sidebarRoot.querySelector('#new-session-btn')
+    : conversationRoot.querySelector('.mobile-back-btn');
+  fallback?.focus(options);
+}
+
+function toggleSettings() {
+  closeAllPopovers();
+  closeTriggerMenu();
+  store.settingsOpen = store.diagnosticsOpen || !store.settingsOpen;
+  store.diagnosticsOpen = false;
+  renderAll();
+  if (!store.settingsOpen) restoreWorkbenchFocus(sidebarRoot.querySelector('#settings-btn'));
+}
+
+let diagnosticsTrigger;
+function closeDiagnostics() {
+  store.diagnosticsOpen = false;
+  renderAll();
+  restoreWorkbenchFocus(document.getElementById(diagnosticsTrigger));
+}
+
+function selectMainTab(tab) {
+  closeAllPopovers();
+  closeTriggerMenu();
+  const content = conversationRoot.querySelector('.conversation-content');
+  // A narrow rail occupies the same space as the selected tab.
+  if (store.diagnosticsOpen && content && getComputedStyle(content).visibility === 'hidden') {
+    store.diagnosticsOpen = false;
+  }
+  store.mainTab = tab;
+  store.narrowView = 'conversation';
+  renderAll();
+  document.getElementById('main-tab-' + tab)?.focus({ preventScroll: true });
+}
+
+function toggleDiagnostics(tab, trigger = 'chat-tools-btn') {
+  if (!store.settingsOpen && store.activeKey && (tab === 'overview' || tab === 'session')) {
+    return selectMainTab(tab);
+  }
+  if (store.diagnosticsOpen && diagnosticsView(store).tabs.includes(tab)) return closeDiagnostics();
+  closeAllPopovers();
+  closeTriggerMenu();
+  diagnosticsTrigger = trigger;
+  store.diagnosticsOpen = true;
+  store.diagnosticsTab = tab;
+  renderAll();
 }
 
 function closeTriggerMenu() {
@@ -143,8 +209,8 @@ function closeTriggerMenu() {
 function applyCatalog(catalog) {
   store.catalog = catalog;
   store.catalogError = false;
-  if (!store.newWorkspaceKey) {
-    const dirs = workspaceChoices(catalog.workspaces);
+  const dirs = workspaceChoices(catalog.workspaces);
+  if (!dirs.some(dir => dir.key === store.newWorkspaceKey)) {
     const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
     store.newWorkspaceKey = first?.key || '';
   }
@@ -205,7 +271,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
     next: null,
     error: '',
   });
-  conversationView.render(store);
+  // Opening the picker renders this loading state in the same turn.
   try {
     const res = await transport.listModels(sessionKey, page ? {page} : {});
     const result = res.result || {};
@@ -348,12 +414,17 @@ function installSnapshot(session) {
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
   if (current?.viewId === session.viewId && current?.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
-    for (const field of ['rows', 'cut', 'next', 'hasMore', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
+    for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
       session[field] = current[field];
     }
+  } else {
+    reconcileHistory(current, session);
   }
   store.sessions.delete(session.key);
   store.sessions.set(session.key, session);
+  if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
+    void promoteSessionLink(session);
+  }
   if (store.sessions.size > 16) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
     store.sessions.delete(retired);
@@ -367,10 +438,71 @@ function installSnapshot(session) {
   store.notice = reconcileCancelNotice(store.notice, session);
 }
 
-function activateSession(session, view = 'conversation') {
+const readLink = () => parseSessionLink(location.hash);
+const missingMessage = { kind: 'warn', text: '未在当前可读的历史中找到这条消息。' };
+let activePath;
+let linkRevision = 0;
+
+// Only deliberate navigation creates browser history. Scroll, status updates
+// and incoming messages must not fill the Back stack.
+function writeLink(cursor, push = false) {
+  if (!activePath) return;
+  const url = new URL(location.href);
+  url.searchParams.delete('turn');
+  url.hash = activePath + (/^(0|[1-9]\d{0,19})$/.test(cursor) ? '/messages/' + cursor : '');
+  if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+}
+
+async function locateLinkedMessage(cursor, ordinal, revision) {
+  const current = () => revision === linkRevision && store.bindingReady && !store.selectingSession;
+  for (let pages = 0; current(); pages++) {
+    const found = conversationView.locateMessage(cursor, ordinal);
+    if (found) {
+      writeLink(found);
+      return;
+    }
+    const session = store.sessions.get(store.activeKey);
+    // A deep link may need an earlier page. Do not scan unbounded history,
+    // or fetch pages for an invalid cursor inside the current window.
+    if (!cursor || pages === 8 || !session?.hasMore || !/^\d+$/.test(session.next) ||
+        BigInt(cursor) >= BigInt(session.next)) {
+      store.notice = missingMessage;
+      renderConversationAndDrawer();
+      return;
+    }
+    if (!await loadOlderHistory()) return;
+  }
+}
+
+async function promoteSessionLink(session) {
+  const previous = activePath;
+  if (!previous) return;
+  const path = await sessionPath(session, store.status?.instance);
+  if (!path || previous !== activePath || store.activeKey !== session.key || readLink()?.path !== previous) return;
+  activePath = path;
+  store.saveActivePointer(session);
+  writeLink(readLink().cursor);
+}
+
+async function updateSessionLink(session, push) {
+  const revision = ++linkRevision;
+  activePath = null;
+  const path = await sessionPath(session, store.status?.instance);
+  if (!path || revision !== linkRevision || session.key !== store.activeKey) return;
+  activePath = path;
+  const cursor = !push && readLink()?.cursor;
+  const ordinal = !push && !location.hash && Number(new URL(location.href).searchParams.get('turn'));
+  writeLink(cursor, push);
+  if (cursor || Number.isSafeInteger(ordinal) && ordinal > 0) {
+    await locateLinkedMessage(cursor, ordinal, revision);
+  }
+}
+
+function activateSession(session, view = 'conversation', push = false) {
   installSnapshot(session);
   triggerReqId++;
   store.activeKey = session.key;
+  store.mainTab = 'chat';
   store.narrowView = view;
   store.claimedCommand = null;
   store.sendPopoverOpen = false;
@@ -379,21 +511,22 @@ function activateSession(session, view = 'conversation') {
   store.pendingModelConfirm = null;
   store.effortModel = null;
   store.queueConfirm = null;
-  store.newSessionPopoverOpen = false;
+  store.newSessionDialogOpen = false;
   store.filterPopoverOpen = false;
   store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
   store.saveActivePointer(session);
   renderAll();
-  // A fresh (empty) session must be able to list and pick a model before the
-  // first message: prefetch the adapter-provided catalog on activation.
-  if (canSelectSessionModel(session)) void loadSessionModels(session.key);
+  void updateSessionLink(session, push);
+  if (session.mode === 'continue' && canListSessionModels(session)) void loadSessionModels(session.key);
 }
 
-async function selectSession(host, action, request) {
+async function selectSession(host, action, request, tab) {
   if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   recovery.select();
   const gen = ++store.selectionGen;
   store.selectingSession = true;
+  store.settingsOpen = false;
+  store.diagnosticsOpen = false;
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
   renderAll();
@@ -410,7 +543,8 @@ async function selectSession(host, action, request) {
     if (!session?.key) throw new Error('会话不可用');
     store.selectingSession = false;
     store.notice = null;
-    activateSession(session);
+    activateSession(session, 'conversation', true);
+    if (tab) toggleDiagnostics(tab);
     void fetchCatalog();
     return session;
   } catch (err) {
@@ -421,7 +555,7 @@ async function selectSession(host, action, request) {
     if(opening && (timedOut||unknown)){
       store.notice={kind:'warn',text:timedOut?'读取会话超时（timeout），可以重试。'
         :'宿主尚未确认会话是否已打开（outcome_unknown）。可以重试读取。',
-        retry:()=>selectSession(host,action,request)};
+        retry: () => selectSession(host, action, request, tab)};
     }else{
       store.notice = { kind: 'error', text: action+'会话失败：'+err.message };
     }
@@ -431,57 +565,152 @@ async function selectSession(host, action, request) {
   }
 }
 
-let updatingWorkspaces = false;
 async function updateWorkspaces(input) {
-  if (updatingWorkspaces || store.selectingSession) return;
-  updatingWorkspaces = true;
+  if (store.status?.connections || store.updatingWorkspaces || store.selectingSession) return;
+  store.updatingWorkspaces = true;
+  const host = input.host;
+  store.workspaceNotice = { host, kind: 'info', text: '正在保存工作区设置…' };
+  renderAll();
   try {
     const result = await transport.updateWorkspaces(input);
-    if (result.deferred) setNotice('info', '已保存。当前会话继续运行，下次启动工作台时应用。');
-    else {
-      await fetchCatalog();
-      setNotice('info', '工作目录已更新。');
+    if (typeof result?.deferred !== 'boolean') throw new Error('Missing workspace receipt');
+    if (!result.deferred) await fetchCatalog();
+    if (input.path && !result.deferred && !store.catalogError) {
+      const key = addedWorkspaceKey(input.path, store.catalog?.workspaces);
+      if (key) store.newWorkspaceKey = key;
     }
-  } catch {
-    setNotice('error', '工作区未能应用，请检查目录、安装路径和登录状态。');
+    const text = result.deferred ? '已保存，下次启动工作台时应用。'
+      : store.catalogError ? '设置已保存，目录刷新失败，请重试。'
+      : input.path ? '工作目录已更新。' : '历史导入范围已更新。';
+    store.workspaceNotice = { host, kind: 'info', text, saved: true };
+  } catch (error) {
+    const text = error.code === 'session_busy' ? '工作台正忙，请稍后重试。'
+      : error.code === 'workspace_unavailable' ? '无法应用设置，请检查目录和接入状态。'
+      : '保存结果尚未确认，请先刷新工作目录。';
+    store.workspaceNotice = { host, kind: 'error', text };
   } finally {
-    updatingWorkspaces = false;
+    store.updatingWorkspaces = false;
     renderAll();
   }
 }
 
-async function startWithFolder(host, text) {
-  if (store.selectingSession) return;
-  store.selectingSession=true;
-  closeAllPopovers();
+function updateConnections(data) {
+  if (!data || !store.status) return;
+  store.status.connections = data;
+  connections.update(data);
+}
+
+async function changeDirectory(action, id) {
+  const { status } = store;
+  if (!status?.connections || !store.sseConnected || store.selectingSession || store.updatingWorkspaces) return;
+  if (action === 'remove') {
+    const directory = status.connections.directories?.find(item => item.id === id);
+    if (!directory || !window.confirm('从 Rovewire 移除工作区并撤销所有 Agent 对该目录的授权？原文件和会话将保留。\n' + directory.path)) return;
+  }
+  store.updatingWorkspaces = true;
+  store.workspaceNotice = null;
   renderAll();
   try {
-    const {workspaceId}=await transport.pickWorkspace(host);
+    const result = await transport.connections(action, id);
+    if (store.status?.instance !== status.instance) return;
+    updateConnections(result.connections);
+    await recovery.check();
     await fetchCatalog();
-    store.selectingSession=false;
-    if (text===undefined) return;
-    const session=await createSession(host,workspaceId);
-    if (session?.key && session.key===store.activeKey && session.host===host && session.workspaceId===workspaceId && text.trim()) {
-      store.saveDraft(session.key,text);
-      delete store.initialDrafts[host];
-      await handleSend({});
+    if (store.status?.instance !== status.instance) return;
+    if (store.catalogError) throw new Error('catalog_unavailable');
+    if (action === 'workspace' && result.workspaceId) {
+      const entry = store.catalog?.workspaces?.find(ws => ws.workspaceId === result.workspaceId);
+      if (entry) store.newWorkspaceKey = resolveWorkspaceGroupKey(entry.workspaceId, entry.host, store.catalog.workspaces)?.key;
+      else store.workspaceNotice = { kind: 'warn', text: '已选择目录，等待 Agent 提供工作区。' };
     }
-  } catch(e) {
-    if (e.code==='workspace_unregistered') setNotice('warn','该目录尚未出现在 Agent 中。请先在本机 Agent 打开该目录，或选择已有项目。');
-    else if (e.code!=='cancelled') setNotice('warn','无法授权，请选择项目目录，或在设置中重新连接 Agent。');
+  } catch (error) {
+    if (error.code !== 'cancelled' && store.status?.instance === status.instance) {
+      store.workspaceNotice = { kind: 'error', text: store.catalogError ? '目录刷新失败，请重试。' : hostProblem(error.code, error.message) };
+    }
   } finally {
-    store.selectingSession=false;
+    store.updatingWorkspaces = false;
     renderAll();
   }
+}
+
+async function startWithFolder(host, text, selectedWorkspace) {
+  const entry = getHostEntries(store.status, store.catalog).find(row => row.host === host);
+  if (!entry?.connected || !entry.hostRef || (!selectedWorkspace && !store.status?.connections) || !store.sseConnected ||
+      !store.bindingReady || store.selectingSession || store.updatingWorkspaces || store.catalogError) return;
+  const key = firstDraftKey(store.status, entry);
+  if (text !== undefined && (!text.trim() || store.initialDrafts.get(key) !== text)) return;
+  const generation = store.selectionGen;
+  const current = () => store.selectionGen === generation && firstDraftKey(store.status, entry) === key;
+  const fromDialog = store.newSessionDialogOpen;
+  store.selectingSession = true;
+  store.workspaceNotice = null;
+  renderAll();
+  let workspaceId;
+  try {
+    if (selectedWorkspace) {
+      workspaceId = selectedWorkspace;
+    } else {
+      const picked = await transport.pickWorkspace(host);
+      if (!current()) return;
+      updateConnections(picked.connections);
+      workspaceId = picked.workspaceId;
+    }
+    await fetchCatalog();
+    if (!current()) return;
+    const directory = firstMessageTarget(store, entry, workspaceId);
+    if (text === undefined) {
+      const row = store.catalog?.workspaces?.find(ws => ws.host === host && ws.hostRef === entry.hostRef &&
+        ws.workspaceId === workspaceId && ws.canRead !== false);
+      if (!row || store.catalogError) throw new Error('workspace_unavailable');
+      store.newWorkspaceKey = resolveWorkspaceGroupKey(workspaceId, host, store.catalog.workspaces)?.key;
+      if (fromDialog && store.newSessionDialogOpen) closeAllPopovers();
+      return;
+    }
+    if (!directory) throw new Error('workspace_unavailable');
+    store.newWorkspaceKey = directory.key;
+  } catch (error) {
+    if (current() && error.code !== 'cancelled') {
+      const message = error.code === 'workspace_unregistered'
+        ? '请先在本机 Agent 打开该目录，或选择已有项目。'
+        : hostProblem(error.code || 'workspace_unavailable');
+      store.workspaceNotice = { kind: 'error', text: message };
+    }
+    return;
+  } finally {
+    if (current()) {
+      store.selectingSession = false;
+      renderAll();
+    }
+  }
+
+  // Never deliver a draft to another agent, an earlier selection or a
+  // replacement binding. A failed create leaves the original draft intact.
+  if (!current() || (fromDialog && !store.newSessionDialogOpen) || store.initialDrafts.get(key) !== text) return;
+  const session = await selectSession(host, '新建', async () => {
+    const result = await transport.createSession({ host, workspaceId });
+    const created = result.session;
+    if (!created?.key || created.host !== host || created.hostRef !== entry.hostRef ||
+        created.workspaceId !== workspaceId || created.mode !== 'continue' || created.running ||
+        sendMode(created) !== 'start' || store.drafts[created.key] || store.pendingRequests[created.key] ||
+        store.selectedFiles[created.key]?.length || store.initialDrafts.get(key) !== text ||
+        firstDraftKey(store.status, entry) !== key || !firstMessageTarget(store, entry, workspaceId)) {
+      throw new Error('无法确认发送目标，已保留首条消息。');
+    }
+    return result;
+  });
+  if (!session || session.key !== store.activeKey) return;
+  store.saveDraft(session.key, text);
+  store.initialDrafts.delete(key);
+  renderAll();
+  await handleSend({});
 }
 
 function createSession(host, workspaceId) {
-  if (!workspaceId || store.selectingSession || store.catalogError) return;
+  if (!workspaceId || store.selectingSession || store.updatingWorkspaces || store.catalogError) return;
   return selectSession(host, '新建', () => transport.createSession({ host, workspaceId }));
 }
 
-function openCatalogSession(item) {
-  // Bind only reopens this native handle. A failed request ID can have a durable rejection.
+function openCatalogSession(item, tab) {
   return selectSession(item.host, '打开', signal => {
     if (item.boundKey && (store.sessions.has(item.boundKey) || !item.nativeHandle)) {
       return transport.getSnapshot(item.boundKey,signal);
@@ -494,7 +723,7 @@ function openCatalogSession(item) {
       title: item.title,
       mode: item.mode,
     });
-  });
+  }, tab);
 }
 
 async function syncActiveSession({ occupancyRetry = false } = {}) {
@@ -543,6 +772,7 @@ async function handleForkSession() {
   const source = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!source || !canForkSession(source) || store.selectingSession) return null;
   const sourceKey = source.key;
+  const generation = store.selectionGen;
   if (store.forking.has(sourceKey) || forkingSessions.has(sourceKey)) return null;
   forkingSessions.add(sourceKey);
   store.forking.add(sourceKey);
@@ -552,21 +782,29 @@ async function handleForkSession() {
   conversationView.render(store);
   try {
     const res = await transport.forkSession(sourceKey);
+    if (store.selectionGen !== generation || store.activeKey !== sourceKey || !store.bindingReady) {
+      void fetchCatalog();
+      return null;
+    }
     const forked = res?.session;
     if (!forked?.key) throw new Error('分叉未返回新会话');
     if (forked.key === sourceKey) throw new Error('分叉没有产生新会话');
     if (!forked.forkedFrom) forked.forkedFrom = { title: source.title || '原会话' };
-    installSnapshot(forked);
-    if (draft && !store.drafts[forked.key]) store.saveDraft(forked.key, draft);
+    if (forked.host !== source.host || forked.hostRef !== source.hostRef || forked.workspaceId !== source.workspaceId) {
+      throw new Error('无法确认分叉会话所属的 Agent 和工作区');
+    }
+    const copied = draft && !store.drafts[forked.key];
+    if (copied) store.saveDraft(forked.key, draft);
     if (store.catalog && Array.isArray(store.catalog.sessions) &&
         !store.catalog.sessions.some(item => item.boundKey === forked.key ||
           (item.host === forked.host && item.workspaceId === forked.workspaceId &&
            item.nativeHandle && item.nativeHandle === forked.nativeHandle))) {
       store.catalog.sessions.unshift(forkCatalogEntry(forked));
     }
-    activateSession(forked);
+    store.selectionGen++;
+    activateSession(forked, 'conversation', true);
     const extras = [];
-    if (draft) extras.push('草稿已带入新会话');
+    if (copied) extras.push('草稿已带入新会话');
     if (selectedCount) extras.push('原附件的选择未复制，请在新会话重新添加');
     setNotice('good', '已分叉为新会话，可以继续对话。' + (extras.length ? extras.join('；') + '。' : ''));
     void fetchCatalog().then(() => {
@@ -583,8 +821,6 @@ async function handleForkSession() {
   } catch (err) {
     if (store.activeKey === sourceKey) {
       setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
-    } else {
-      store.notice = { kind: 'error', text: `分叉失败：${err?.message || '请稍后重试'}` };
     }
     return null;
   } finally {
@@ -594,23 +830,48 @@ async function handleForkSession() {
   }
 }
 
-async function loadOlderHistory() {
+function loadOlderHistory() {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || !session.hasMore || !session.next) return;
-  const key = session.key;
-  const gen = store.selectionGen;
+  if (!session?.hasMore || !session.next) return;
+  const loading = store.loadingHistory;
+  if (loading?.key === session.key && loading.gen === store.selectionGen &&
+      loading.viewId === session.viewId && loading.through === session.cut) return loading.pending;
+  const request = { key: session.key, gen: store.selectionGen, before: session.next,
+    through: session.cut, viewId: session.viewId };
+  store.loadingHistory = request;
+  conversationView.render(store);
+  request.pending = readOlderHistory(session, request);
+  return request.pending;
+}
+
+async function readOlderHistory(session, request) {
+  const { key, gen } = request;
+  const current = () => {
+    const active = store.sessions.get(key);
+    if (store.loadingHistory === request && gen === store.selectionGen && store.activeKey === key &&
+        active?.viewId === request.viewId && active?.epoch === session.epoch &&
+        active?.next === request.before && active.cut === request.through) return active;
+  };
   try {
-    const res = await transport.getHistoryOlder(key, { before: session.next, through: session.cut });
-    if (gen !== store.selectionGen || store.activeKey !== key) return;
-    const existingCursors = new Set((session.rows || []).map((r) => r.cursor));
+    const res = await transport.getHistoryOlder(key, request);
+    const active = current();
+    if (!active) return;
+    if (res.cut != null && res.cut !== request.through) throw Error('历史范围已变化，请重新同步');
+    if (res.hasMore && (!res.next || res.next === request.before)) throw Error('历史游标未更新');
+    const existingCursors = new Set(active.rows.map(r => r.cursor));
     const older = (res.rows || []).filter((r) => !existingCursors.has(r.cursor));
-    session.rows = [...older, ...(session.rows || [])];
-    session.hasMore = res.hasMore;
-    session.next = res.next;
-    renderConversationAndDrawer();
+    active.rows = older.concat(active.rows);
+    active.expandedHistory = true;
+    active.hasMore = res.hasMore;
+    active.next = res.next;
+    return true;
   } catch (err) {
-    if (gen !== store.selectionGen || store.activeKey !== key) return;
-    setNotice('error', `加载更早历史失败（${err.code}）：${err.message}`);
+    if (current()) setNotice('error', `加载更早历史失败：${err.message}`);
+  } finally {
+    if (store.loadingHistory === request) {
+      store.loadingHistory = null;
+      if (store.activeKey === key) renderConversationAndDrawer();
+    }
   }
 }
 
@@ -642,11 +903,7 @@ async function runLocalCommand(cmd) {
     setNotice('info', '已清空当前草稿');
     return;
   }
-  if (cmd.id === 'diag') {
-    store.diagnosticsOpen = !store.diagnosticsOpen;
-    if (store.diagnosticsOpen) store.diagnosticsTab = 'session';
-    renderAll();
-  }
+  if (cmd.id === 'diag') selectMainTab(store.mainTab === 'chat' ? 'overview' : 'chat');
 }
 
 const sendingCommands = new Set();
@@ -706,7 +963,10 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     return;
   }
 
-  if (!trimmed) return;
+  if (!trimmed) {
+    if (files.length) setNotice('info', '当前宿主需要文字说明。请为附件输入一条消息。');
+    return;
+  }
 
   // Case 2: Leading slash typed directly
   if (trimmed.startsWith('/')) {
@@ -812,6 +1072,11 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
   conversationView.render(store);
   conversationView.scrollToBottom(false);
+  // An immediate first send can precede the asynchronous session URL.
+  if (activePath) {
+    linkRevision++;
+    writeLink();
+  }
   sidebarView.render(store);
 
   let res;
@@ -1016,15 +1281,35 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
   }
 }
 
-function showEfforts(model) {
-  const previous = store.effortModel;
-  store.effortModel = model;
-  conversationView.render(store);
+function focusModelChoice(model, effort) {
   const panel = conversationRoot.querySelector('#model-popover');
-  const target = model ? panel?.querySelector('.effort-option.is-selected, .model-back')
-    : [...(panel?.querySelectorAll('.model-option') || [])].find(btn => btn.dataset.modelId === previous?.model_id);
+  const level = effort && [...(panel?.querySelectorAll('.effort-option') || [])].find(btn =>
+    btn.dataset.effort === effort);
+  const option = [...(panel?.querySelectorAll('.model-option') || [])].find(btn =>
+    btn.dataset.modelId === model?.model_id && btn.dataset.provider === (model?.provider_id || model?.provider || ''));
+  const target = level || option || conversationRoot.querySelector('#model-selector-btn');
   target?.focus({ preventScroll: true });
   target?.scrollIntoView({ block: 'nearest' });
+}
+
+function showEfforts(model) {
+  const previous = store.effortModel;
+  if (previous !== model) {
+    store.effortModel = model;
+    conversationView.render(store);
+  }
+  if (!model) return focusModelChoice(previous);
+  const panel = conversationRoot.querySelector('#effort-panel');
+  const target = panel?.querySelector('.effort-option.is-selected') || panel?.querySelector('.effort-option');
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest' });
+}
+
+function cancelModelConfirmation() {
+  const choice = store.pendingModelConfirm;
+  store.pendingModelConfirm = null;
+  conversationView.render(store);
+  if (choice) focusModelChoice(choice.model, choice.effort);
 }
 
 const changingModels = new Set();
@@ -1033,7 +1318,13 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
   closeAllPopovers();
   if (current && !effort) return;
   const session = store.sessions.get(key);
-  if (!session || session.mode === 'read' || (!current && session.running)) return;
+  if (!session || !store.bindingReady || store.selectingSession) return;
+  const generation = store.selectionGen;
+  const { canSwitch, canSetEffort } = modelPickerState(session);
+  if ((!current && !canSwitch) || (effort && !canSetEffort)) {
+    setNotice('warn', '当前会话无法调整此设置，请同步后再查看。');
+    return;
+  }
   const notify = (kind, text) => {
     if (store.activeKey === key) setNotice(kind, text);
   };
@@ -1042,13 +1333,19 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
   try {
     if (!current) {
       const res = await transport.selectModel(key, {
-        model: { provider: model.provider, model_id: model.model_id },
+        model: { provider: model.provider_id || model.provider, model_id: model.model_id },
         scope: scopeEffect, requestId: crypto.randomUUID(), confirm: true,
       });
+      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
       if (res.snapshot) installSnapshot(res.snapshot);
-      else await syncActiveSession();
+      const confirmed = res.snapshot ?? await syncActiveSession();
+      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
       if (res.result?.receipt?.state === 'accepted') {
         notify('info', effort ? '模型将在下次发送时生效，生效后请再选择思考等级。' : '模型将在下次发送时生效。');
+        return;
+      }
+      if (!sameModel(confirmed?.model, model)) {
+        notify('warn', '模型切换结果待确认，请同步会话查看。');
         return;
       }
       switched = true;
@@ -1057,13 +1354,15 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
       // Only update reasoning on the confirmed model. Some hosts defer
       // model changes until the next turn or return a stale snapshot.
       const target = store.sessions.get(key);
-      const sameModel = target?.model?.model_id === model.model_id &&
-        (target.model.provider_id || target.model.provider) === (model.provider_id || model.provider);
-      if (!sameModel || target.capabilities?.operations?.['reasoning.select']?.enabled === false) {
+      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
+      if (!sameModel(target?.model, model) || !modelPickerState(target).canSetEffort) {
         notify('warn', '当前未能确认目标模型或调档权限，思考等级未更改。');
         return;
       }
-      const res = await transport.control(key, 'reasoning', { action: 'select', model, confirm: true, effort });
+      const res = await transport.control(key, 'reasoning', {
+        action: 'select', model: { provider: model.provider_id || model.provider, model_id: model.model_id },
+        confirm: true, effort,
+      });
       if (res.snapshot) installSnapshot(res.snapshot);
       if (res.result?.receipt?.state === 'accepted') {
         notify('info', '思考等级将在下次发送时生效。');
@@ -1072,8 +1371,12 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
     }
     notify(null, '');
   } catch (err) {
-    const action = switched ? '模型已切换，思考等级设置失败' : current ? '思考等级设置失败' : '切换模型失败';
-    notify('error', action + '，' + err.message);
+    const action = switched ? '模型已切换，思考等级设置' : current ? '思考等级设置' : '模型切换';
+    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
+      notify('warn', action + '结果待确认，请同步会话查看。');
+    } else {
+      notify('error', action + '失败，' + err.message);
+    }
   } finally {
     changingModels.delete(key);
     if (store.activeKey === key) renderAll();
@@ -1273,6 +1576,7 @@ function pickTriggerItem(item) {
 let pickerKey;
 function pickFiles(key) {
   pickerKey = key;
+  filePicker.accept = attachmentAccept(store.sessions.get(key));
   filePicker.click();
 }
 
@@ -1328,9 +1632,13 @@ async function handleFilesPicked(files, key) {
         sha256,
         data: blocks.join(''),
       });
+      if (!store.sseConnected || store.status?.instance !== instance) {
+        throw Error('本机服务已变更，请重新选择文件。');
+      }
       if (!meta.resource_id || meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) {
         throw Error('文件交付校验失败');
       }
+      mediaReader.remember(meta, bytes);
       store.inbox.unshift(meta);
       if (key) {
         const cur = store.selectedFiles[key] || [];
@@ -1373,36 +1681,67 @@ async function handleSaveFileCopy(resourceId) {
 }
 
 // --- View Wiring ---
-const sidebarView = createSidebarView(sidebarRoot, {
-  onDirectory: async(action,id)=>{
-    if(!await connections.act(action,id)&&connections.error)setNotice('warn',connections.error);
+const settingsActions = {
+  onConnections: () => connectionView.open(),
+  onAdapterUpdates: () => connectionView.open(false, true),
+  onThemeChange: pref => {
+    store.theme = setThemePreference(pref);
+    renderSidebarAndDrawer();
   },
-  onSelectSession: (item) => void openCatalogSession(item),
-  onWorkspaces: updateWorkspaces,
-  onPickWorkspace: startWithFolder,
-  onCreateSession: (host, wsId) => void createSession(host, wsId),
-  onRefresh: () => void fetchCatalog(),
-  onSearchChange: (q) => {
-    store.searchQuery = q;
-    sidebarView.render(store);
-  },
-  onToggleNewSessionPopover: () => {
-    const inline = conversationRoot.querySelector('.session-launcher');
-    if (!narrow.matches && inline?.getClientRects().length) {
-      closeAllPopovers();
-      inline.querySelector('select, button')?.focus();
-      sidebarView.render(store);
-      return;
-    }
-    togglePopover('newSessionPopoverOpen');
-    sidebarRoot.querySelector('.launch-folder select')?.focus();
-  },
+};
+const settingsView = createSettingsView(settingsRoot, {
+  ...settingsActions,
+  onBack: toggleSettings,
+  onDiagnostics: toggleDiagnostics,
+  onDirectory: changeDirectory,
   onShutdown: async () => {
     if (!window.confirm('退出 Rovewire 将停止本机服务和正在运行的任务。确定退出吗？')) return;
     try {
       await transport.shutdown();
       showShutdown();
     } catch { setNotice('error', '退出失败，请检查本机服务。'); }
+  },
+});
+
+const sidebarView = createSidebarView(sidebarRoot, {
+  ...settingsActions,
+  onOpenSettings: () => {
+    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
+    else settingsRoot.querySelector('.settings-back')?.focus({ preventScroll: true });
+  },
+  onSettingsDiagnostics: () => {
+    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
+    toggleDiagnostics('overview', 'sidebar-diag-btn');
+  },
+  onReturnFocus: restoreWorkbenchFocus,
+  onSelectSession: (item, tab) => void openCatalogSession(item, tab),
+  onSyncSession: () => {
+    store.settingsOpen = false;
+    store.diagnosticsOpen = false;
+    store.narrowView = 'conversation';
+    store.saveActivePointer(store.sessions.get(store.activeKey));
+    renderAll();
+    void syncActiveSession();
+  },
+  onWorkspaces: updateWorkspaces,
+  onDirectory: changeDirectory,
+  onPickWorkspace: startWithFolder,
+  onCreateSession: (host, wsId) => void createSession(host, wsId),
+  onRefresh: () => void fetchCatalog(),
+  onClosePopovers: closeAllPopovers,
+  onNewSession: workspaceKey => {
+    if (workspaceKey) store.newWorkspaceKey = workspaceKey;
+    closeTriggerMenu();
+    if (!store.activeKey && !store.catalog?.workspaces?.length && !store.catalogError) {
+      closeAllPopovers();
+      store.settingsOpen = false;
+      store.diagnosticsOpen = false;
+      store.narrowView = 'conversation';
+      renderAll();
+      conversationRoot.querySelector('.start-composer:not([hidden]) .start-input')?.focus({ preventScroll: true });
+      return;
+    }
+    togglePopover('newSessionDialogOpen');
   },
   onToggleFilterPopover: () => {
     togglePopover('filterPopoverOpen');
@@ -1419,56 +1758,41 @@ const sidebarView = createSidebarView(sidebarRoot, {
   onToggleGroup: (groupId) => {
     if (store.collapsedGroups.has(groupId)) store.collapsedGroups.delete(groupId);
     else store.collapsedGroups.add(groupId);
-    sidebarView.render(store);
   },
   onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
-  onAdapterUpdates: () => { closeAllPopovers(); connectionView.open(false,true); },
-  onConnections: () => { closeAllPopovers(); connectionView.open(); },
-  onToggleSettings: () => {
-    togglePopover('settingsOpen');
-    sidebarRoot.querySelector(store.settingsOpen ? '#theme-select' : '#settings-btn')?.focus({ preventScroll: true });
-  },
-  onThemeChange: pref => {
-    store.theme = setThemePreference(pref);
-    sidebarView.render(store);
-    sidebarRoot.querySelector('#theme-select')?.focus({ preventScroll: true });
-  },
-  onToggleDiagnostics: (tab = 'overview') => {
-    store.settingsOpen = false;
-    if (store.diagnosticsOpen && store.diagnosticsTab === tab) {
-      store.diagnosticsOpen = false;
-    } else {
-      store.diagnosticsOpen = true;
-      store.diagnosticsTab = tab;
-    }
-    renderAll();
-  },
+  onToggleSettings: toggleSettings,
+  onToggleDiagnostics: toggleDiagnostics,
 });
 
 const conversationView = createConversationView(conversationRoot, {
+  onConnections: settingsActions.onConnections,
   onBackToList: () => {
     store.narrowView = 'list';
-    visibility();
-    showView();
+    if (store.diagnosticsOpen) {
+      store.settingsOpen = false;
+      closeDiagnostics();
+    } else {
+      visibility();
+      showView();
+    }
     store.saveActivePointer(store.sessions.get(store.activeKey));
   },
   onWorkspaces: updateWorkspaces,
+  onDirectory: changeDirectory,
   onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
   onSyncSession: () => void syncActiveSession(),
   onRetryOccupied: () => void syncActiveSession({ occupancyRetry: true }),
   onForkSession: () => void handleForkSession(),
-  onLoadOlder: () => void loadOlderHistory(),
-  onToggleDiagnostics: (tab = 'session') => {
-    if (store.diagnosticsOpen && store.diagnosticsTab === tab) {
-      store.diagnosticsOpen = false;
-    } else {
-      store.diagnosticsOpen = true;
-      store.diagnosticsTab = tab;
-    }
-    renderAll();
+  onMainTab: selectMainTab,
+  onPickMessage: cursor => {
+    linkRevision++;
+    if (store.notice === missingMessage) setNotice(null, null);
+    writeLink(cursor, true);
   },
+  onLoadOlder: () => void loadOlderHistory(),
+  onToggleDiagnostics: toggleDiagnostics,
   onToggleGroupSteps: (groupKey, shouldExpand) => {
     store.expandedGroups.set(groupKey, shouldExpand);
     conversationView.render(store);
@@ -1552,6 +1876,7 @@ const conversationView = createConversationView(conversationRoot, {
     } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
   },
   onLookupPending: () => void handleLookupPending(),
+  mediaReader,
   onPickFiles: () => pickFiles(store.activeKey),
   onToggleFileAttachment: toggleAttachment,
   onClearClaimedCommand: () => {
@@ -1568,8 +1893,8 @@ const conversationView = createConversationView(conversationRoot, {
     conversationRoot.querySelector('#model-selector-btn')?.focus({preventScroll:true});
   },
   onToggleModelPopover: (sessionKey, loadModels) => {
+    if (!store.modelPopoverOpen && loadModels) void loadSessionModels(sessionKey, true);
     togglePopover('modelPopoverOpen');
-    if (store.modelPopoverOpen && loadModels) void loadSessionModels(sessionKey, true);
   },
   onShowEfforts: showEfforts,
   onRequestSelectModel: (sessionKey, model, scopeEffect, effort, current) => {
@@ -1579,15 +1904,13 @@ const conversationView = createConversationView(conversationRoot, {
         (effort && reasoningScope === 'session_and_host_default')) {
       store.pendingModelConfirm = choice;
       conversationView.render(store);
+      conversationRoot.querySelector('#cancel-model-select-btn')?.focus({ preventScroll: true });
     } else {
       void confirmSelectModel(choice);
     }
   },
   onConfirmSelectModel: choice => void confirmSelectModel(choice),
-  onCancelSelectModel: () => {
-    store.pendingModelConfirm = null;
-    conversationView.render(store);
-  },
+  onCancelSelectModel: cancelModelConfirmation,
   onTogglePermissionsPopover: (sessionKey) => {
     togglePopover('permissionsPopoverOpen');
     if (store.permissionsPopoverOpen) void loadSessionPermissions(sessionKey, true);
@@ -1597,10 +1920,7 @@ const conversationView = createConversationView(conversationRoot, {
 });
 
 const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
-  onClose: () => {
-    store.diagnosticsOpen = false;
-    renderAll();
-  },
+  onClose: closeDiagnostics,
   onSelectTab: (tab) => {
     store.diagnosticsTab = tab;
     diagnosticsDrawer.render(store);
@@ -1610,37 +1930,35 @@ const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
   onSaveFileCopy: (resourceId) => handleSaveFileCopy(resourceId),
 });
 
-document.addEventListener('click', () => closeAllPopovers());
+document.addEventListener('click', event => {
+  if (!event.target.closest('.agent-dialog')) closeAllPopovers();
+});
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !e.isComposing && !store.diagnosticsOpen) {
+  if (e.defaultPrevented || e.isComposing || document.querySelector('.agent-dialog[open]')) return;
+  if (e.key === 'Escape' && document.querySelector('#quick-settings:popover-open')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     closeAllPopovers();
-    if (narrow.matches) {
-      store.narrowView = 'list';
-      visibility();
-      showView();
-    }
     sidebarView.toggleSearch(true);
     return;
   }
   if (e.key === 'Escape') {
-    if (store.diagnosticsOpen) {
-      store.diagnosticsOpen = false;
-      renderAll();
-    } else if (store.pendingModelConfirm) {
-      store.pendingModelConfirm = null;
-      conversationView.render(store);
+    if (store.pendingModelConfirm) {
+      cancelModelConfirmation();
     } else if (store.modelPopoverOpen && store.effortModel) {
       showEfforts(null);
     } else {
-      const returnFocus = store.settingsOpen ? '#settings-btn'
-        : store.filterPopoverOpen ? '#sidebar-filter-btn'
-        : store.newSessionPopoverOpen ? '#new-session-btn'
+      const returnFocus = store.filterPopoverOpen ? '#sidebar-filter-btn'
         : store.modelPopoverOpen ? '#model-selector-btn'
         : store.permissionsPopoverOpen ? '#permissions-selector-btn'
         : store.sendPopoverOpen ? '#send-options-btn' : null;
       closeAllPopovers();
       if (returnFocus) document.querySelector(returnFocus)?.focus({ preventScroll: true });
+      else if (store.diagnosticsOpen) closeDiagnostics();
+      else if (store.settingsOpen) toggleSettings();
+      else if (store.mainTab !== 'chat' && store.activeKey && (!narrow.matches || store.narrowView === 'conversation')) {
+        selectMainTab('chat');
+      }
     }
   }
 });
@@ -1653,11 +1971,34 @@ filePicker.addEventListener('change', (event) => {
 
 // --- SSE Event Stream via Thin Transport ---
 const recovery = createSessionRecovery({
-  store, transport, applyCatalog, activate: activateSession, render: renderAll,
+  store, transport, applyCatalog, activate: activateSession, render: renderAll, readLink,
   invalidate() {
     catalogRequest++;
+    linkRevision++;
+    mediaReader.clear();
     triggerReqId++;
   },
+});
+
+window.addEventListener('popstate', () => {
+  const link = readLink();
+  const revision = ++linkRevision;
+  if (store.notice === missingMessage) store.notice = null;
+  store.settingsOpen = false;
+  store.diagnosticsOpen = false;
+  store.narrowView = 'conversation';
+  store.mainTab = 'chat';
+  closeAllPopovers();
+  closeTriggerMenu();
+  if (activePath && link?.path === activePath && store.activeKey && store.bindingReady && !store.selectingSession) {
+    renderAll();
+    if (link.cursor) void locateLinkedMessage(link.cursor, null, revision);
+    else conversationView.scrollToBottom();
+    return;
+  }
+  activePath = null;
+  catalogRequest++;
+  void recovery.navigate();
 });
 
 let stopped = false;
@@ -1679,11 +2020,8 @@ const events = transport.connectEvents({
   onError: recovery.disconnect,
   onEvent: (type, msg) => {
     if (type === 'connections.changed') {
-      connections.update(msg);
-      if(store.status){
-        store.status.connections=msg;
-        renderAll();
-      }
+      updateConnections(msg);
+      renderAll();
     } else if (type === 'status.changed') {
       const active = store.sessions.get(store.activeKey);
       const visible=id=>msg.connections?.directories?.some(d=>d.id===id&&!d.offline);

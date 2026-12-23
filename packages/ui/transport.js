@@ -13,9 +13,11 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
   const prefix = baseUrl.replace(/\/+$/, '');
 
   let client, desired, subscribed, session;
+  let mediaPlayback = false;
   let updates = Promise.resolve();
   function resetClient(id) {
     session = undefined;
+    mediaPlayback = false;
     client = id;
     desired = subscribed = null;
     updates = Promise.resolve();
@@ -74,6 +76,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       const status = await get('/status');
       if (status.revision !== 3 || status.method !== 'host_exchange' || status.capability !== 'host_session_v1_r3')
         throw Error('本机服务版本不兼容');
+      mediaPlayback = status.mediaPlayback === true;
       return status;
     },
     async exchange(request, signal) {
@@ -203,6 +206,44 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
 
     deliverFile(payload) {
       return post('/api/files', payload);
+    },
+
+    get mediaPlayback() { return mediaPlayback; },
+
+    // R3 reads are bound to a specific session and an expected digest.
+    // A bare history ID or a path in Markdown is not sufficient.
+    canReadMedia(session, item) {
+      return Boolean(session?.bindingId && session.sessionId && session.features?.includes('resource.read') &&
+        session.capabilities?.operations?.['resource.read']?.enabled !== false &&
+        item?.resourceId && (item.bytes == null || (Number.isSafeInteger(item.bytes) &&
+          item.bytes >= 0 && item.bytes <= 8 * 1024 * 1024)) && /^[a-f0-9]{64}$/.test(item.sha256));
+    },
+
+    async readMedia({ session, item, signal }) {
+      if (!this.canReadMedia(session, item)) throw Error('缺少附件读取权限或校验信息');
+      const parts = [];
+      let offset = 0;
+      const limit = item.bytes ?? 8 * 1024 * 1024;
+      const owner = client;
+      for (;;) {
+        signal.throwIfAborted();
+        const max = Math.min(262144, Math.max(1, limit - offset));
+        const chunk = await this.exchange({
+          method: 'host_exchange', revision: 3, request_id: crypto.randomUUID(), op: 'resource.read',
+          target: { binding_id: session.bindingId, session_id: session.sessionId },
+          body: { resource_id: item.resourceId, offset: String(offset), max_bytes: max, expected_sha256: item.sha256 },
+        }, signal);
+        if (client !== owner || chunk?.offset !== String(offset) || chunk.sha256 !== item.sha256 ||
+            typeof chunk.eof !== 'boolean' || typeof chunk.data !== 'string' || chunk.data.length > 4 * Math.ceil(max / 3)) {
+          throw Error('附件分块校验失败');
+        }
+        const bytes = Uint8Array.from(atob(chunk.data), c => c.charCodeAt(0));
+        offset += bytes.length;
+        if (bytes.length > max || offset > limit || chunk.next_offset !== String(offset) ||
+            (!chunk.eof && (!bytes.length || offset === limit))) throw Error('附件读取进度不一致');
+        parts.push(bytes);
+        if (chunk.eof) return new Blob(parts);
+      }
     },
 
     saveFileCopy({ resource_id }) {

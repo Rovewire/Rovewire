@@ -18,7 +18,7 @@ const assets = new Map([
 
 for (const name of [
   'agent-connections', 'attachments', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
-  'session-launcher', 'session-recovery', 'session-stream', 'sidebar-view', 'state',
+  'session-launcher', 'session-recovery', 'session-stream', 'settings-view', 'sidebar-view', 'state',
   'timeline-model', 'transport',
 ]) {
   const file = resolve(uiPackageDir, name + '.js');

@@ -11,8 +11,11 @@
   <div id="app-shell" class="app-shell" data-view="list">
     <aside id="sidebar-root" class="sidebar" aria-label="工作区会话列表"></aside>
     <div id="sidebar-divider" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度"></div>
-    <main id="conversation-root" class="conversation-pane" aria-label="主对话区"></main>
-    <aside id="diagnostics-root" class="diagnostics-drawer-host" aria-label="诊断与调试抽屉" aria-hidden="true"></aside>
+    <main class="workbench-stage">
+      <section id="conversation-root" class="conversation-pane" aria-label="主对话区"></section>
+      <section id="settings-root" class="settings-page" aria-label="设置" hidden></section>
+      <aside id="diagnostics-root" class="diagnostics-drawer-host" aria-hidden="true"></aside>
+    </main>
   </div>
   <input id="file-picker" class="sr-only" type="file" multiple aria-label="选择要送达的本地文件">
   <script type="module" src="/app.js"></script>

@@ -362,7 +362,7 @@ async function readJsonBody(req, limit = 131072) {
 const web = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'");
   const origin = req.headers.origin;
   const allowedOrigin = originUrl.origin;
   if (req.headers.host !== originUrl.host || (origin !== undefined && origin !== allowedOrigin))
@@ -379,7 +379,7 @@ const web = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && pathname === '/status') {
     res.setHeader('X-Rovewire-Session', sessionToken);
-    return sendJson(res, 200, hub.statusPayload());
+    return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: true });
   }
 
   if (req.method === 'GET' && pathname === '/api/events') {
