@@ -864,7 +864,7 @@ button:disabled {
 }
 .theme-trigger:hover, .theme-trigger[aria-expanded="true"] { background-color: var(--surface-hover); }
 .theme-menu .popover-option { border-radius: var(--radius-md); }
-.theme-menu [aria-checked="true"] {
+.theme-menu .popover-option[aria-checked="true"] {
   background: var(--surface-hover);
   background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%));
   color: var(--text-primary);
