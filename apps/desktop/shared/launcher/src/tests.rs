@@ -227,6 +227,9 @@ impl OwnedService for Service {
     }
 }
 impl DesktopPlatform for Mock {
+    fn worker() -> io::Result<Self> {
+        Ok(Self::new())
+    }
     type Guard = ();
     type Service = Service;
     fn user_data_dir(&self) -> io::Result<PathBuf> {

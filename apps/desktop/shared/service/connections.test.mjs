@@ -160,3 +160,61 @@ test('private inventory, opt-in sync, alias deduplication, late join, additive r
     for(pick of [join(data,'.codex'),'/','/etc'])await assert.rejects(act('workspace'),{code:'workspace_unavailable'});
   }finally{rmSync(data,{recursive:true,force:true})}
 });
+
+test('a pending Codex registration cannot block other agents or lose a concurrent sync; timeout rolls back',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'rw-parallel-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'config'));
+  const rows=['codex','pi','dsh'].map(agent_id=>({agent_id,installation_id:agent_id,entry_path:process.execPath}));
+  const slots=new Map(),grants=new Map();
+  let active=false;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let first=true;
+  const manager=new ManagedConnections({dir,identity:'a'.repeat(64),changed(){},busy:()=>active,
+    desktop:{invoke:method=>method==='discovery.scan'?rows:{adapter:process.execPath}},
+    async command({agent_id:id,op,launch,workspaces,grants_revision}){
+      if(op==='host.status')return slots.get(id)??{state:'stopped'};
+      if(op==='host.inventory')return {roots:[{path:join(dir,id),count:1}]};
+      if(op==='host.register'&&id==='codex'&&first){
+        first=false;
+        started.resolve();
+        await release.promise;
+        throw Object.assign(Error(),{code:'timeout'});
+      }
+      assert.ok(['host.register','host.update_grants'].includes(op));
+      grants.set(id,launch?.workspaces??workspaces);
+      const slot={state:'connected',installation_id:id,host_ref:id,generation:1,grants_revision:grants_revision??0};
+      slots.set(id,slot);
+      return slot;
+    }});
+  for(const id of ['pi','dsh'])mkdirSync(join(dir,id));
+  const act=(action,id)=>manager.action({action,id});
+  await manager.scan();
+  const connecting=act('connect','codex');
+  await started.promise;
+  await assert.rejects(act('connect','codex'),{code:'session_busy'});
+  await Promise.all(['pi','dsh'].map(id=>act('connect',id)));
+  await Promise.all(['pi','dsh'].map(id=>act('sync',id)));
+  await Promise.all(manager.grantTasks.values());
+  for(const id of ['pi','dsh'])assert.deepEqual(grants.get(id),manager.grants());
+  assert.ok(manager.directories.some(d=>d.path===join(dir,'pi')));
+  assert.ok(manager.directories.some(d=>d.path===join(dir,'dsh')));
+  release.resolve();
+  await assert.rejects(connecting,{code:'timeout'});
+  assert.deepEqual(manager.read('switches'),{});
+  assert.equal(manager.jobs.size,0);
+  await act('connect','codex');
+  assert.deepEqual(grants.get('codex'),manager.grants());
+  assert.equal(manager.live.size,3);
+  assert.equal(manager.errors.has('codex'),false);
+  active=true;
+  mkdirSync(join(dir,'codex'));
+  const previous=grants.get('pi');
+  await act('sync','codex');
+  assert.equal(grants.get('pi'),previous);
+  assert.equal(manager.live.has('pi'),true);
+  active=false;
+  manager.resumeGrants('pi');
+  await Promise.all(manager.grantTasks.values());
+  assert.deepEqual(grants.get('pi'),manager.grants());
+});

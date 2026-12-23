@@ -83,7 +83,8 @@ async function dispatch(op, target, body, request_id, if_match) {
     if(manager&&target?.workspace_id&&!manager.grants().some(g=>g.workspace_id===target.workspace_id))
       throw Object.assign(Error(),{code:'grant_denied'});
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
-    return (await transport.hostExchange(req)).result;
+    const loading=['session.bind','sync.snapshot','sync.pull','state.read','history.page'].includes(op);
+    return (await transport.hostExchange(req,loading?{timeoutMs:115000}:undefined)).result;
   } catch (err) {
     log(op, code(err));
     throw err;
@@ -190,6 +191,7 @@ async function start(prepared) {
       gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
       identity,
       env: {
+        ...(attached && {ROVEWIRE_BRIDGE_TAGGED:'1'}),
         ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
       },
       connectTimeoutMs: 20000,
@@ -225,7 +227,12 @@ async function start(prepared) {
       busy:agent=>[...hub.sessions.values()].some(s=>s.host===agent&&(s.running||s.flight||s.reopening)),
       changed:publishConnections,
     });
-    await manager.recover();
+    hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
+    if (Object.values(manager.connections).some(c=>c.enabled)) {
+      promotion=promote();
+      await promotion;
+    }
+    void manager.recover().catch(gatewayError);
     publishConnections();
   }
   for (const h of hosts) await check(h);
@@ -416,7 +423,7 @@ const web = http.createServer(async (req, res) => {
         }
         return sendJson(res,200,{...result,connections:manager.snapshot()});
       } catch(e) {
-        return sendJson(res,422,{code:code(e),message:'操作未完成，请检查连接设置。'});
+        return sendJson(res,422,{code:code(e),message:code(e)});
       }
     }
     if (changingWorkspaces) return sendJson(res,409,{code:'session_busy',message:'正在应用工作区设置'});

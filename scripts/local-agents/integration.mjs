@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { inflateRawSync } from 'node:zlib';
 import lock from '../../apps/desktop/shared/adapter-assets.lock.json' with { type: 'json' };
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -23,16 +22,17 @@ export async function unpack(zip, destination) {
     const start = nameEnd + bytes.readUInt16LE(pos + 28);
     const end = start + bytes.readUInt32LE(pos + 18);
     const size = bytes.readUInt32LE(pos + 22);
-    if (bytes.readUInt16LE(pos + 6) || bytes.readUInt16LE(pos + 8) !== 8 ||
-        !/^(integration\.json|(?:common|licenses)\/(?:dist\/)?[\w.-]+)$/.test(name) ||
+    if (bytes.readUInt16LE(pos + 6) || bytes.readUInt16LE(pos + 8) !== 0 ||
+        !/^((?:integration|catalog)\.json|discovery\/(?:pi|codex|dsh|antigravity|claude-code)\.json|(?:common|licenses)\/(?:dist\/)?[\w.-]+)$/.test(name) ||
         name.includes('..') || files.has(name)) throw Error('Unexpected ZIP entry');
-    const content = inflateRawSync(bytes.subarray(start, end), {maxOutputLength:size});
+    const content = bytes.subarray(start, end);
     if (content.length !== size) throw Error('Truncated integration');
     files.set(name, content);
     pos = end;
   }
   const meta = JSON.parse(files.get('integration.json'));
-  if (meta.commit !== lock.commit || meta.version !== '0.0.1' ||
+  if (meta.catalog_schema !== 1 || meta.discovery_schema !== 1 || meta.launch_contract !== 1 ||
+      meta.commit !== lock.commit || meta.version !== '0.0.1' ||
       meta.host_session_revision !== lock.host_session_revision ||
       meta.r3_contract_sha256 !== lock.r3_contract_sha256) throw Error('Integration metadata mismatch');
   for (const [name, data] of files) {

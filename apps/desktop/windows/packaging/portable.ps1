@@ -55,7 +55,7 @@ try {
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $root) } else { "$root\target" }
     $msvc = '+stable-x86_64-pc-windows-msvc'
     # Do not require the Visual C++ Redistributable on the target PC.
-    $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static'
+    $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static' + [char]31 + '-Clink-arg=/Brepro'
     cargo $msvc build --manifest-path apps/desktop/windows/Cargo.toml --target-dir $target --release --locked
     if ($LASTEXITCODE) { throw 'Launcher build failed' }
     cargo $msvc build -p rovewire-gateway --bin rovewire-gateway --target-dir $target --release --locked
@@ -67,7 +67,26 @@ try {
     if ($DevelopmentOverride) { $common += '--development' }
     & $NodeExe "$tools\verify-package.mjs" @common --assemble $stage --bin "$target\release" --license $NodeLicense
     if ($LASTEXITCODE) { throw 'Staging failed' }
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $false)
+    # Fix entry order and DOS timestamps, including the required empty directories.
+    $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    try {
+        [string[]]$paths = [IO.Directory]::GetFileSystemEntries($stage, '*', 'AllDirectories')
+        [Array]::Sort($paths, [StringComparer]::Ordinal)
+        foreach ($path in $paths) {
+            $name = [IO.Path]::GetRelativePath($stage, $path).Replace('\', '/')
+            $directory = [IO.Directory]::Exists($path)
+            if ($directory) { $name += '/' }
+            $entry = $archive.CreateEntry($name, 'Optimal')
+            $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            if (!$directory) {
+                $source = [IO.File]::OpenRead($path)
+                try {
+                    $destination = $entry.Open()
+                    try { $source.CopyTo($destination) } finally { $destination.Dispose() }
+                } finally { $source.Dispose() }
+            }
+        }
+    } finally { $archive.Dispose() }
     & $NodeExe "$tools\verify-package.mjs" @common --zip $zip --dumpbin $Dumpbin
     if ($LASTEXITCODE) { throw 'ZIP verification failed' }
     $sum = (Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant()

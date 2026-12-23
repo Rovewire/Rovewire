@@ -6,7 +6,13 @@ Start the Gateway with a private configuration file and `--owned` using
 `OwnedGatewayProcess::spawn`. The parent retains both anonymous pipes.
 The first stdout frame is the endpoint address. Use
 `OwnedGatewayProcess::host_command` for subsequent request and response
-pairs. Send one request at a time. Each frame consists of a four-byte
+pairs. Untagged callers send one request at a time. The desktop service
+assigns each request a unique positive integer `control_id`. The owner
+removes this field before dispatch and echoes it in the reply. Replies from
+different agents can arrive out of order. A timeout expires the individual
+waiter and leaves the pipe available for status checks and rollback.
+
+Each frame consists of a four-byte
 unsigned big-endian length and UTF-8 JSON. The owner request limit is
 1 MiB. EOF requests shutdown. An oversized or malformed frame ends the
 owner loop. Reserve stdout for frames.
@@ -90,18 +96,23 @@ Each grant has a stable `workspace_id`, an absolute `path`, and three arrays
 of 64-character lowercase endpoint IDs named `read`, `write` and `create`.
 Do not reuse an ID for another directory during the lifetime of the slot.
 Send `expected_grants_revision` (initially 0), `grants_revision` (exactly one
-greater) and `workspaces`. An empty array revokes all access. The Gateway
-withdraws routing first, unmounts the Pi runtime when applicable, forwards
+greater) and `workspaces`. An empty array revokes all access. Additions preserve the current route until the
+new snapshot is ready. A busy Pi host may defer additions until the turn
+settles. For revocations the Gateway withdraws routing first and unmounts
+the Pi runtime when applicable. The Gateway forwards
 the update without the owner envelope's agent_id, and requires an exact
 acknowledgement of op, host_ref, generation and grants_revision. It checks the
-host again before publishing the route. A failed change leaves access closed.
+host again before publishing the route. A failed revocation leaves access closed.
 Inspect status, reconcile the revision and retry or replace the instance.
 
 The private stop frame is an object with `op` equal to `stop`. The adapter
 responds with `stopped: true` after shutdown. A stop acknowledgement alone
 does not release the slot. A delayed child stays in releasing until reaped.
 An unexpected exit observed by an owner command requires recovery.
-Switching one agent leaves the other slots in place.
+Switching one agent leaves the other slots in place. A managed workspace
+writer may list models and change the model or reasoning level within a
+writable session if supported by the host. This grant does not authorize
+changing the host default or editing a read-only session.
 
 ## Errors
 

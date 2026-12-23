@@ -94,8 +94,17 @@ impl Slot {
                 .ok()
                 .flatten()
                 .ok_or("invalid_request")?;
-            let rt = HostRuntime::attach(Arc::new(settings.clone()), true)
-                .map_err(|_| "invalid_request")?;
+            let snapshot = Arc::new(settings.clone());
+            let rt = if self.phase == "connected" {
+                let prior = state.r3.as_ref().unwrap().registry.get(self.key(), peer)?;
+                let LocalConnection::Executor(runtime) = &*prior else {
+                    return Err("stale_generation");
+                };
+                runtime.with_grants(snapshot)
+            } else {
+                HostRuntime::attach(snapshot, true)
+            }
+            .map_err(|_| "invalid_request")?;
             let check = rt.clone();
             let key = tokio::task::spawn_blocking(move || check.host_ref(&peer.to_string()))
                 .await
@@ -211,8 +220,8 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
     timeout(
         Duration::from_secs(if cold_start {
             120
-        } else if request["agent_id"] == "codex" {
-            180
+        } else if request["agent_id"] == "codex" && request["schema_version"] == 1 {
+            90
         } else {
             60
         }),
@@ -239,6 +248,12 @@ async fn read_reply(child: &mut Child) -> Result<Value> {
         return Err([
             "authentication_required",
             "auth_timeout",
+            "model_unavailable",
+            "provider_timeout",
+            "provider_unavailable",
+            "timeout",
+            "permission_denied",
+            "rate_limited",
             "auth_unavailable",
             "provider_denied",
             "unauthorized",
@@ -338,6 +353,8 @@ impl HostControl {
                     let health = rpc(&mut s.child, &json!({"op":"health"})).await?;
                     if let Some(
                         code @ ("authentication_required"
+                        | "model_unavailable"
+                        | "context_length_exceeded"
                         | "provider_denied"
                         | "rate_limited"
                         | "provider_timeout"
@@ -383,12 +400,11 @@ impl HostControl {
                     }
                     let next: Vec<Grant> = serde_json::from_value(change["workspaces"].clone())
                         .map_err(|_| "invalid_request")?;
-                    // Preserve active framed exchanges on additions. Revocations must
+                    // Preserve active exchanges on additions. Revocations must
                     // unpublish the old connection before contacting the adapter.
-                    let additive = !s.pi()
-                        && s.phase == "connected"
-                        && s.grants.iter().all(|grant| next.contains(grant));
-                    if s.pi() {
+                    let additive =
+                        s.phase == "connected" && s.grants.iter().all(|grant| next.contains(grant));
+                    if s.pi() && !additive {
                         let drained = s.drain(state).await;
                         s.phase = "recovery_required";
                         drained?;

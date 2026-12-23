@@ -13,7 +13,7 @@ const root = resolve(import.meta.dirname,'../..');
 const version = '0.0.1';
 const manifest = 'resources/build.json';
 const launcher = 'Rovewire.exe', gateway = 'runtime/rovewire-gateway.exe', nodeExe = 'runtime/node.exe';
-const empty = ['web/assets','resources/discovery'];
+const empty = ['web/assets'];
 const MiB = 1024 * 1024;
 const digest = data => ({bytes:data.length, sha256:createHash('sha256').update(data).digest('hex')});
 const json = value => Buffer.from(JSON.stringify(value,null,2) + '\n');
@@ -34,7 +34,13 @@ async function reference(dir, integration) {
   }
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
   files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
-  files.set('resources/catalog.json',json({schema_version:1,catalog_version:version,protocol_revision:3,adapters:{}}));
+  for (const id of ['catalog','codex','claude-code','antigravity','dsh','pi']) {
+    const name = (id==='catalog' ? '' : 'discovery/') + id + '.json';
+    const source = readFileSync(join(dir,'service',name));
+    const rule = readFileSync(join(root,'apps/desktop/shared/launcher/rules',id+'.json'),'utf8');
+    assert.equal(source.toString(),rule.replaceAll('\r\n','\n'),'Frozen rule mismatch: '+id);
+    files.set('resources/'+name,source);
+  }
   return files;
 }
 

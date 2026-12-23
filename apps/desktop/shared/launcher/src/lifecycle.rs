@@ -4,13 +4,23 @@ use crate::{
     platform::{DesktopPlatform, Instance, OwnedService},
 };
 use serde_json::{Value, json};
-use std::io;
+use std::{
+    collections::HashMap,
+    io,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 
-pub fn launch(platform: &impl DesktopPlatform) -> io::Result<()> {
+pub fn launch(platform: &(impl DesktopPlatform + 'static)) -> io::Result<()> {
     run(platform, &Layout::current(platform)?)
 }
 
-pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
+pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::Result<()> {
     let Instance::Primary(guard) = platform.acquire_instance()? else {
         return Ok(());
     };
@@ -19,8 +29,41 @@ pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
     let mut child =
         platform.spawn_owned(guard, layout, &ipc::random_hex()?, session.credential())?;
     let mut browser = Browser::default();
-    let mut offline = None;
+    let mut offline = HashMap::<String, PathBuf>::new();
+    let mut workers = HashMap::<String, Arc<AtomicBool>>::new();
+    let (send, recv) = mpsc::sync_channel::<(Frame, Option<(String, PathBuf)>)>(16);
     loop {
+        // The pipe stays on its owning thread. While native calls run, wait
+        // for progress or completion without blocking input from another agent.
+        if !workers.is_empty() {
+            match recv.recv_timeout(Duration::from_millis(15)) {
+                Ok((frame, selection)) => {
+                    let id = match &frame {
+                        Frame::Result { id, .. }
+                        | Frame::Error { id, .. }
+                        | Frame::Progress { id, .. } => id,
+                        _ => return Err(io::ErrorKind::InvalidData.into()),
+                    };
+                    let cancelled = workers[id].load(Ordering::Relaxed);
+                    if matches!(frame, Frame::Progress { .. }) && cancelled {
+                        continue;
+                    }
+                    if !matches!(frame, Frame::Progress { .. }) {
+                        workers.remove(id);
+                    }
+                    if !cancelled && let Some((agent, file)) = selection {
+                        offline.insert(agent, file);
+                    }
+                    session.reply(&frame)?;
+                    child.send(&frame)?;
+                    if !child.pending_input()? {
+                        continue;
+                    }
+                }
+                Err(_) if !child.pending_input()? => continue,
+                Err(_) => {}
+            }
+        }
         let frame = child.receive(browser.url.is_none(), &mut || {
             // The initial open also fulfils any wake during startup.
             if let Some(url) = &browser.url {
@@ -37,76 +80,106 @@ pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
         let (reply, shutdown) = match frame {
             Frame::Request { id, method, params } => {
                 if browser.url.is_some() && ipc::CAPABILITIES[3..].contains(&method.as_str()) {
-                    let result = match method.as_str() {
-                        "discovery.scan" => {
-                            let mut rows = if params["only"] == true {
-                                Vec::new()
-                            } else {
-                                crate::discovery::scan(platform, None)
-                            };
-                            if let Some(entries) = params["entries"].as_array() {
-                                for path in entries.iter().filter_map(Value::as_str).take(256) {
-                                    for row in crate::discovery::scan(platform, Some(path.as_ref()))
-                                    {
-                                        if !rows
-                                            .iter()
-                                            .any(|r| r["installation_id"] == row["installation_id"])
-                                        {
-                                            rows.push(row);
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(json!(rows))
-                        }
-                        "adapter.install" | "adapter.verify" => {
-                            let import = method == "adapter.install" && params["offline"] == true;
-                            let path = if import { offline.take() } else { None };
-                            if import && path.is_none() {
-                                Err("picker_required")
-                            } else {
-                                crate::adapters::acquire(
-                                    platform,
-                                    layout.data(),
-                                    params["agent_id"].as_str().unwrap_or(""),
-                                    method == "adapter.install",
-                                    path.as_deref(),
-                                    |received, total| {
-                                        if child.pending_input()? {
+                    if workers.len() >= 12 {
+                        let reply = Frame::Error {
+                            id,
+                            code: "backpressure".into(),
+                        };
+                        session.reply(&reply)?;
+                        child.send(&reply)?;
+                        continue;
+                    }
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    workers.insert(id.clone(), cancel.clone());
+                    let agent = params["agent_id"].as_str().unwrap_or("").to_owned();
+                    let import = method == "adapter.install" && params["offline"] == true;
+                    let path = if import { offline.remove(&agent) } else { None };
+                    let send = send.clone();
+                    let data = layout.data().to_owned();
+                    std::thread::spawn(move || {
+                        let mut selection = None;
+                        let result =
+                            P::worker()
+                                .map_err(|_| "installation_io")
+                                .and_then(|platform| {
+                                    let mut progress = |received: usize, total: usize| {
+                                        if cancel.load(Ordering::Relaxed) {
                                             return Err(io::ErrorKind::Interrupted.into());
                                         }
-                                        let update = Frame::Progress {
+                                        let frame = Frame::Progress {
                                             id: id.clone(),
-                                            progress: json!({ "received":received,"total":total }),
+                                            progress: json!({"received":received, "total":total}),
                                         };
-                                        session.reply(&update)?;
-                                        child.send(&update)
-                                    },
-                                )
-                            }
-                        }
-                        _ => match platform.picker(&method) {
-                            Ok(Some(file)) => match method.as_str() {
-                                "picker.workspace" => Ok(json!({"path":file})),
-                                "picker.adapter" => {
-                                    offline = Some(file);
-                                    Ok(json!({"selected":true}))
-                                }
-                                _ => Ok(json!(crate::discovery::scan(platform, Some(&file)))),
+                                        send.send((frame, None))
+                                            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+                                    };
+                                    match method.as_str() {
+                                        "discovery.scan" => {
+                                            let mut rows = if params["only"] == true {
+                                                Vec::new()
+                                            } else {
+                                                crate::discovery::scan(&platform, None)
+                                            };
+                                            if let Some(entries) = params["entries"].as_array() {
+                                                for path in entries
+                                                    .iter()
+                                                    .filter_map(Value::as_str)
+                                                    .take(256)
+                                                {
+                                                    for row in crate::discovery::scan(
+                                                        &platform,
+                                                        Some(path.as_ref()),
+                                                    ) {
+                                                        if !rows.iter().any(|r| {
+                                                            r["installation_id"]
+                                                                == row["installation_id"]
+                                                        }) {
+                                                            rows.push(row);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Ok(json!(rows))
+                                        }
+                                        "adapter.install" if import && path.is_none() => {
+                                            Err("picker_required")
+                                        }
+                                        "adapter.install" | "adapter.verify" => {
+                                            crate::adapters::acquire(
+                                                &platform,
+                                                &data,
+                                                &agent,
+                                                method == "adapter.install",
+                                                path.as_deref(),
+                                                &mut progress,
+                                            )
+                                        }
+                                        _ => match platform.picker(&method) {
+                                            Ok(Some(file)) => match method.as_str() {
+                                                "picker.workspace" => Ok(json!({"path":file})),
+                                                "picker.adapter" => {
+                                                    selection = Some((agent, file));
+                                                    Ok(json!({"selected":true}))
+                                                }
+                                                _ => Ok(json!(crate::discovery::scan(
+                                                    &platform,
+                                                    Some(&file)
+                                                ))),
+                                            },
+                                            Ok(None) => Err("cancelled"),
+                                            Err(_) => Err("picker_failed"),
+                                        },
+                                    }
+                                });
+                        let reply = match result {
+                            Ok(result) => Frame::Result { id, result },
+                            Err(code) => Frame::Error {
+                                id,
+                                code: code.into(),
                             },
-                            Ok(None) => Err("cancelled"),
-                            Err(_) => Err("picker_failed"),
-                        },
-                    };
-                    let reply = match result {
-                        Ok(result) => Frame::Result { id, result },
-                        Err(code) => Frame::Error {
-                            id,
-                            code: code.into(),
-                        },
-                    };
-                    session.reply(&reply)?;
-                    child.send(&reply)?;
+                        };
+                        let _ = send.send((reply, selection));
+                    });
                     continue;
                 }
                 match browser.request(platform, &method, params) {
@@ -125,6 +198,10 @@ pub fn run(platform: &impl DesktopPlatform, layout: &Layout) -> io::Result<()> {
                         false,
                     ),
                 }
+            }
+            Frame::Cancel { id } if workers.contains_key(&id) => {
+                workers[&id].store(true, Ordering::Relaxed);
+                continue;
             }
             Frame::Cancel { id } => (
                 Frame::Error {

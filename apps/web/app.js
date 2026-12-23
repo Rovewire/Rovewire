@@ -193,7 +193,7 @@ async function loadMoreCatalog(hostKey, pageToken) {
   }
 }
 
-async function loadSessionModels(sessionKey, force = false) {
+async function loadSessionModels(sessionKey, force = false, page = null) {
   const existing = store.modelCatalog.get(sessionKey);
   if (existing && (existing.loading || (existing.loaded && !force))) return;
   store.modelCatalog.set(sessionKey, {
@@ -207,12 +207,12 @@ async function loadSessionModels(sessionKey, force = false) {
   });
   conversationView.render(store);
   try {
-    const res = await transport.listModels(sessionKey);
+    const res = await transport.listModels(sessionKey, page ? {page} : {});
     const result = res.result || {};
     store.modelCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
-      models: Array.isArray(result.models) ? result.models : [],
+      models: [...(page ? existing.models : []), ...(Array.isArray(result.models) ? result.models : [])],
       failures: Array.isArray(result.failures) ? result.failures : [],
       hasMore: Boolean(result.has_more),
       next: result.next ?? null,
@@ -222,10 +222,10 @@ async function loadSessionModels(sessionKey, force = false) {
     store.modelCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
-      models: [],
+      models: page ? existing.models : [],
       failures: [],
-      hasMore: false,
-      next: null,
+      hasMore: Boolean(page),
+      next: page,
       error: err.message || err.code || 'unknown_error',
     });
   }
@@ -397,8 +397,15 @@ async function selectSession(host, action, request) {
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
   renderAll();
+  const opening=action==='打开';
+  const signal=opening ? AbortSignal.timeout(150000) : undefined;
+  const slow=opening && setTimeout(()=>{
+    if (gen!==store.selectionGen) return;
+    store.notice={kind:'info',text:'正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…'};
+    renderAll();
+  },4000);
   try {
-    const { session } = await request();
+    const { session } = await request(signal);
     if (gen !== store.selectionGen) return;
     if (!session?.key) throw new Error('会话不可用');
     store.selectingSession = false;
@@ -409,8 +416,18 @@ async function selectSession(host, action, request) {
   } catch (err) {
     if (gen !== store.selectionGen) return;
     store.selectingSession = false;
-    store.notice = { kind: 'error', text: `${action}会话失败：${err.message}` };
+    const timedOut=signal?.aborted || err.code==='timeout';
+    const unknown=err.code==='outcome_unknown';
+    if(opening && (timedOut||unknown)){
+      store.notice={kind:'warn',text:timedOut?'读取会话超时（timeout），可以重试。'
+        :'宿主尚未确认会话是否已打开（outcome_unknown）。可以重试读取。',
+        retry:()=>selectSession(host,action,request)};
+    }else{
+      store.notice = { kind: 'error', text: action+'会话失败：'+err.message };
+    }
     renderAll();
+  } finally {
+    if(slow)clearTimeout(slow);
   }
 }
 
@@ -464,13 +481,14 @@ function createSession(host, workspaceId) {
 }
 
 function openCatalogSession(item) {
-  return selectSession(item.host, '打开', () => {
+  // Bind only reopens this native handle. A failed request ID can have a durable rejection.
+  return selectSession(item.host, '打开', signal => {
     if (item.boundKey && (store.sessions.has(item.boundKey) || !item.nativeHandle)) {
-      return transport.getSnapshot(item.boundKey);
+      return transport.getSnapshot(item.boundKey,signal);
     }
     if (!item.nativeHandle) throw new Error('缺少会话信息');
     return transport.bindSession({
-      host: item.host,
+      signal,host: item.host,
       workspaceId: item.workspaceId,
       nativeHandle: item.nativeHandle,
       title: item.title,
@@ -642,7 +660,7 @@ async function handleSend(options) {
 async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read') return;
-  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend);
+  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend+'（external_locked）');
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
@@ -812,7 +830,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   } catch (err) {
     store.sending.delete(key);
     if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。');
+      if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。'+(err.code?'（'+err.code+'）':''));
       return;
     }
     delete store.pendingRequests[key];
@@ -1538,6 +1556,15 @@ const conversationView = createConversationView(conversationRoot, {
   onClearClaimedCommand: () => {
     store.claimedCommand = null;
     conversationView.render(store);
+  },
+  onMoreModels: (key,page) => void loadSessionModels(key,true,page),
+  onSwitchModel: key => {
+    if (key!==store.activeKey) return;
+    closeAllPopovers();
+    store.modelPopoverOpen=true;
+    void loadSessionModels(key,true);
+    conversationView.render(store);
+    conversationRoot.querySelector('#model-selector-btn')?.focus({preventScroll:true});
   },
   onToggleModelPopover: (sessionKey, loadModels) => {
     togglePopover('modelPopoverOpen');

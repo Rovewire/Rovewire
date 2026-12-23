@@ -119,6 +119,10 @@ export function renderHistoryRecords(records) {
         (!rec.turn_id || rec.turn_id === p.turn_id) && ['completed','failed','interrupted','unknown'].includes(p.status)) {
       rows.push({ kind:'turn', cursor, occurredAt, turnId:p.turn_id, attemptId:rec.attempt_id, status:p.status });
     } else if (rec.kind === 'gap.recorded') {
+      const providerFailure = p.path === '/provider' && p.disposition === 'not_recorded' &&
+        p.required === false && p.recoverable === true && (!rec.turn_id || rec.turn_id === rec.entity_id) &&
+        ['authentication_required','provider_denied','rate_limited','provider_timeout','provider_unavailable',
+          'model_unavailable','context_length_exceeded'].includes(p.code);
       const assistantFailure = p.path === '/assistant' && p.disposition === 'not_recorded' && p.required === false &&
         (rec.turn_id === undefined || rec.turn_id === rec.entity_id) &&
         ((p.code === 'authentication' && p.recoverable === true) ||
@@ -128,7 +132,7 @@ export function renderHistoryRecords(records) {
         cursor,
         occurredAt,
         code: String(p.code ?? 'gap'),
-        ...(assistantFailure && {failureTurnId:rec.entity_id, attemptId:rec.attempt_id}),
+        ...((assistantFailure || providerFailure) && {failureTurnId:rec.entity_id, attemptId:rec.attempt_id}),
       });
     }
   }
@@ -305,7 +309,10 @@ export class SessionHub {
 
   async syncSession(e) {
     if (e.flight) return e.flight;
-    e.flight = this.read(e).finally(() => { e.flight = null; });
+    e.flight = this.read(e).finally(() => {
+      e.flight = null;
+      if(!e.running)this.onIdle?.(e.host);
+    });
     return e.flight;
   }
   async read(e) {

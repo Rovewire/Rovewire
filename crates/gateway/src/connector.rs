@@ -32,6 +32,19 @@ impl Connection {
             }
         }
     }
+    pub(crate) fn managed_control(&self, peer: EndpointId, w: &str, op: &str) -> bool {
+        if w.is_empty() || !self.permits(peer, w, true, false) {
+            return false;
+        }
+        let models = matches!(op, "model.list" | "model.select" | "reasoning.select");
+        match self {
+            Self::Executor(rt) => {
+                rt.managed() && (models || matches!(op, "interaction.read" | "interaction.respond"))
+            }
+            Self::Framed(host) => host.is_managed() && models,
+        }
+    }
+
     pub async fn probe(&self, peer: EndpointId) -> Result<(), GatewayError> {
         match self {
             Self::Framed(h) => h.probe(peer).await,
@@ -82,6 +95,18 @@ mod tests {
             assert!(!denied.permits(peer, "w", true, false));
             assert!(!denied.permits(peer, "w", true, true));
         }
+        let managed = framed(
+            host(grants.clone())
+                .scoped(grants.clone())
+                .managed(grants.clone()),
+        );
+        for op in ["model.list", "model.select", "reasoning.select"] {
+            assert!(managed.managed_control(peer, "w", op));
+            assert!(!managed.managed_control(other, "w", op));
+            assert!(!managed.managed_control(peer, "other", op));
+            assert!(!framed(host(grants.clone())).managed_control(peer, "w", op));
+        }
+        assert!(!managed.managed_control(peer, "w", "permission.select"));
         let legacy = framed(host(grants.clone()));
         assert!(legacy.permits(peer, "w", true, true));
         assert!(!legacy.permits(peer, "other", false, false));
