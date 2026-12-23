@@ -138,7 +138,8 @@ impl Slot {
             )
             .map_err(|_| "invalid_request")?
             .scoped(map(|g| &g.read))
-            .managed(map(|g| &g.write));
+            .managed(map(|g| &g.write))
+            .desktop(self.launch["agent_id"].as_str().ok_or("invalid_request")?);
             LocalConnection::Framed(Arc::new(h))
         };
         timeout(Duration::from_secs(15), async {

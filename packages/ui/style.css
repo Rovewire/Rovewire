@@ -3407,6 +3407,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .model-popover { --panel-width: 292px; }
 .permissions-popover { --panel-width: 256px; }
 .model-picker .trigger-note { margin: 0; background: transparent; }
+.permissions-popover .perm-option.is-selected:disabled { opacity: 1; }
 .model-option:disabled { color: var(--text-muted); }
 .model-option.is-selected:disabled {
   opacity: 1;
@@ -3957,3 +3958,6 @@ button, input, select, textarea { accent-color: var(--accent); }
 }
 .sync-folders { display: inline-flex; flex-direction: column; height: auto; gap: 3px; padding: 6px; }
 .sync-folders small { color: var(--text-secondary); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.dir-group:has(.workspace-create) { position: relative; }
+.workspace-create { position: absolute; right: 2px; top: 1px; }
+.dir-group:has(.workspace-create) .dir-group-head { padding-right: 34px; }

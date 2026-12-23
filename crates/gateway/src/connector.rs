@@ -41,7 +41,12 @@ impl Connection {
             Self::Executor(rt) => {
                 rt.managed() && (models || matches!(op, "interaction.read" | "interaction.respond"))
             }
-            Self::Framed(host) => host.is_managed() && models,
+            Self::Framed(host) => {
+                host.is_managed()
+                    && (models
+                        || matches!(host.desktop_agent.as_deref(), Some("dsh" | "codex"))
+                            && matches!(op, "permission.list" | "permission.select"))
+            }
         }
     }
 
@@ -107,6 +112,21 @@ mod tests {
             assert!(!framed(host(grants.clone())).managed_control(peer, "w", op));
         }
         assert!(!managed.managed_control(peer, "w", "permission.select"));
+        for agent in ["dsh", "codex", "antigravity", "claude-code"] {
+            let desktop = framed(
+                host(grants.clone())
+                    .scoped(grants.clone())
+                    .managed(grants.clone())
+                    .desktop(agent),
+            );
+            for op in ["permission.list", "permission.select"] {
+                assert_eq!(
+                    desktop.managed_control(peer, "w", op),
+                    matches!(agent, "dsh" | "codex")
+                );
+                assert!(!desktop.managed_control(other, "w", op));
+            }
+        }
         let legacy = framed(host(grants.clone()));
         assert!(legacy.permits(peer, "w", true, true));
         assert!(!legacy.permits(peer, "other", false, false));

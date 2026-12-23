@@ -604,9 +604,14 @@ impl Route<'_> {
         if !self.grant(h, w, op) || write && bound.as_ref().is_some_and(|b| b.mode != "continue") {
             return Err("grant_denied");
         }
-        if matches!(op, "model.select" | "reasoning.select")
-            && conn.managed_control(remote, w, op)
+        if matches!(
+            op,
+            "model.select" | "reasoning.select" | "permission.select"
+        ) && conn.managed_control(remote, w, op)
             && x.body["scope"] != "session"
+            && !(op == "model.select"
+                && x.body["scope"] == "session_and_host_default"
+                && matches!(&*conn,LocalConnection::Framed(host) if host.desktop_agent.as_deref()==Some("dsh")))
         {
             return Err("grant_denied");
         }

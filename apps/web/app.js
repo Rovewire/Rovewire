@@ -1386,7 +1386,7 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
 async function handleSelectPermission(key, permItem) {
   const ses = store.sessions.get(key);
   const perm = store.permissionsCatalog.get(key)?.data || ses?.permissions;
-  if (!perm || perm.live !== true || permItem.selectable !== true) {
+  if (ses?.running || ses?.mode === "read" || !perm || perm.live !== true || permItem.selectable !== true) {
     setNotice('warn', '当前权限预设不可在线切换');
     return;
   }
@@ -1911,9 +1911,9 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onConfirmSelectModel: choice => void confirmSelectModel(choice),
   onCancelSelectModel: cancelModelConfirmation,
-  onTogglePermissionsPopover: (sessionKey) => {
+  onTogglePermissionsPopover: (sessionKey, supported) => {
     togglePopover('permissionsPopoverOpen');
-    if (store.permissionsPopoverOpen) void loadSessionPermissions(sessionKey, true);
+    if (supported && store.permissionsPopoverOpen) void loadSessionPermissions(sessionKey, true);
   },
   onSelectPermission: (sessionKey, permItem) => void handleSelectPermission(sessionKey, permItem),
   onDismissNotice: () => setNotice(null, ''),

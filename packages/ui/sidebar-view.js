@@ -21,12 +21,11 @@ import {
   formatRelativeTime,
   gatewayReady,
   getHostEntries,
-  groupSessionsByWorkspace,
+  groupSessionsByWorkspace, workspaceChoices,
   hostLabel,
   launchTarget,
   waitingForAgent,
   workbenchHint,
-  workspaceChoices,
 } from './state.js';
 
 export function createSidebarView(rootEl, callbacks) {
@@ -627,6 +626,7 @@ export function createSidebarView(rootEl, callbacks) {
       listChildren.push(el('div', { class: 'sidebar-empty', text: emptyMsg },
         connect && el('button', { type: 'button', class: 'btn-secondary', onclick: connect, text: 'Agent 与连接' })));
     } else {
+      const choices = workspaceChoices(store.catalog.workspaces || []);
       for (const group of groups) {
         const collapsed = store.collapsedGroups.has(group.id);
         const groupHead = el(
@@ -665,7 +665,19 @@ export function createSidebarView(rootEl, callbacks) {
               }
               return entry;
             })));
-        listChildren.push(el('div', { class: 'dir-group' }, groupHead, itemsBox));
+        const directory = choices.find(c => c.key === group.groupKey);
+        const hosts = directory?.byHost;
+        const activeHost = store.sessions.get(store.activeKey)?.host;
+        const host = [store.hostFilter, activeHost, ...group.items.map(i => i.host), ...(hosts?.keys() || [])]
+          .find(h => hosts?.get(h) && hostEntries.some(e => e.host === h && e.connected) && (!store.hostFilter || store.hostFilter === h));
+        const create = !group.isGeneral && el('button', {
+          type: 'button', class: 'btn-ghost icon-only compact workspace-create',
+          disabled: !host || store.selectingSession,
+          title: host ? '新建会话 · ' + hostLabel(host, store.status) : '请先连接 Agent 并授权工作区',
+          'aria-label': '在 ' + group.name + ' 新建会话',
+          onclick: () => callbacks.onCreateSession(host, hosts.get(host)),
+        }, plusIcon(15));
+        listChildren.push(el('div', { class: 'dir-group' }, groupHead, create, itemsBox));
       }
     }
 

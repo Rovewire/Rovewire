@@ -11,6 +11,7 @@ use crate::{EndpointId, ErrorCode, GatewayError};
 pub(crate) const DSH_HOST_REF: &str = "dsh:local";
 /// Bridge from the authenticated Gateway to the executor's local DSH adapter.
 pub struct DshHost {
+    pub(crate) desktop_agent: Option<String>,
     address: SocketAddr,
     token: String,
     creation_grants: HashMap<String, Vec<EndpointId>>,
@@ -35,6 +36,7 @@ impl DshHost {
             ));
         }
         Ok(Self {
+            desktop_agent: None,
             address,
             token,
             creation_grants,
@@ -46,6 +48,11 @@ impl DshHost {
     #[cfg(feature = "node-core")]
     pub(crate) fn managed(mut self, writes: HashMap<String, Vec<EndpointId>>) -> Self {
         self.writes = Some(writes);
+        self
+    }
+    #[cfg(feature = "node-core")]
+    pub(crate) fn desktop(mut self, agent: &str) -> Self {
+        self.desktop_agent = Some(agent.to_owned());
         self
     }
     #[cfg(feature = "node-core")]

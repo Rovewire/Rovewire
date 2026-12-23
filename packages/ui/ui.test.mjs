@@ -1927,6 +1927,7 @@ function createFakeDom() {
       return this._text + this.children.map((child) => child.textContent).join('');
     }
     set textContent(value) { this._text = String(value ?? ''); this.children = []; }
+    get elements() { return this.querySelectorAll('input,select,textarea,button'); }
     get isConnected() {
       let node = this;
       while (node.parentNode) node = node.parentNode;
@@ -1966,6 +1967,29 @@ function createFakeDom() {
       this._text = '';
       this.append(...nodes);
     }
+    before(...nodes) {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const list = nodes.filter(n => n !== null && n !== undefined && n !== false && n !== '').map(n => typeof n === 'string' ? doc.createTextNode(n) : n);
+      for (const node of list) {
+        if (node.parentNode) { const i = node.parentNode.children.indexOf(node); if (i >= 0) node.parentNode.children.splice(i, 1); }
+      }
+      const index = parent.children.indexOf(this);
+      for (const node of list) node.parentNode = parent;
+      parent.children.splice(index, 0, ...list);
+    }
+    after(...nodes) {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const list = nodes.filter(n => n !== null && n !== undefined && n !== false && n !== '').map(n => typeof n === 'string' ? doc.createTextNode(n) : n);
+      for (const node of list) {
+        if (node.parentNode) { const i = node.parentNode.children.indexOf(node); if (i >= 0) node.parentNode.children.splice(i, 1); }
+      }
+      const index = parent.children.indexOf(this);
+      for (const node of list) node.parentNode = parent;
+      parent.children.splice(index + 1, 0, ...list);
+    }
+    replaceWith(...nodes) { this.before(...nodes); this.remove(); }
     remove() {
       if (!this.parentNode) return;
       const index = this.parentNode.children.indexOf(this);
@@ -2006,6 +2030,8 @@ function createFakeDom() {
     blur() { if (doc.activeElement === this) doc.activeElement = null; }
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     scrollIntoView() {}
+    showPopover() {}
+    hidePopover() {}
     scrollTo(options) { if (options && typeof options.top === 'number') this.scrollTop = options.top; }
     getBoundingClientRect() { return { top: 0, left: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
     getAnimations() { return []; }
@@ -2050,11 +2076,14 @@ function useFakeDom(t) {
     document: globalThis.document, window: globalThis.window, matchMedia: globalThis.matchMedia,
     getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver,
     IntersectionObserver: globalThis.IntersectionObserver, MutationObserver: globalThis.MutationObserver,
+    innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight,
   };
   const { doc, root } = createFakeDom();
   const media = () => ({ matches: true, addEventListener() {} });
   globalThis.document = doc;
-  globalThis.window = { matchMedia: media };
+  globalThis.window = { matchMedia: media, addEventListener() {}, removeEventListener() {} };
+  globalThis.innerWidth = 1120;
+  globalThis.innerHeight = 800;
   globalThis.matchMedia = media;
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
@@ -2257,4 +2286,56 @@ test('connection and settings actions target the adapter, show progress and retr
   assert.equal(button('updateall'),undefined);
   button('check-updates').click();
   assert.equal(calls.at(-1)[0],'check-updates');
+});
+
+test('approval replay and committed reasoning leave only one live call per id', () => {
+  const live = {callId:'a',name:'write',status:'running'};
+  const end = {...live,status:'completed'};
+  const draft = {kind:'reasoning',text:'checking'};
+  const rows = [{kind:'user'}, {kind:'assistant',reasoning:'checking'}];
+  for (const tools of [[live],[live,live],[end,live],[live,end,live]]) {
+    const {unmatchedLiveTools} = buildTimelineSegments(rows,[],{isRunning:true,liveTools:tools});
+    assert.equal(unmatchedLiveTools.length,1);
+    if (tools.includes(end)) assert.equal(unmatchedLiveTools[0].status,'completed');
+    assert.equal(extractLiveDrafts([draft],true,unmatchedLiveTools,rows).reasoning,'');
+  }
+  assert.equal(extractLiveDrafts([draft],true,[],[...rows,{kind:'user'}]).reasoning,'checking');
+  const projected = buildTimelineSegments([...rows,{kind:'tool',...end}],[],{liveTools:[live,live]});
+  assert.equal(projected.unmatchedLiveTools.length,0);
+});
+
+test('shield explains unsupported permissions without offering a switch', t => {
+  const {root} = useFakeDom(t);
+  const view = createConversationView(root,{});
+  view.render(roomyStore(roomySession({host:'pi'}),{permissionsPopoverOpen:true}));
+  assert.match(root.textContent,/由宿主管理/);
+  assert.equal(root.querySelector('.perm-option'),null);
+});
+
+test('offline selection cancellation and damaged or mismatched ZIP have distinct remedies',async()=>{
+  const {AgentConnectionStore}=await import('./agent-connections.js');
+  const model=new AgentConnectionStore({async connections(_,code){throw Object.assign(Error(),{code})}});
+  await model.act('offline','no_file_selected');
+  assert.match(model.error,/未选择文件/);
+  assert.doesNotMatch(model.error,/校验失败/);
+  await model.act('offline','invalid_package');
+  assert.match(model.error,/校验失败.*与当前版本不匹配/);
+});
+
+test('workspace plus selects a connected writable host and never falls back to another workspace',async t=>{
+  const {createSidebarView}=await import('./sidebar-view.js');
+  const {root}=useFakeDom(t);
+  const session=roomySession();
+  const store=roomyStore(session);
+  store.catalog.sessions=[session];
+  const ws={host:'codex',workspaceId:session.workspaceId,path:'/work/roomy',canCreate:true};
+  store.catalog.workspaces=[ws,{...ws,workspaceId:'other',path:'/work/elsewhere'}];
+  const calls=[];
+  const sidebar=createSidebarView(root,{onCreateSession:(...args)=>calls.push(args)});
+  sidebar.render(store);
+  root.querySelector('.workspace-create').click();
+  assert.deepEqual(calls,[['codex',session.workspaceId]]);
+  ws.canCreate=false;
+  sidebar.render(store);
+  assert.ok(root.querySelector('.workspace-create').disabled);
 });

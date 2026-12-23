@@ -597,3 +597,35 @@ test('forkSession refuses read-only, incapable, missing and malformed requests w
   assert.deepEqual(exchanges, []);
   assert.equal(hub.sessions.has('good-key'), true);
 });
+
+test('late proposal after tool result cannot reopen execution or erase output', () => {
+  const row = (kind,tool)=>({kind,payload:{tool:{call_id:'a',...tool}}});
+  const result=row('tool.result',{name:'tool',status:'completed',output:'ok'});
+  const proposal=row('tool.changed',{name:'write',status:'proposed',arguments:'file'});
+  const rows=renderHistoryRecords([result,proposal,proposal]);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].status,'completed');
+  assert.equal(rows[0].output,'ok');
+  assert.equal(rows[0].name,'write');
+  assert.equal(rows[0].arguments,'file');
+});
+
+test('model and permission writes respect busy and read-only bindings before dispatch',async()=>{
+  const hub=new SessionHub({call:()=>assert.fail('must not dispatch')});
+  const entry={state:{capabilities:{operations:{'model.select':{scopes:['session']},'permission.select':{scopes:['session']}}}},
+    features:new Set(['model.select','permission.select']),running:true,mode:'continue'};
+  hub.sessions.set('binding',entry);
+  for (const op of ['models','permissions']) {
+    const request={action:'select',requestId:'id',confirm:true,model:{provider:'local',model_id:'b'},id:'preset'};
+    entry.running=true;entry.mode='continue';
+    await assert.rejects(hub.directory('binding',op,request),{code:'session_busy'});
+    entry.running=false;entry.mode='read';
+    await assert.rejects(hub.directory('binding',op,request),{code:'unsupported_capability'});
+  }
+});
+
+test('replayed committed reasoning is emitted once while separate messages retain their own steps',()=>{
+  const message=id=>({kind:'message.committed',payload:{role:'assistant',message_id:id,
+    blocks:[{kind:'reasoning',text:'checking'}]}});
+  assert.equal(renderHistoryRecords([message('1'),message('1'),message('2')]).length,2);
+});
