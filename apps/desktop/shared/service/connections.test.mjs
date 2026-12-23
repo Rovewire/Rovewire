@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {generateKeyPairSync,sign} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,14 @@ test.after(()=>rmSync(root,{recursive:true,force:true}));
 test('single selection, scoped hot grants, failed B, busy cancellation and crash recovery',async()=>{
   const rows=['a','b','c'].map(id=>({installation_id:id,agent_id:id==='c'?'pi':'dsh',
     entry_path:process.execPath,kind:'native',presence:'present'}));
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+    dsh:{version:'0.0.2',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
+  const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
+  const trust=manager=>{
+    manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
+    manager.updates.download=async()=>signed;
+  };
   let slots={}, generation=0, failB=false, busy=false, waiting, fault, downloaded=false;
   const options={dir:root,identity:'1'.repeat(64),busy:()=>busy,
     changed:()=>{if(manager.jobs.get('dsh')?.phase==='wait_confirmation') waiting.resolve();},
@@ -28,7 +37,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
         if (fault) throw Object.assign(Error(),{code:fault});
         downloaded=true;
       }
-      return {adapter:process.execPath,adapter_version:'0.0.1'};
+      return {adapter:process.execPath,adapter_version:params.asset?.version??'0.0.1'};
     }},
     async command({op,agent_id:agent,launch,...args}) {
       const slot=slots[agent];
@@ -92,10 +101,25 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
     assert.equal(slots.pi,other);
     assert.equal(manager.connections.dsh.installation_id,id);
   }
+  const before=slots.dsh;
+  const grants=structuredClone(manager.directories);
+  busy=true;
+  trust(manager);
+  await act('check-updates');
+  await act('update','dsh');
+  assert.equal(manager.updates.current('dsh'),'0.0.2');
+  assert.equal(slots.dsh,before);
+  assert.equal(manager.connections.dsh.adapter_version,'0.0.1');
+  assert.deepEqual(manager.directories,grants);
+  busy=false;
   slots={};
   atomicJson(join(root,'config/switches.json'),{schema_version:1,switches:{dsh:{from:'a',to:'b',phase:'release'}}});
   manager=new ManagedConnections(options);
+  const Updates=manager.updates.constructor;
+  manager.updates=new Updates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
   await manager.recover();
+  assert.equal(manager.connections.dsh.adapter_version,'0.0.2');
+  assert.deepEqual(manager.directories,grants);
   assert.equal(slots.dsh.installation_id,'a');
   assert.equal(slots.dsh.chat_ready,true);
   assert.equal(slots.pi.installation_id,'c');

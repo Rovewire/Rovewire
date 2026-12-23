@@ -1422,6 +1422,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     sidebarView.render(store);
   },
   onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
+  onAdapterUpdates: () => { closeAllPopovers(); connectionView.open(false,true); },
   onConnections: () => { closeAllPopovers(); connectionView.open(); },
   onToggleSettings: () => {
     togglePopover('settingsOpen');

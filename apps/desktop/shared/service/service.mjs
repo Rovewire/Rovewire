@@ -232,6 +232,7 @@ async function start(prepared) {
       promotion=promote();
       await promotion;
     }
+    void manager.updates.refresh();
     void manager.recover().catch(gatewayError);
     publishConnections();
   }

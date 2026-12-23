@@ -106,3 +106,41 @@ bridge for R3. See [managed host control](../../../../docs/managed-host-control.
 The service stores schema version 1 installations, connections, settings
 and switch journals under config. The committed selection map is authoritative
 on restart. No in-flight prompt or incomplete switch is replayed.
+
+## Independent adapter updates
+
+The desktop release stays at 0.0.1. The frozen catalog supplies first installs
+and the integration lock still pins the shared runtime. Only installed, known
+agents can update. No application version check runs.
+
+For Windows portable assembly and verification, set ROVEWIRE_UPDATE_PUBLIC_KEYS
+to a JSON array of absolute paths to Ed25519 SPKI public PEM files. Supply the
+same files in the same order to both steps. The package verifier embeds the
+normalized public keys in the Local Service and covers the module in the build
+manifest. Without keys the service never queries the network for updates.
+Deploy overlapping pins before switching signers. Retain the old pin until old
+receipts have been replaced. Revocation requires shipping a trusted build with
+that pin removed. An index cannot add a trusted key.
+
+At startup and when opening update settings, the service asynchronously reads
+the adapter-index-v1 release asset index.json from Rovewire/Rovewire-Adapter
+on GitHub. The maximum size is 64 KiB and the deadline is eight seconds. A
+failed fetch or validation discards the in-memory offer. Only signed installation
+receipts persist. They are verified again on startup, including offline.
+The envelope contains a UTF-8 payload string and a base64 Ed25519 signature on
+its exact bytes. The payload has format rovewire-windows-x64-r3-v1 and an
+adapters object keyed by known IDs. Each entry supplies version, notes,
+size_bytes and sha256. Numeric major.minor.patch components are compared
+individually. Replaying an old index can hide releases but cannot install a
+version at or below the selected version.
+
+POST /api/connections accepts check-updates and update with an agent ID or
+all. Only an explicit update requests a ZIP. The browser cannot provide release
+metadata. The authenticated service passes the verified asset to adapter.install
+or adapter.verify. The launcher constructs the release path from known agent
+and version, checks length and SHA-256, validates both package manifests and
+publishes a separate directory per digest. Progress, errors and retry state are
+per agent. A successful update atomically saves the signed selection without
+draining hosts, changing grants or restarting sessions. The next registration
+uses that selection after verifying the installed tree. Failed installs keep the
+previous selection. Old directories are retained for running processes.

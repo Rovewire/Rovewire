@@ -1,3 +1,4 @@
+import { AdapterUpdates } from './adapter-updates.mjs';
 import { realpathSync, statSync, renameSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -222,6 +223,7 @@ export class ManagedConnections {
     }
     this.rows = this.read('installations',[]);
     this.connections = this.read('connections',{});
+    this.updates=new AdapterUpdates(this,agentNames);
     this.journal = this.read('switches',{});
     if (!existsSync(resolve(dir,'config/connections.json'))) this.save('connections',this.connections);
   }
@@ -238,6 +240,7 @@ export class ManagedConnections {
   snapshot() {
     const enabled = Object.values(this.connections).some(c=>c.enabled);
     return {
+      adapters:this.updates.snapshot(),
       showOnboarding: !settings().onboarding_completed && !enabled && !this.live.size,
       scanning: !!this.scanning, updating:this.updating,
       directories:this.directories.map(({workspace_id,path,offline})=>({id:workspace_id,path,offline})),
@@ -275,6 +278,8 @@ export class ManagedConnections {
     } finally { this.scanning=false; this.changed(); }
   }
   async action({action,id,agent}) {
+    if (action==='check-updates') return this.updates.refresh();
+    if (action==='update') return this.updates.install(id);
     if (action==='scan'||action==='add') return this.scan(action==='add');
     if (action==='later') {
       saveSettings({...settings(),onboarding_completed:true});
@@ -358,7 +363,8 @@ export class ManagedConnections {
     this.jobs.set(agent,job);
     this.errors.delete(id);
     const send=(op,slot)=>this.command({op:'host.'+op,agent_id:agent,...(slot&&fence(slot))});
-    const params={agent_id:agent};
+    const assetChoice=this.updates.installed.get(agent);
+    const params={agent_id:agent,...(assetChoice && {asset:assetChoice})};
     let before, touched=false, committed=false;
     try {
       phase('prepare');
@@ -367,7 +373,7 @@ export class ManagedConnections {
       let asset;
       if (!offline) {
         try { asset=await this.desktop.invoke('adapter.verify',params,{signal}); }
-        catch (e) { if (recovering||!['not_installed','invalid_package'].includes(e.code)) throw e; }
+        catch (e) { if (recovering||assetChoice||!['not_installed','invalid_package'].includes(e.code)) throw e; }
       }
       if (!asset) {
         if (offline) await this.desktop.invoke('picker.adapter',params, {signal});
@@ -432,7 +438,9 @@ export class ManagedConnections {
             if (slot.state!=='stopped') await send('unregister',slot);
             this.live.delete(agent);
             if (old) {
-              const asset=await this.desktop.invoke('adapter.verify',params);
+              const previous=this.connections[agent];
+              const asset=await this.desktop.invoke('adapter.verify',{agent_id:agent,
+                asset:this.updates.previous(agent,previous.adapter_version)});
               const restored=await this.register(old,asset);
               this.connections[agent].generation=restored.generation;
               this.save('connections',this.connections);

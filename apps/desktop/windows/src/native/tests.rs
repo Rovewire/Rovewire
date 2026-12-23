@@ -250,3 +250,58 @@ fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a signed release fixture in ROVEWIRE_TEST_UPDATES and pinned ZIPs"]
+fn updates_isolate_versions_and_bind_manifest() -> io::Result<()> {
+    use rovewire_desktop_launcher::adapters::{acquire, acquire_selected};
+    let mut http = Harness::worker()?;
+    http.data = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_UPDATES").unwrap());
+    let source = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_ADAPTERS").unwrap());
+    use rovewire_desktop_launcher::platform::Metadata;
+    let envelope: Metadata = fs::read_to_string(http.data.join("index.json"))?
+        .parse()
+        .unwrap();
+    let payload: Metadata = envelope["payload"].as_str().unwrap().parse().unwrap();
+    let tmp = tempfile::tempdir()?;
+    for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
+        let zip = source.join(format!("{agent}-windows-x64-v0.0.1.zip"));
+        let old = acquire(&http, tmp.path(), agent, true, Some(&zip), |_, _| Ok(())).unwrap();
+        let asset = &payload["adapters"][agent];
+        let install = |value: &Metadata, file: Option<&Path>| {
+            acquire_selected(&http, tmp.path(), agent, true, file, Some(value), |_, _| {
+                Ok(())
+            })
+        };
+        let mut wrong = asset.clone();
+        wrong["sha256"] = "0".repeat(64).into();
+        assert_eq!(install(&wrong, None).unwrap_err(), "invalid_package");
+        let path = http.data.join(format!(
+            "{agent}-windows-x64-v{}.zip",
+            asset["version"].as_str().unwrap()
+        ));
+        wrong = asset.clone();
+        wrong["version"] = "9.9.9".into();
+        assert_eq!(install(&wrong, Some(&path)).unwrap_err(), "invalid_package");
+        let new = install(asset, None).unwrap();
+        assert_ne!(old["adapter"], new["adapter"]);
+        assert_eq!(
+            new,
+            acquire_selected(
+                &http,
+                tmp.path(),
+                agent,
+                false,
+                None,
+                Some(asset),
+                |_, _| Ok(())
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            old,
+            acquire(&http, tmp.path(), agent, false, None, |_, _| Ok(())).unwrap()
+        );
+    }
+    Ok(())
+}

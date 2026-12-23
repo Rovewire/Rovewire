@@ -1542,3 +1542,37 @@ test('retrying after the external lock releases keeps the draft and re-enables s
   send.click();
   assert.deepEqual(sends, ['send']);
 });
+
+test('connection and settings actions target the adapter, show progress and retry failures', async t=>{
+  useFakeDom(t);
+  const {AgentConnectionsView}=await import('./agent-connections.js');
+  const calls=[];
+  const pi={id:'pi',current:'0.0.1',latest:'0.0.2',available:true,notes:'修复连接失败'};
+  const adapters={rows:[pi]};
+  const model={data:{adapters,installations:[
+    {id:'installation-a',agent:'pi',label:'Pi',connected:true,path:'pi.exe'}]},
+    act:(...args)=>calls.push(args)};
+  const view=new AgentConnectionsView(model);
+  const button=name=>view.dialog.querySelectorAll('button').find(b=>b.dataset.focus===name);
+  view.render();
+  assert.match(button('updatepi').textContent,/有新版本/);
+  button('updatepi').click();
+  button('updateall').click();
+  assert.deepEqual(calls,[['update','pi'],['update','all']]);
+  view.settings=true;
+  pi.percent=45;
+  view.render();
+  assert.match(view.dialog.textContent,/已安装 0.0.1.*可用 0.0.2.*修复连接失败.*正在更新 45%/);
+  assert.equal(button('updateall').disabled,true);
+  delete pi.percent;
+  pi.error='invalid_package';
+  view.render();
+  assert.match(view.dialog.textContent,/安装包校验失败/);
+  assert.equal(button('updatepi').textContent,'重试');
+  Object.assign(adapters,{builtin:true,invalid:true,rows:[{id:'pi',current:'0.0.1'}]});
+  view.render();
+  assert.match(view.dialog.textContent,/当前使用内置清单 · 索引校验失败/);
+  assert.equal(button('updateall'),undefined);
+  button('check-updates').click();
+  assert.equal(calls.at(-1)[0],'check-updates');
+});
