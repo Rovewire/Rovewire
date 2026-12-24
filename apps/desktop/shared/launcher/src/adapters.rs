@@ -11,6 +11,13 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "invalid_package";
 const IO: &str = "installation_io";
+fn valid_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    (1..=6).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
 fn entries(mut bytes: &[u8]) -> Option<BTreeMap<&str, &[u8]>> {
     let mut files = BTreeMap::new();
     while bytes.starts_with(b"PK\x03\x04") {
@@ -105,11 +112,7 @@ pub fn acquire_selected(
     } else {
         catalog["catalog_version"].as_str().unwrap()
     };
-    if version.split('.').count() != 3
-        || !version
-            .split('.')
-            .all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if !valid_version(version) {
         return Err(BAD);
     }
     let url = if selected.is_some() {
@@ -206,4 +209,27 @@ pub fn acquire_selected(
     }
     fs::rename(stage.path(), dest).map_err(|_| IO)?;
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_version;
+
+    #[test]
+    fn version_validation_accepts_up_to_six_numeric_segments() {
+        for version in ["0.0.1", "0.0.1.26.1224.1", "1", "1.2.3.4.5.6"] {
+            assert!(valid_version(version), "{version}");
+        }
+        for version in [
+            "0.0.1.26.1224.1.1",
+            "1.2.3.4.5.6.7",
+            "0.0.1-beta",
+            "0..1",
+            "1234567.0.1",
+            "v0.0.1",
+            "",
+        ] {
+            assert!(!valid_version(version), "{version}");
+        }
+    }
 }

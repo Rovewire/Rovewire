@@ -4,6 +4,8 @@ use std::{
     fs,
 };
 
+const ADAPTER_VERSION: &str = "0.0.1.26.1224.1";
+
 fn isolated() -> io::Result<Windows> {
     let mut os = Windows::new()?;
     os.sid.push_str(&format!(
@@ -176,7 +178,7 @@ fn verified_offline_packages_reject_damage_and_repair() -> io::Result<()> {
     let source = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_ADAPTERS").unwrap());
     let tmp = tempfile::tempdir()?;
     for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
-        let zip = source.join(format!("{agent}-windows-x64-v0.0.1.zip"));
+        let zip = source.join(format!("{agent}-windows-x64-v{ADAPTER_VERSION}.zip"));
         let run = |file: Option<&Path>| {
             acquire(&os, tmp.path(), agent, file.is_some(), file, |_, _| Ok(()))
         };
@@ -265,7 +267,7 @@ fn updates_isolate_versions_and_bind_manifest() -> io::Result<()> {
     let payload: Metadata = envelope["payload"].as_str().unwrap().parse().unwrap();
     let tmp = tempfile::tempdir()?;
     for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
-        let zip = source.join(format!("{agent}-windows-x64-v0.0.1.zip"));
+        let zip = source.join(format!("{agent}-windows-x64-v{ADAPTER_VERSION}.zip"));
         let old = acquire(&http, tmp.path(), agent, true, Some(&zip), |_, _| Ok(())).unwrap();
         let asset = &payload["adapters"][agent];
         let install = |value: &Metadata, file: Option<&Path>| {
@@ -281,7 +283,7 @@ fn updates_isolate_versions_and_bind_manifest() -> io::Result<()> {
             asset["version"].as_str().unwrap()
         ));
         wrong = asset.clone();
-        wrong["version"] = "9.9.9".into();
+        wrong["version"] = "9.9.9.9.9.9".into();
         assert_eq!(install(&wrong, Some(&path)).unwrap_err(), "invalid_package");
         let new = install(asset, None).unwrap();
         assert_ne!(old["adapter"], new["adapter"]);

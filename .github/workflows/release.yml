@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       adapter_version:
-        description: 'Paired Adapter version (e.g. 26.1224.1). Leave empty to use the version pinned in rules/catalog.json and adapter-assets.lock.json.'
+        description: 'Full six-part version shared by the desktop release and its paired Adapter assets (e.g. 0.0.1.26.1224.1). Leave empty to use the version pinned in rules/catalog.json and adapter-assets.lock.json.'
         type: string
         default: ''
       dry_run:
@@ -84,18 +84,22 @@ jobs:
         shell: pwsh
         env:
           INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $lock = Get-Content apps/desktop/shared/adapter-assets.lock.json -Raw | ConvertFrom-Json
           $paired = if ($env:INPUT_ADAPTER_VERSION) { $env:INPUT_ADAPTER_VERSION } else { (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version }
+          if ($paired -ne $env:RELEASE_VERSION) { throw "Paired Adapter version $paired must equal computed release_version $($env:RELEASE_VERSION). Publish the matching Adapter release and update the pairing files first." }
           node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired
           if ($LASTEXITCODE) { throw 'Local adapter pairing verification failed' }
           $dl = Join-Path $env:RUNNER_TEMP ('adapter-download-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $dl | Out-Null
-          gh release download "adapters-v$paired" --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern rovewire-integration-v0.0.1.zip --dir $dl
+          gh release download $lock.tag --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern $lock.asset --dir $dl
           if ($LASTEXITCODE) { throw 'Adapter release asset download failed' }
-          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration "$dl/rovewire-integration-v0.0.1.zip" --catalog "$dl/catalog.json"
+          $integrationPath = Join-Path $dl $lock.asset
+          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration $integrationPath --catalog (Join-Path $dl 'catalog.json')
           if ($LASTEXITCODE) { throw 'Downloaded Adapter assets do not match repository pairing' }
-          $integrationZip = (Resolve-Path "$dl/rovewire-integration-v0.0.1.zip").ProviderPath
+          $integrationZip = (Resolve-Path $integrationPath).ProviderPath
           Add-Content -Path $env:GITHUB_OUTPUT -Value "paired_adapter_version=$paired"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "integration_zip=$integrationZip"
 
@@ -207,7 +211,7 @@ jobs:
           $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray @($pubPath)
           $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $assetsDir | Out-Null
-          $zipName = "Rovewire-$env:RELEASE_VERSION-windows-x64.zip"
+          $zipName = "Rovewire-$env:RELEASE_VERSION-windows-amd64.zip"
           $destZip = Join-Path $assetsDir $zipName
           Copy-Item -LiteralPath $env:PORTABLE_ZIP -Destination $destZip
           node scripts/distribution/verify-package.mjs --zip $destZip --integration $env:INTEGRATION_ZIP --git $env:HEAD_SHA --dumpbin $env:DUMPBIN
@@ -243,7 +247,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
-          gh release create $tag --draft --target $env:COMMIT --title "Rovewire $tag" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md') (Join-Path $env:ASSETS_DIR 'CHANGELOG.zh-CN.md')
+          gh release create $tag --draft --target $env:COMMIT --title "$env:RELEASE_VERSION" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md') (Join-Path $env:ASSETS_DIR 'CHANGELOG.zh-CN.md')
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
       - name: Download back draft assets and verify hashes
