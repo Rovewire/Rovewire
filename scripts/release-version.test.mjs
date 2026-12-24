@@ -12,7 +12,8 @@ test('Asia/Shanghai date boundary converts late UTC to next calendar day', () =>
   assert.equal(r.yy, '26');
   assert.equal(r.mmdd, '1225');
   assert.equal(r.releaseVersion, '0.0.1.26.1225.1');
-  assert.equal(r.adapterVersion, '26.1225.1');
+  assert.equal(r.adapterVersion, '0.0.1.26.1225.1');
+  assert.equal(r.adapterVersion, r.releaseVersion);
   assert.equal(r.n, 1);
 });
 
@@ -28,7 +29,7 @@ test('sequence number takes max existing N and resets across days and years', ()
   const r = deriveVersions({ baseVersion: '0.0.1', now, remoteTags: tags });
   assert.equal(r.n, 6);
   assert.equal(r.releaseVersion, '0.0.1.26.1224.6');
-  assert.equal(r.adapterVersion, '26.1224.6');
+  assert.equal(r.adapterVersion, '0.0.1.26.1224.6');
   // Six tags matching the same date suffix still increment by max N, never tag count.
   const many = Array.from({ length: 7 }, (_, i) => `refs/tags/v0.0.1.26.1224.${i === 0 ? 1 : 1}`);
   assert.equal(deriveVersions({ baseVersion: '0.0.1', now, remoteTags: many }).n, 2);
@@ -36,7 +37,7 @@ test('sequence number takes max existing N and resets across days and years', ()
   assert.equal(nextDay.releaseVersion, '0.0.1.26.1225.1');
   const newYear = deriveVersions({ baseVersion: '1.2.3', now: new Date('2026-12-31T16:00:00Z'), remoteTags: tags });
   assert.equal(newYear.releaseVersion, '1.2.3.27.0101.1');
-  assert.equal(newYear.adapterVersion, '27.0101.1');
+  assert.equal(newYear.adapterVersion, '1.2.3.27.0101.1');
   assert.equal(newYear.mmdd, '0101');
 });
 
@@ -50,7 +51,7 @@ test('accepts git ls-remote stdout string and deduplicates peeled tags', () => {
   const r = deriveVersions({ baseVersion: '0.0.1', now: new Date('2026-12-24T08:00:00Z'), remoteTags: stdout });
   assert.equal(r.n, 5);
   assert.equal(r.releaseVersion, '0.0.1.26.1224.5');
-  assert.equal(r.adapterVersion, '26.1224.5');
+  assert.equal(r.adapterVersion, '0.0.1.26.1224.5');
 });
 
 test('CLI writes release_version and adapter_version to github output file', () => {
@@ -67,7 +68,7 @@ test('CLI writes release_version and adapter_version to github output file', () 
     const text = readFileSync(out, 'utf8');
     assert.ok(text.startsWith('existing=1\n'));
     assert.ok(text.includes('release_version=0.0.1.26.1224.3\n'));
-    assert.match(text, /adapter_version=\d+\.\d+\.3\n/);
+    assert.ok(text.includes('adapter_version=0.0.1.26.1224.3\n'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

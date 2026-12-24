@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 export const AGENT_IDS = ['codex', 'claude-code', 'antigravity', 'dsh', 'pi'];
 const sha256Hex = data => createHash('sha256').update(data).digest('hex');
 
-export function packageEntry({ filePath, name, kind, agentId = null, os = 'windows', arch = 'x64', version, releaseTag, url, extra }) {
+export function packageEntry({ filePath, name, kind, agentId = null, os = 'windows', arch = 'amd64', version, releaseTag, url, extra }) {
   const data = readFileSync(filePath);
   const entry = {
     name: name || basename(filePath),
@@ -76,7 +76,7 @@ function bundledFromCatalog(catalog) {
   for (const id of AGENT_IDS) {
     const url = catalog.adapters && catalog.adapters[id] && catalog.adapters[id].artifacts && catalog.adapters[id].artifacts[0] && catalog.adapters[id].artifacts[0].url;
     const m = url && url.match(/-v([^/]+)\.zip$/);
-    result[id] = m ? m[1] : catalog.catalog_version;
+    result[id] = (m ? m[1] : '') || catalog.catalog_version;
   }
   return result;
 }
@@ -94,13 +94,13 @@ export function prepareReleaseAssets({
   createdAt,
 }) {
   mkdirSync(assetsDir, { recursive: true });
-  const zipName = 'Rovewire-' + releaseVersion + '-windows-x64.zip';
+  const zipName = 'Rovewire-' + releaseVersion + '-windows-amd64.zip';
   const destZip = join(assetsDir, zipName);
   if (resolve(portableZipPath) !== resolve(destZip)) copyFileSync(portableZipPath, destZip);
   if (!bundledAdapters && catalogPath) bundledAdapters = bundledFromCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')));
   const releaseUrl = name => 'https://github.com/' + repository + '/releases/download/' + releaseTag + '/' + name;
   const portable = packageEntry({
-    filePath: destZip, name: zipName, kind: 'desktop-portable', version: releaseVersion,
+    filePath: destZip, name: zipName, kind: 'desktop-portable', os: 'windows', arch: 'amd64', version: releaseVersion,
     releaseTag, url: releaseUrl(zipName), extra: bundledAdapters ? { bundled_adapters: bundledAdapters } : {},
   });
   const changelogs = ['CHANGELOG.md', 'CHANGELOG.zh-CN.md'].map(name => packageEntry({

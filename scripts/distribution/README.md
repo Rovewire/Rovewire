@@ -13,7 +13,7 @@ staging is required. Cargo needs its locked dependencies available.
 ```powershell
 $env:CARGO_TARGET_DIR = 'D:\build\rust'
 $node = 'C:\Program Files\nodejs\node.exe'
-$integration = 'D:\inputs\rovewire-integration-v0.0.1.zip'
+$integration = 'D:\inputs\rovewire-integration-v0.0.1.26.1224.1.zip'
 $out = 'D:\build\windows-release'
 ./apps/desktop/windows/packaging/portable.ps1 -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out
 ```
@@ -66,8 +66,10 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
 
 ### Workflow inputs
 
-- `adapter_version` (optional string): the paired three-part Adapter version,
-  such as `26.1224.1`. Leave it empty to use `catalog_version` from
+- `adapter_version` (optional string): the full six-part version shared by the
+  desktop release and its paired Adapter release, such as `0.0.1.26.1224.1`.
+  It must equal the computed `release_version`. Leave it empty to use
+  `catalog_version` from
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
 - `dry_run` (boolean, default `true`): when `true`, the workflow builds,
@@ -89,13 +91,18 @@ save. Configure the reviewers before running with `dry_run=false`.
   `scripts/release-version.mjs` as `<base_version>.<YY>.<MMDD>.<N>` in
   `Asia/Shanghai`, where `<base_version>` comes from `release.config.json` and
   `N` is `max(existing N in remote tags ending in .YY.MMDD.N) + 1`.
-- Desktop tags and release titles use `v<release_version>`, and the portable
-  archive is renamed to `Rovewire-<release_version>-windows-x64.zip`.
-- In `release-manifest.json`, top-level `release_version` is the six-part
-  desktop version, while top-level `adapter_version` is the paired three-part
-  Adapter version (for example `26.1224.1`), **not** a date suffix of the
-  desktop version. The `desktop-portable` package entry also records
-  `bundled_adapters` (the bundled version of each of the five agents).
+- Desktop release tags use `v<release_version>` and release titles use the bare
+  six-part `<release_version>` (for example `0.0.1.26.1224.1`, with no `v` or
+  `Rovewire` prefix). The release page body puts English above Simplified Chinese
+  with a top language index line. The portable archive is staged and attached as
+  `Rovewire-<release_version>-windows-amd64.zip` (`portable.ps1` itself still
+  produces the intermediate `Rovewire-0.0.1-windows-x64.zip`).
+- In `release-manifest.json`, top-level `release_version` and
+  `adapter_version` are both the same six-part version (for example
+  `0.0.1.26.1224.1`). The `desktop-portable` package entry has `name` equal to
+  `Rovewire-<release_version>-windows-amd64.zip`, `os: "windows"`,
+  `arch: "amd64"`, and records `bundled_adapters` (the six-part bundled
+  version of each of the five agents).
 - Release assets are attached flat to the release page: the renamed portable
   zip, `release-manifest.json`, `SHA256SUMS.txt`, `CHANGELOG.md`, and
   `CHANGELOG.zh-CN.md`. Draft releases are downloaded back and checked against
@@ -123,37 +130,48 @@ save. Configure the reviewers before running with `dry_run=false`.
 A desktop build pins its Adapter integration bundle in
 `apps/desktop/shared/adapter-assets.lock.json` and its initial adapter catalog
 and discovery rules in `apps/desktop/shared/launcher/rules/`. For a given
-three-part `adapter_version`, all of the following must hold:
+six-part `release_version`, used as both the desktop and Adapter version (for
+example `0.0.1.26.1224.1`), all of the following must hold:
 
-- `lock.tag` equals `adapters-v<adapter_version>` and `lock.asset` equals
-  `rovewire-integration-v0.0.1.zip`.
+- `lock.tag` equals `v<release_version>` (for example `v0.0.1.26.1224.1`) and
+  `lock.asset` equals `rovewire-integration-v<release_version>.zip` (for example
+  `rovewire-integration-v0.0.1.26.1224.1.zip`). `verify-adapter-pairing.mjs` also
+  accepts the legacy pre-pairing format (`lock.tag` = `adapters-v<adapter_version>`
+  with a three-part `rovewire-integration-v0.0.1.zip` asset name) so the lock
+  currently committed on `main` still passes verification.
 - `lock.bytes` and `lock.sha256` equal the byte length and SHA-256 of the
   downloaded integration zip, and `lock.commit` equals `meta.commit` inside the
   zip's `integration.json` (along with matching `r3_contract_sha256`).
-- `rules/catalog.json` has `catalog_version === adapter_version`, every agent's
-  download URL points to `adapters-v<adapter_version>`, and its normalized
-  text is byte-for-byte identical to both the release's `catalog.json` and the
-  integration zip's `catalog.json` (`verify-package.mjs` requires this).
+- `rules/catalog.json` has `catalog_version === adapter_version === release_version`,
+  every agent's download URL points to
+  `.../releases/download/v<release_version>/<id>-windows-x64-v<release_version>.zip`,
+  and its normalized text is byte-for-byte identical to both the release's
+  `catalog.json` and the integration zip's `catalog.json` (`verify-package.mjs`
+  requires this).
 
 If pairing files do not match, the release fails early with instructions to
 open a pairing PR. Never hand-edit lock hashes. Prepare a pairing branch on
 your computer with GitHub CLI (`gh`) authenticated:
 
 ```sh
-git switch -c chore/pair-adapters-<adapter_version> main
-node scripts/distribution/update-adapter-pairing.mjs --adapter-version <adapter_version>
+git switch -c chore/pair-adapters-<release_version> main
+node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>
 # Review the lock and rules changes, run tests, then commit:
 git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules
-git commit -m "chore: pair adapters-v<adapter_version>"
-git push -u origin chore/pair-adapters-<adapter_version>
-gh pr create --base main --title "chore: pair adapters-v<adapter_version>" --body "Update Adapter release pairing."
+git commit -m "chore: pair v<release_version>"
+git push -u origin chore/pair-adapters-<release_version>
+gh pr create --base main --title "chore: pair v<release_version>" --body "Update Adapter release pairing."
 ```
 
-`update-adapter-pairing.mjs` downloads `catalog.json` and
-`rovewire-integration-v0.0.1.zip` from the public `adapters-v<adapter_version>`
-release (or reads them locally with `--from-dir <dir>`), verifies their
-metadata and matching catalog text, and writes `lock` and `rules/` files in
-the repository's existing format. After review, merge this PR into `main`.
+`update-adapter-pairing.mjs` accepts the full six-part `--adapter-version`
+(the shared `release_version`; `--release-version` may also be passed
+explicitly), downloads `catalog.json` and
+`rovewire-integration-v<release_version>.zip` from the public `v<release_version>`
+summary release (or reads them locally with `--from-dir <dir>`), verifies their
+metadata and matching catalog text, and writes `lock` and `rules/` files. For
+compatibility, a legacy three-part `--adapter-version` still derives the
+six-part release version from `base_version` in `release.config.json`. After
+review, merge this PR into `main`.
 
 ### First-release order
 
@@ -161,10 +179,10 @@ Follow this order strictly for the first automated release and for new
 Adapter version pairings:
 
 1. **Publish the Adapter release first.** Run the Adapter repository's release
-   workflow so the public `adapters-v<adapter_version>` release (and the update
+   workflow so the public `v<release_version>` summary release (and the update
    index) exist and can be downloaded anonymously.
 2. **Merge pairing into `main`.** In this repository, run
-   `node scripts/distribution/update-adapter-pairing.mjs --adapter-version <adapter_version>`
+   `node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>`
    on a branch, commit the updated lock and rules files, open a pairing PR,
    and merge it to `main`.
 3. **Validate with a desktop dry run.** Start **Release desktop** with

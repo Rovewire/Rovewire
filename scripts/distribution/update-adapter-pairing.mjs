@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { AGENT_IDS, THREE_PART_VERSION } from './verify-adapter-pairing.mjs';
+import { AGENT_IDS, SIX_PART_VERSION, VERSION_RE } from './verify-adapter-pairing.mjs';
 
 export function readStoredZipEntries(bytes) {
   if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes);
@@ -37,17 +37,57 @@ export function readStoredZipEntries(bytes) {
   return files;
 }
 
-export function updatePairing({ root, adapterVersion, fromDir }) {
+export function readBaseVersion(root) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(join(root, 'release.config.json'), 'utf8'));
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return '0.0.1';
+    throw error;
+  }
+  const base = config.base_version || '0.0.1';
+  if (!VERSION_RE.test(base)) throw new Error(`Invalid base_version in release.config.json: ${base}`);
+  return base;
+}
+
+export function resolveReleaseVersion({ root, adapterVersion, releaseVersion }) {
+  if (!VERSION_RE.test(adapterVersion || '')) {
+    throw new Error(`Invalid or missing adapter version: ${adapterVersion}`);
+  }
+  const adapterIsSixPart = SIX_PART_VERSION.test(adapterVersion);
+  let resolved;
+  if (releaseVersion) {
+    resolved = releaseVersion;
+    if (!SIX_PART_VERSION.test(resolved)) {
+      throw new Error(`Invalid release version ${resolved}; expected six numeric parts such as 0.0.1.26.1224.1`);
+    }
+    if (adapterIsSixPart && resolved !== adapterVersion) {
+      throw new Error(`Invalid release version ${resolved}; it must equal adapter version ${adapterVersion}`);
+    }
+  } else if (adapterIsSixPart) {
+    resolved = adapterVersion;
+  } else {
+    resolved = `${readBaseVersion(root)}.${adapterVersion}`;
+  }
+  if (!SIX_PART_VERSION.test(resolved)) {
+    throw new Error(`Invalid release version ${resolved}; expected six numeric parts such as 0.0.1.26.1224.1`);
+  }
+  return resolved;
+}
+
+export function updatePairing({ root, adapterVersion, releaseVersion, fromDir }) {
   root = resolve(root);
   fromDir = resolve(fromDir);
   const lockPath = join(root, 'apps/desktop/shared/adapter-assets.lock.json');
   const rulesDir = join(root, 'apps/desktop/shared/launcher/rules');
   const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
   if (!adapterVersion) adapterVersion = JSON.parse(readFileSync(join(fromDir, 'catalog.json'), 'utf8')).catalog_version;
-  if (!THREE_PART_VERSION.test(adapterVersion || '')) {
+  if (!VERSION_RE.test(adapterVersion || '')) {
     throw new Error(`Invalid or missing adapter version: ${adapterVersion}`);
   }
-  const zipBytes = readFileSync(join(fromDir, 'rovewire-integration-v0.0.1.zip'));
+  releaseVersion = resolveReleaseVersion({ root, adapterVersion, releaseVersion });
+  const assetName = 'rovewire-integration-v' + releaseVersion + '.zip';
+  const zipBytes = readFileSync(join(fromDir, assetName));
   const sha256 = createHash('sha256').update(zipBytes).digest('hex');
   const bytes = zipBytes.length;
   const entries = readStoredZipEntries(zipBytes);
@@ -72,9 +112,9 @@ export function updatePairing({ root, adapterVersion, fromDir }) {
     throw new Error(`catalog.json catalog_version ${catalog.catalog_version} does not match ${adapterVersion}`);
   }
 
-  lock.tag = 'adapters-v' + adapterVersion;
+  lock.tag = 'v' + releaseVersion;
   lock.commit = meta.commit;
-  lock.asset = 'rovewire-integration-v0.0.1.zip';
+  lock.asset = assetName;
   lock.bytes = bytes;
   lock.sha256 = sha256;
   lock.r3_contract_sha256 = meta.r3_contract_sha256;
@@ -85,39 +125,53 @@ export function updatePairing({ root, adapterVersion, fromDir }) {
     if (!discovery) throw new Error(`Integration zip is missing discovery/${id}.json`);
     writeFileSync(join(rulesDir, `${id}.json`), discovery);
   }
-  return { adapterVersion, commit: meta.commit, bytes, sha256 };
+  return { adapterVersion, releaseVersion, tag: lock.tag, asset: lock.asset, commit: meta.commit, bytes, sha256 };
 }
 
 if (import.meta.main) {
   const defaultRoot = resolve(import.meta.dirname, '../..');
   const { values } = parseArgs({ options: {
     'adapter-version': { type: 'string' },
+    'release-version': { type: 'string' },
     'release-tag': { type: 'string' },
     'from-dir': { type: 'string' },
     'root': { type: 'string' },
   } });
+  const root = resolve(values.root || defaultRoot);
   let fromDir = values['from-dir'];
   let releaseTag = values['release-tag'];
   let adapterVersion = values['adapter-version'];
+  let releaseVersion = values['release-version'];
   let tmpDir;
   try {
-    if (releaseTag && !adapterVersion) adapterVersion = releaseTag.replace(/^adapters-v/, '');
+    if (releaseTag && !adapterVersion) {
+      if (releaseTag.startsWith('adapters-v')) adapterVersion = releaseTag.slice('adapters-v'.length);
+      else if (releaseTag.startsWith('v')) adapterVersion = releaseTag.slice(1);
+    }
+    if (releaseTag && !releaseVersion && releaseTag.startsWith('v') && SIX_PART_VERSION.test(releaseTag.slice(1))) {
+      releaseVersion = releaseTag.slice(1);
+    }
+    if (!adapterVersion && releaseVersion && SIX_PART_VERSION.test(releaseVersion)) {
+      adapterVersion = releaseVersion;
+    }
     if (!adapterVersion && fromDir) {
       adapterVersion = JSON.parse(readFileSync(join(fromDir, 'catalog.json'), 'utf8')).catalog_version;
     }
+    releaseVersion = resolveReleaseVersion({ root, adapterVersion, releaseVersion });
+    const assetName = 'rovewire-integration-v' + releaseVersion + '.zip';
     if (!fromDir) {
-      releaseTag = releaseTag || 'adapters-v' + adapterVersion;
+      releaseTag = releaseTag || 'v' + releaseVersion;
       tmpDir = mkdtempSync(join(tmpdir(), 'rovewire-adapter-pairing-'));
       execFileSync('gh', [
         'release', 'download', releaseTag,
         '--repo', 'Rovewire/Rovewire-Adapter',
         '--pattern', 'catalog.json',
-        '--pattern', 'rovewire-integration-v0.0.1.zip',
+        '--pattern', assetName,
         '--dir', tmpDir,
       ], { stdio: 'inherit' });
       fromDir = tmpDir;
     }
-    const summary = updatePairing({ root: values.root || defaultRoot, adapterVersion, fromDir });
+    const summary = updatePairing({ root, adapterVersion, releaseVersion, fromDir });
     process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
   } finally {
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });

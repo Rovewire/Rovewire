@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const trusted = []; // Replaced only during portable assembly.
 const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapter-index-v1/index.json';
-const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){2}$/;
+export const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){0,5}$/;
 let builtinCache;
 function builtinBaseline() {
   if (builtinCache !== undefined) return builtinCache;
@@ -15,7 +15,14 @@ function builtinBaseline() {
   }
   return (builtinCache = '0.0.1');
 }
-const rank = version => version.split('.').reduce((n,v)=>n*1000000n+BigInt(v),0n);
+// Compare numeric segments with missing trailing segments treated as zero, so
+// 0.0.2 ranks above 0.0.1.26.1224.1 and 0.0.1 ranks below any six-part extension.
+export const rank = version => {
+  const parts = version.split('.');
+  let n = 0n;
+  for (let i = 0; i < 6; i++) n = n * 1000000n + BigInt(parts[i] ?? 0);
+  return n;
+};
 const invalid = () => { throw Error('invalid_index'); };
 
 export function decodeIndex(envelope, keys, known) {

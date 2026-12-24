@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {AdapterUpdates, decodeIndex} from './adapter-updates.mjs';
+import {AdapterUpdates, decodeIndex, rank, validVersion} from './adapter-updates.mjs';
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -87,33 +87,46 @@ test('parallel clicks cannot commit two releases or change the receipt during do
   assert.equal(new AdapterUpdates(m,known,keys).current('pi'),'0.0.10');
 });
 
-test('initial install reports connection adapter_version, compares six-part updates, and rejects leading-zero baseline as receipt',async()=>{
+test('initial install reports a six-part connection version, updates, and rejects the baseline as a receipt',async()=>{
   const data=new Map();
   const m={jobs:new Map(),live:new Map(),
-    connections:{pi:{adapter_version:'26.1224.1'},codex:{adapter_version:'26.1224.1'}},
-    read:id=>data.get(id) ?? null,save:(id,value)=>data.set(id,value),changed(){}};
+    connections:{pi:{adapter_version:'0.0.1.26.1224.1'},codex:{adapter_version:'0.0.1.26.1224.1'}},
+    read:id=>data.get(id) ?? null,save:(id,value)=>data.set(id,value),changed(){},
+    desktop:{async invoke(){}}};
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
-    pi:{version:'26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)},
-    codex:{version:'26.1224.1',notes:'保持版本',size_bytes:42,sha256:'b'.repeat(64)},
+    pi:{version:'0.0.1.26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)},
+    codex:{version:'0.0.1.26.1224.1',notes:'保持版本',size_bytes:42,sha256:'b'.repeat(64)},
   }});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   const updates=new AdapterUpdates(m,known,keys,async()=>signed);
   await updates.refresh();
-  assert.equal(updates.current('pi'),'26.1224.1');
-  assert.equal(updates.current('codex'),'26.1224.1');
+  assert.equal(updates.current('pi'),'0.0.1.26.1224.1');
+  assert.equal(updates.current('codex'),'0.0.1.26.1224.1');
   assert.equal(updates.current('dsh'),undefined);
   const rows=updates.snapshot().rows;
   const pi=rows.find(row=>row.id==='pi');
   const codex=rows.find(row=>row.id==='codex');
-  assert.equal(pi.current,'26.1224.1');
+  assert.equal(pi.current,'0.0.1.26.1224.1');
   assert.equal(pi.available,true);
-  assert.equal(codex.current,'26.1224.1');
+  assert.equal(codex.current,'0.0.1.26.1224.1');
   assert.equal(codex.available,false);
   assert.equal(updates.previous('pi','0.0.1'),undefined);
+  await updates.install('pi');
+  assert.equal(updates.current('pi'),'0.0.1.26.1225.1');
+  assert.equal(updates.snapshot().rows.find(row=>row.id==='pi').available,false);
+  assert.equal(updates.current('codex'),'0.0.1.26.1224.1');
 
   const janPayload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
-    pi:{version:'26.0105.1',notes:'年初版本',size_bytes:42,sha256:'c'.repeat(64)},
+    pi:{version:'0.0.1.26.0105.1',notes:'年初版本',size_bytes:42,sha256:'c'.repeat(64)},
   }});
   const decoded=decodeIndex({payload:janPayload,signature:sign(null,Buffer.from(janPayload),privateKey).toString('base64')},keys,known);
-  assert.equal(decoded.get('pi').version,'26.0105.1');
+  assert.equal(decoded.get('pi').version,'0.0.1.26.0105.1');
+});
+
+test('version validation and ranking cover one to six numeric segments',()=>{
+  for (const version of ['0.0.1','0.0.1.26.1224.1','1','1.2.3.4.5.6']) assert.equal(validVersion.test(version),true,version);
+  for (const version of ['0.0.1.26.1224.1.1','1234567.0.1','0.0.1-beta','']) assert.equal(validVersion.test(version),false,version);
+  const ordered=['0.0.1','0.0.1.26.1224.1','0.0.1.26.1224.2','0.0.1.26.1224.10','0.0.1.26.1225.1','0.0.2'];
+  for (let i=1;i<ordered.length;i++) assert.ok(rank(ordered[i-1])<rank(ordered[i]),ordered[i-1]+' < '+ordered[i]);
+  assert.equal(rank('0.0.1'),rank('0.0.1.0.0.0'));
 });

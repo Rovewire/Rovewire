@@ -40,7 +40,8 @@ export function deriveVersions({ baseVersion, now = new Date(), remoteTags = [] 
   }
   const n = max + 1;
   const releaseVersion = `${baseVersion}.${yy}.${mmdd}.${n}`;
-  const adapterVersion = releaseVersion.split('.').slice(-3).join('.');
+  // The Adapter release shares the full six-part release version; no three-part suffix is derived.
+  const adapterVersion = releaseVersion;
   return { baseVersion, releaseVersion, adapterVersion, yy, mmdd, n };
 }
 
