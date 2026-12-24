@@ -44,8 +44,10 @@ impl Connection {
             Self::Framed(host) => {
                 host.is_managed()
                     && (models
-                        || matches!(host.desktop_agent.as_deref(), Some("dsh" | "codex"))
-                            && matches!(op, "permission.list" | "permission.select"))
+                        || matches!(
+                            host.desktop_agent.as_deref(),
+                            Some("dsh" | "codex" | "antigravity" | "claude-code")
+                        ) && matches!(op, "permission.list" | "permission.select"))
             }
         }
     }
@@ -120,10 +122,18 @@ mod tests {
                     .desktop(agent),
             );
             for op in ["permission.list", "permission.select"] {
-                assert_eq!(
-                    desktop.managed_control(peer, "w", op),
-                    matches!(agent, "dsh" | "codex")
+                assert!(desktop.managed_control(peer, "w", op));
+                assert!(!desktop.managed_control(peer, "other", op));
+                assert!(
+                    !framed(host(grants.clone()).desktop(agent)).managed_control(peer, "w", op)
                 );
+                let read_only = framed(
+                    host(grants.clone())
+                        .scoped(HashMap::new())
+                        .managed(grants.clone())
+                        .desktop(agent),
+                );
+                assert!(!read_only.managed_control(peer, "w", op));
                 assert!(!desktop.managed_control(other, "w", op));
             }
         }

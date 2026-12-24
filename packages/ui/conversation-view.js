@@ -1581,8 +1581,7 @@ export function createConversationView(rootEl, callbacks) {
     const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false;
     const isLive = perm.live === true && !disabled;
     const unavailable = {
-      'claude-code':'当前仅接入文本对话，工具已关闭，暂不支持切换权限。',
-      antigravity:'当前连接使用 request-review，暂不支持切换权限。',
+      pi:'工具执行由宿主管理，Rovewire 不额外限制 Pi 的工具，也不提供权限档位。',
     };
     const reason = !supported ? unavailable[session.host] || '由宿主管理，暂不支持在此切换。'
       : session.mode === 'read' ? '只读会话，仅可查看。'
@@ -1600,6 +1599,9 @@ export function createConversationView(rootEl, callbacks) {
           el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · ' + (supported ? currentLabel : '宿主管理') }),
           !isLive
             ? el('div', { class: 'popover-warn-banner', text: reason })
+            : null,
+          isLive && ['claude-code','antigravity'].includes(session.host)
+            ? el('div', { class: 'trigger-note', text: '切换仅影响此会话，从下一回合生效。' })
             : null,
           !supported ? null : catState?.loading
             ? el('div', { class: 'trigger-note', text: '正在拉取最新权限预设目录…' })
