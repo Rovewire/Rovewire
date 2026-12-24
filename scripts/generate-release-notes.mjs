@@ -160,9 +160,9 @@ export async function collectCommits({ prevTag, repository = DEFAULT_REPOSITORY,
   }
   if (!tag) {
     try {
-      const tags = execFileSync('git', ['tag', '--list'], { encoding: 'utf8' })
+      const tags = execFileSync('git', ['tag', '--list', '--sort=-version:refname'], { encoding: 'utf8' })
         .split(/\r?\n/).map(t => t.trim()).filter(t => MAIN_TAG_RE.test(t));
-      tag = tags.sort().at(-1);
+      tag = tags[0];
     } catch { /* No local tags available. */ }
   }
   const range = tag ? tag + '..HEAD' : 'HEAD';
