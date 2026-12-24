@@ -329,7 +329,10 @@ export class ManagedConnections {
     if (!/^[a-z0-9-]{1,120}$/.test(installation_id)) throw problem('invalid_request');
     const state_dir=resolve(this.dir,'hosts',installation_id);
     mkdirSync(state_dir,{recursive:true,mode:0o700});
-    if (realpathSync.native(state_dir)!==state_dir) throw problem('invalid_request');
+    // Compare canonical paths: Windows realpath may expand an 8.3 or differently-cased temp root.
+    const canonical_state=realpathSync.native(state_dir);
+    const canonical_expected=resolve(realpathSync.native(this.dir),'hosts',installation_id);
+    if (canonical_state!==canonical_expected) throw problem('invalid_request');
     const token_file=resolve(state_dir,'access');
     const temporary=token_file+'.'+randomUUID();
     writeFileSync(temporary,secret(),{flag:'wx',mode:0o600});

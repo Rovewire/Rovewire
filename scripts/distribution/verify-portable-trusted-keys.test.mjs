@@ -47,7 +47,8 @@ export function buildZip(entries) {
   return Buffer.concat([...chunks, cd, eocd]);
 }
 
-const repoPem = readFileSync(resolve(repoRoot, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'), 'utf8');
+// Windows checkouts may use CRLF; PEM key material is line-ending independent.
+const repoPem = readFileSync(resolve(repoRoot, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'), 'utf8').replace(/\r\n/g, '\n');
 
 test('committed public key is ed25519 with expected SPKI sha256 fingerprint', () => {
   assert.equal(repoPem, [
