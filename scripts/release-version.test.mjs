@@ -73,3 +73,36 @@ test('CLI writes release_version and adapter_version to github output file', () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('paired Adapter version is authoritative across calendar boundaries', () => {
+  const now = new Date('2026-12-24T16:30:00Z');
+  const r = deriveVersions({ baseVersion: '0.0.1', now, pairedVersion: '0.0.1.26.1224.1', remoteTags: ['refs/tags/v0.0.1.26.1224.1'] });
+  assert.equal(r.releaseVersion, '0.0.1.26.1224.1');
+  assert.equal(r.adapterVersion, r.releaseVersion);
+  assert.equal(r.yy, '26');
+  assert.equal(r.mmdd, '1224');
+  assert.equal(r.n, 1);
+  assert.throws(() => deriveVersions({ baseVersion: '0.0.1', now, pairedVersion: '0.0.1.26.1224' }));
+  assert.throws(() => deriveVersions({ baseVersion: '0.0.1', now, pairedVersion: '0.0.10.26.1224.1' }));
+  assert.throws(() => deriveVersions({ baseVersion: '0.0.1', now, pairedVersion: '1.0.0.26.1224.1' }));
+});
+
+test('CLI accepts --paired-version and keeps the paired release version', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rw-version-paired-'));
+  try {
+    const out = join(dir, 'out.txt');
+    const tags = join(dir, 'tags.txt');
+    writeFileSync(tags, 'refs/tags/v0.0.1.26.1224.1\n');
+    const stdout = execFileSync(process.execPath, [
+      fileURLToPath(new URL('./release-version.mjs', import.meta.url)),
+      '--paired-version', '0.0.1.26.1224.1', '--tags-file', tags, '--now', '2026-12-24T16:30:00Z', '--github-output', out,
+    ], { encoding: 'utf8' });
+    assert.equal(JSON.parse(stdout).releaseVersion, '0.0.1.26.1224.1');
+    const text = readFileSync(out, 'utf8');
+    assert.ok(text.includes('release_version=0.0.1.26.1224.1\n'));
+    assert.ok(text.includes('adapter_version=0.0.1.26.1224.1\n'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

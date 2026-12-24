@@ -202,14 +202,18 @@ test('updatePairing CLI --from-dir updates by six-part version and offline verif
   }
 });
 
-test('current repo legacy pairing files pass checkAdapterPairing for pinned 0.0.1 and via CLI', () => {
+test('current repo pairing files pass checkAdapterPairing and via CLI', () => {
   const lock = JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/shared/adapter-assets.lock.json'), 'utf8'));
   const catalog = JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/shared/launcher/rules/catalog.json'), 'utf8'));
-  assert.deepEqual(checkAdapterPairing({ adapterVersion: '0.0.1', lock, catalog }), { ok: true, adapterVersion: '0.0.1' });
-  assert.deepEqual(checkAdapterPairing({ lock, catalog }), { ok: true, adapterVersion: '0.0.1' });
+  const version = catalog.catalog_version;
+  assert.match(version, VERSION_RE);
+  assert.equal(lock.tag, 'v' + version);
+  assert.equal(lock.asset, 'rovewire-integration-v' + version + '.zip');
+  assert.deepEqual(checkAdapterPairing({ adapterVersion: version, lock, catalog }), { ok: true, adapterVersion: version });
+  assert.deepEqual(checkAdapterPairing({ lock, catalog }), { ok: true, adapterVersion: version });
   const verifyScript = fileURLToPath(new URL('./verify-adapter-pairing.mjs', import.meta.url));
   const out = JSON.parse(execFileSync(process.execPath, [verifyScript, '--root', repoRoot], { encoding: 'utf8' }));
-  assert.deepEqual(out, { ok: true, adapterVersion: '0.0.1' });
-  // A legacy tag must not be paired with the six-part integration asset name.
-  assert.throws(() => checkAdapterPairing({ lock: { ...lock, asset: 'rovewire-integration-v' + VERSION + '.zip' }, catalog }), /does not match|must equal/);
+  assert.deepEqual(out, { ok: true, adapterVersion: version });
+  // An unrelated integration asset name must not be accepted for the pinned version.
+  assert.throws(() => checkAdapterPairing({ lock: { ...lock, asset: 'rovewire-integration-v9.9.9.zip' }, catalog }));
 });
