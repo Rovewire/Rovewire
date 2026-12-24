@@ -16,8 +16,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/codex-windows-x64-v0.0.1.zip",
-          "size_bytes": 403217,
-          "sha256": "abd5ae3976ccc80f62264d9c785912c845088ceb98242a22a2834bd2b49dec2d"
+          "size_bytes": 404341,
+          "sha256": "2b66810816c64eb4afecdf1221deb1d1e9427400948ef3c00e10b0ee08896493"
         }
       ]
     },
@@ -34,8 +34,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/claude-code-windows-x64-v0.0.1.zip",
-          "size_bytes": 346040,
-          "sha256": "d95f5a0c28812f1f7742785b3457f0d1fa1b4ba4a8c572f0514fc07a41ac30e1"
+          "size_bytes": 350094,
+          "sha256": "d3948826e54e45899fbd5e78f8980e3c0dd25f9d873f4f61c00350fca906aa39"
         }
       ]
     },
@@ -52,8 +52,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/antigravity-windows-x64-v0.0.1.zip",
-          "size_bytes": 345680,
-          "sha256": "98c82f1c57cf46c816129b3ef0d7308878223765dfe925e4bc2e7a093543bd4f"
+          "size_bytes": 349487,
+          "sha256": "6fc1ed77327acc9e44d8824309751cf0f46188247050995f63d71a748599a7c0"
         }
       ]
     },
@@ -70,8 +70,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/dsh-windows-x64-v0.0.1.zip",
-          "size_bytes": 831035,
-          "sha256": "ed481a3f32077d7790917be779fd253a4b6ae7b667c1eac0e943a29cf54dbaa5"
+          "size_bytes": 832150,
+          "sha256": "671d0b33a802b458e64e220a0451df3d6e900fc0e8d56a1fd567ae27c74e0757"
         }
       ]
     },
