@@ -87,10 +87,14 @@ save. Configure the reviewers before running with `dry_run=false`.
 
 ### Release version and manifest fields
 
-- Six-part desktop version: `release_version` is computed by
-  `scripts/release-version.mjs` as `<base_version>.<YY>.<MMDD>.<N>` in
-  `Asia/Shanghai`, where `<base_version>` comes from `release.config.json` and
-  `N` is `max(existing N in remote tags ending in .YY.MMDD.N) + 1`.
+- Six-part desktop version: the desktop release adopts the paired Adapter
+  release version from `rules/catalog.json` (or the `adapter_version` input)
+  through `scripts/release-version.mjs --paired-version <version>`. The version
+  must start with `<base_version>.` from `release.config.json`. It is not
+  recomputed from the current date, so a release started after midnight still
+  matches its published Adapter release. Without a paired version the script
+  falls back to `<base_version>.<YY>.<MMDD>.<N>` in `Asia/Shanghai` for
+  standalone development use.
 - Desktop release tags use `v<release_version>` and release titles use the bare
   six-part `<release_version>` (for example `0.0.1.26.1224.1`, with no `v` or
   `Rovewire` prefix). The release page body puts English above Simplified Chinese

@@ -55,9 +55,11 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
         run: |
           set -euo pipefail
-          node scripts/release-version.mjs --github-output "$GITHUB_OUTPUT"
+          PAIRED_VERSION="${INPUT_ADAPTER_VERSION:-$(node -e 'const fs=require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync("apps/desktop/shared/launcher/rules/catalog.json","utf8")).catalog_version)' )}"
+          node scripts/release-version.mjs --paired-version "$PAIRED_VERSION" --github-output "$GITHUB_OUTPUT"
           node -e '
           const fs = require("node:fs");
           const { execFileSync } = require("node:child_process");

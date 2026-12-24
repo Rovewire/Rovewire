@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const root = resolve(import.meta.dirname, '..');
+const SIX_PART_VERSION = /^[0-9]{1,6}(\.[0-9]{1,6}){5}$/;
 
 function dateParts(now) {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -27,9 +28,22 @@ function normalizeTags(remoteTags) {
   return names;
 }
 
-export function deriveVersions({ baseVersion, now = new Date(), remoteTags = [] }) {
+export function deriveVersions({ baseVersion, now = new Date(), remoteTags = [], pairedVersion }) {
   if (typeof baseVersion !== 'string' || !/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(baseVersion)) {
     throw new Error('baseVersion must be three numeric parts such as 0.0.1');
+  }
+  if (pairedVersion !== undefined && pairedVersion !== null && pairedVersion !== '') {
+    if (!SIX_PART_VERSION.test(pairedVersion)) {
+      throw new Error('pairedVersion must be six numeric parts such as 0.0.1.26.1224.1');
+    }
+    if (!pairedVersion.startsWith(baseVersion + '.')) {
+      throw new Error('pairedVersion must start with base_version ' + baseVersion);
+    }
+    const parts = pairedVersion.split('.');
+    return {
+      baseVersion, releaseVersion: pairedVersion, adapterVersion: pairedVersion,
+      yy: parts[3], mmdd: parts[4], n: Number(parts[5]),
+    };
   }
   const { yy, mmdd } = dateParts(now);
   const suffix = new RegExp('\\.' + yy + '\\.' + mmdd + '\\.(\\d+)$');
@@ -51,6 +65,7 @@ if (import.meta.main) {
     'tags-file': { type: 'string' },
     'base-version': { type: 'string' },
     'now': { type: 'string' },
+    'paired-version': { type: 'string' },
   } });
   const config = JSON.parse(readFileSync(resolve(root, 'release.config.json'), 'utf8'));
   const remoteTags = values['tags-file']
@@ -60,6 +75,7 @@ if (import.meta.main) {
     baseVersion: values['base-version'] || config.base_version,
     now: values.now ? new Date(values.now) : new Date(),
     remoteTags,
+    pairedVersion: values['paired-version'],
   });
   if (values['github-output']) {
     appendFileSync(values['github-output'], `release_version=${result.releaseVersion}\nadapter_version=${result.adapterVersion}\n`);
