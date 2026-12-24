@@ -1,8 +1,20 @@
 import { createPublicKey, verify } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const trusted = []; // Replaced only during portable assembly.
 const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapter-index-v1/index.json';
-const validVersion = /^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/;
+const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){2}$/;
+let builtinCache;
+function builtinBaseline() {
+  if (builtinCache !== undefined) return builtinCache;
+  for (const relative of ['../resources/catalog.json', '../launcher/rules/catalog.json']) {
+    try {
+      const version = JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8')).catalog_version;
+      if (typeof version === 'string' && validVersion.test(version)) return (builtinCache = version);
+    } catch { /* Try the next known catalog location. */ }
+  }
+  return (builtinCache = '0.0.1');
+}
 const rank = version => version.split('.').reduce((n,v)=>n*1000000n+BigInt(v),0n);
 const invalid = () => { throw Error('invalid_index'); };
 
@@ -56,7 +68,7 @@ export class AdapterUpdates {
     }
   }
   previous(id,version) {
-    if (version==='0.0.1') return;
+    if (version===builtinBaseline()) return;
     if (this.installed.get(id)?.version===version) return this.installed.get(id);
     const receipt=this.manager.read('running-'+id,null);
     const old=decodeIndex(receipt,this.keys,this.known).get(id);
@@ -64,7 +76,7 @@ export class AdapterUpdates {
     return old;
   }
   current(id) {
-    return this.installed.get(id)?.version ?? (this.manager.connections[id] && '0.0.1');
+    return this.installed.get(id)?.version ?? this.manager.connections[id]?.adapter_version ?? (this.manager.connections[id] ? builtinBaseline() : undefined);
   }
   snapshot() {
     const rows=Array.from(this.known,id=>{

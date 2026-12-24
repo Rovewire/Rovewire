@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deriveVersions } from './release-version.mjs';
+
+test('Asia/Shanghai date boundary converts late UTC to next calendar day', () => {
+  const r = deriveVersions({ baseVersion: '0.0.1', now: new Date('2026-12-24T16:30:00Z') });
+  assert.equal(r.yy, '26');
+  assert.equal(r.mmdd, '1225');
+  assert.equal(r.releaseVersion, '0.0.1.26.1225.1');
+  assert.equal(r.adapterVersion, '26.1225.1');
+  assert.equal(r.n, 1);
+});
+
+test('sequence number takes max existing N and resets across days and years', () => {
+  const now = new Date('2026-12-24T04:00:00Z');
+  const tags = [
+    'v0.0.1.26.1224.1',
+    'refs/tags/rovewire-v0.0.1.26.1224.5',
+    'refs/tags/v0.0.1.26.1224.3^{}',
+    'refs/tags/adapter-pi-v26.1224.2',
+    'refs/tags/v0.0.1.26.1223.99',
+  ];
+  const r = deriveVersions({ baseVersion: '0.0.1', now, remoteTags: tags });
+  assert.equal(r.n, 6);
+  assert.equal(r.releaseVersion, '0.0.1.26.1224.6');
+  assert.equal(r.adapterVersion, '26.1224.6');
+  // Six tags matching the same date suffix still increment by max N, never tag count.
+  const many = Array.from({ length: 7 }, (_, i) => `refs/tags/v0.0.1.26.1224.${i === 0 ? 1 : 1}`);
+  assert.equal(deriveVersions({ baseVersion: '0.0.1', now, remoteTags: many }).n, 2);
+  const nextDay = deriveVersions({ baseVersion: '0.0.1', now: new Date('2026-12-24T16:00:00Z'), remoteTags: tags });
+  assert.equal(nextDay.releaseVersion, '0.0.1.26.1225.1');
+  const newYear = deriveVersions({ baseVersion: '1.2.3', now: new Date('2026-12-31T16:00:00Z'), remoteTags: tags });
+  assert.equal(newYear.releaseVersion, '1.2.3.27.0101.1');
+  assert.equal(newYear.adapterVersion, '27.0101.1');
+  assert.equal(newYear.mmdd, '0101');
+});
+
+test('accepts git ls-remote stdout string and deduplicates peeled tags', () => {
+  const stdout = [
+    'abc123\trefs/tags/v0.0.1.26.1224.1',
+    'def456\trefs/tags/v0.0.1.26.1224.4',
+    'abc123\trefs/tags/v0.0.1.26.1224.4^{}',
+    '999999\trefs/tags/adapter-index-v1',
+  ].join('\n');
+  const r = deriveVersions({ baseVersion: '0.0.1', now: new Date('2026-12-24T08:00:00Z'), remoteTags: stdout });
+  assert.equal(r.n, 5);
+  assert.equal(r.releaseVersion, '0.0.1.26.1224.5');
+  assert.equal(r.adapterVersion, '26.1224.5');
+});
+
+test('CLI writes release_version and adapter_version to github output file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rw-version-'));
+  try {
+    const out = join(dir, 'out.txt');
+    const tags = join(dir, 'tags.txt');
+    writeFileSync(tags, 'refs/tags/v0.0.1.26.1224.2\n');
+    writeFileSync(out, 'existing=1\n');
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('./release-version.mjs', import.meta.url)),
+      '--tags-file', tags, '--now', '2026-12-24T08:00:00Z', '--github-output', out,
+    ], { encoding: 'utf8' });
+    const text = readFileSync(out, 'utf8');
+    assert.ok(text.startsWith('existing=1\n'));
+    assert.ok(text.includes('release_version=0.0.1.26.1224.3\n'));
+    assert.match(text, /adapter_version=\d+\.\d+\.3\n/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {AdapterUpdates} from './adapter-updates.mjs';
+import {AdapterUpdates, decodeIndex} from './adapter-updates.mjs';
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -85,4 +85,35 @@ test('parallel clicks cannot commit two releases or change the receipt during do
   await pending;
   assert.equal(count,1);
   assert.equal(new AdapterUpdates(m,known,keys).current('pi'),'0.0.10');
+});
+
+test('initial install reports connection adapter_version, compares six-part updates, and rejects leading-zero baseline as receipt',async()=>{
+  const data=new Map();
+  const m={jobs:new Map(),live:new Map(),
+    connections:{pi:{adapter_version:'26.1224.1'},codex:{adapter_version:'26.1224.1'}},
+    read:id=>data.get(id) ?? null,save:(id,value)=>data.set(id,value),changed(){}};
+  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+    pi:{version:'26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)},
+    codex:{version:'26.1224.1',notes:'保持版本',size_bytes:42,sha256:'b'.repeat(64)},
+  }});
+  const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
+  const updates=new AdapterUpdates(m,known,keys,async()=>signed);
+  await updates.refresh();
+  assert.equal(updates.current('pi'),'26.1224.1');
+  assert.equal(updates.current('codex'),'26.1224.1');
+  assert.equal(updates.current('dsh'),undefined);
+  const rows=updates.snapshot().rows;
+  const pi=rows.find(row=>row.id==='pi');
+  const codex=rows.find(row=>row.id==='codex');
+  assert.equal(pi.current,'26.1224.1');
+  assert.equal(pi.available,true);
+  assert.equal(codex.current,'26.1224.1');
+  assert.equal(codex.available,false);
+  assert.equal(updates.previous('pi','0.0.1'),undefined);
+
+  const janPayload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+    pi:{version:'26.0105.1',notes:'年初版本',size_bytes:42,sha256:'c'.repeat(64)},
+  }});
+  const decoded=decodeIndex({payload:janPayload,signature:sign(null,Buffer.from(janPayload),privateKey).toString('base64')},keys,known);
+  assert.equal(decoded.get('pi').version,'26.0105.1');
 });
