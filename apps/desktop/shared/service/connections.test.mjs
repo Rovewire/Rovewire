@@ -11,6 +11,7 @@ mkdirSync(join(root,'config'));
 Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections}=await import('./hosts.mjs');
 const {settings}=await import('./workspaces.mjs');
+const builtinVersion=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
 test.after(()=>rmSync(root,{recursive:true,force:true}));
 
 test('single selection, scoped hot grants, failed B, busy cancellation and crash recovery',async()=>{
@@ -37,7 +38,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
         if (fault) throw Object.assign(Error(),{code:fault});
         downloaded=true;
       }
-      return {adapter:process.execPath,adapter_version:params.asset?.version??'0.0.1'};
+      return {adapter:process.execPath,adapter_version:params.asset?.version??builtinVersion};
     }},
     async command({op,agent_id:agent,launch,...args}) {
       const slot=slots[agent];
@@ -109,7 +110,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   await act('update','dsh');
   assert.equal(manager.updates.current('dsh'),'0.0.2');
   assert.equal(slots.dsh,before);
-  assert.equal(manager.connections.dsh.adapter_version,'0.0.1');
+  assert.equal(manager.connections.dsh.adapter_version,builtinVersion);
   assert.deepEqual(manager.directories,grants);
   busy=false;
   slots={};
