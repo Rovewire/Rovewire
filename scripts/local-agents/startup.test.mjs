@@ -327,12 +327,16 @@ test('a stalled managed adapter leaves the owner, a second agent and the tagged 
         listen:{host:ip,port:0},workspaces:[]}});
     const pending=assert.rejects(register(),{code:'timeout'});
     const [socket]=await incoming;
+    const socketErrors=[];
+    // Windows may reset this fixture socket while the intentionally stalled adapter is torn down.
+    socket.on('error',error=>socketErrors.push(error));
     try{
       assert.equal((await owner.command({op:'host.status',agent_id:'pi'})).state,'stopped');
       const requests=Array.from({length:3},()=>link.hostExchange({op:'host.describe',target:{},body:{},request_id:randomUUID()}));
       for(const reply of await Promise.all(requests))assert.deepEqual(reply.result.hosts,[]);
       socket.end('release');
       await pending;
+      assert.deepEqual(socketErrors.filter(error=>error.code!=='ECONNRESET'),[]);
       assert.equal((await owner.command({op:'host.status',agent_id:'codex'})).state,'stopped');
     }finally{socket.destroy();}
   }finally{
