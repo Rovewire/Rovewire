@@ -184,7 +184,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
-          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray @($pubPath)
+          # -AsArray wraps the scalar once; wrapping $pubPath in @() first would produce a nested array.
+          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
           $dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'MSVC dumpbin.exe was not found on the runner' }
           $outDir = Join-Path $env:RUNNER_TEMP ('portable-out-' + [guid]::NewGuid())
@@ -210,7 +211,8 @@ jobs:
           $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
           if ((node -v) -ne ('v' + $pin.version)) { throw "Expected setup-node Node v$($pin.version) on PATH" }
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
-          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray @($pubPath)
+          # -AsArray wraps the scalar once; wrapping $pubPath in @() first would produce a nested array.
+          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
           $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $assetsDir | Out-Null
           $zipName = "Rovewire-$env:RELEASE_VERSION-windows-amd64.zip"
