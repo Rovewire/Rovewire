@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {AdapterUpdates, decodeIndex, rank, validVersion} from './adapter-updates.mjs';
+import {readFileSync} from 'node:fs';
+const builtin=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -110,7 +112,7 @@ test('initial install reports a six-part connection version, updates, and reject
   assert.equal(pi.available,true);
   assert.equal(codex.current,'0.0.1.26.1224.1');
   assert.equal(codex.available,false);
-  assert.equal(updates.previous('pi','0.0.1'),undefined);
+  assert.equal(updates.previous('pi',builtin),undefined);
   await updates.install('pi');
   assert.equal(updates.current('pi'),'0.0.1.26.1225.1');
   assert.equal(updates.snapshot().rows.find(row=>row.id==='pi').available,false);
