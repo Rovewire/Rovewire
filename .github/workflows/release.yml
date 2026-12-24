@@ -1,0 +1,271 @@
+name: Release desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      adapter_version:
+        description: 'Paired Adapter version (e.g. 26.1224.1). Leave empty to use the version pinned in rules/catalog.json and adapter-assets.lock.json.'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Build, verify, and upload a workflow artifact without creating or publishing a GitHub Release.'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  models: read
+
+concurrency:
+  group: rovewire-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    environment: release
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24.17.0
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.17.0'
+
+      - name: Set up Rust stable MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compute release version and check publish preconditions
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          node scripts/release-version.mjs --github-output "$GITHUB_OUTPUT"
+          node -e '
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+          const isDispatch = process.env.EVENT_NAME === "workflow_dispatch";
+          const dry = !isDispatch || process.env.INPUT_DRY_RUN !== "false";
+          const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, "dry_run=" + (dry ? "true" : "false") + "\ncommit=" + commit + "\n");
+          '
+          DRY_RUN=$(grep '^dry_run=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
+          RELEASE_VERSION=$(grep '^release_version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
+          if [ "$DRY_RUN" = "false" ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/v$RELEASE_VERSION" >/dev/null 2>&1; then
+              echo "Tag v$RELEASE_VERSION already exists on origin" >&2
+              exit 1
+            fi
+            if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+              echo "Release v$RELEASE_VERSION already exists" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Verify adapter pairing and download Adapter release assets
+        id: pairing
+        shell: pwsh
+        env:
+          INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paired = if ($env:INPUT_ADAPTER_VERSION) { $env:INPUT_ADAPTER_VERSION } else { (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version }
+          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired
+          if ($LASTEXITCODE) { throw 'Local adapter pairing verification failed' }
+          $dl = Join-Path $env:RUNNER_TEMP ('adapter-download-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dl | Out-Null
+          gh release download "adapters-v$paired" --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern rovewire-integration-v0.0.1.zip --dir $dl
+          if ($LASTEXITCODE) { throw 'Adapter release asset download failed' }
+          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration "$dl/rovewire-integration-v0.0.1.zip" --catalog "$dl/catalog.json"
+          if ($LASTEXITCODE) { throw 'Downloaded Adapter assets do not match repository pairing' }
+          $integrationZip = (Resolve-Path "$dl/rovewire-integration-v0.0.1.zip").ProviderPath
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "paired_adapter_version=$paired"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "integration_zip=$integrationZip"
+
+      - name: Check Rust formatting
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+        run: cargo fmt --all -- --check
+
+      - name: Run workspace Rust tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+        run: cargo test --locked --workspace
+
+      - name: Run desktop launcher Rust tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+        run: cargo test -p rovewire-desktop-launcher --locked
+
+      - name: Build Gateway for service tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+        run: cargo build --locked -p rovewire-gateway
+
+      - name: Run Node service, UI and script tests
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+          ROVEWIRE_ADAPTER_INTEGRATION: ${{ steps.pairing.outputs.integration_zip }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ROVEWIRE_GATEWAY_BIN = Join-Path $env:CARGO_TARGET_DIR 'debug/rovewire-gateway.exe'
+          node --test 'apps/desktop/shared/service/*.test.mjs' 'packages/ui/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
+          if ($LASTEXITCODE) { throw 'Node tests failed' }
+
+      - name: Download and verify pinned Node.js runtime
+        id: node
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
+          $nodeDir = Join-Path $env:RUNNER_TEMP ('node-dist-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $nodeDir | Out-Null
+          $nodeExe = Join-Path $nodeDir 'node.exe'
+          try {
+            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/win-x64/node.exe" -OutFile $nodeExe
+          } catch {
+            $zipPath = Join-Path $nodeDir 'node-win-x64.zip'
+            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/node-v$($pin.version)-win-x64.zip" -OutFile $zipPath
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+              $entryName = "node-v$($pin.version)-win-x64/node.exe"
+              $entry = $archive.Entries | Where-Object { $_.FullName -eq $entryName } | Select-Object -First 1
+              if (!$entry) { throw "Archive does not contain $entryName" }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $nodeExe, $false)
+            } finally { $archive.Dispose() }
+            Remove-Item $zipPath -Force
+          }
+          $licensePath = Join-Path $nodeDir 'LICENSE'
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/nodejs/node/v$($pin.version)/LICENSE" -OutFile $licensePath
+          if ((Get-Item -LiteralPath $nodeExe).Length -ne [int64]$pin.bytes -or (Get-FileHash -LiteralPath $nodeExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha256) {
+            throw 'Downloaded node.exe failed byte length or SHA-256 verification'
+          }
+          if ((Get-Item -LiteralPath $licensePath).Length -ne [int64]$pin.license_bytes -or (Get-FileHash -LiteralPath $licensePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.license_sha256) {
+            throw 'Downloaded Node LICENSE failed byte length or SHA-256 verification'
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "node_dir=$nodeDir"
+
+      - name: Build and verify Windows portable archive
+        id: package
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+          INTEGRATION_ZIP: ${{ steps.pairing.outputs.integration_zip }}
+          NODE_DIR: ${{ steps.node.outputs.node_dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
+          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray @($pubPath)
+          $dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$dumpbin) { throw 'MSVC dumpbin.exe was not found on the runner' }
+          $outDir = Join-Path $env:RUNNER_TEMP ('portable-out-' + [guid]::NewGuid())
+          pwsh apps/desktop/windows/packaging/portable.ps1 -Integration $env:INTEGRATION_ZIP -NodeExe (Join-Path $env:NODE_DIR 'node.exe') -NodeLicense (Join-Path $env:NODE_DIR 'LICENSE') -OutDir $outDir -Dumpbin $dumpbin
+          if ($LASTEXITCODE) { throw 'Portable packaging failed' }
+          $zipPath = Join-Path $outDir 'Rovewire-0.0.1-windows-x64.zip'
+          if (!(Test-Path -LiteralPath $zipPath)) { throw "Expected portable archive not found: $zipPath" }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"
+
+      - name: Re-verify archive, trusted key, notes, and release manifest
+        id: assets
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          PAIRED_ADAPTER_VERSION: ${{ steps.pairing.outputs.paired_adapter_version }}
+          HEAD_SHA: ${{ steps.version.outputs.commit }}
+          PORTABLE_ZIP: ${{ steps.package.outputs.portable_zip }}
+          DUMPBIN: ${{ steps.package.outputs.dumpbin }}
+          INTEGRATION_ZIP: ${{ steps.pairing.outputs.integration_zip }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
+          if ((node -v) -ne ('v' + $pin.version)) { throw "Expected setup-node Node v$($pin.version) on PATH" }
+          $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
+          $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray @($pubPath)
+          $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $assetsDir | Out-Null
+          $zipName = "Rovewire-$env:RELEASE_VERSION-windows-x64.zip"
+          $destZip = Join-Path $assetsDir $zipName
+          Copy-Item -LiteralPath $env:PORTABLE_ZIP -Destination $destZip
+          node scripts/distribution/verify-package.mjs --zip $destZip --integration $env:INTEGRATION_ZIP --git $env:HEAD_SHA --dumpbin $env:DUMPBIN
+          if ($LASTEXITCODE) { throw 'Post-rename package verification failed' }
+          node scripts/distribution/verify-portable-trusted-keys.mjs --zip $destZip --public-key $pubPath
+          if ($LASTEXITCODE) { throw 'Trusted public key assertion failed' }
+          node scripts/generate-release-notes.mjs --release-version $env:RELEASE_VERSION --out-dir $assetsDir
+          if ($LASTEXITCODE) { throw 'Release notes generation failed' }
+          node scripts/distribution/build-release-manifest.mjs --assets-dir $assetsDir --portable-zip $destZip --release-version $env:RELEASE_VERSION --adapter-version $env:PAIRED_ADAPTER_VERSION --commit $env:HEAD_SHA
+          if ($LASTEXITCODE) { throw 'Release manifest generation or local verification failed' }
+          foreach ($name in @($zipName, 'release-manifest.json', 'SHA256SUMS.txt', 'CHANGELOG.md', 'CHANGELOG.zh-CN.md', 'release-notes.md')) {
+            if (!(Test-Path -LiteralPath (Join-Path $assetsDir $name))) { throw "Missing release asset $name" }
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
+
+      - name: Upload dry-run workflow artifact
+        if: steps.version.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rovewire-portable-dry-run-${{ steps.version.outputs.release_version }}
+          path: ${{ steps.assets.outputs.assets_dir }}
+          if-no-files-found: error
+
+      - name: Create draft GitHub Release
+        if: steps.version.outputs.dry_run == 'false'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          ASSETS_DIR: ${{ steps.assets.outputs.assets_dir }}
+          ZIP_NAME: ${{ steps.assets.outputs.zip_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:RELEASE_VERSION"
+          gh release create $tag --draft --target $env:COMMIT --title "Rovewire $tag" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md') (Join-Path $env:ASSETS_DIR 'CHANGELOG.zh-CN.md')
+          if ($LASTEXITCODE) { throw 'Draft release creation failed' }
+
+      - name: Download back draft assets and verify hashes
+        if: steps.version.outputs.dry_run == 'false'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          ASSETS_DIR: ${{ steps.assets.outputs.assets_dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verifyDir = Join-Path $env:RUNNER_TEMP ('draft-verify-' + [guid]::NewGuid())
+          gh release download "v$env:RELEASE_VERSION" --dir $verifyDir
+          if ($LASTEXITCODE) { throw 'Draft release asset download failed' }
+          node scripts/distribution/build-release-manifest.mjs --assets-dir $env:ASSETS_DIR --verify-dir $verifyDir
+          if ($LASTEXITCODE) { throw 'Downloaded draft assets failed manifest hash verification' }
+
+      - name: Publish verified release
+        if: steps.version.outputs.dry_run == 'false'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release edit "v$env:RELEASE_VERSION" --draft=false
+          if ($LASTEXITCODE) { throw 'Failed to publish verified release' }
