@@ -1,12 +1,12 @@
 import test from 'node:test';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { layout, atomicJson } from './layout.mjs';
 
-const root=mkdtempSync(join(tmpdir(),'rw-connections-'));
+const root=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-connections-')));
 mkdirSync(join(root,'config'));
 Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections}=await import('./hosts.mjs');
@@ -132,7 +132,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
 });
 
 test('private inventory, opt-in sync, alias deduplication, late join, additive refresh and revoke',async()=>{
-  const data=mkdtempSync(join(tmpdir(),'rw-managed-'));
+  const data=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-managed-')));
   try{
     mkdirSync(join(data,'config'));
     const project=join(data,'work'),alias=join(data,'alias'),other=join(data,'other');
@@ -187,7 +187,7 @@ test('private inventory, opt-in sync, alias deduplication, late join, additive r
 });
 
 test('a pending Codex registration cannot block other agents or lose a concurrent sync; timeout rolls back',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'rw-parallel-'));
+  const dir=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-parallel-')));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   mkdirSync(join(dir,'config'));
   const rows=['codex','pi','dsh'].map(agent_id=>({agent_id,installation_id:agent_id,entry_path:process.execPath}));
