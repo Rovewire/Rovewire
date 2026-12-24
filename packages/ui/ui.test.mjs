@@ -2339,3 +2339,33 @@ test('workspace plus selects a connected writable host and never falls back to a
   sidebar.render(store);
   assert.ok(root.querySelector('.workspace-create').disabled);
 });
+
+for (const [host, current, next] of [
+  ['claude-code', 'manual', 'acceptEdits'],
+  ['antigravity', 'request-review', 'always-proceed'],
+]) {
+  test(host + ' shield forwards only selectable idle changes and explains unavailable modes', t => {
+    const {root} = useFakeDom(t);
+    const selections = [];
+    const view = createConversationView(root, {onSelectPermission:(key, item) => selections.push([key,item.id])});
+    const items = [{id:current, selectable:true}, {id:next, selectable:true},
+      {id:'blocked', selectable:false, description:'Disabled by host policy'}];
+    const session = roomySession({host, occupancy:'detached_idle', permissions:{current,live:true,items}});
+    const store = roomyStore(session, {permissionsPopoverOpen:true});
+    view.render(store);
+    const buttons = root.querySelectorAll('.perm-option');
+    assert.equal(buttons.length, 3);
+    assert.equal(buttons[0].disabled, true);
+    assert.ok(!buttons[1].disabled);
+    assert.equal(buttons[2].disabled, true);
+    assert.match(root.textContent, /Disabled by host policy/);
+    assert.match(root.textContent, /下一回合生效/);
+    buttons[1].click();
+    assert.deepEqual(selections, [[session.key,next]]);
+    for (const override of [{running:true}, {running:false,mode:'read'}]) {
+      Object.assign(session,override);
+      view.render(store);
+      assert.equal(root.querySelectorAll('.perm-option')[1].disabled,true);
+    }
+  });
+}

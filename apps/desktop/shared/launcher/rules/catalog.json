@@ -34,8 +34,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/claude-code-windows-x64-v0.0.1.zip",
-          "size_bytes": 346040,
-          "sha256": "d95f5a0c28812f1f7742785b3457f0d1fa1b4ba4a8c572f0514fc07a41ac30e1"
+          "size_bytes": 349723,
+          "sha256": "c131ff9ab5ca371535291ca66bb63b7fdcc91f90793f932fad81407965cfe4a2"
         }
       ]
     },
@@ -52,8 +52,8 @@
           "format": "zip",
           "entry": "launch.mjs",
           "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapters-v0.0.1/antigravity-windows-x64-v0.0.1.zip",
-          "size_bytes": 345680,
-          "sha256": "98c82f1c57cf46c816129b3ef0d7308878223765dfe925e4bc2e7a093543bd4f"
+          "size_bytes": 349116,
+          "sha256": "225b35f699b26b13690a079d6dcfb683cd1c3b8c1c75e274a9292fce4265dc2e"
         }
       ]
     },

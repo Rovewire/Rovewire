@@ -8,6 +8,10 @@ const { attachmentPolicy } = await uiModule('attachments');
 const fail = code => { throw Object.assign(Error(code), { code }); };
 const SESSION_LIMIT = 16;
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
+function permissionView(policy, items = []) {
+  if (!policy) return;
+  return { current:policy.preset_id ?? policy.current ?? policy.sandbox, live:policy.live === true, items };
+}
 const toolRow = b => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
   argumentsState: b.tool.arguments_state, arguments: b.tool.arguments,
@@ -341,6 +345,11 @@ export class SessionHub {
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
+    if (features.has('permission.list') && state.permissions && !e.presets && e.mode !== 'read') {
+      // A catalog failure must not prevent opening history. The shield retries on demand.
+      try { e.presets = (await this.call('permission.list', e.target, {})).items; }
+      catch { e.presets = []; }
+    }
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
     if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
@@ -394,7 +403,7 @@ export class SessionHub {
         candidateKinds, content:e.content, operations:ops},
       scopeEffect:ops['model.select'].scopes[0], model:s.model && {...s.model, provider:s.model.provider_id},
       thinkingLevel:s.model?.thinking_level ?? s.model?.reasoning_effort,
-      permissions:s.permissions && {current:s.permissions.preset_id, live:s.permissions.live, items:e.presets || []},
+      permissions:permissionView(s.permissions, e.presets ?? s.permissions?.items),
       queue:(q?.items ?? []).map(i => ({...i, id:i.queue_id, text:i.content?.map(p => p.text).join('')})),
       queueStatus:q?.status, queueRevision:q?.queue_revision, expiredQueue:q?.expired_queue ?? [],
       summary:s.pending_interactions_summary, pendingKinds:s.pending_interactions_summary.kinds, pending:e.pending,
@@ -527,7 +536,7 @@ export class SessionHub {
     if (op === 'models') return {result:{...data, models:data.models.map(m =>
       ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
     e.presets = data.items;
-    return {result:{value:{items:data.items, current:data.current.preset_id, live:data.current.live}}};
+    return {result:{value:permissionView(data.current, data.items)}};
   }
 
   addSseClient(res) {
