@@ -6,7 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { layout, atomicJson } from './layout.mjs';
 
-const root=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-connections-')));
+function scratch(prefix) {
+  // On Windows os.tmpdir() may sit inside the user profile, which directory() rejects.
+  const base = process.platform === 'win32'
+    ? (process.env.RUNNER_TEMP || join(process.env.PUBLIC || tmpdir(), 'RovewireTests'))
+    : tmpdir();
+  mkdirSync(base,{recursive:true});
+  return realpathSync.native(mkdtempSync(join(base,prefix)));
+}
+const root=scratch('rw-connections-');
 mkdirSync(join(root,'config'));
 Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections}=await import('./hosts.mjs');
@@ -132,7 +140,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
 });
 
 test('private inventory, opt-in sync, alias deduplication, late join, additive refresh and revoke',async()=>{
-  const data=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-managed-')));
+  const data=scratch('rw-managed-');
   try{
     mkdirSync(join(data,'config'));
     const project=join(data,'work'),alias=join(data,'alias'),other=join(data,'other');
@@ -187,7 +195,7 @@ test('private inventory, opt-in sync, alias deduplication, late join, additive r
 });
 
 test('a pending Codex registration cannot block other agents or lose a concurrent sync; timeout rolls back',async t=>{
-  const dir=realpathSync.native(mkdtempSync(join(tmpdir(),'rw-parallel-')));
+  const dir=scratch('rw-parallel-');
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   mkdirSync(join(dir,'config'));
   const rows=['codex','pi','dsh'].map(agent_id=>({agent_id,installation_id:agent_id,entry_path:process.execPath}));
