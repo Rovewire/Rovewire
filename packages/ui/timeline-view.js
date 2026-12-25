@@ -2,29 +2,52 @@
  * The transcript owns its scroll container, active render window and live tail.
  * Detaching it releases the active view. Only reading positions survive a switch.
  */
-import { el, reveal, toggleDisclosure } from './dom.js';
+import { el, reducedMotion, reveal, toggleDisclosure } from './dom.js';
 import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, terminalIcon } from './icons.js';
-import { renderMarkdown } from './markdown.js';
-import { buildTimelineSegments, buildTurnIndex, extractLiveDrafts, findTimelineEvent, historyPages } from './timeline-model.js';
+import { createStreamingMarkdown, renderMarkdown } from './markdown.js';
+import {
+  buildTimelineSegments, buildTurnIndex, extractLiveDrafts, findTimelineEvent, historyPages, isStepActiveOrAttention, stepStatus,
+} from './timeline-model.js';
+import { featureEnabled } from './session-stream.js';
 import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } from './state.js';
 
-/**
- * Renders unified diff text with subtle color-coded added/removed/hunk lines.
- */
+// Replacing a transcript with its own nodes would still interrupt text
+// selection, audio playback and keyboard focus. Move only changed elements.
+function syncChildren(host, nodes) {
+  const keep = new Set(nodes);
+  let current = host.firstElementChild;
+  while (current) {
+    const next = current.nextElementSibling;
+    if (!keep.has(current)) current.remove();
+    current = next;
+  }
+  current = host.firstElementChild;
+  for (const node of nodes) {
+    if (node === current) current = current.nextElementSibling;
+    else if (current) current.before(node);
+    else host.append(node);
+  }
+}
+
 function renderDiffBlock(diffText) {
   const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
-  return el(
-    'div',
-    { class: 'diff-code-view' },
-    ...lines.map((line) => {
-      let cls = 'diff-line';
-      if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-meta';
-      else if (line.startsWith('@@')) cls += ' is-hunk';
-      else if (line.startsWith('+')) cls += ' is-add';
-      else if (line.startsWith('-')) cls += ' is-del';
-      return el('div', { class: cls, text: line || ' ' });
-    })
-  );
+  const result = el('div', { class: 'diff-code-view' });
+  const tone = line => /^(?:\+\+\+|---)(?:\s|$)/.test(line) ? ' is-meta' : line.startsWith('@@') ? ' is-hunk'
+    : line.startsWith('+') ? ' is-add' : line.startsWith('-') ? ' is-del' : '';
+  for (let start = 0; start < lines.length;) {
+    const cls = tone(lines[start]);
+    let end = start + 1;
+    while (end < lines.length && end - start < 80 && tone(lines[end]) === cls) end++;
+    const text = lines.slice(start, end).map(line => line || ' ').join('\n');
+    const chunk = el('div', { class: 'diff-line' + cls, text });
+    if (end - start > 1) {
+      chunk.classList.add('is-chunk');
+      chunk.style.setProperty('--line-count', end - start);
+    }
+    result.append(chunk);
+    start = end;
+  }
+  return result;
 }
 
 function formatHunksAsUnifiedDiff(diffData) {
@@ -63,21 +86,42 @@ function formatHunksAsUnifiedDiff(diffData) {
   return '';
 }
 
+function changeCounts({ added, deleted }) {
+  const known = value => Number.isSafeInteger(value) && value >= 0;
+  if (!known(added) && !known(deleted)) return null;
+  return el('span', { class: 'file-changes-diff' },
+    known(added) && el('span', { class: 'diff-add', text: '+' + added }),
+    known(deleted) && el('span', { class: 'diff-del', text: '−' + deleted }));
+}
+
+function defaultCollapsed(group) {
+  return group.autoCollapsed || group.steps.length > 5;
+}
+
 // The gateway already pages records. Group long, loaded histories into
 // separate DOM pages so off-screen Markdown, tool details and media stay cold.
-function createHistoryWindow(scroller, host, onLayout) {
+function createHistoryWindow(scroller, host, onLayout, renderPage) {
   let turns = [];
   let pages = [];
   let owners = [];
-  let sessionKey;
-  let renderPage;
+  let viewKey;
   const observed = new Map();
+  const mounted = new Set();
+
+  function paint(page) {
+    const nodes = renderPage(page);
+    if (nodes.length === page.nodes?.length && nodes.every((node, i) => node === page.nodes[i])) return false;
+    syncChildren(page.box, nodes);
+    page.nodes = nodes;
+    page.targets = nodes.filter(node => node.classList.contains('turn-user'));
+    return true;
+  }
 
   function mount(page) {
-    if (!page.targets) {
+    if (!mounted.has(page)) {
+      mounted.add(page);
       page.box.style.removeProperty('height');
-      page.box.replaceChildren(...renderPage(page));
-      page.targets = page.box.querySelectorAll(':scope > .turn-user');
+      paint(page);
     }
     return page;
   }
@@ -95,83 +139,38 @@ function createHistoryWindow(scroller, host, onLayout) {
     return rect.top + rect.height * i / page.count;
   }
 
-  // Materializing an earlier page can change its estimated height. Keep
-  // the page touching the top of the viewport at the same screen position.
+  // Resolve all heights before changing any page. Keep a focused disclosure
+  // or selected text mounted while the rest of the window scrolls past it.
   const observer = new IntersectionObserver(entries => {
+    if (!scroller.clientHeight) return;
+    const selection = document.getSelection?.();
+    const arriving = [], leaving = [];
+    for (const entry of entries) {
+      const page = observed.get(entry.target);
+      if (!page) continue;
+      if (entry.isIntersecting && !page.targets) arriving.push(page);
+      if (!entry.isIntersecting && page.targets && !page.box.contains(document.activeElement) &&
+          (!selection || selection.isCollapsed || !selection.containsNode(page.box, true))) {
+        leaving.push([page, page.box.getBoundingClientRect().height]);
+      }
+    }
+    if (!arriving.length && !leaving.length) return;
     const top = scroller.getBoundingClientRect().top;
     const anchor = pages.find(p => p.box.getBoundingClientRect().bottom > top);
     const before = anchor?.box.getBoundingClientRect().top;
     const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
-    let changed = false;
-    for (const entry of entries) {
-      const page = observed.get(entry.target);
-      if (!page) continue;
-      if (entry.isIntersecting && !page.targets) {
-        mount(page);
-        changed = true;
-      } else if (!entry.isIntersecting && page.targets && !page.box.contains(document.activeElement)) {
-        page.box.style.height = page.box.getBoundingClientRect().height + 'px';
-        page.box.replaceChildren();
-        page.targets = null;
-      }
+    for (const [page, height] of leaving) {
+      page.box.style.height = height + 'px';
+      page.box.replaceChildren();
+      page.nodes = page.targets = page.items = page.older = null;
+      mounted.delete(page);
     }
-    if (!changed) return;
+    for (const page of arriving) mount(page);
+    if (!arriving.length) return;
     if (atEnd) scroller.scrollTop = scroller.scrollHeight;
     else if (anchor) scroller.scrollTop += anchor.box.getBoundingClientRect().top - before;
     onLayout();
   }, { root: scroller, rootMargin: '700px 0px' });
-
-  function update(key, segments, next, pinned, render) {
-    const same = key === sessionKey;
-    const heights = new Map();
-    const visible = new Set();
-    let anchor;
-    const top = scroller.getBoundingClientRect().top;
-    if (same) {
-      for (const page of pages) {
-        const id = turns[page.first]?.id;
-        if (page.box !== host) heights.set(id, page.box.getBoundingClientRect().height);
-        if (!page.targets || pinned) continue;
-        visible.add(id);
-        if (anchor || page.box.getBoundingClientRect().bottom < top) continue;
-        let i = 0;
-        while (i + 1 < page.count && position(page.first + i + 1) <= top) i++;
-        if (page.count) anchor = { id: turns[page.first + i].id, y: position(page.first + i) };
-      }
-    }
-    observer.disconnect();
-    observed.clear();
-    sessionKey = key;
-    turns = next;
-    renderPage = p => render(segments.slice(p.start, p.end), p.start);
-    const index = anchor ? turns.findIndex(t => t.id === anchor.id) : -1;
-    if (turns.length <= 36) {
-      host.replaceChildren(...render(segments, 0));
-      pages = [{ first: 0, start: 0, end: segments.length, count: turns.length, box: host, targets: host.querySelectorAll(':scope > .turn-user') }];
-    } else {
-      pages = historyPages(segments);
-      for (const page of pages) {
-        const id = turns[page.first].id;
-        page.box = el('div', { class: 'history-page' });
-        if ((pinned && page === pages.at(-1)) || visible.has(id) ||
-            (index >= page.first && index < page.first + page.count)) {
-          mount(page);
-        } else {
-          page.box.style.height = (heights.get(id) || page.count * 190) + 'px';
-        }
-        observed.set(page.box, page);
-        observer.observe(page.box);
-      }
-      host.replaceChildren(...observed.keys());
-    }
-    owners = pages.flatMap(page => Array(page.count).fill(page));
-    if (index >= 0) scroller.scrollTop += position(index) - anchor.y;
-  }
-
-  function segmentTarget(index) {
-    const page = pages.find(p => index >= p.start && index < p.end);
-    if (page) return mount(page).box.querySelector(`[data-segment-index="${index}"]`);
-  }
 
   function capture() {
     const top = scroller.getBoundingClientRect().top;
@@ -179,7 +178,7 @@ function createHistoryWindow(scroller, host, onLayout) {
     if (!page) return { top: scroller.scrollTop };
     let index = page.first;
     while (index + 1 < page.first + page.count && position(index + 1) <= top) index++;
-    return { id: turns[index].id, offset: position(index) - top };
+    return { id: turns[index].id, cursor: turns[index].cursor, offset: position(index) - top };
   }
 
   function restore(saved) {
@@ -187,14 +186,65 @@ function createHistoryWindow(scroller, host, onLayout) {
       scroller.scrollTop = saved.top;
       return true;
     }
-    const index = turns.findIndex(t => t.id === saved.id);
+    const index = turns.findIndex(t => t.id === saved.id && t.cursor === saved.cursor);
     if (index < 0) return false;
     target(index);
     scroller.scrollTop += position(index) - scroller.getBoundingClientRect().top - saved.offset;
     return true;
   }
 
-  return { update, target, position, segmentTarget, capture, restore,
+  function update(key, segments, next, pinned) {
+    const same = key === viewKey;
+    const anchor = same && !pinned && scroller.clientHeight ? capture() : null;
+    const previous = new Map();
+    if (same) {
+      for (const page of pages) {
+        const id = page.box === host ? host : turns[page.first].cursor || turns[page.first].id;
+        previous.set(id, page);
+      }
+    }
+    observer.disconnect();
+    observed.clear();
+    mounted.clear();
+    viewKey = key;
+    turns = next;
+    if (turns.length <= 36) {
+      const page = previous.get(host) || { box: host, first: 0, start: 0 };
+      page.count = turns.length;
+      page.end = segments.length;
+      pages = [mount(page)];
+    } else {
+      pages = historyPages(segments);
+      for (const [i, spec] of pages.entries()) {
+        const id = turns[spec.first].cursor || turns[spec.first].id;
+        const old = previous.get(id);
+        const page = old ? Object.assign(old, spec) : { ...spec, box: el('div', { class: 'history-page' }) };
+        pages[i] = page;
+        previous.delete(id);
+        if (old?.targets || (pinned && i === pages.length - 1)) mount(page);
+        else if (!old) page.box.style.height = page.count * 190 + 'px';
+        observed.set(page.box, page);
+        observer.observe(page.box);
+      }
+      syncChildren(host, [...observed.keys()]);
+    }
+    owners = pages.flatMap(page => Array(page.count).fill(page));
+    if (anchor) restore(anchor);
+  }
+
+  function refresh(pinned) {
+    const anchor = !pinned && scroller.clientHeight ? capture() : null;
+    let changed = false;
+    for (const page of mounted) changed = paint(page) || changed;
+    if (anchor && changed) restore(anchor);
+  }
+
+  function segmentTarget(index) {
+    const page = pages.find(p => index >= p.start && index < p.end);
+    if (page) return mount(page).items[index - page.start]?.node;
+  }
+
+  return { update, refresh, target, position, segmentTarget, capture, restore,
     get paged() { return pages.length > 1; }, disconnect: () => observer.disconnect() };
 }
 
@@ -329,12 +379,7 @@ function createTurnNavigation(scroller, history, onPick) {
     dismiss();
     const target = alignTurn(index);
     sync();
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      target.querySelector('.user-bubble')?.animate?.([
-        { backgroundColor: 'var(--accent-soft)' },
-        { backgroundColor: 'var(--surface-user-bubble)' },
-      ], 700);
-    }
+    reveal(target.querySelector('.user-bubble'), 'translateY(5px)', true);
   }
 
   function locate(cursor, ordinal) {
@@ -397,8 +442,7 @@ function createTurnNavigation(scroller, history, onPick) {
 
 export function createTimelineView(callbacks, mediaView, readingPositions) {
   let projection;
-  let lastHistorySig = '';
-  let lastLiveSig = '';
+  let liveTail;
   let stickyBottom = true;
   let restorePosition;
   let lastScrollTop = 0;
@@ -421,7 +465,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     },
     el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl, steeringHostEl)
   );
-  const historyWindow = createHistoryWindow(scrollEl, historyHostEl, updateBackToBottomVisibility);
+  const historyWindow = createHistoryWindow(scrollEl, historyHostEl, updateBackToBottomVisibility, renderHistoryPage);
   const turnNavigation = createTurnNavigation(scrollEl, historyWindow, callbacks.onPickMessage);
   const backToBottomEl = el(
     'button',
@@ -474,7 +518,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     stickyBottom = true;
     scrollEl.scrollTo({
       top: scrollEl.scrollHeight,
-      behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+      behavior: smooth && !reducedMotion() ? 'smooth' : 'instant',
     });
     if (!smooth) updateBackToBottomVisibility();
   }
@@ -489,9 +533,11 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
     const statusCls = step.status === 'failed' || step.status === 'error'
       ? 'is-error'
-      : ['running', 'proposed', 'accepted', 'queued', 'pending'].includes(String(step.status))
+      : isStepActiveOrAttention(step) && step.status !== 'unknown'
         ? 'is-running'
         : 'is-done';
+    const note = step.status !== 'completed' &&
+      el('span', { class: 'process-step-status ' + statusCls, text: step.statusLabel });
 
     const durationBadge = step.durationMs != null
       ? el('span', { class: 'process-step-duration', text: `${step.durationMs}ms` })
@@ -513,11 +559,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           ? el('span', { class: 'process-step-note', text: `· ${step.restrictedReason}` })
           : null,
         durationBadge,
-        step.status === 'failed' || step.status === 'error'
-          ? el('span', { class: 'process-step-status is-error', text: '失败' })
-          : ['running', 'proposed', 'pending'].includes(String(step.status))
-            ? el('span', { class: 'process-step-status is-running', text: '运行中…' })
-            : null
+        note
       );
     }
 
@@ -536,11 +578,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       el('span', { class: 'process-step-icon' }, stepIcon),
       el('span', { class: 'process-step-label', text: step.summary }),
       durationBadge,
-      step.status === 'failed' || step.status === 'error'
-        ? el('span', { class: 'process-step-status is-error', text: '失败' })
-        : ['running', 'proposed', 'pending'].includes(String(step.status))
-          ? el('span', { class: 'process-step-status is-running', text: '运行中…' })
-          : null
+      note
     );
 
     if (!isExpanded) return toggleBtn;
@@ -623,12 +661,6 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           ? '宿主命令'
           : step.name || '工具详情';
 
-    const footText = step.status === 'failed' || step.status === 'error'
-      ? '✕ 失败'
-      : ['running', 'proposed', 'pending'].includes(String(step.status))
-        ? '● 运行中'
-        : '✓ 成功';
-
     return el(
       'div',
       { class: 'process-step-expanded' },
@@ -648,7 +680,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         el(
           'div',
           { class: 'step-detail-foot' },
-          el('span', { class: `step-detail-status ${statusCls}`, text: footText })
+          el('span', { class: `step-detail-status ${statusCls}`, text: step.statusLabel })
         )
       )
     );
@@ -665,7 +697,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
     const groupKey = `${sessionKey}:${group.id}`;
     const manual = store.expandedGroups.get(groupKey);
-    const collapsed = manual !== undefined ? !manual : group.autoCollapsed;
+    const collapsed = manual !== undefined ? !manual : defaultCollapsed(group);
 
     const summaryBtn = el(
       'button',
@@ -681,13 +713,11 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       group.hasError ? el('span', { class: 'process-step-status is-error', text: '含失败步骤' }) : null
     );
 
-    const children = collapsed
-      ? null
-      : el(
-          'div',
-          { class: 'process-group-steps' },
-          ...group.steps.map((s) => renderStepRow(s, store, sessionKey))
-        );
+    const visible = collapsed
+      ? manual == null && group.hasAttention ? group.steps.filter(isStepActiveOrAttention) : []
+      : group.steps;
+    const children = visible.length ? el('div', { class: 'process-group-steps' }) : null;
+    for (const step of visible) children.append(renderStepRow(step, store, sessionKey));
 
     return el('div', { class: 'process-layer' }, summaryBtn, children);
   }
@@ -696,9 +726,15 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     const changeKey = `${session.key}:${seg.seq}`;
     const entry = store.changesCache.get(changeKey);
 
-    if (!session.features.includes('changes.summary')) return el('span',{text:'未授权查看变更'});
+    if (!featureEnabled(session, 'changes.summary')) return null;
     if (!entry) {
-      queueMicrotask(() => callbacks.onFetchChangesSummary?.(session.key, seg.seq));
+      queueMicrotask(() => {
+        const current = store.sessions.get(session.key);
+        if (store.bindingReady && store.activeKey === session.key && current?.viewId === session.viewId &&
+            current?.epoch === session.epoch && featureEnabled(current, 'changes.summary')) {
+          callbacks.onFetchChangesSummary?.(session.key, seg.seq);
+        }
+      });
     }
 
     if (!entry || entry.loading) {
@@ -745,8 +781,6 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     if (!files.length) return null;
 
     const isOpen = Boolean(store.expandedChanges.get(changeKey));
-    const totalAdded = Number(data.added || 0);
-    const totalDeleted = Number(data.deleted || 0);
 
     const headBtn = el(
       'button',
@@ -762,14 +796,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         { class: 'file-changes-title' },
         chevronIcon(12, isOpen ? 'is-open' : ''),
         diffIcon(13),
-        el('span', { text: `${files.length} files changed` })
+        el('span', { text: data.has_more ? `已显示 ${files.length} 个文件（部分变更）` : `已修改 ${files.length} 个文件` })
       ),
-      el(
-        'span',
-        { class: 'file-changes-diff' },
-        el('span', { class: 'diff-add', text: `+${totalAdded}` }),
-        el('span', { class: 'diff-del', text: `-${totalDeleted}` })
-      )
+      changeCounts(data)
     );
 
     if (!isOpen) {
@@ -778,9 +807,11 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
     const fileRows = files.map((f, idx) => {
       const fileKey = `${changeKey}:${idx}`;
-      const diffOpen = Boolean(store.expandedChangeFiles.get(fileKey));
+      const reason = f.binary ? '二进制文件' : f.oversized ? '文件过大'
+        : !featureEnabled(session, 'changes.diff') ? '仅提供摘要' : '';
+      const diffOpen = !reason && Boolean(store.expandedChangeFiles.get(fileKey));
       const diffEntry = entry.diffs?.get(idx);
-      const displayPath = f.display || f.path || `file-${idx}`;
+      const displayPath = f.display || f.path || '未提供路径';
       const shortName = displayPath.split(/[\\/]/).pop() || displayPath;
       const showSubPath = displayPath !== shortName;
 
@@ -795,7 +826,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         } else {
           const unified = diffEntry.data?.diff || formatHunksAsUnifiedDiff(diffEntry.data);
           diffPanel = unified
-            ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified))
+            ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified),
+              diffEntry.data?.truncated && el('div', { class: 'file-diff-note', text: '宿主仅返回了部分差异。' }))
             : el('div', { class: 'file-diff-note', text: '该文件无可展示的文本 diff（可能为空变更或二进制文件）' });
         }
       }
@@ -808,27 +840,19 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           {
             class: `file-changes-item-btn${diffOpen ? ' is-open' : ''}`,
             type: 'button',
-            'aria-expanded': String(diffOpen),
+            disabled: !!reason,
+            'aria-expanded': reason ? null : String(diffOpen),
             'data-change-index': String(idx),
             onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleChangeFileDiff?.(session.key, seg.seq, idx, !diffOpen)),
           },
           el(
             'span',
             { class: 'file-changes-name-group' },
-            chevronIcon(11, diffOpen ? 'is-open' : ''),
+            !reason && chevronIcon(11, diffOpen ? 'is-open' : ''),
             el('span', { class: 'file-changes-short', text: shortName }),
             showSubPath ? el('span', { class: 'file-changes-subpath', text: displayPath }) : null
           ),
-          f.binary
-            ? el('span', { class: 'file-changes-meta', text: 'binary' })
-            : f.oversized
-              ? el('span', { class: 'file-changes-meta', text: 'oversized' })
-              : el(
-                  'span',
-                  { class: 'file-changes-diff' },
-                  el('span', { class: 'diff-add', text: `+${f.added || 0}` }),
-                  el('span', { class: 'diff-del', text: `-${f.deleted || 0}` })
-                )
+          reason ? el('span', { class: 'file-changes-meta', text: reason }) : changeCounts(f)
         ),
         diffPanel
       );
@@ -842,68 +866,49 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     );
   }
 
-  function computeHistorySignature(session, store, segments, hasLiveVisible) {
+  // Keep state dependencies local to each visible node. A change to one file
+  // or disclosure must not reparse the neighboring assistant messages.
+  function segmentState(seg, session, store) {
     const key = session.key;
-    const prefix = `${key}:`;
-    const segParts = segments.map((seg) => {
-      if (seg.type === 'user') return `u:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
-      if (seg.type === 'turn-outcome') return `t:${seg.cursor}:${seg.status}:${seg.text}`;
-      if (seg.type === 'assistant') return `a:${seg.cursor}:${seg.text?.length || 0}:${seg.media?.length || 0}`;
-      if (seg.type === 'file-changes') {
-        const changeKey = `${key}:${seg.seq}`;
-        const entry = store.changesCache.get(changeKey);
-        const diffSig = entry?.diffs
-          ? [...entry.diffs.entries()].map(([i, d]) => `${i}:${d.loading ? 1 : 0}:${d.availability || ''}:${d.error || ''}`).join(',')
-          : '';
-        return `c:${seg.seq}:${entry?.loading ? 1 : 0}:${entry?.availability || ''}:${entry?.data?.files?.length || 0}:${entry?.error || ''}:${diffSig}`;
+    if (seg.type === 'process-group') {
+      const manual = store.expandedGroups.get(`${key}:${seg.id}`);
+      const state = [manual];
+      const collapsed = seg.steps.length > 1 && (manual == null ? defaultCollapsed(seg) : !manual);
+      if (!collapsed || (manual == null && seg.hasAttention)) {
+        for (const step of seg.steps) {
+          if (store.expandedSteps.get(`${key}:${step.id}`)) state.push(step.id);
+        }
       }
-      if (seg.type === 'process-group') {
-        const stepsSig = seg.steps
-          .map((s) => `${s.id}:${s.status}:${s.hasDetail ? 1 : 0}:${s.output?.length || 0}:${s.detail?.length || 0}:${s.durationMs ?? ''}`)
-          .join(',');
-        return `g:${seg.id}:${seg.autoCollapsed ? 1 : 0}:${seg.isActive ? 1 : 0}:${stepsSig}`;
+      return state;
+    }
+    if (seg.type === 'file-changes') {
+      const changeKey = `${key}:${seg.seq}`;
+      const entry = store.changesCache.get(changeKey);
+      const open = !!store.expandedChanges.get(changeKey);
+      const state = [entry, open];
+      if (open) {
+        const files = entry?.data?.files;
+        for (let index = 0; index < files?.length; index++) {
+          if (store.expandedChangeFiles.get(`${changeKey}:${index}`)) state.push(index, entry.diffs?.get(index));
+        }
       }
-      return seg.type;
-    });
-
-    const expParts = [];
-    for (const [k, v] of store.expandedSteps) if (k.startsWith(prefix) && v) expParts.push(`s:${k}`);
-    for (const [k, v] of store.expandedGroups) if (k.startsWith(prefix)) expParts.push(`g:${k}=${v ? 1 : 0}`);
-    for (const [k, v] of store.expandedChanges) if (k.startsWith(prefix) && v) expParts.push(`c:${k}`);
-    for (const [k, v] of store.expandedChangeFiles) if (k.startsWith(prefix) && v) expParts.push(`f:${k}`);
-
-    const emptyFlag = !segments.length && !hasLiveVisible ? emptyConversationText(session, store) : 'nonempty';
-    return [
-      key,
-      session.hasMore ? 1 : 0,
-      store.loadingHistory?.key === key ? 1 : 0,
-      session.mode || '',
-      store.bindingReady ? 1 : 0,
-      canSwitchSessionModel(session) ? 1 : 0,
-      session.features?.includes('resource.read') ? 1 : 0,
-      session.capabilities?.operations?.['resource.read']?.enabled === false ? 0 : 1,
-      session.capabilities?.changes === false ? 0 : 1,
-      emptyFlag,
-      segParts.join('|'),
-      expParts.join('|'),
-    ].join('#');
+      return state;
+    }
+    if (seg.type === 'turn-outcome') return [canSwitchSessionModel(session)];
+    if (seg.media?.length) return [store.inbox, store.inbox?.length];
+    return [];
   }
 
-  function computeLiveSignature(live) {
-    if (!live.visible) return 'hidden';
-    const toolsSig = live.liveTools
-      .map((t) => `${t.callId}:${t.name}:${t.phase}:${t.status}:${t.durationMs ?? ''}`)
-      .join(',');
-    const phSig = live.toolPlaceholders
-      .map((p) => `${p.callId}:${p.name}:${p.status}`)
-      .join(',');
-    return [
-      live.waitingForFirstChunk ? 'wait' : 'data',
-      live.reasoning,
-      live.text,
-      toolsSig,
-      phSig,
-    ].join('\x1f');
+  function canReuse(previous, seg, state) {
+    if (!previous || state.length !== previous.state.length || state.some((v, i) => v !== previous.state[i])) {
+      return false;
+    }
+    const old = previous.segment;
+    if (old === seg) return true;
+    // Across committed snapshots only exact, public text can be reused.
+    // Media rights, tool arguments and redactions may change at the same cursor.
+    return (seg.type === 'user' || seg.type === 'assistant') && seg.type === old.type &&
+      !seg.media.length && !old.media.length && seg.id === old.id && seg.cursor === old.cursor && seg.text === old.text;
   }
 
   function userBubble(text, attachments, status) {
@@ -916,138 +921,131 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     );
   }
 
-  function renderHistoryNodes(session, store, segments, hasLiveVisible, startIndex) {
+  function renderSegment(seg, session, store) {
+    if (seg.type === 'user') return userBubble(seg.text, mediaView.row(session, store, seg.media, 'user'));
+    if (seg.type === 'turn-outcome') {
+      const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
+      return el('div', {
+        class: 'composer-notice is-' + tone, role: 'status', 'data-turn-status': seg.status, text: seg.text,
+      }, seg.switchModel && canSwitchSessionModel(session) && el('button', {
+        type: 'button', class: 'btn-secondary compact', text: '切换模型',
+        onclick: event => { event.stopPropagation(); callbacks.onSwitchModel?.(session.key); },
+      }));
+    }
+    if (seg.type === 'process-group') return renderProcessGroup(seg, store, session.key);
+    if (seg.type === 'file-changes') return renderTurnChangesSegment(seg, session, store);
+    if (seg.type === 'assistant') {
+      return el('article', { class: 'turn-assistant' },
+        seg.text && el('div', { class: 'assistant-prose md-body' }, renderMarkdown(seg.text)),
+        mediaView.row(session, store, seg.media, 'assistant'));
+    }
+    return null;
+  }
+
+  function renderHistoryPage(page) {
+    const { session, store, segments, occupied } = projection;
     const nodes = [];
-
-    if (startIndex === 0 && session.hasMore) {
-      nodes.push(
-        el(
-          'div',
-          { class: 'older-history-bar' },
-          el('button', {
-            id: 'load-older-btn',
-            class: 'btn-ghost compact',
-            type: 'button',
-            disabled: store.loadingHistory?.key === session.key,
-            text: store.loadingHistory?.key === session.key ? '正在加载更早历史…' : '加载更早历史',
-            onclick: () => callbacks.onLoadOlder?.(),
-          })
-        )
-      );
-    }
-
-    for (const [index, seg] of segments.entries()) {
-      const before = nodes.length;
-      if (seg.type === 'user') {
-        nodes.push(userBubble(seg.text, mediaView.row(session, store, seg.media, 'user')));
-      } else if (seg.type === 'turn-outcome') {
-        const tone = seg.status === 'failed' ? 'error' : seg.status === 'interrupted' ? 'info' : 'warn';
-        nodes.push(el('div', {
-          class: `composer-notice is-${tone}`, role: 'status', 'data-turn-status': seg.status, text: seg.text,
-        }, seg.switchModel && canSwitchSessionModel(session) && el('button',{
-          type:'button',class:'btn-secondary compact',text:'切换模型',
-          onclick:event=>{event.stopPropagation();callbacks.onSwitchModel?.(session.key);},
-        })));
-      } else if (seg.type === 'process-group') {
-        nodes.push(renderProcessGroup(seg, store, session.key));
-      } else if (seg.type === 'file-changes') {
-        const card = renderTurnChangesSegment(seg, session, store);
-        if (card) nodes.push(card);
-      } else if (seg.type === 'assistant') {
-        // Formal prose: NEVER collapsed, NEVER reordered, high-contrast Markdown!
-        const proseEl = el('div', { class: 'assistant-prose md-body' });
-        proseEl.append(renderMarkdown(seg.text));
-        nodes.push(
-          el(
-            'article',
-            { class: 'turn-assistant' },
-            seg.text ? proseEl : null,
-            mediaView.row(session, store, seg.media, 'assistant')
-          )
-        );
+    if (page.start === 0 && session.hasMore) {
+      const loading = store.loadingHistory?.key === session.key;
+      if (!page.older || page.loading !== loading) {
+        page.older = el('div', { class: 'older-history-bar' }, el('button', {
+          id: 'load-older-btn', class: 'btn-ghost compact', type: 'button',
+          disabled: loading, text: loading ? '正在加载更早历史…' : '加载更早历史',
+          onclick: () => callbacks.onLoadOlder?.(),
+        }));
+        page.loading = loading;
       }
-      if (nodes.length > before) nodes.at(-1).dataset.segmentIndex = String(startIndex + index);
+      nodes.push(page.older);
     }
 
-    if (!nodes.length && !segments.length && !hasLiveVisible) {
-      nodes.push(
-        el(
-          'div',
-          { class: 'timeline-empty' },
-          agentIcon(hostLabel(session.host, store.status), 28, { announce: true }),
-          el('p', { text: emptyConversationText(session, store) })
-        )
-      );
+    const items = [];
+    for (let index = page.start; index < page.end; index++) {
+      const segment = segments[index];
+      const state = segmentState(segment, session, store);
+      const old = page.items?.[index - page.start];
+      const node = canReuse(old, segment, state) ? old.node : renderSegment(segment, session, store);
+      items.push({ segment, node, state });
+      if (node) nodes.push(node);
     }
-
+    page.items = items;
+    if (!nodes.length && !segments.length && !occupied) {
+      const message = emptyConversationText(session, store);
+      const name = hostLabel(session.host, store.status);
+      if (page.message !== message || page.name !== name || !page.empty) {
+        page.empty = el('div', { class: 'timeline-empty' },
+          agentIcon(name, 28, { announce: true }), el('p', { text: message }));
+        page.name = name;
+        page.message = message;
+      }
+      nodes.push(page.empty);
+    }
     return nodes;
   }
 
-  function renderLiveNodes(live) {
-    if (!live.visible) return [];
-    const liveChildren = [];
+  function liveToolRows(live) {
+    const tools = live.liveTools.length ? live.liveTools : live.toolPlaceholders;
+    return tools.map(tool => {
+      const failed = tool.status === 'error' || tool.status === 'failed';
+      const done = failed || !isStepActiveOrAttention(tool) || tool.status === 'unknown';
+      const status = stepStatus(tool.status);
+      return el('div', { class: 'process-layer', 'data-live-call-id': tool.callId },
+        el('div', { class: 'process-step is-static ' + (failed ? 'is-error' : done ? 'is-done' : 'is-running') },
+          el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+          el('span', { class: 'process-step-label', text: status + ' · ' + tool.name }),
+          tool.durationMs != null && el('span', { class: 'process-step-duration', text: tool.durationMs + ' ms' }),
+          !done && el('span', { class: 'status-dot is-running inline' })));
+    });
+  }
+
+  function updateLive(live, key) {
+    if (!live.visible) {
+      if (liveTail) liveHostEl.replaceChildren();
+      liveTail = null;
+      return;
+    }
+    if (liveTail?.key !== key) {
+      const slot = el('div', { class: 'turn-assistant is-live', id: 'live-slot' });
+      liveTail = { key, slot };
+      liveHostEl.replaceChildren(slot);
+    }
+    const tail = liveTail;
+    const nodes = [];
     if (live.reasoning) {
-      liveChildren.push(
-        el(
-          'div',
-          { class: 'process-layer live-thinking' },
-          el(
-            'div',
-            { class: 'process-step is-static is-running' },
+      if (!tail.reasoning) {
+        tail.reasoning = el('div', { class: 'live-thinking-text' });
+        tail.thought = el('div', { class: 'process-layer live-thinking' },
+          el('div', { class: 'process-step is-static is-running' },
             el('span', { class: 'process-step-icon' }, sparkIcon(13)),
-            el('span', { class: 'process-step-label', text: '正在思考…' })
-          ),
-          el('div', { class: 'live-thinking-text', text: live.reasoning })
-        )
-      );
+            el('span', { class: 'process-step-label', text: '正在思考…' })),
+          tail.reasoning);
+      }
+      if (tail.reasoning.textContent !== live.reasoning) tail.reasoning.textContent = live.reasoning;
+      nodes.push(tail.thought);
+    } else {
+      tail.thought = tail.reasoning = null;
     }
 
-    // Render deduplicated SSE liveTools
-    for (const lt of live.liveTools) {
-      const isDone = lt.phase === 'tool_execution_end' || lt.status === 'completed' || lt.status === 'error' || lt.status === 'failed';
-      const isErr = lt.status === 'error' || lt.status === 'failed';
-      liveChildren.push(
-        el(
-          'div',
-          { class: 'process-layer', 'data-live-call-id': lt.callId },
-          el(
-            'div',
-            { class: `process-step is-static ${isErr ? 'is-error' : isDone ? 'is-done' : 'is-running'}` },
-            el('span', { class: 'process-step-icon' }, terminalIcon(13)),
-            el('span', { class: 'process-step-label', text: `${isDone ? '已执行' : '正在执行'} · ${lt.name}` }),
-            lt.durationMs != null ? el('span', { class: 'process-step-duration', text: `${lt.durationMs}ms` }) : null,
-            !isDone ? el('span', { class: 'status-dot is-running inline' }) : null
-          )
-        )
-      );
+    const toolsKey = JSON.stringify([live.liveTools, live.toolPlaceholders]);
+    if (toolsKey !== tail.toolsKey) {
+      tail.tools = liveToolRows(live);
+      tail.toolsKey = toolsKey;
     }
-
-    if (!live.liveTools.length && live.toolPlaceholders.length) {
-      for (const tp of live.toolPlaceholders) {
-        liveChildren.push(
-          el(
-            'div',
-            { class: 'process-layer' },
-            el(
-              'div',
-              { class: 'process-step is-static is-running' },
-              el('span', { class: 'process-step-icon' }, terminalIcon(13)),
-              el('span', { class: 'process-step-label', text: `调用工具 · ${tp.name}` }),
-              el('span', { class: 'status-dot is-running inline' })
-            )
-          )
-        );
+    nodes.push(...tail.tools);
+    if (live.text) {
+      if (!tail.markdown) {
+        tail.prose = el('div', { class: 'assistant-prose md-body is-streaming' });
+        tail.markdown = createStreamingMarkdown(tail.prose);
+      }
+      tail.markdown(live.text);
+      nodes.push(tail.prose);
+    } else {
+      tail.markdown = tail.prose = null;
+      if (live.waitingForFirstChunk) {
+        tail.waiting ??= el('div', { class: 'live-waiting', role: 'status', text: '等待回复…' });
+        nodes.push(tail.waiting);
       }
     }
-
-    if (live.text) {
-      const mdHost = el('div', { class: 'assistant-prose md-body is-streaming' });
-      mdHost.append(renderMarkdown(live.text));
-      liveChildren.push(mdHost);
-    } else if (live.waitingForFirstChunk) {
-      liveChildren.push(el('div', { class: 'live-waiting', role: 'status', text: '等待回复…' }));
-    }
-    return [el('div', { class: 'turn-assistant is-live', id: 'live-slot' }, ...liveChildren)];
+    syncChildren(tail.slot, nodes);
   }
 
   // The live block belongs to the current step. Once the host commits the
@@ -1070,7 +1068,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
       nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '发送中…' : '等待确认'));
     }
-    steeringHostEl.replaceChildren(...nodes);
+    if (nodes.length || steeringHostEl.firstChild) steeringHostEl.replaceChildren(...nodes);
   }
 
   function rememberPosition() {
@@ -1094,59 +1092,59 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   function updateTimeline(session, store, liveOnly = false) {
     const viewKey = JSON.stringify([store.status?.instance, session.key, session.sessionId, session.viewId,
       session.epoch, session.hostRef, session.workspaceId, session.mode]);
+    const accessKey = JSON.stringify([viewKey, store.bindingReady, session.permissions?.current, session.features,
+      session.capabilities?.changes, session.capabilities?.operations?.['resource.read'],
+      featureEnabled(session, 'changes.summary'), featureEnabled(session, 'changes.diff')]);
+    const changedAccess = accessKey !== projection?.accessKey;
     if (viewKey !== projection?.viewKey) {
       rememberPosition();
       stickyBottom = true;
       restorePosition = readingPositions.get(viewKey);
-      lastHistorySig = lastLiveSig = '';
-      projection = null;
+    } else if (changedAccess && !stickyBottom && scrollEl.clientHeight) {
+      restorePosition = historyWindow.capture();
     }
+    if (changedAccess) mediaView.close();
+
     const liveTools = session.liveTools ?? [];
-    const toolsKey = JSON.stringify(liveTools);
-    // Deltas contain cumulative text. Only re-project history when its inputs
-    // change, not for every token in the active stream.
-    const rebuild = !projection || projection.session !== session || projection.rows !== session.rows ||
-      projection.commands !== session.commands || projection.running !== session.running || projection.toolsKey !== toolsKey;
+    // A snapshot can contain new arrays and large tool payloads even when
+    // just the cumulative text has changed. Project only displayed metadata.
+    const toolKey = JSON.stringify([session.commands, liveTools.map(tool => [
+      tool?.callId ?? tool?.call_id, tool?.name, tool?.status, tool?.phase, tool?.durationMs ?? tool?.duration_ms,
+    ])]);
+    const rebuild = changedAccess || projection.rows !== session.rows ||
+      projection.running !== session.running || projection.toolKey !== toolKey;
     if (rebuild) {
-      if (projection?.rows !== session.rows) lastHistorySig = '';
       projection = {
-        session, store, viewKey, rows: session.rows, commands: session.commands, running: session.running, toolsKey,
+        store, viewKey, accessKey, rows: session.rows, running: session.running, toolKey,
         ...buildTimelineSegments(session.rows, session.commands, { isRunning: session.running, liveTools }),
       };
     }
+    projection.session = session;
     const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools, session.rows);
     const send = store.outgoing.get(session.key);
     if (!liveOnly || rebuild) renderSteering(session, store);
     const occupied = live.visible || Boolean(send) || steeringHostEl.childElementCount > 0;
-    if (!liveOnly || rebuild || projection.occupied !== occupied) {
-      const historySig = computeHistorySignature(session, store, projection.segments, occupied);
-      if (historySig !== lastHistorySig) {
-        const turns = buildTurnIndex(projection.segments);
-        historyWindow.update(viewKey, projection.segments, turns, stickyBottom,
-          (segments, startIndex) => renderHistoryNodes(session, store, segments, occupied, startIndex));
-        turnNavigation.update(viewKey, turns);
-        lastHistorySig = historySig;
-      }
-      projection.occupied = occupied;
-      if (send) {
-        const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
-          : store.pendingRequests[session.key] ? '等待确认' : '已受理';
-        const media = send.files.map((resourceId, index) => ({
-          resourceId, type: send.fileKinds?.[index] || 'file', availability: 'available',
-        }));
-        outgoingHostEl.replaceChildren(userBubble(send.text, mediaView.row(session, store, media, 'user'), status));
-      } else {
-        outgoingHostEl.replaceChildren();
-      }
+    const refresh = !liveOnly || rebuild || projection.occupied !== occupied;
+    projection.occupied = occupied;
+    if (rebuild) {
+      const turns = buildTurnIndex(projection.segments);
+      historyWindow.update(accessKey, projection.segments, turns, stickyBottom);
+      turnNavigation.update(accessKey, turns);
+    } else if (refresh) {
+      historyWindow.refresh(stickyBottom);
     }
-    const liveSig = computeLiveSignature(live);
-    if (liveSig !== lastLiveSig) {
-      liveHostEl.replaceChildren(...renderLiveNodes(live));
-      lastLiveSig = liveSig;
-      if (liveOnly) applyScrollAfterTimelineUpdate();
-    } else if (liveOnly && rebuild) {
-      applyScrollAfterTimelineUpdate();
+    if (refresh && send) {
+      const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
+        : store.pendingRequests[session.key] ? '等待确认' : '已受理';
+      const media = send.files.map((resourceId, index) => ({
+        resourceId, type: send.fileKinds?.[index] || 'file', availability: 'available',
+      }));
+      outgoingHostEl.replaceChildren(userBubble(send.text, mediaView.row(session, store, media, 'user'), status));
+    } else if (!send && outgoingHostEl.firstChild) {
+      outgoingHostEl.replaceChildren();
     }
+    updateLive(live, JSON.stringify([accessKey, session.live?.epoch, session.activeAttemptId]));
+    if (liveOnly) applyScrollAfterTimelineUpdate();
     return projection.diagnosticsGaps.length;
   }
 
@@ -1170,7 +1168,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       const { segment, step, index } = match;
       if (step) {
         const groupKey = `${session.key}:${segment.id}`;
-        if (segment.steps.length > 1 && !(store.expandedGroups.get(groupKey) ?? !segment.autoCollapsed)) {
+        if (segment.steps.length > 1 && !(store.expandedGroups.get(groupKey) ?? !defaultCollapsed(segment))) {
           callbacks.onToggleGroupSteps?.(groupKey, true);
         }
         const stepKey = `${session.key}:${step.id}`;
@@ -1181,7 +1179,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         if (fileIndex != null) {
           const file = store.changesCache.get(key)?.data?.files?.[fileIndex];
           if (!file) return false;
-          if (!file.binary && !file.oversized && session.features?.includes('changes.diff') &&
+          if (!file.binary && !file.oversized && featureEnabled(session, 'changes.diff') &&
               !store.expandedChangeFiles.get(`${key}:${fileIndex}`)) {
             callbacks.onToggleChangeFileDiff?.(session.key, segment.seq, fileIndex, true);
           }

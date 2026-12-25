@@ -103,19 +103,21 @@ export function findTimelineEvent(segments, { cursor, callId, seq }) {
 export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) {
   // A live baseline can overlap the committed prefix until the turn closes.
   const committed = new Set();
-  for (let i = rows.length - 1; i >= 0 && rows[i].kind !== 'user'; i--) {
+  const list = Array.isArray(drafts) ? drafts : [];
+  const thinking = list.some(d => d?.kind === 'reasoning' || d?.kind === 'thinking');
+  for (let i = rows.length - 1; thinking && i >= 0 && rows[i].kind !== 'user'; i--) {
     const row = rows[i];
     if (row.kind !== 'assistant') continue;
     if (row.reasoning) committed.add(row.reasoning.trim());
     for (const b of row.blocks || []) if (b.kind === 'reasoning' && b.text) committed.add(b.text.trim());
   }
-  const list = Array.isArray(drafts) ? drafts : [];
   const textParts = [];
   const reasoningParts = [];
   const toolPlaceholders = [];
 
   for (const d of list) {
     if (!d || typeof d !== 'object') continue;
+    if (d.restricted || (d.availability && d.availability !== 'available')) continue;
     const text = safeString(d.text);
     if (d.kind === 'agent' || d.kind === 'text') {
       if (text) textParts.push(text);
@@ -281,16 +283,19 @@ function extractPiDetails(details) {
   };
 }
 
+const activeStatuses = new Set(['running', 'accepted', 'queued', 'pending', 'proposed', 'awaiting', 'awaiting_approval']);
+const stepLabels = {
+  completed: '已完成', failed: '失败', error: '失败', cancelled: '已取消', interrupted: '已中断',
+  running: '运行中', accepted: '已受理', queued: '已排队', pending: '等待中', proposed: '等待中',
+  awaiting: '等待中', awaiting_approval: '等待确认', unknown: '状态未知',
+};
+
+export function stepStatus(status) {
+  return Object.hasOwn(stepLabels, status) ? stepLabels[status] : '状态未知';
+}
+
 export function isStepActiveOrAttention(step) {
-  if (step.kind === 'tool') {
-    const st = String(step.status || '').toLowerCase();
-    return st === 'running' || st === 'proposed' || st === 'pending' || st === 'failed' || st === 'error' || st === 'awaiting';
-  }
-  if (step.kind === 'command') {
-    const st = String(step.state || '').toLowerCase();
-    return st === 'running' || st === 'accepted' || st === 'queued' || st === 'failed';
-  }
-  return false;
+  return activeStatuses.has(step.status) || ['failed', 'error', 'unknown'].includes(step.status);
 }
 
 function summarizeProcessGroup(steps) {
@@ -323,7 +328,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const live = callId ? liveByCallId.get(callId) : null;
   const name = safeString(row.name) || safeString(live?.name) || 'Tool';
   const rawStatus = safeString(row.status) || safeString(live?.status) || 'completed';
-  const status = (['running','proposed','pending'].includes(rawStatus) && terminal(live) && live.status)
+  const status = (activeStatuses.has(rawStatus) && terminal(live) && live.status)
     ? live.status
     : rawStatus;
 
@@ -355,15 +360,11 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const hasDetail = hasAvailableArgs || hasAvailableResult;
 
   const isRestricted = !hasDetail && (availability === 'restricted' || argumentsState === 'restricted' || Boolean(row.restricted));
-  const isNotRecorded = !hasDetail && !isRestricted && !['running', 'proposed', 'pending'].includes(status);
+  const isNotRecorded = !hasDetail && !isRestricted && !activeStatuses.has(status);
 
   let stateNote = '';
   if (isRestricted) stateNote = '权限受限';
   else if (isNotRecorded) stateNote = '未记录详情';
-
-  let statusLabel = '已完成';
-  if (status === 'failed' || status === 'error') statusLabel = '失败';
-  else if (status === 'running' || status === 'proposed' || status === 'pending') statusLabel = '运行中';
 
   const isShell = /^(bash|shell|exec|sh|terminal|run_command)$/i.test(name);
   return {
@@ -373,7 +374,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
     kind: 'tool',
     name,
     status,
-    statusLabel,
+    statusLabel: stepStatus(status),
     get summary() {
       const { commandLine, targetPath } = argumentInfo();
       if (commandLine) {
@@ -654,7 +655,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
         commandId: safeString(cmd.commandId) || 'command',
         state,
         status: state,
-        statusLabel: state === 'completed' ? '已完成' : state === 'failed' ? '失败' : '运行中',
+        statusLabel: stepStatus(state),
         summary: `命令 /${safeString(cmd.commandId)}${args ? ` ${args}` : ''}`,
         detail: [
           `request_id: ${safeString(cmd.requestId)}`,
@@ -677,7 +678,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
 
     const hasAttention = steps.some(isStepActiveOrAttention);
     const hasError = steps.some((s) => s.status === 'failed' || s.status === 'error');
-    const isActive = steps.some((s) => ['running', 'proposed', 'accepted', 'queued', 'pending'].includes(String(s.status)));
+    const isActive = steps.some((s) => activeStatuses.has(s.status));
 
     const autoCollapsed = !hasAttention && (followedByProse || !isRunning);
 
@@ -687,6 +688,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       steps,
       summary: summarizeProcessGroup(steps),
       autoCollapsed,
+      hasAttention,
       hasError,
       isActive,
     });
