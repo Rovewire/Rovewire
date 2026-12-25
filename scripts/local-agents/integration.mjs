@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { readIntegrationRuntime } from '../distribution/common-runtime.mjs';
+import { AGENT_IDS, SESSION_HOST_IDS, bundledAgentIds } from '../distribution/adapter-catalog.mjs';
 import lock from '../../apps/desktop/shared/adapter-assets.lock.json' with { type: 'json' };
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -23,7 +25,8 @@ export async function unpack(zip, destination) {
     const end = start + bytes.readUInt32LE(pos + 18);
     const size = bytes.readUInt32LE(pos + 22);
     if (bytes.readUInt16LE(pos + 6) || bytes.readUInt16LE(pos + 8) !== 0 ||
-        !/^((?:integration|catalog)\.json|discovery\/(?:pi|codex|dsh|antigravity|claude-code)\.json|(?:common|licenses)\/(?:dist\/)?[\w.-]+)$/.test(name) ||
+        (!/^((?:integration|catalog)\.json|(?:common|licenses)\/(?:dist\/)?[\w.-]+)$/.test(name) &&
+          !AGENT_IDS.some(id => name === 'discovery/' + id + '.json')) ||
         name.includes('..') || files.has(name)) throw Error('Unexpected ZIP entry');
     const content = bytes.subarray(start, end);
     if (content.length !== size) throw Error('Truncated integration');
@@ -35,6 +38,11 @@ export async function unpack(zip, destination) {
       meta.commit !== lock.commit || meta.version !== '0.0.1' ||
       meta.host_session_revision !== lock.host_session_revision ||
       meta.r3_contract_sha256 !== lock.r3_contract_sha256) throw Error('Integration metadata mismatch');
+  const expected = bundledAgentIds(JSON.parse(files.get('catalog.json')).adapters);
+  if (expected.some(id => !files.has('discovery/' + id + '.json')) ||
+      [...files.keys()].filter(name => name.startsWith('discovery/')).length !== expected.length)
+    throw Error('Discovery rules do not match the adapter catalog');
+  readIntegrationRuntime(files, expected);
   for (const [name, data] of files) {
     const file = join(destination, name);
     mkdirSync(dirname(file), { recursive:true });
@@ -45,6 +53,11 @@ export async function unpack(zip, destination) {
       hash(JSON.stringify([api.registry, api.requests, api.responses])) !== lock.r3_contract_sha256 ||
       typeof api.GatewayTransport !== 'function' || typeof api.validRequest !== 'function')
     throw Error('Integrated R3 contract mismatch');
+  if (expected.some(id => SESSION_HOST_IDS.includes(id))) {
+    const module = name => import(pathToFileURL(join(destination, 'common/dist', name + '.js')));
+    if (typeof (await module('journal')).Journal !== 'function' || typeof (await module('server')).serve !== 'function')
+      throw Error('Missing session host services');
+  }
 }
 
 if (import.meta.main) {

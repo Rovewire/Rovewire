@@ -4,9 +4,22 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildReleaseManifest, packageEntry, prepareReleaseAssets, verifyLocalAssets, writeSha256Sums } from './build-release-manifest.mjs';
+import { AGENT_IDS, buildReleaseManifest, packageEntry, prepareReleaseAssets, verifyLocalAssets, writeSha256Sums } from './build-release-manifest.mjs';
 
 const VERSION = '0.0.1.26.1224.1';
+const LEGACY = ['codex', 'claude-code', 'antigravity', 'dsh', 'pi'];
+
+function catalogFor(ids) {
+  const adapters = {};
+  for (const id of ids) {
+    adapters[id] = { artifacts: [{
+      os: 'windows', arch: 'x64', runtime_env: 'native', format: 'zip', entry: 'launch.mjs',
+      size_bytes: 1234, sha256: 'a'.repeat(64),
+      url: `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${VERSION}/${id}-windows-x64-v${VERSION}.zip`,
+    }] };
+  }
+  return { schema_version: 1, protocol_revision: 3, catalog_version: VERSION, adapters };
+}
 
 function fixtureDir() {
   const dir = mkdtempSync(join(tmpdir(), 'rw-manifest-'));
@@ -19,7 +32,11 @@ test('buildReleaseManifest and packageEntry produce spec fields and lowercase sh
   const dir = fixtureDir();
   try {
     const zipPath = join(dir, 'Rovewire-' + VERSION + '-windows-amd64.zip');
-    const entry = packageEntry({ filePath: zipPath, name: 'pkg.zip', kind: 'desktop-portable', version: VERSION, releaseTag: 'v' + VERSION, url: 'https://example.com/pkg.zip', extra: { bundled_adapters: { pi: VERSION } } });
+    const entry = packageEntry({
+      filePath: zipPath, name: 'pkg.zip', kind: 'desktop-portable', version: VERSION,
+      releaseTag: 'v' + VERSION, url: 'https://example.com/pkg.zip',
+      extra: { bundled_adapters: Object.fromEntries(LEGACY.map(id => [id, VERSION])) },
+    });
     assert.equal(entry.size_bytes, 9);
     assert.equal(entry.sha256, createHash('sha256').update(Buffer.from('zip-bytes')).digest('hex'));
     assert.equal(entry.agent_id, null);
@@ -44,11 +61,7 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     writeFileSync(srcZip, Buffer.from('fake portable zip'));
     writeFileSync(join(assetsDir, 'CHANGELOG.md'), '# English notes\n');
     const catalogPath = join(srcDir, 'catalog.json');
-    const adapters = {};
-    for (const id of ['codex', 'claude-code', 'antigravity', 'dsh', 'pi']) {
-      adapters[id] = { artifacts: [{ url: 'https://github.com/Rovewire/Rovewire-Adapter/releases/download/v' + VERSION + '/' + id + '-windows-x64-v' + VERSION + '.zip' }] };
-    }
-    writeFileSync(catalogPath, JSON.stringify({ catalog_version: VERSION, adapters }));
+    writeFileSync(catalogPath, JSON.stringify(catalogFor(LEGACY)));
     const result = prepareReleaseAssets({
       assetsDir, portableZipPath: srcZip, releaseVersion: VERSION, adapterVersion: VERSION,
       commit: 'a'.repeat(40), catalogPath, createdAt: '2026-12-24T00:00:00.000Z',
@@ -62,7 +75,7 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     assert.equal(m.packages[0].os, 'windows');
     assert.equal(m.packages[0].arch, 'amd64');
     assert.ok(m.packages[0].url.endsWith('/v' + VERSION + '/Rovewire-' + VERSION + '-windows-amd64.zip'));
-    const bundled = Object.fromEntries(['codex', 'claude-code', 'antigravity', 'dsh', 'pi'].map(id => [id, VERSION]));
+    const bundled = Object.fromEntries(LEGACY.map(id => [id, VERSION]));
     assert.deepEqual(m.packages[0].bundled_adapters, bundled);
     const sums = readFileSync(join(assetsDir, 'SHA256SUMS.txt'), 'utf8');
     assert.ok(sums.includes('  Rovewire-' + VERSION + '-windows-amd64.zip\n'));
@@ -83,6 +96,36 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     rmSync(assetsDir, { recursive: true, force: true });
     rmSync(srcDir, { recursive: true, force: true });
   }
+});
+
+test('portable manifest lists the paired fifteen adapters and rejects malformed sets or mixed versions', t => {
+  const dir = fixtureDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, 'catalog.json');
+  const options = {
+    assetsDir: dir, portableZipPath: join(dir, `Rovewire-${VERSION}-windows-amd64.zip`),
+    releaseVersion: VERSION, adapterVersion: VERSION, commit: 'a'.repeat(40), catalogPath,
+  };
+  const catalog = catalogFor([...AGENT_IDS].reverse());
+  writeFileSync(catalogPath, JSON.stringify(catalog));
+  const { manifest } = prepareReleaseAssets(options);
+  const bundled = manifest.packages[0].bundled_adapters;
+  assert.equal(Object.keys(bundled).length, 15);
+  assert.deepEqual(bundled, Object.fromEntries(AGENT_IDS.map(id => [id, VERSION])));
+  assert.equal(verifyLocalAssets(manifest, dir).verified, 3);
+  assert.throws(() => verifyLocalAssets({ ...manifest, packages: [] }, dir), /Missing desktop portable/);
+  assert.throws(() => verifyLocalAssets({ ...manifest, release_version: '0.0.1' }, dir), /versions must match/);
+  bundled.cursor = '0.0.1';
+  assert.throws(() => verifyLocalAssets(manifest, dir), /version mismatch for cursor/);
+  delete bundled.cursor;
+  assert.throws(() => verifyLocalAssets(manifest, dir), /Missing required adapter cursor/);
+  for (const ids of [LEGACY.slice(1), [...AGENT_IDS, 'unknown']]) {
+    writeFileSync(catalogPath, JSON.stringify(catalogFor(ids)));
+    assert.throws(() => prepareReleaseAssets(options), /Missing required adapter|Unknown adapter/);
+  }
+  catalog.adapters.qoder.artifacts[0].url = catalog.adapters.cline.artifacts[0].url;
+  writeFileSync(catalogPath, JSON.stringify(catalog));
+  assert.throws(() => prepareReleaseAssets(options), /URL mismatch for qoder/);
 });
 
 test('writeSha256Sums excludes SHA256SUMS.txt itself', () => {

@@ -82,3 +82,17 @@ jobs:
       - name: Check Windows artifact publication and recovery
         working-directory: experiments/artifacts
         run: python -B -m unittest test_resume test_crash_resume test_receiver_hardening test_staging_batches
+
+  windows-adapters:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Test native installation with a locally signed fifteen-adapter release
+        shell: pwsh
+        run: |
+          $env:ROVEWIRE_TEST_NODE = (Get-Command node.exe -CommandType Application).Source
+          cargo test --locked --manifest-path apps/desktop/windows/Cargo.toml --bin Rovewire native::tests::adapter_installation:: -- --include-ignored --test-threads=1 --skip published_

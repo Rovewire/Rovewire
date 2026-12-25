@@ -6,6 +6,9 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { stage } from '../local-agents/stage.mjs';
 import { webAssets } from '../../apps/desktop/shared/service/web-assets.mjs';
+import { checkAdapterPairing } from './verify-adapter-pairing.mjs';
+import { bundledAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
+import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
 
@@ -46,7 +49,13 @@ async function reference(dir, integration) {
   }
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
   files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
-  for (const id of ['catalog','codex','claude-code','antigravity','dsh','pi']) {
+  const catalog = JSON.parse(readFileSync(join(dir, 'service/catalog.json')));
+  checkAdapterPairing({lock: adapter, catalog});
+  const ids = bundledAgentIds(catalog.adapters);
+  if (ids.some(id => SESSION_HOST_IDS.includes(id))) checkCommonRuntime(files, 'service/common');
+  const discovery = readdirSync(join(dir, 'service/discovery')).sort();
+  assert.deepEqual(discovery, ids.map(id => id + '.json').sort(), 'Discovery files must match the catalog');
+  for (const id of ['catalog', ...ids]) {
     const name = (id==='catalog' ? '' : 'discovery/') + id + '.json';
     const source = readFileSync(join(dir,'service',name));
     const rule = readFileSync(join(root,'apps/desktop/shared/launcher/rules',id+'.json'),'utf8');
