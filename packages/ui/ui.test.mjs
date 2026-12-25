@@ -961,7 +961,7 @@ test('buildTimelineSegments handles R3 three-state tools, DSH JSON args, Pi diff
   // Restricted -> static, no fake expand
   assert.equal(steps[2].hasDetail, false);
   assert.equal(steps[2].restricted, true);
-  assert.equal(steps[2].restrictedReason, '权限受限');
+  assert.equal(steps[2].restrictedReason, '详情受限');
 
   // Not recorded -> static, no fake expand
   assert.equal(steps[3].hasDetail, false);

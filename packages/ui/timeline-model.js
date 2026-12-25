@@ -376,6 +376,10 @@ class ToolStep {
   }
 
   get summary() {
+    if (!this.hasDetail) {
+      const action = { read: '读取', edit: '编辑', search: '搜索', command: '命令' }[this.toolKind] || this.name;
+      return this.status === 'completed' ? action + this.statusLabel : action;
+    }
     const { commandLine, targetPath } = this.#arguments();
     if (commandLine) {
       const short = commandLine.length > 56 ? commandLine.slice(0, 56) + '…' : commandLine;
@@ -399,10 +403,12 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const callId = safeString(row.callId);
   const live = callId ? liveByCallId.get(callId) : null;
   const name = safeString(row.name) || safeString(live?.name) || 'Tool';
-  const rawStatus = safeString(row.status) || safeString(live?.status) || 'completed';
-  const status = activeStatuses.has(rawStatus) && terminal(live)
-    ? live.status || 'completed'
-    : rawStatus;
+  // A finished phase alone says nothing about success or failure.
+  const recorded = safeString(row.status);
+  const rawStatus = !recorded || (activeStatuses.has(recorded) && terminal(live))
+    ? safeString(live?.status)
+    : recorded;
+  const status = Object.hasOwn(stepLabels, rawStatus) ? rawStatus : 'unknown';
 
   const mayShowResult = row.availability === 'available' || (!row.availability && !row.restricted);
   const output = mayShowResult ? safeString(row.output).trim() : '';
@@ -410,7 +416,8 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const piDetails = mayShowResult ? extractPiDetails(row.details) : null;
   const duration = row.durationMs ?? live?.duration_ms ?? live?.durationMs;
   const durationMs = duration != null && Number.isFinite(Number(duration)) ? Number(duration) : null;
-  const mayShowArgs = row.argumentsState === 'available' || (!row.argumentsState && !row.restricted);
+  const mayShowArgs = row.argumentsState === 'available' ||
+    (!row.argumentsState && !row.restricted && row.availability !== 'restricted');
   const args = mayShowArgs ? row.arguments : undefined;
   const hasArgs = typeof args === 'string' ? Boolean(args.trim()) : args != null;
   // Determine exact three-state argumentsState & availability per R3 contract
@@ -430,7 +437,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const isNotRecorded = !hasDetail && !isRestricted && !activeStatuses.has(status);
 
   let stateNote = '';
-  if (isRestricted) stateNote = '权限受限';
+  if (isRestricted) stateNote = '详情受限';
   else if (isNotRecorded) stateNote = '未记录详情';
 
   const operation = toolKind(name);

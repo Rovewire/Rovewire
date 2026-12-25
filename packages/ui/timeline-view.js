@@ -752,12 +752,12 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           'data-call-id': step.callId || '',
         },
         el('span', { class: 'process-step-icon' }, stepIcon),
-        el('span', { class: 'process-step-label', text: step.summary }),
+        el('span', { class: 'process-step-label', text: step.summary, title: step.name || '' }),
+        note,
         step.restrictedReason
           ? el('span', { class: 'process-step-note', text: `· ${step.restrictedReason}` })
           : null,
-        durationBadge,
-        note
+        durationBadge
       );
     }
 
@@ -800,7 +800,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           )
         );
       } else if (step.argumentsState === 'restricted') {
-        detailSections.push(el('div', { class: 'step-detail-note', text: '入参受当前权限策略限制，未公开' }));
+        detailSections.push(el('div', { class: 'step-detail-note', text: '参数受限' }));
       }
 
       if (step.piDetails?.diff) {
@@ -848,7 +848,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       }
 
       if (step.availability === 'restricted') {
-        detailSections.push(el('div', { class: 'step-detail-note', text: '输出结果受当前权限策略限制，未公开' }));
+        detailSections.push(el('div', { class: 'step-detail-note', text: '输出受限' }));
       }
     } else if (step.detail) {
       detailSections.push(el('pre', { class: 'step-detail-pre', text: step.detail }));

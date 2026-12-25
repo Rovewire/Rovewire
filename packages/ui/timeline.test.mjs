@@ -57,9 +57,9 @@ test('collapsed tool and event details defer serialization and respect restricte
   let formatted = 0;
   const args = { command: 'pwd', toJSON() { formatted++; return { command: this.command }; } };
   const { segments } = buildTimelineSegments([
-    { kind: 'tool', callId: 'first', name: 'sh', arguments: args },
+    { kind: 'tool', callId: 'first', name: 'sh', status: 'completed', arguments: args },
     { kind: 'event', cursor: '2', eventKey: 'command', value: args },
-    { kind: 'tool', callId: 'second', name: 'read', arguments: args, output: 'restricted output',
+    { kind: 'tool', callId: 'second', name: 'read', status: 'completed', arguments: args, output: 'restricted output',
       availability: 'restricted', argumentsState: 'restricted' },
   ]);
   const [tool, event, restricted] = segments[0].steps;
@@ -75,6 +75,48 @@ test('collapsed tool and event details defer serialization and respect restricte
   assert.equal(formatted, 1);
   assert.match(event.detail, /pwd/);
   assert.equal(formatted, 2);
+});
+
+test('tool outcomes stay distinct from restricted or unrecorded details', t => {
+  const row = { kind: 'tool', name: 'read', callId: 'pi', status: 'completed',
+    argumentsState: 'restricted', availability: 'restricted', restricted: true,
+    arguments: { path: 'private.txt' }, output: 'private output', error: 'private error', details: { diff: '+private' } };
+  const { root, session, render } = transcript(t, { rows: [row] });
+  const step = () => root.querySelector('.process-step');
+  assert.equal(step().querySelector('.process-step-label').textContent, '读取已完成');
+  assert.equal(step().querySelector('.process-step-note').textContent, '· 详情受限');
+  assert.equal(step().tagName, 'DIV');
+  assert.doesNotMatch(root.textContent, /private/);
+  for (const [status, label] of [['failed', '失败'], ['unknown', '状态未知'], [undefined, '状态未知']]) {
+    session.rows = [{ ...row, status, restricted: undefined, argumentsState: undefined }];
+    render();
+    assert.equal(step().querySelector('.process-step-status').textContent, label);
+    assert.doesNotMatch(step().textContent, /private|已完成/);
+  }
+  session.rows = [{ ...row, argumentsState: 'not_recorded', availability: 'not_recorded', restricted: false }];
+  render();
+  assert.match(step().textContent, /读取已完成.*未记录详情/);
+  assert.doesNotMatch(step().textContent, /受限|private/);
+  const liveTools = [{ call_id: 'pi', phase: 'tool_execution_end' }];
+  const [group] = buildTimelineSegments([{ ...row, status: 'running' }], [], { liveTools }).segments;
+  assert.equal(group.steps[0].status, 'unknown');
+});
+
+test('partially restricted tools expose only the separately authorized arguments or output', t => {
+  const row = { kind: 'tool', name: 'read', callId: 'pi', status: 'completed',
+    argumentsState: 'available', arguments: { path: 'original.txt' },
+    availability: 'restricted', restricted: true, output: 'file contents', error: 'private error' };
+  const { root, session, render, view } = transcript(t, { rows: [row] });
+  assert.equal(view.locateEvent({ callId: 'pi' }), true);
+  assert.match(root.textContent, /original\.txt/);
+  assert.match(root.textContent, /输出受限/);
+  assert.doesNotMatch(root.textContent, /file contents|private error/);
+  session.rows = [{ ...row, argumentsState: 'restricted', availability: 'available', restricted: false, error: null }];
+  render();
+  assert.equal(view.locateEvent({ callId: 'pi' }), true);
+  assert.match(root.textContent, /参数受限/);
+  assert.match(root.textContent, /file contents/);
+  assert.doesNotMatch(root.textContent, /original\.txt|输出受限/);
 });
 
 test('inline tool positions and flat-only calls are both honored without duplicating a shell argument', t => {
@@ -420,7 +462,7 @@ test('a new permission preset invalidates exposed tool details and rich text eve
   render(true);
   assert.ok(oldNodes.every(node => !node.isConnected));
   assert.doesNotMatch(root.textContent, /原文件内容|example\.md/);
-  assert.match(root.textContent, /权限受限/);
+  assert.match(root.textContent, /详情受限/);
 });
 
 test('a replaced reply leaves no stale turn preview or accessible description after reflow', t => {
