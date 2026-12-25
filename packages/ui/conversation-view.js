@@ -11,35 +11,33 @@ import {
   agentIcon,
   agentKind,
   alertIcon,
+  attachmentIcon,
   backIcon,
   checkIcon,
   chevronIcon,
   closeIcon,
   lockIcon,
   modelIcon,
-  plusIcon,
   refreshIcon,
   rovewireMark,
   sendIcon,
   shieldIcon,
-  sidePanelIcon,
   stopIcon,
 } from './icons.js';
 import { createMessageMedia } from './markdown.js';
 import { createComposerField } from './composer-field.js';
 import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
-import { createConversationTabs, diagnosticsView } from './diagnostics-drawer.js';
+import { createConversationHeader } from './conversation-header.js';
+import { createConversationTabs } from './diagnostics-drawer.js';
 import {
-  activeSessionHint, canListSessionModels,
-  forkOriginLabel, hostLabel, modelPickerState, resolveModelDisplay,
-  resolveWorkspaceName, sessionTitle,
+  canListSessionModels, hostLabel, modelPickerState, resolveModelDisplay,
 } from './state.js';
 
 export function createConversationView(rootEl, callbacks) {
   const mediaView = createMessageMedia(rootEl, callbacks.mediaReader);
   let stageMounted = false;
-  let headerHostEl = null;
+  let header;
   let conversationTabs;
   const readingPositions = new Map();
   let transcript;
@@ -1066,6 +1064,7 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'attach-btn',
+            'aria-label': '添加附件',
             class: 'btn-ghost icon-only compact',
             type: 'button',
             disabled: store.selectingSession || store.uploading || !attachments || isRunning ||
@@ -1076,7 +1075,7 @@ export function createConversationView(rootEl, callbacks) {
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
           },
-          plusIcon(16)
+          attachmentIcon(19)
         ),
         renderPermissionsControl(session, store),
         el('span', { class: 'composer-space', 'aria-hidden': 'true' }),
@@ -1103,75 +1102,9 @@ export function createConversationView(rootEl, callbacks) {
     return draftField.shell;
   }
 
-  function renderHeader(session, store) {
-    const dirName = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
-    const isCancelling = store.cancelling.has(session.key);
-
-    const statusTitle = isCancelling ? '正在停止'
-      : session.summary?.count || session.pending?.length || session.pendingKinds?.length ? '待处理'
-      : session.running ? '运行中' : '';
-    const host = hostLabel(session.host, store.status);
-    const connection = !store.sseConnected ? '正在重连'
-      : !(store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected ? '未连接' : '';
-    const indicator = connection || statusTitle;
-    const railOpen = store.diagnosticsOpen && !store.settingsOpen && diagnosticsView(store).layout === 'rail';
-    const title = sessionTitle(session);
-
-    return el(
-      'header',
-      { class: 'chat-topbar' },
-      el(
-        'div',
-        { class: 'chat-topbar-left' },
-        el(
-          'button',
-          {
-            class: 'btn-ghost icon-only compact mobile-back-btn',
-            type: 'button',
-            title: '返回会话列表',
-            onclick: () => callbacks.onBackToList?.(),
-          },
-          backIcon(19)
-        ),
-        agentIcon(host, 18, { announce: true }),
-        el('h1', { class: 'chat-title', text: title, title: [title, host, dirName, forkOriginLabel(session)].filter(Boolean).join(' · ') }),
-        forkOriginLabel(session) && el('span', { class: 'chat-fork-origin sr-only', text: forkOriginLabel(session) }),
-        el('span', { class: 'session-hint', text: activeSessionHint(session, store) }),
-        dirName && el('span', { class: 'chat-workspace', text: dirName, title: dirName })
-      ),
-      el(
-        'div',
-        { class: 'chat-topbar-right' },
-        indicator && el(
-          'div',
-          { class: 'chat-host-indicator', 'aria-label': `${host} · ${indicator}`, title: `${host} · ${indicator}`, role: 'status' },
-          el('span', { class: 'chat-host-status', text: indicator })
-        ),
-        el(
-          'button',
-          {
-            id: 'sync-session-btn',
-            disabled: !store.bindingReady || !store.sseConnected || store.selectingSession,
-            class: 'btn-ghost icon-only compact',
-            type: 'button',
-            title: '同步当前会话状态与历史',
-            onclick: () => callbacks.onSyncSession?.(),
-          },
-          refreshIcon(21)
-        ),
-        el('button', {
-          id: 'chat-tools-btn', type: 'button', title: '会话与文件', 'aria-label': '会话与文件',
-          class: 'btn-ghost icon-only compact' + (railOpen ? ' is-active' : ''),
-          'aria-controls': 'diagnostics-root', 'aria-expanded': String(railOpen),
-          onclick: () => callbacks.onToggleDiagnostics?.('activity', 'chat-tools-btn'),
-        }, sidePanelIcon(21))
-      )
-    );
-  }
-
   function ensureStageMounted() {
     if (stageMounted) return;
-    headerHostEl = el('div');
+    header = createConversationHeader(callbacks);
     dockCardsHostEl = el('div', { class: 'composer-dock-cards' });
     composerHostEl = el('div', { class: 'composer-host' });
 
@@ -1183,21 +1116,18 @@ export function createConversationView(rootEl, callbacks) {
     const stage = el(
       'div',
       { class: 'chat-stage' },
-      el('div', { class: 'chat-header-host' }, headerHostEl, conversationTabs.bar),
+      el('div', { class: 'chat-header-host' }, header.element, conversationTabs.bar),
       conversationTabs.body,
       dock
     );
     rootEl.replaceChildren(stage);
-    transcript.observeDock(dock);
     stageMounted = true;
   }
 
   // Catalog-only updates can add or remove a namesake while the composer has focus.
   function refreshSessionHint(store) {
-    const hint = headerHostEl?.querySelector('.session-hint');
-    if (!hint || lastRenderedSessionKey !== store.activeKey) return;
-    const value = activeSessionHint(store.sessions.get(store.activeKey), store);
-    if (hint.textContent !== value) hint.textContent = value;
+    if (!header || lastRenderedSessionKey !== store.activeKey) return;
+    header.update(store.sessions.get(store.activeKey), store);
     if (store.mainTab !== 'chat') conversationTabs.render(store, transcript.gapCount);
   }
 
@@ -1223,7 +1153,8 @@ export function createConversationView(rootEl, callbacks) {
       transcript = null;
       stageMounted = false;
       lastRenderedSessionKey = null;
-      headerHostEl = null;
+      header?.disconnect();
+      header = null;
       conversationTabs = null;
       dockCardsHostEl = null;
       composerHostEl = null;
@@ -1251,7 +1182,7 @@ export function createConversationView(rootEl, callbacks) {
     composerHostEl.closest('.composer-dock').inert = offline;
 
     const gapCount = transcript.update(session, store);
-    headerHostEl.replaceChildren(renderHeader(session, store));
+    header.update(session, store);
     conversationTabs.render(store, gapCount);
 
     if (store.mainTab !== 'chat' || store.settingsOpen) transcript.dismiss();

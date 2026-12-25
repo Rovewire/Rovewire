@@ -518,6 +518,9 @@ function activateSession(session, view = 'conversation', push = false, tab) {
   store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
   store.saveActivePointer(session);
   renderAll();
+  if (!push && store.mainTab !== 'chat' && document.activeElement === document.body) {
+    conversationRoot.querySelector('.conversation-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
+  }
   void updateSessionLink(session, push, tab);
   if (session.mode === 'continue' && canListSessionModels(session)) void loadSessionModels(session.key);
 }
