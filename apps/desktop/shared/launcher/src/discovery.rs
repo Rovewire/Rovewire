@@ -48,7 +48,7 @@ impl Scope<'_> {
         match self {
             // These paths may already be saved with mixed separators. The
             // service compares their exact spelling when revalidating.
-            Self::Local => Some(root.join(relative)),
+            Self::Automatic(_) | Self::Local => Some(root.join(relative)),
             Self::Share(_) => self.owned_file(root, relative),
         }
     }
@@ -124,7 +124,10 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             .iter()
             .map(|x| format!("{x:02x}"))
             .collect::<String>();
-        let Some(key) = self.scope.installation_id(self.platform, id, identity.volume, &file) else {
+        let Some(key) = self
+            .scope
+            .installation_id(self.platform, id, identity.volume, &file)
+        else {
             return;
         };
         let row = self.found.entry(key.clone()).or_insert_with(|| {
@@ -135,10 +138,14 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 _ => "native",
             };
             let version = package.and_then(|(_, v)| v).filter(|v| v.len() < 80);
+            // An npm scope joins as "@scope/name", while a later picker
+            // scan starts from the OS path. Persist one spelling for both.
+            let entry = entry.components().collect::<PathBuf>();
+            let package_root = package.map(|(root, _)| root.components().collect::<PathBuf>());
             json!({
                 "installation_id": key, "agent_id": id, "label": rule["display_name"],
                 "platform":"windows", "runtime_env":"native", "arch":"x64", "kind":kind,
-                "entry_path":entry, "display_path":entry, "package_root":package.map(|p| p.0),
+                "entry_path":entry, "display_path":entry, "package_root":package_root,
                 "version":version, "version_source":if version.is_some(){"package.json"}else{"unknown"},
                 "file_identity":{"volume":format!("{:016x}",identity.volume),"file":file},
                 "sources":[], "manual":self.manual.is_some(), "ignored":false, "ignored_at":null,
@@ -224,14 +231,17 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             self.package(rule, source, root);
             return;
         }
-        if identity["executable"].as_str().is_some_and(|exe| same(file, exe)) {
+        if identity["executable"]
+            .as_str()
+            .is_some_and(|exe| same(file, exe))
+        {
             // Direct executables are handled by the native rule.
             return;
         }
         if platform["sources"].as_array().unwrap().iter().any(|s| {
-            s["names"].as_array().is_some_and(|names| {
-                names.iter().any(|name| same(file, name.as_str().unwrap()))
-            })
+            s["names"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| same(file, name.as_str().unwrap())))
         }) {
             let root = packages::modules_root(parent).join(source["package"].as_str().unwrap());
             self.package(rule, source, &root);
@@ -343,7 +353,9 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 }
                 "winget" => {
                     let dir = (self.location)("${LOCALAPPDATA}/Microsoft/WinGet/Packages");
-                    winget_entries(self.scope, &dir, s, |entry| self.record(&rule, s, entry, None));
+                    winget_entries(self.scope, &dir, s, |entry| {
+                        self.record(&rule, s, entry, None)
+                    });
                 }
                 "app_paths" | "appx" => {
                     for path in self.platform.system_paths(s) {
@@ -359,21 +371,26 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
 }
 pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value> {
     let mut dirs = Vec::new();
+    let local_drive;
     let scope = if let Some(file) = manual {
         let Some(scope) = Scope::selected(file).filter(|s| s.is_file(file)) else {
             return Vec::new();
         };
         scope
     } else {
+        local_drive = platform.discovery_drive_filter();
+        let scope = Scope::Automatic(&local_drive);
         dirs.push(expand("${APPDATA}/npm"));
         dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-        dirs.retain(|p| local(p));
+        dirs.retain(|p| scope.allows(p));
         dirs.sort();
         dirs.dedup();
-        Scope::Local
+        scope
     };
     let location = |template: &str| {
-        if let (Scope::Share(_), Some(file)) = (scope, manual) {
+        if let Some(file) = manual
+            && (matches!(scope, Scope::Share(_)) || template == paths::CURSOR_VERSIONS)
+        {
             return paths::selected_location(file, template);
         }
         expand(template)

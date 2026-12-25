@@ -665,7 +665,8 @@ process.stdout.write(JSON.stringify({ selected, restored, rejected }));
         let rejected = &release["rejected"];
         let broken = data.join("truncated.zip");
         fs::write(&broken, b"PK\x03\x04")?;
-        let original = |id: &str| archive(&http.data, id, selected[id]["version"].as_str().unwrap());
+        let original =
+            |id: &str| archive(&http.data, id, selected[id]["version"].as_str().unwrap());
         for (id, path) in [
             ("codex", broken),
             ("claude-code", original("antigravity")),
@@ -675,7 +676,11 @@ process.stdout.write(JSON.stringify({ selected, restored, rejected }));
             let asset = &rejected[id];
             assert_eq!(asset["size_bytes"], bytes.len());
             assert_eq!(asset["sha256"], http.sha256(&bytes)?);
-            assert_eq!(import(data, id, asset, &path), Err("invalid_package"), "{id}");
+            assert_eq!(
+                import(data, id, asset, &path),
+                Err("invalid_package"),
+                "{id}"
+            );
         }
         let bad_digest = &rejected["dsh"];
         assert_ne!(bad_digest["sha256"], selected["dsh"]["sha256"]);
@@ -730,17 +735,20 @@ process.stdout.write(JSON.stringify({ selected, restored, rejected }));
                 assert_eq!(verify(data), Err("not_installed"));
             }
             let mut received = 0;
-            let online = acquire_selected(&http, data, agent, true, None, Some(asset), |n, total| {
-                assert_eq!(total, size);
-                assert!(n > received && n <= total);
-                received = n;
-                Ok(())
-            })
-            .unwrap_or_else(|code| panic!("{agent} online install: {code}"));
+            let online =
+                acquire_selected(&http, data, agent, true, None, Some(asset), |n, total| {
+                    assert_eq!(total, size);
+                    assert!(n > received && n <= total);
+                    received = n;
+                    Ok(())
+                })
+                .unwrap_or_else(|code| panic!("{agent} online install: {code}"));
             assert_eq!(received, size);
             assert_eq!(online["adapter_version"], version);
             let entry = Path::new(online["adapter"].as_str().unwrap());
-            let dest = data.join("adapters").join(asset["sha256"].as_str().unwrap());
+            let dest = data
+                .join("adapters")
+                .join(asset["sha256"].as_str().unwrap());
             assert_eq!(entry, dest.join("launch.mjs"));
             assert!(entry.is_file());
             assert_eq!(verify(data).unwrap(), online);

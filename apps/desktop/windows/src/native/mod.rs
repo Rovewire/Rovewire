@@ -118,6 +118,36 @@ impl Drop for Windows {
     }
 }
 
+fn discovery_drives(drive_type: impl Fn(&[u16; 4]) -> u32) -> impl Fn(&Path) -> bool {
+    use std::path::{Component, Prefix};
+
+    // Keep the snapshot local to this scan. A drive letter can be remapped
+    // between scans, and many discovery rules can visit the same volume.
+    let drives = [const { std::cell::OnceCell::<bool>::new() }; 26];
+    move |path: &Path| {
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let Prefix::Disk(letter) = prefix.kind() else {
+            return false;
+        };
+        let letter = letter.to_ascii_uppercase();
+        *drives[usize::from(letter - b'A')].get_or_init(|| {
+            // GetDriveTypeW requires a trailing separator. Accept only known
+            // local media, never DRIVE_REMOTE, DRIVE_UNKNOWN or DRIVE_NO_ROOT_DIR.
+            const DRIVE_REMOVABLE: u32 = 2;
+            const DRIVE_FIXED: u32 = 3;
+            const DRIVE_CDROM: u32 = 5;
+            const DRIVE_RAMDISK: u32 = 6;
+            let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
+            matches!(
+                drive_type(&root),
+                DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_CDROM | DRIVE_RAMDISK
+            )
+        })
+    }
+}
+
 impl DesktopPlatform for Windows {
     fn worker() -> io::Result<Self> {
         Self::new()
@@ -127,6 +157,9 @@ impl DesktopPlatform for Windows {
     }
     fn system_paths(&self, s: &rovewire_desktop_launcher::platform::Metadata) -> Vec<PathBuf> {
         capabilities::paths(s)
+    }
+    fn discovery_drive_filter(&self) -> impl Fn(&Path) -> bool {
+        discovery_drives(|root| unsafe { GetDriveTypeW(root.as_ptr()) })
     }
     fn sha256(&self, b: &[u8]) -> io::Result<String> {
         capabilities::hash(b)
@@ -250,8 +283,8 @@ fn cache_file(file: &std::fs::File, action: CacheAction) -> io::Result<()> {
             size_of::<[FILE_STREAM_INFO; 2]>() as u32,
         ))
     };
-    let only_default = streams[0].NextEntryOffset == 0
-        && (!directory || streams[0].StreamNameLength == 0);
+    let only_default =
+        streams[0].NextEntryOffset == 0 && (!directory || streams[0].StreamNameLength == 0);
     match query {
         Err(e) if directory && e.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) => {}
         Err(e) => return Err(e),
@@ -287,6 +320,45 @@ pub(super) fn run() -> io::Result<()> {
         CoUninitialize();
         result
     }
+}
+
+#[test]
+fn discovery_queries_each_drive_root_once_per_scan_and_skips_unknown_media() {
+    use std::cell::Cell;
+
+    let queries = Cell::new(0);
+    let mapped = Cell::new(true);
+    let classify = |root: &[u16; 4]| {
+        assert_eq!(&root[1..], &[b':' as u16, b'\\' as u16, 0]);
+        queries.set(queries.get() + 1);
+        match root[0] as u8 {
+            b'Z' if mapped.get() => 4,
+            b'C' | b'Z' => 3,
+            b'D' => 2,
+            b'E' => 5,
+            b'R' => 6,
+            b'X' => 0,
+            b'Y' => 1,
+            _ => panic!("unexpected drive query"),
+        }
+    };
+    let local = discovery_drives(classify);
+    assert!(!local(Path::new(r"\\server\share\bin")));
+    assert!(!local(Path::new(r"\\wsl.localhost\Ubuntu\bin")));
+    assert_eq!(queries.get(), 0);
+    assert!(!local(Path::new(r"z:\tools")));
+    assert!(!local(Path::new("Z:/other/bin")));
+    assert_eq!(queries.get(), 1);
+    for path in [r"C:\tools", r"D:\portable", r"E:\app", r"R:\bin"] {
+        assert!(local(Path::new(path)));
+    }
+    for path in [r"X:\tools", r"Y:\app"] {
+        assert!(!local(Path::new(path)));
+    }
+    assert_eq!(queries.get(), 7);
+    mapped.set(false);
+    assert!(discovery_drives(classify)(Path::new(r"Z:\tools")));
+    assert_eq!(queries.get(), 8);
 }
 
 #[cfg(test)]

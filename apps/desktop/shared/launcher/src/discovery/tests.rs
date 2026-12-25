@@ -158,7 +158,10 @@ fn zcode_meta(root: &Path, platform: &str) {
         "runtime": "electron-node", "entry": "zcode.cjs", "platform": platform,
         "source": "apps/zcode-cli/packages/cli/dist/zcode.cjs"
     });
-    put(&root.join("resources/glm/.node-bundle-meta.json"), data.to_string());
+    put(
+        &root.join("resources/glm/.node-bundle-meta.json"),
+        data.to_string(),
+    );
 }
 
 fn package(root: &Path, name: &str, command: &str, bin: &str) {
@@ -184,7 +187,11 @@ fn desktop_registration_resolves_cli_on_custom_install_volume() {
     let rows = f.find("zcode", &[], None);
     f.expect(&rows, "managed_package", &script);
     assert_eq!(rows[0]["package_root"], json!(root));
-    f.expect(&f.find("zcode", &[], Some(&gui)), "managed_package", &script);
+    f.expect(
+        &f.find("zcode", &[], Some(&gui)),
+        "managed_package",
+        &script,
+    );
     let orphan = f.path("other/resources/glm/zcode.cjs");
     put(&orphan, "// not an installation");
     assert!(f.find("zcode", &[], Some(&orphan)).is_empty());
@@ -246,14 +253,21 @@ hermes = "hermes_cli.main:main"
     );
     let other = repo.join(".hermes/hermes-agent");
     put(&other.join("pyproject.toml"), project);
-    put(&other.join("hermes_cli/main.py"), "# ambiguous second checkout");
+    put(
+        &other.join("hermes_cli/main.py"),
+        "# ambiguous second checkout",
+    );
     assert!(f.find("hermes", &[], Some(&exact)).is_empty());
     let convenience = f.path("~/.hermes/bin/hermes.exe");
     cli(&convenience);
     let checkout = f.path("~/.hermes/hermes-agent");
     put(&checkout.join("pyproject.toml"), project);
     put(&checkout.join("hermes_cli/main.py"), "# home checkout");
-    f.expect(&f.find("hermes", &[], Some(&convenience)), "native", &convenience);
+    f.expect(
+        &f.find("hermes", &[], Some(&convenience)),
+        "native",
+        &convenience,
+    );
     for (id, name) in [
         ("cursor", "agent.exe"),
         ("cursor", "cursor.exe"),
@@ -306,19 +320,74 @@ fn versions_exclude_staged_and_incomplete_updates() {
     let shim = cursor.join("agent.cmd");
     put(&shim, "@echo off");
     f.expect(&f.find("cursor", &[], None), "managed_package", &entry);
-    f.expect(&f.find("cursor", &[], Some(&shim)), "managed_package", &entry);
+    f.expect(
+        &f.find("cursor", &[], Some(&shim)),
+        "managed_package",
+        &entry,
+    );
     let unrelated = f.path("project/index.js");
     put(&unrelated, "// not an installation");
     assert!(f.find("cursor", &[], Some(&unrelated)).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_relocation_preserves_the_installer_boundary() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    let tag = "2026.12.23-045d656";
+    let install = f.path("moved");
+    let release = install.join("versions").join(tag);
+    put(&install.join("agent.cmd"), "not executed");
+    put(&release.join("index.js"), "// CLI");
+    cli(&release.join("node.exe"));
+
+    let alias = f.path("cursor-agent");
+    symlink(&install, &alias).unwrap();
+    let saved = alias.join("versions").join(tag).join("index.js");
+    for picked in [alias.join("agent.cmd"), saved.clone()] {
+        let rows = scan(&f, Some(&picked));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent_id"], "cursor");
+        assert_eq!(rows[0]["entry_path"], json!(saved));
+    }
+
+    for child in ["versions", "versions/2026.12.23-045d656"] {
+        let root = f.path(child).join("cursor-agent");
+        let link = root.join(child);
+        let shim = root.join("agent.cmd");
+        put(&shim, "not executed");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(install.join(child), link).unwrap();
+        let entry = root.join("versions").join(tag).join("index.js");
+        assert!(scan(&f, Some(&shim)).is_empty());
+        assert!(scan(&f, Some(&entry)).is_empty());
+    }
 }
 
 #[test]
 fn npm_selection_returns_owned_js_even_for_an_untrusted_shim() {
     let f = Fixture::new();
     for (id, pkg, command, bin) in [
-        ("kimi-code", "@moonshot-ai/kimi-code", "kimi", "dist/main.mjs"),
-        ("qoder", "@qoder-ai/qodercli", "qodercli", "bundle/qodercli.js"),
-        ("qoder", "@qodercn-ai/qoderclicn", "qoderclicn", "bundle/qoderclicn.js"),
+        (
+            "kimi-code",
+            "@moonshot-ai/kimi-code",
+            "kimi",
+            "dist/main.mjs",
+        ),
+        (
+            "qoder",
+            "@qoder-ai/qodercli",
+            "qodercli",
+            "bundle/qodercli.js",
+        ),
+        (
+            "qoder",
+            "@qodercn-ai/qoderclicn",
+            "qoderclicn",
+            "bundle/qoderclicn.js",
+        ),
         ("minimax-code", "@minimax-ai/code", "mcode", "cli.js"),
     ] {
         let prefix = f.path(command);
@@ -399,7 +468,10 @@ fn altered_bin_wrong_owner_and_npx_cache_cannot_supply_an_entry() {
     assert!(f.find("kimi-code", &[prefix], None).is_empty());
     let cached = f.path("_Npx/abcdef/node_modules").join(pkg);
     package(&cached, pkg, "kimi", "dist/main.mjs");
-    assert!(f.find("kimi-code", &[], Some(&cached.join("dist/main.mjs"))).is_empty());
+    assert!(
+        f.find("kimi-code", &[], Some(&cached.join("dist/main.mjs")))
+            .is_empty()
+    );
 }
 
 #[cfg(unix)]
@@ -421,11 +493,46 @@ fn npm_entry_cannot_follow_a_symlink_out_of_its_package() {
 fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
     let f = Fixture::new();
     for (id, pkg, bin, dep, exe, nested) in [
-        ("opencode", "opencode-ai", "bin/opencode", "opencode-windows-x64", "bin/opencode.exe", false),
-        ("opencode", "@opencode/cli", "bin/opencode.exe", "@opencode/cli-windows-x64", "bin/opencode.exe", true),
-        ("cline", "cline", "bin/cline", "@cline/cli-windows-x64", "bin/cline.exe", false),
-        ("kilo", "@kilocode/cli", "bin/kilo", "@kilocode/cli-windows-x64-baseline", "bin/kilo.exe", true),
-        ("copilot", "@github/copilot", "npm-loader.js", "@github/copilot-win32-x64", "copilot.exe", true),
+        (
+            "opencode",
+            "opencode-ai",
+            "bin/opencode",
+            "opencode-windows-x64",
+            "bin/opencode.exe",
+            false,
+        ),
+        (
+            "opencode",
+            "@opencode/cli",
+            "bin/opencode.exe",
+            "@opencode/cli-windows-x64",
+            "bin/opencode.exe",
+            true,
+        ),
+        (
+            "cline",
+            "cline",
+            "bin/cline",
+            "@cline/cli-windows-x64",
+            "bin/cline.exe",
+            false,
+        ),
+        (
+            "kilo",
+            "@kilocode/cli",
+            "bin/kilo",
+            "@kilocode/cli-windows-x64-baseline",
+            "bin/kilo.exe",
+            true,
+        ),
+        (
+            "copilot",
+            "@github/copilot",
+            "npm-loader.js",
+            "@github/copilot-win32-x64",
+            "copilot.exe",
+            true,
+        ),
     ] {
         let prefix = f.path(dep);
         let modules = prefix.join("node_modules");
@@ -458,7 +565,10 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             if owner == dep && version == "1.2.3" && cpu == "x64" && os == "win32" {
                 f.expect(&rows, "npm", &file);
                 f.expect(&f.find(id, &[], Some(&shim)), "npm", &file);
-                assert_eq!(Path::new(rows[0]["package_root"].as_str().unwrap()), root.as_path());
+                assert_eq!(
+                    Path::new(rows[0]["package_root"].as_str().unwrap()),
+                    root.as_path()
+                );
             } else {
                 assert!(rows.is_empty());
                 assert!(f.find(id, &[], Some(&file)).is_empty());
@@ -502,9 +612,19 @@ fn managed_minimax_follows_only_the_current_release() {
     let entry = root.join("cli.js");
     package(&root, pkg, "mcode", "cli.js");
     put(&current, "1.2.3\r\n");
-    f.expect(&f.find("minimax-code", &[], None), "managed_package", &entry);
-    f.expect(&f.find("minimax-code", &[], Some(&shim)), "managed_package", &entry);
-    let repaired = prefix.join("releases/1.2.3-repair-1-a/node_modules").join(pkg);
+    f.expect(
+        &f.find("minimax-code", &[], None),
+        "managed_package",
+        &entry,
+    );
+    f.expect(
+        &f.find("minimax-code", &[], Some(&shim)),
+        "managed_package",
+        &entry,
+    );
+    let repaired = prefix
+        .join("releases/1.2.3-repair-1-a/node_modules")
+        .join(pkg);
     package(&repaired, pkg, "mcode", "cli.js");
     put(&current, "1.2.3-repair-1-a");
     f.expect(
@@ -525,9 +645,7 @@ fn managed_minimax_follows_only_the_current_release() {
 fn shortcut_bytes(target: &Path) -> Vec<u8> {
     let mut link = vec![0; 76];
     link[0] = 76;
-    link[4..20].copy_from_slice(&[
-        1, 20, 2, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70,
-    ]);
+    link[4..20].copy_from_slice(&[1, 20, 2, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70]);
     link[20] = 0xa3; // ID list, link info, command-line arguments, Unicode
     link.extend_from_slice(&[2, 0, 0, 0]);
     let mut info = vec![0; 36];
@@ -588,7 +706,11 @@ fn qoder_dispatcher_uses_the_active_copy_instead_of_retained_downloads() {
         let active = bin.join(format!("{command}.exe"));
         let shim = root.join("entry").join(format!("{alias}.cmd"));
         put(&shim, "not executed");
-        let other = if command == "qodercli" { "qoderclicn.exe" } else { "qodercli.exe" };
+        let other = if command == "qodercli" {
+            "qoderclicn.exe"
+        } else {
+            "qodercli.exe"
+        };
         let wrong = bin.join(other);
         cli(&wrong);
         assert!(scan(&f, Some(&wrong)).is_empty());
@@ -663,7 +785,11 @@ fn kimi_named_versions_are_scoped_to_the_installer() {
 #[test]
 fn local_ansi_shortcut_without_id_list_uses_the_path_suffix() {
     // LinkInfo's 28-byte header is common for an all-ASCII install path.
-    let root = if cfg!(windows) { r"C:\Apps\ZCode\" } else { "/Apps/ZCode/" };
+    let root = if cfg!(windows) {
+        r"C:\Apps\ZCode\"
+    } else {
+        "/Apps/ZCode/"
+    };
     let mut bytes = shortcut_bytes(Path::new("unused"));
     bytes.truncate(76);
     bytes[20] = 2;
@@ -687,9 +813,25 @@ fn local_ansi_shortcut_without_id_list_uses_the_path_suffix() {
 
 #[test]
 fn automatic_shortcuts_cannot_authorize_network_installs() {
-    for target in [r"\\files\tools\ZCode.exe", r"\\wsl.localhost\Ubuntu\opt\ZCode.exe"] {
+    let local_drive = |path: &Path| path.starts_with(r"C:\");
+    let automatic = Scope::Automatic(&local_drive);
+    for target in [
+        r"\\files\tools\ZCode.exe",
+        r"\\wsl.localhost\Ubuntu\opt\ZCode.exe",
+    ] {
         let link = shortcut_bytes(Path::new(target));
-        assert!(shortcut::target(Scope::Local, Cursor::new(link)).is_none());
+        assert!(shortcut::target(automatic, Cursor::new(link)).is_none());
+    }
+    #[cfg(windows)]
+    {
+        let mapped = shortcut_bytes(Path::new(r"Z:\tools\ZCode.exe"));
+        assert!(shortcut::target(automatic, Cursor::new(mapped)).is_none());
+        let local = Path::new(r"C:\tools\ZCode.exe");
+        let link = shortcut_bytes(local);
+        assert_eq!(
+            shortcut::target(automatic, Cursor::new(link)).as_deref(),
+            Some(local)
+        );
     }
 }
 
@@ -704,16 +846,25 @@ fn network_file_ids_are_namespaced_without_disclosing_the_server() {
             .unwrap()
     };
     let remote = key(r"\\files\tools\kimi.exe");
-    let local = Scope::Local.installation_id(&platform, "kimi-code", 42, &file).unwrap();
+    let local = Scope::Local
+        .installation_id(&platform, "kimi-code", 42, &file)
+        .unwrap();
     assert_eq!(local, format!("kimi-code-000000000000002a-{file}"));
     assert_ne!(remote, local);
     assert_eq!(remote, key(r"\\FILES\Tools\alias\kimi.exe"));
     assert_ne!(remote, key(r"\\other\tools\kimi.exe"));
     assert_ne!(remote, key(r"\\files\other\kimi.exe"));
-    assert_ne!(key(r"\\wsl$\Ubuntu\kimi.exe"), key(r"\\wsl$\Debian\kimi.exe"));
+    assert_ne!(
+        key(r"\\wsl$\Ubuntu\kimi.exe"),
+        key(r"\\wsl$\Debian\kimi.exe")
+    );
     assert!(remote.len() <= 120 && !remote.contains("files") && !remote.contains("tools"));
-    assert!(Scope::selected(Path::new(r"\\files\tools\kimi.exe")).unwrap()
-        .installation_id(&platform, "kimi-code", 42, &"00".repeat(16)).is_none());
+    assert!(
+        Scope::selected(Path::new(r"\\files\tools\kimi.exe"))
+            .unwrap()
+            .installation_id(&platform, "kimi-code", 42, &"00".repeat(16))
+            .is_none()
+    );
 }
 
 // Exercise the public picker and remembered-entry route, including the
@@ -732,7 +883,13 @@ fn selected_installations(f: &Fixture) {
         assert!(!saved.to_str().unwrap().starts_with(r"\\?\"));
         let again = scan(f, Some(saved));
         assert_eq!(again.len(), 1, "{again:?}");
-        for field in ["installation_id", "entry_path", "package_root", "kind", "file_identity"] {
+        for field in [
+            "installation_id",
+            "entry_path",
+            "package_root",
+            "kind",
+            "file_identity",
+        ] {
             assert_eq!(again[0][field], row[field], "{field}");
         }
         if matches!(f.scope(), Scope::Share(_)) {
@@ -777,23 +934,41 @@ fn selected_installations(f: &Fixture) {
         &dsh.join("package.json"),
         r#"{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5","bin":{"dsh":"lib/bin.js"},"engines":{"node":">=24.9.0"}}"#,
     );
-    let script = dsh.join("lib/bin.js");
+    let script = dsh.join("lib").join("bin.js");
     put(&script, "// CLI");
     expect(&shim, "dsh", "npm", &script);
     if matches!(f.scope(), Scope::Local) {
         assert_eq!(scan(f, Some(&script))[0]["entry_path"], json!(script));
     }
 
-    if matches!(f.scope(), Scope::Share(_)) {
-        let cursor = f.path("Programs/cursor-agent");
-        let shim = cursor.join("cursor-agent.cmd");
-        let release = cursor.join("versions/2026.12.23-045d656");
-        let script = release.join("index.js");
-        put(&shim, "not executed");
-        put(&script, "// CLI");
-        cli(&release.join("node.exe"));
-        expect(&shim, "cursor", "managed_package", &script);
+    // The same relocated installation must work from a drive and a share,
+    // including a second scan using the saved script rather than the shim.
+    let cursor = f.path("Programs/cursor-agent");
+    let cursor_shim = cursor.join("cursor-agent.cmd");
+    let release = cursor.join("versions/2026.12.23-045d656");
+    let cursor_script = release.join("index.js");
+    put(&cursor_shim, "not executed");
+    put(&cursor_script, "// CLI");
+    assert!(scan(f, Some(&cursor_shim)).is_empty());
+    assert!(scan(f, Some(&cursor_script)).is_empty());
+    cli(&release.join("node.exe"));
+    expect(&cursor_shim, "cursor", "managed_package", &cursor_script);
+    expect(&cursor_script, "cursor", "managed_package", &cursor_script);
+    for other in [
+        f.path("Programs/other/versions/2026.12.23-045d656"),
+        cursor.join("backup/versions/2026.12.23-045d656"),
+        cursor.join("versions/2026.12.23-045d656.previous"),
+    ] {
+        let script = other.join("index.js");
+        put(&script, "// unrelated");
+        cli(&other.join("node.exe"));
+        assert!(scan(f, Some(&script)).is_empty(), "{script:?}");
+    }
+    let unrelated = cursor.join("backup/agent.cmd");
+    put(&unrelated, "not executed");
+    assert!(scan(f, Some(&unrelated)).is_empty());
 
+    if matches!(f.scope(), Scope::Share(_)) {
         let version = f.path("profile/.kimi-code/bin/kimi-2.10.2.exe");
         cli(&version);
         expect(&version, "kimi-code", "native", &version);
@@ -862,23 +1037,35 @@ fn picked_native_and_js_entries_revalidate_on_local_or_unc_temp() {
     let profile = f.path("~/.kimi-code/bin/kimi.exe");
     cli(&profile);
     let location = |name: &str| f.path(name);
-    let mut scanner = Scanner {
-        platform: &f,
-        scope: Scope::Local,
-        location: &location,
-        found: BTreeMap::new(),
-        manual: None,
-    };
     let dirs = [f.path("npm"), f.path("工具 目录")];
-    cli(&dirs[1].join("copilot.exe"));
-    for raw in SESSION_RULES {
-        scanner.session_rule(&serde_json::from_str(raw).unwrap(), &dirs);
-    }
+    let native = dirs[1].join("copilot.exe");
+    cli(&native);
+    let automatic = |drive: &dyn Fn(&Path) -> bool| {
+        let mut scanner = Scanner {
+            platform: &f,
+            scope: Scope::Automatic(drive),
+            location: &location,
+            found: BTreeMap::new(),
+            manual: None,
+        };
+        for raw in SESSION_RULES {
+            scanner.session_rule(&serde_json::from_str(raw).unwrap(), &dirs);
+        }
+        scanner.rule(
+            serde_json::from_str(include_str!("../../rules/dsh.json")).unwrap(),
+            &dirs,
+        );
+        scanner.found
+    };
+    // Simulate a mapped volume without mounting a drive or contacting a server.
+    assert!(automatic(&|_| false).is_empty());
+    assert_eq!(scan(&f, Some(&native))[0]["agent_id"], "copilot");
+    let found = automatic(&f.discovery_drive_filter());
     if matches!(f.scope(), Scope::Share(_)) {
-        assert!(scanner.found.is_empty(), "{:?}", scanner.found);
+        assert!(found.is_empty(), "{found:?}");
     } else {
-        for id in ["copilot", "kimi-code", "zcode"] {
-            assert!(scanner.found.values().any(|row| row["agent_id"] == id), "{id}");
+        for id in ["copilot", "kimi-code", "zcode", "dsh"] {
+            assert!(found.values().any(|row| row["agent_id"] == id), "{id}");
         }
     }
 }

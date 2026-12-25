@@ -6,6 +6,8 @@ use std::{fs, io::Read};
 
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
+    Automatic(&'a dyn Fn(&Path) -> bool),
+    // A picked or remembered drive path may deliberately use a mapped drive.
     Local,
     Share(&'a str),
 }
@@ -19,14 +21,21 @@ fn component(name: &str) -> bool {
     {
         return false;
     }
-    let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
         return false;
     }
     !["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(*prefix).is_some_and(|n| {
-            n.chars().count() == 1 && "123456789¹²³".contains(n)
-        })
+        stem.strip_prefix(*prefix)
+            .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n))
     })
 }
 
@@ -51,19 +60,23 @@ pub(super) fn local(path: &Path) -> bool {
     #[cfg(not(windows))]
     {
         !path.to_string_lossy().starts_with("//")
-            && !path.iter().any(|x| x == ".." || x.eq_ignore_ascii_case("_npx"))
+            && !path
+                .iter()
+                .any(|x| x == ".." || x.eq_ignore_ascii_case("_npx"))
     }
 }
 
-// An explicit remote selection has no implicit USERPROFILE or LOCALAPPDATA.
-// Match only the installer layouts that need a base for a version or dispatcher.
+pub(super) const CURSOR_VERSIONS: &str = "${LOCALAPPDATA}/cursor-agent/versions";
+
+// Infer only known installer layouts from a selected version or dispatcher.
+// A remote selection has no implicit USERPROFILE or LOCALAPPDATA.
 pub(super) fn selected_location(file: &Path, template: &str) -> PathBuf {
     let (anchor, suffix) = match template {
         "~/.qoder" => (".qoder", ""),
         "~/.qoder-cn" => (".qoder-cn", ""),
         "~/.kimi-code/bin" => (".kimi-code", "bin"),
         "~/.kimi-code/versions" => (".kimi-code", "versions"),
-        "${LOCALAPPDATA}/cursor-agent/versions" => ("cursor-agent", "versions"),
+        CURSOR_VERSIONS => ("cursor-agent", "versions"),
         "${USERPROFILE}/.local/share/claude/versions" => (".local", "share/claude/versions"),
         _ => return PathBuf::new(),
     };
@@ -71,23 +84,31 @@ pub(super) fn selected_location(file: &Path, template: &str) -> PathBuf {
         .skip(1)
         .take(5)
         .find(|p| same(p, anchor))
-        .map(|p| if suffix.is_empty() { p.to_owned() } else { p.join(suffix) })
+        .map(|p| {
+            if suffix.is_empty() {
+                p.to_owned()
+            } else {
+                p.join(suffix)
+            }
+        })
         .unwrap_or_default()
 }
 
 // Validate the spelling before Path::components can hide "." or repeated
-// separators. Allow a bare share only as an ancestor, never as a picked file.
+// separators. Neither a picked entry nor its package root can be a bare share.
 fn share(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(r"\\")?;
     let (server, rest) = rest.split_once('\\')?;
-    let (name, tail) = rest.split_once('\\').unwrap_or((rest, ""));
+    let (name, tail) = rest.split_once('\\')?;
     if !component(server)
         || server.contains(['/', '@'])
         || server.chars().any(char::is_whitespace)
         || !component(name)
         || name.contains('/')
-        || ["pipe", "mailslot", "ipc$"].iter().any(|s| name.eq_ignore_ascii_case(s))
-        || (!tail.is_empty() && !tail.split(['\\', '/']).all(component))
+        || ["pipe", "mailslot", "ipc$"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+        || !tail.split(['\\', '/']).all(component)
     {
         return None;
     }
@@ -100,7 +121,10 @@ fn share(path: &str) -> Option<&str> {
 pub(super) fn from_os(path: &Path) -> Option<PathBuf> {
     let raw = path.to_str()?;
     if let Some(drive) = raw.strip_prefix(r"\\?\") {
-        if drive.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) {
+        if drive
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\"))
+        {
             let normal = format!(r"\\{}", &drive[4..]);
             share(&normal)?;
             return Some(normal.into());
@@ -120,17 +144,15 @@ impl<'a> Scope<'a> {
             return None;
         }
         if raw.starts_with(r"\\") {
-            let root = share(raw)?;
-            if raw.len() <= root.len() + 1 {
-                return None;
-            }
-            return Some(Self::Share(root));
+            return share(raw).map(Self::Share);
         }
         local(path).then_some(Self::Local)
     }
 
     pub(super) fn allows(self, path: &Path) -> bool {
         match self {
+            // This also guards reparse targets before check_links follows them.
+            Self::Automatic(local_drive) => local(path) && local_drive(path),
             Self::Local => local(path),
             Self::Share(root) => path
                 .to_str()
@@ -167,7 +189,9 @@ impl<'a> Scope<'a> {
         let target = if target.is_absolute() {
             target
         } else if target.has_root()
-            || target.components().any(|c| !matches!(c, Component::Normal(_)))
+            || target
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
         {
             return None;
         } else {
@@ -272,6 +296,11 @@ mod tests {
             assert!(!scope.allows(Path::new(r"\\server\tools-backup\kimi.exe")));
         }
         let scope = Scope::selected(Path::new(r"\\files\tools\kimi.cmd")).unwrap();
+        // A file at the share's top level is a valid selection. A bare
+        // package root would fail the launch contract even for that file.
+        assert!(!scope.allows(Path::new(r"\\files\tools")));
+        assert!(!scope.allows(Path::new(r"\\files\tools\")));
+        assert!(from_os(Path::new(r"\\?\UNC\files\tools\")).is_none());
         assert!(scope.allows(Path::new(r"\\FILES\TOOLS\node_modules\pkg\dist/main.mjs")));
         assert!(!scope.allows(Path::new(r"\\files\toolset\kimi.exe")));
         assert!(!scope.allows(Path::new(r"\\files\tools\..\other\kimi.exe")));
@@ -328,6 +357,30 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn mapped_drive_is_manual_only_even_when_reached_through_a_link() {
+        let link = Path::new(r"C:\links\copilot.exe");
+        let mapped = Path::new(r"Z:\apps\copilot.exe");
+        let local_drive = |path: &Path| {
+            assert!(local(path));
+            path.starts_with(r"C:\")
+        };
+        let automatic = Scope::Automatic(&local_drive);
+        assert!(automatic.allows(link));
+        assert!(!automatic.allows(mapped));
+        assert!(!automatic.allows(Path::new("z:/apps/copilot.exe")));
+        assert!(!automatic.allows(Path::new(r"\\wsl$\Ubuntu\apps\copilot.exe")));
+        assert!(automatic.link_target(link, mapped).is_none());
+        assert!(
+            automatic
+                .link_target(link, Path::new(r"\\?\Z:\apps"))
+                .is_none()
+        );
+        assert!(automatic.link_target(link, Path::new(r"C:\apps")).is_some());
+        assert!(Scope::selected(mapped).unwrap().allows(mapped));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn reparse_targets_cannot_switch_the_selected_namespace() {
         let local = Path::new(r"C:\links\copilot.exe");
         let remote = Path::new(r"\\server\share\bin\copilot.exe");
@@ -337,7 +390,9 @@ mod tests {
         assert!(Scope::Local.link_target(local, extended).is_none());
         assert_eq!(scope.link_target(remote, extended).as_deref(), Some(remote));
         assert_eq!(
-            scope.link_target(remote, Path::new(r"v1\copilot.exe")).unwrap(),
+            scope
+                .link_target(remote, Path::new(r"v1\copilot.exe"))
+                .unwrap(),
             Path::new(r"\\server\share\bin\v1\copilot.exe")
         );
         for target in [

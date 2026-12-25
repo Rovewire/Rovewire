@@ -22,23 +22,31 @@ impl Scope<'_> {
     pub(super) fn matches_file(self, picked: &Path, pinned: &Path) -> bool {
         same_path(picked, pinned)
             && (picked == pinned
-                || matches!(self, Self::Local)
-                || self.real(picked).is_some_and(|p| self.real(pinned) == Some(p)))
+                || matches!(self, Self::Automatic(_) | Self::Local)
+                || self
+                    .real(picked)
+                    .is_some_and(|p| self.real(pinned) == Some(p)))
     }
 
     /// A junction may own the whole package, but not redirect its individual
     /// entries. The package and its contents must stay in the selected scope.
-    pub(super) fn owned_file(self, root: &Path, relative: &str) -> Option<PathBuf> {
-        let file = root.join(relative);
-        let actual = self.real(&file)?;
-        let expected = self.real(root)?.join(relative);
-        let owned = match self {
-            Self::Local => same_path(&actual, &expected),
-            Self::Share(_) => actual == expected,
-        };
-        if !owned {
+    fn owned_target(self, root: &Path, path: &Path) -> Option<PathBuf> {
+        if !self.allows(root) {
             return None;
         }
+        let relative = path.strip_prefix(root).ok()?;
+        let actual = self.real(path)?;
+        let expected = self.real(root)?.join(relative);
+        let owned = match self {
+            Self::Automatic(_) | Self::Local => same_path(&actual, &expected),
+            Self::Share(_) => actual == expected,
+        };
+        owned.then_some(actual)
+    }
+
+    pub(super) fn owned_file(self, root: &Path, relative: &str) -> Option<PathBuf> {
+        let file = root.join(relative);
+        let actual = self.owned_target(root, &file)?;
         let info = actual.metadata().ok()?;
         (info.is_file() && info.len() > 0).then(|| file.components().collect())
     }
@@ -255,7 +263,12 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                     if rule["agent_id"] == "qoder" {
                         self.qoder_installer(rule, s);
                     }
-                    for name in s["names"].as_array().unwrap().iter().filter_map(Value::as_str) {
+                    for name in s["names"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                    {
                         if !name.ends_with(".exe") {
                             continue;
                         }
@@ -285,7 +298,9 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         if in_modules(path) {
             return;
         }
-        let Some(entry) = self.scope.real(path) else { return };
+        let Some(entry) = self.scope.real(path) else {
+            return;
+        };
         let selected = if rule["agent_id"] == "qoder" {
             let Some(selected) = qoder_entry(self.scope, path, &entry) else {
                 return;
@@ -335,7 +350,9 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                     self.native(rule, source, file);
                     continue;
                 }
-                if !file.parent().is_some_and(|p| same_path(p, &root.join("entry")))
+                if !file
+                    .parent()
+                    .is_some_and(|p| same_path(p, &root.join("entry")))
                     || !(same(file, &format!("{alias}.cmd")) || same(file, &format!("{alias}.ps1")))
                 {
                     continue;
@@ -357,11 +374,11 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         let relative = source["entry"].as_str().unwrap();
         let mut roots = Vec::new();
         if let Some(file) = self.manual {
-            if same(file, name)
-                && self.scope.matches_file(file, &file.with_file_name(name))
-            {
+            if same(file, name) && self.scope.matches_file(file, &file.with_file_name(name)) {
                 roots.extend(file.parent().map(Path::to_owned));
-            } else if let Some(root) = file.ancestors().nth(Path::new(relative).components().count())
+            } else if let Some(root) = file
+                .ancestors()
+                .nth(Path::new(relative).components().count())
                 && self.scope.matches_file(file, &root.join(relative))
             {
                 roots.push(root.to_owned());
@@ -378,7 +395,11 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                     roots.extend(exe.parent().map(Path::to_owned));
                 }
             }
-            roots.extend(super::shortcut::install_roots(self.scope, name, self.location));
+            roots.extend(super::shortcut::install_roots(
+                self.scope,
+                name,
+                self.location,
+            ));
             roots.extend(
                 source["roots"]
                     .as_array()
@@ -401,7 +422,10 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 continue;
             };
             // The GUI is only an installation anchor. Never pass it to a connector.
-            if self.scope.owned_file(&root, name).and_then(|app| pe_subsystem(self.scope, &app))
+            if self
+                .scope
+                .owned_file(&root, name)
+                .and_then(|app| pe_subsystem(self.scope, &app))
                 != Some(2)
             {
                 continue;
@@ -421,6 +445,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             return;
         }
         let relative = source["entry"].as_str().unwrap();
+        let cursor = rule["agent_id"] == "cursor";
         let mut versions = Vec::new();
         if let Some(file) = self.manual {
             if relative == "kimi.exe"
@@ -435,15 +460,33 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 && dir.parent().is_some_and(|p| same_path(p, base))
             {
                 versions.push(dir.to_owned());
-            } else if rule["agent_id"] == "cursor"
-                && file.parent().zip(base.parent()).is_some_and(|(a, b)| same_path(a, b))
-                && ["cursor-agent.cmd", "cursor-agent.ps1", "agent.cmd", "agent.ps1"]
+            } else {
+                let dispatcher = cursor
+                    && file
+                        .parent()
+                        .zip(base.parent())
+                        .is_some_and(|(a, b)| same_path(a, b))
+                    && [
+                        "cursor-agent.cmd",
+                        "cursor-agent.ps1",
+                        "agent.cmd",
+                        "agent.ps1",
+                    ]
                     .iter()
-                    .any(|name| same(file, name))
-            {
-                versions.extend(self.scope.children(base));
+                    .any(|name| same(file, name));
+                if !dispatcher {
+                    return;
+                }
             }
-        } else {
+        }
+        if versions.is_empty() {
+            if cursor
+                && base
+                    .parent()
+                    .is_none_or(|p| self.scope.owned_target(p, base).is_none())
+            {
+                return;
+            }
             versions.extend(self.scope.children(base));
         }
         for dir in versions {
@@ -451,7 +494,16 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 self.native(rule, source, &dir);
                 continue;
             }
-            if !version_dir(&dir, rule["agent_id"] == "cursor") {
+            if !version_dir(&dir, cursor) {
+                continue;
+            }
+            // A relocated cursor-agent may itself be a junction. Its versions
+            // directory and each release must still belong to that installation.
+            if cursor
+                && base
+                    .parent()
+                    .is_none_or(|p| self.scope.owned_target(p, &dir).is_none())
+            {
                 continue;
             }
             let Some(entry) = self.scope.owned_file(&dir, relative) else {
@@ -459,7 +511,11 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             };
             if relative.ends_with(".exe") {
                 self.native(rule, source, &entry);
-            } else if self.scope.owned_file(&dir, "node.exe").is_some_and(|p| self.scope.console(&p)) {
+            } else if self
+                .scope
+                .owned_file(&dir, "node.exe")
+                .is_some_and(|p| self.scope.console(&p))
+            {
                 // The Cursor installer promotes complete version directories
                 // and replaces the .cmd/.ps1 launchers independently.
                 self.record(rule, source, &entry, Some((&dir, None)));
