@@ -45,16 +45,25 @@ export function createQuickSettings(callbacks) {
     shortcut(settingsIcon(17), '全部设置', callbacks.onOpenSettings));
   function position() {
     if (!panel.matches(':popover-open')) return;
+    if (trigger.closest('[inert]')) return panel.hidePopover();
     const box = trigger.getBoundingClientRect();
-    const left = trigger.parentElement.getBoundingClientRect().left;
-    panel.style.left = Math.max(8, Math.min(left, innerWidth - panel.offsetWidth - 8)) + 'px';
+    const footer = panel.parentElement;
+    const bounds = footer.getBoundingClientRect();
+    const gutter = parseFloat(getComputedStyle(footer).paddingInlineStart) || 8;
+    const width = Math.min(320, bounds.width - 2 * gutter);
+    panel.style.width = width + 'px';
+    panel.style.left = Math.max(8, bounds.right - gutter - width) + 'px';
     panel.style.bottom = Math.max(8, innerHeight - box.top + 6) + 'px';
     panel.style.maxHeight = Math.max(0, box.top - 14) + 'px';
   }
+  const resize = new ResizeObserver(position);
   panel.addEventListener('beforetoggle', event => {
     const opening = event.newState === 'open';
     trigger.setAttribute('aria-expanded', String(opening));
-    if (opening) requestAnimationFrame(() => {
+    if (!opening) return resize.disconnect();
+    requestAnimationFrame(() => {
+      if (!panel.matches(':popover-open')) return;
+      resize.observe(panel.parentElement);
       position();
       if (!panel.matches(':popover-open')) return;
       reveal(panel, 'translateY(4px)', true);
@@ -266,18 +275,24 @@ export function createSettingsView(root, callbacks) {
 
   function syncLayers() {
     const narrow = compact();
-    root.dataset.detail = String(Boolean(layer));
-    nav.inert = narrow && Boolean(layer);
-    detail.inert = narrow && !layer;
+    const showing = Boolean(layer);
+    const focus = document.activeElement;
+    if (root.dataset.detail !== String(showing)) root.dataset.detail = String(showing);
+    if (nav.inert !== (narrow && showing)) nav.inert = narrow && showing;
+    if (detail.inert !== (narrow && !showing)) detail.inert = narrow && !showing;
+    if (nav.inert && nav.contains(focus)) selected.heading.focus({ preventScroll: true });
+    if (detail.inert && detail.contains(focus)) selected.button.focus({ preventScroll: true });
   }
 
   function select(page, animate) {
     const changed = page !== selected;
     selected = page;
-    for (const item of pages) {
-      item.element.hidden = item !== page;
-      if (item === page) item.button.setAttribute('aria-current', 'page');
-      else item.button.removeAttribute('aria-current');
+    if (changed || page.element.hidden) {
+      for (const item of pages) {
+        item.element.hidden = item !== page;
+        if (item === page) item.button.setAttribute('aria-current', 'page');
+        else item.button.removeAttribute('aria-current');
+      }
     }
     syncLayers();
     if (changed && animate && !compact()) reveal(page.element, 'translateY(5px)', true);
@@ -290,6 +305,8 @@ export function createSettingsView(root, callbacks) {
     select(page, true);
     if (push) callbacks.onSettingsNavigate?.(page.id);
     if (row) {
+      row.node.setAttribute('tabindex', '-1');
+      row.node.addEventListener('blur', () => row.node.removeAttribute('tabindex'), { once: true });
       row.node.focus({ preventScroll: true });
       const box = row.node.getBoundingClientRect();
       const viewport = page.element.getBoundingClientRect();
@@ -334,14 +351,17 @@ export function createSettingsView(root, callbacks) {
       input.focus({ preventScroll: true });
       return;
     }
-    const first = (query ? results : menu).querySelector('button:not([hidden])');
-    if (event.target === input && first && ['Enter', 'ArrowDown'].includes(event.key)) {
+    if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const targets = [input, ...(query ? results : menu).querySelectorAll('button:not([hidden])')];
+    const index = targets.indexOf(event.target);
+    if (index < 0 || targets.length < 2) return;
+    if (event.key === 'Enter') {
+      if (index !== 0 || !query) return;
       event.preventDefault();
-      if (event.key === 'Enter' && query) first.click();
-      else first.focus();
-    } else if (event.key === 'ArrowUp' && event.target === first) {
+      targets[1].click();
+    } else {
       event.preventDefault();
-      input.focus({ preventScroll: true });
+      targets[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
     }
   });
 
@@ -349,16 +369,18 @@ export function createSettingsView(root, callbacks) {
     if (!store.settingsOpen) {
       if (wasOpen) {
         layer = null;
-        selected = pages[0];
         searchOnBack = false;
-        input.value = '';
-        updateSearch();
       }
       wasOpen = false;
       return;
     }
     if (!pages) mount();
     const opening = !wasOpen;
+    if (opening) {
+      returnTo = null;
+      input.value = '';
+      updateSearch();
+    }
     wasOpen = true;
     let changed = false;
     for (const page of pages) {
@@ -374,7 +396,7 @@ export function createSettingsView(root, callbacks) {
     if (query) updateSearch();
     const target = pages.find(page => page.available && page.id === layer);
     if (!selected.available || (layer && !target)) layer = null;
-    select(target || (selected.available ? selected : pages[0]), false);
+    select(target || (opening || !selected.available ? pages[0] : selected), false);
     if (opening && !store.diagnosticsOpen) {
       (compact() && layer ? selected.heading : back).focus({ preventScroll: true });
     }

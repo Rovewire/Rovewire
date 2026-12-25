@@ -79,7 +79,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.settings-nav-link[aria-current="page"] { background: var(--surface-active); font-weight: 550; }
+.settings-nav .settings-nav-link[aria-current="page"] { background: var(--surface-active); font-weight: 550; }
 .settings-nav-link .rw-chevron { display: none; margin-inline-start: auto; }
 .settings-result-label small {
   display: block;
@@ -134,8 +134,8 @@
   border-top: 1px solid var(--border-l1);
 }
 .setting-row:focus {
-  outline: 2px solid var(--accent-bright);
-  outline-offset: 5px;
+  outline: 1px solid var(--accent-bright);
+  outline-offset: 3px;
   border-radius: var(--radius-sm);
 }
 .setting-copy, .setting-path { min-width: 0; flex: 1; overflow-wrap: anywhere; }
@@ -187,6 +187,7 @@
   min-width: 0;
 }
 .setting-select select {
+  border-radius: var(--radius-md);
   appearance: none;
   width: 100%;
   padding-inline-end: 31px;
@@ -206,18 +207,20 @@
   pointer-events: none;
   color: var(--text-secondary);
 }
-.setting-switch { position: relative; width: 36px; height: 22px; }
+.setting-switch { position: relative; width: 48px; height: 22px; }
 .setting-switch input {
   position: absolute;
-  inset: -6px;
-  width: calc(100% + 12px);
-  height: calc(100% + 12px);
+  inset: -9px 0;
+  width: 100%;
+  height: calc(100% + 18px);
   margin: 0;
   opacity: 0;
   cursor: pointer;
 }
 .setting-switch span {
   display: block;
+  width: 36px;
+  margin-inline-start: auto;
   background: var(--text-muted);
   border-radius: var(--radius-full);
   padding: 3px;
@@ -270,6 +273,7 @@
 
 /* Live miniature workbenches. The automatic mode shows the two variants side
    by side, including custom colors for both modes. */
+.setting-row:has(.theme-previews) { padding-block: calc(8px + var(--density-step) / 2); }
 .theme-previews {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -359,7 +363,8 @@
   position: fixed;
   inset: auto auto 60px 10px;
   margin: 0;
-  width: min(max(258px, 18em), 100vw - 16px);
+  width: min(232px, 100vw - 16px);
+  container: quick / inline-size;
   max-height: calc(100dvh - 68px);
   padding: 7px;
   overflow: auto;
@@ -391,6 +396,9 @@
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: calc(var(--ui-text) - 1px);
+}
+@container quick (width < 14em) {
+  .quick-theme-option .rw-icon { display: none; }
 }
 .quick-theme-option:hover { background: var(--surface-hover); }
 .quick-theme-option:has(:checked) { background: var(--surface-active); color: var(--text-primary); }

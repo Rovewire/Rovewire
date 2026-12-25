@@ -19,7 +19,7 @@ export function createSettingsPage({ id, title, description, category, icon }) {
       const titleEl = el('span', { class: 'setting-name', text: label, id: rowId + '-label' });
       const noteEl = el('span', { class: 'setting-note', text: note, id: rowId + '-note' });
       const node = el('div', {
-        class: 'setting-row', id: rowId, tabindex: '-1', role: 'group', 'aria-labelledby': titleEl.id,
+        class: 'setting-row', id: rowId, role: 'group', 'aria-labelledby': titleEl.id,
       }, el('div', { class: 'setting-copy' }, titleEl, noteEl), control);
       const field = control.querySelector('select, input');
       if (note && field) field.setAttribute('aria-describedby', noteEl.id);

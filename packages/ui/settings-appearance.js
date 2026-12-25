@@ -119,7 +119,7 @@ export function createAppearancePage({ onThemeChange }) {
   const visual = page.section('视觉风格');
   visual.row('mode', '颜色模式', '使用浅色或深色模式，或跟随系统设置。', previews, '亮色 暗色 夜间');
   option(visual, 'contrast', '高对比度模式', '让文字、图标和控件更易辨别。', '无障碍');
-  option(visual, 'preset', '主题', '选择预设会恢复它的浅色和深色配色。', '预设 青碧 暖灰 冷灰 钛灰 黄色');
+  option(visual, 'preset', '主题', '切换预设会重设浅色和深色配色。', '预设 青碧 暖灰 冷灰 钛灰 黄色');
   for (const [key, name, note] of [
     ['accent', '强调色', '用于选中项、按钮和链接。'],
     ['background', '背景', '设置当前模式下的背景色。'],

@@ -214,3 +214,44 @@ test('quick actions and diagnostic status follow connection state', t => {
   store.status.gateway.state = 'error';
   assert.equal(connectionSummary(store), '网关不可用');
 });
+
+test('keyboard search navigates results and escapes search before leaving settings', t => {
+  const { view, find, root, doc, search, actions } = settings(t, 'wide');
+  view.focusSearch();
+  const input = search('字体');
+  const nav = find('.settings-nav');
+  const results = root.querySelectorAll('.settings-result');
+  assert.ok(results.length >= 2);
+  function press(key) {
+    nav.dispatchEvent({ type: 'keydown', key, target: doc.activeElement });
+  }
+  press('ArrowDown');
+  assert.equal(doc.activeElement, results[0]);
+  press('ArrowDown');
+  assert.equal(doc.activeElement, results[1]);
+  press('ArrowUp');
+  assert.equal(doc.activeElement, results[0]);
+  press('Escape');
+  assert.equal(input.value, '');
+  assert.equal(doc.activeElement, input);
+  assert.equal(view.page, null);
+  assert.deepEqual(actions, []);
+});
+
+test('returning from a closed workspace resets the menu without replacing pages', t => {
+  const { view, find, store, search } = settings(t, 'wide');
+  const general = find('#settings-general');
+  const appearance = find('#settings-appearance');
+  view.navigate('appearance');
+  const query = search('字号');
+  store.settingsOpen = false;
+  view.render(store);
+  assert.equal(view.page, null);
+  store.settingsOpen = true;
+  view.render(store);
+  assert.equal(query.value, '');
+  assert.equal(find('#settings-general'), general);
+  assert.equal(general.hidden, false);
+  assert.equal(appearance.hidden, true);
+  assert.equal(find('[data-page="general"]').getAttribute('aria-current'), 'page');
+});
