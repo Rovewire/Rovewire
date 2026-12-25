@@ -933,3 +933,167 @@ test('the first offline install verifies a signed sibling index before selection
   assert.deepEqual(manager.read('update-kimi-code',null),{current:envelope,previous:null});
   assert.equal(manager.connections['kimi-code'].adapter_version,asset.version);
 });
+
+function adapterRepairFixture(t,agent='pi') {
+  const f=managedFixture(t,[agent]);
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const asset={version:'2.0.0.26.1225.1',notes:'Selected',size_bytes:42,sha256:'b'.repeat(64)};
+  const signed=entry=>{
+    const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{[agent]:entry}});
+    return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
+  };
+  const receipt=signed(asset),requests=[];
+  f.manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
+  f.manager.updates.download=async version=>{ requests.push(version); return JSON.stringify(receipt); };
+  return Object.assign(f,{asset,signed,receipt,requests});
+}
+
+test('manual repair reinstalls the signed archive without replacing the receipt or fetching latest',async t=>{
+  const f=adapterRepairFixture(t);
+  const {manager,act,asset,receipt,requests}=f;
+  await manager.scan();
+  await act('connect','pi-1');
+  const original=f.slots.get('pi');
+  let wrong=true;
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.verify') throw Object.assign(Error(),{code:wrong?'invalid_package':'not_installed'});
+    if (method==='picker.adapter') {
+      assert.deepEqual(params.asset,asset);
+      return {selected:true};
+    }
+    if (method==='adapter.install') {
+      assert.deepEqual(params.asset,asset);
+      return {adapter:process.execPath,adapter_version:wrong?builtinVersion:asset.version};
+    }
+  };
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_package'});
+  assert.equal(f.slots.get('pi'),original);
+  wrong=false;
+  await act('connect','pi-1');
+  await act('offline','pi-1');
+  assert.deepEqual(requests,[undefined]);
+  assert.deepEqual(f.invocations.filter(c=>c.method==='adapter.install').map(c=>!!c.params.offline),[false,false,true]);
+  assert.deepEqual(manager.read('update-pi'),{current:receipt,previous:null});
+  assert.equal(manager.connections.pi.adapter_version,asset.version);
+});
+
+test('a missing bundled rollback never upgrades on reconnect and accepts its exact offline ZIP',async t=>{
+  const f=adapterRepairFixture(t);
+  const {manager,act,asset,requests}=f;
+  await manager.scan();
+  manager.connections.pi={installation_id:'pi-1',enabled:false,adapter_version:builtinVersion};
+  f.onInvoke=method=>{
+    if (method==='adapter.install') return {adapter:process.execPath,adapter_version:asset.version};
+  };
+  await act('check-updates');
+  await act('update','pi');
+  await act('enable','pi');
+  await act('rollback','pi');
+  const live=f.slots.get('pi');
+  const pair=manager.read('update-pi');
+  assert.deepEqual(pair.current,{builtin:builtinVersion});
+  let version=asset.version;
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.verify') throw Object.assign(Error(),{code:'not_installed'});
+    if (method==='picker.adapter') return {selected:true};
+    if (method==='adapter.install') {
+      assert.equal(params.offline,true);
+      assert.equal(params.asset,undefined);
+      return {adapter:process.execPath,adapter_version:version};
+    }
+  };
+  await assert.rejects(act('connect','pi-1'),{code:'not_installed'});
+  await assert.rejects(act('offline','pi-1'),{code:'invalid_package'});
+  assert.equal(f.slots.get('pi'),live);
+  assert.deepEqual(manager.read('update-pi'),pair);
+  version=builtinVersion;
+  await act('offline','pi-1');
+  assert.equal(manager.connections.pi.adapter_version,builtinVersion);
+  assert.deepEqual(requests,[undefined]);
+});
+
+test('offline receipt repair requires a trusted index for exactly the committed version',async t=>{
+  const f=adapterRepairFixture(t,'zcode');
+  const {manager,act,asset,receipt,signed,requests}=f;
+  await manager.scan();
+  manager.connections.zcode={installation_id:'zcode-1',enabled:true,adapter_version:asset.version};
+  let index;
+  f.onInvoke=(method,params)=>{
+    if (method==='picker.adapter') return {selected:true,index};
+    if (method==='adapter.install') {
+      assert.equal(params.offline,true);
+      assert.deepEqual(params.asset,asset);
+      return {adapter:process.execPath,adapter_version:asset.version};
+    }
+  };
+  await manager.recover();
+  assert.equal(manager.errors.get('zcode-1'),'invalid_package');
+  await assert.rejects(act('offline','zcode-1'),{code:'invalid_package'});
+  for (index of [{...receipt,payload:receipt.payload+' '},signed({...asset,version:'3.0.0.26.1225.1'})])
+    await assert.rejects(act('offline','zcode-1'),{code:'invalid_index'});
+  assert.equal(f.invocations.some(c=>c.method==='adapter.install'),false);
+  assert.equal(manager.read('update-zcode',null),null);
+  index=receipt;
+  await act('offline','zcode-1');
+  assert.deepEqual(manager.read('update-zcode'),{current:receipt,previous:null});
+  assert.equal(manager.connections.zcode.adapter_version,asset.version);
+  assert.deepEqual(requests,[]);
+});
+
+test('failed receipt cleanup cannot resurrect an uninstalled release after a fresh bundled install',async t=>{
+  const f=adapterRepairFixture(t);
+  const {manager,act,receipt}=f;
+  await manager.scan();
+  await act('connect','pi-1');
+  const save=manager.save.bind(manager);
+  manager.save=(name,value)=>{
+    if (name==='update-pi') throw Object.assign(Error(),{code:'EACCES'});
+    save(name,value);
+  };
+  assert.deepEqual(await act('remove-adapter','pi'),{cache:'retained',removed:0});
+  assert.equal(manager.read('connections').pi,undefined);
+  assert.equal(manager.updates.current('pi'),undefined);
+  assert.equal(f.slots.has('pi'),false);
+  assert.deepEqual(manager.read('update-pi').current,receipt);
+  manager.save=save;
+  f.onInvoke=method=>{
+    if (method==='picker.adapter') return {selected:true};
+    if (method==='adapter.install') return {adapter:process.execPath,adapter_version:builtinVersion};
+  };
+  await act('offline','pi-1');
+  const Updates=manager.updates.constructor;
+  const restarted=new Updates(manager,manager.updates.known,manager.updates.keys);
+  assert.equal(restarted.current('pi'),builtinVersion);
+  assert.equal(restarted.selectedAsset('pi'),undefined);
+  assert.equal(restarted.prior.has('pi'),false);
+});
+
+test('online receipt repair requests the exact tag and commits only after registration',async t=>{
+  const f=adapterRepairFixture(t,'zcode');
+  const {manager,act,asset,receipt,requests}=f;
+  await manager.scan();
+  manager.connections.zcode={installation_id:'zcode-1',enabled:false,adapter_version:asset.version};
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.verify') {
+      assert.deepEqual(params.asset,asset);
+      throw Object.assign(Error(),{code:'not_installed'});
+    }
+    if (method==='adapter.install') {
+      assert.deepEqual(params.asset,asset);
+      return {adapter:process.execPath,adapter_version:asset.version};
+    }
+  };
+  f.onCommand=({op})=>{
+    if (op==='host.register') throw Object.assign(Error(),{code:'bad_ready'});
+  };
+  await assert.rejects(act('enable','zcode'),{code:'bad_ready'});
+  assert.equal(manager.read('update-zcode',null),null);
+  assert.equal(manager.connections.zcode.enabled,false);
+  assert.deepEqual(requests,[asset.version]);
+  f.onCommand=undefined;
+  await act('enable','zcode');
+  assert.ok(requests.every(version=>version===asset.version));
+  assert.deepEqual(manager.read('update-zcode'),{current:receipt,previous:null});
+  assert.deepEqual(manager.updates.selectedAsset('zcode'),asset);
+  assert.equal(manager.read('connections').zcode.adapter_version,asset.version);
+});

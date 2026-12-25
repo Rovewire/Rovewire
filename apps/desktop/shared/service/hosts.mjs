@@ -546,38 +546,45 @@ export class ManagedConnections {
   }
   async resolveAdapter(agent,job,{offline,recovering,exited},phase) {
     const {signal}=job.controller;
+    const {updates}=this;
     const selected=this.connections[agent];
-    const assetChoice=exited ? this.updates.previous(agent,selected.adapter_version) :
-      this.updates.selectedAsset(agent);
-    const params={agent_id:agent,...(assetChoice && {asset:assetChoice})};
+    const version=exited ? selected.adapter_version : updates.current(agent);
+    if (selected && !version) throw problem('invalid_package');
+    const repair=!recovering && !exited && updates.needsReceipt(agent);
+    const params={agent_id:agent};
     let first,asset;
-    const selectLatest=async()=>{
-      try { first=await this.updates.firstInstall(agent); }
+    if (!selected && !offline && !recovering && updates.keys.length) {
+      try { first=await updates.firstInstall(agent); }
       catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
-      if (signal.aborted) throw problem('cancelled');
-      params.asset=first.asset;
-    };
-    if (!offline && !recovering && !selected && this.updates.keys.length) await selectLatest();
+    } else if (repair) {
+      if (!offline) first=await updates.repairReceipt(agent);
+    } else {
+      const pinned=exited ? updates.previous(agent,version) : updates.selectedAsset(agent);
+      if (pinned) params.asset=pinned;
+    }
+    if (signal.aborted) throw problem('cancelled');
+    if (first) params.asset=first.asset;
     if (!offline) {
       try {
-        asset=await this.updates.runLimited(()=>this.desktop.invoke('adapter.verify',params,{signal}),signal);
+        asset=await updates.runLimited(()=>this.desktop.invoke('adapter.verify',params,{signal}),signal);
       } catch (e) {
-        if (recovering || (assetChoice&&!first) || !['not_installed','invalid_package'].includes(e.code)) throw e;
+        // Online repair requires a signed release pin. A bundled rollback
+        // without one can still be restored from its exact offline archive.
+        if (recovering || params.asset?.version.split('.').length!==6 ||
+            !['not_installed','invalid_package'].includes(e.code)) throw e;
       }
     }
     if (!asset) {
-      if (recovering) throw problem('not_installed');
-      if (!offline && !params.asset) await selectLatest();
+      if (recovering || (!offline && !params.asset)) throw problem('not_installed');
       if (offline) {
         const picked=await this.desktop.invoke('picker.adapter',params,{signal});
         if (signal.aborted) throw problem('cancelled');
-        if (picked?.index && !params.asset && !selected) {
-          first=this.updates.offlineInstall(agent,picked.index);
-          params.asset=first.asset;
-        }
+        if (repair) first=await updates.repairReceipt(agent,{offline:true,index:picked?.index});
+        else if (picked?.index && !params.asset) first=updates.offlineInstall(agent,picked.index,version);
+        if (first) params.asset=first.asset;
       }
       phase(offline?'offline':'download');
-      asset=await this.updates.runLimited(()=>this.desktop.invoke('adapter.install',{...params,offline},{
+      asset=await updates.runLimited(()=>this.desktop.invoke('adapter.install',{...params,offline},{
         signal,progress:({received,total})=>{
           const percent=Math.floor(received*100/total);
           if (job.percent===percent) return;
@@ -586,10 +593,12 @@ export class ManagedConnections {
         },
       }),signal);
     }
-    const expected=exited?selected.adapter_version:params.asset?.version;
+    const expected=version ?? params.asset?.version ?? updates.builtinVersion;
     if (!asset?.adapter || typeof asset.adapter_version!=='string' ||
-        !validVersion.test(asset.adapter_version) || (expected && asset.adapter_version!==expected))
+        !validVersion.test(asset.adapter_version) || asset.adapter_version!==expected)
       throw problem('invalid_package');
+    // A previous uninstall may have left an obsolete receipt on disk.
+    if (!selected && !first) first={receipt:{builtin:expected}};
     return {asset,first};
   }
   async revalidate(row,signal) {

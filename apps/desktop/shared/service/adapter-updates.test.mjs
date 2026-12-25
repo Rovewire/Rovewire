@@ -390,3 +390,61 @@ test('older launchers and missing receipts leave package files untouched',async(
   assert.deepEqual(await updates.remove('codex',asset.version),{cache:'retained',removed:0});
   assert.deepEqual(calls,[]);
 });
+
+test('receipt repair verifies the selected release tag and leaves the latest offer intact',async t=>{
+  const {m,data}=setup();
+  m.connections.pi.adapter_version=asset.version;
+  const newer={...asset,version:'2.0.0.26.1225.1',sha256:'b'.repeat(64)};
+  let raw=index(newer);
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(raw));
+  const updates=new AdapterUpdates(m,known,keys);
+  await updates.refresh();
+  await assert.rejects(updates.repairReceipt('pi',{offline:true}),{code:'invalid_package'});
+  assert.equal(fetch.mock.calls.length,1);
+  for (raw of [index(newer),index().replace('修复','篡改'),signedIndex({dsh:asset}),'{']) {
+    await assert.rejects(updates.repairReceipt('pi'),{code:'invalid_index'});
+  }
+  raw=index();
+  assert.deepEqual(await updates.repairReceipt('pi'),{asset,receipt:JSON.parse(raw)});
+  for (const call of fetch.mock.calls.slice(1))
+    assert.equal(call.arguments[0],`https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${asset.version}/index.json`);
+  assert.deepEqual(updates.catalog.get('pi'),newer);
+  assert.equal(updates.snapshot().rows[0].available,true);
+  assert.equal(data.has('update-pi'),false);
+  assert.equal(updates.installed.has('pi'),false);
+});
+
+test('offline repair can reuse the signed active receipt if the staged receipt is corrupt',async()=>{
+  const {m,data}=setup();
+  m.connections.pi.adapter_version=asset.version;
+  const previous=JSON.parse(index());
+  data.set('update-pi',{current:{...previous,payload:previous.payload+' '},previous});
+  const updates=new AdapterUpdates(m,known,keys,()=>assert.fail('offline repair requested a release'));
+  assert.equal(updates.needsReceipt('pi'),true);
+  assert.deepEqual(await updates.repairReceipt('pi',{offline:true}),{asset,receipt:previous});
+  m.connections.pi.adapter_version='2.0.0.26.1225.1';
+  await assert.rejects(updates.repairReceipt('pi',{offline:true}),{code:'invalid_package'});
+});
+
+test('a failed receipt clear after removal cannot leave an installed or updatable selection',async()=>{
+  const {m,data,calls}=setup();
+  m.connections.pi.adapter_version=asset.version;
+  const pair={current:JSON.parse(index()),previous:{builtin}};
+  data.set('update-pi',pair);
+  const updates=new AdapterUpdates(m,known,keys,async()=>index({...asset,version:'2.0.0.26.1225.1'}));
+  await updates.refresh();
+  updates.failures.set('pi','installation_io');
+  m.live.delete('pi');
+  delete m.connections.pi;
+  m.save=()=>{ throw Object.assign(Error(),{code:'EACCES'}); };
+  m.desktop.supports=()=>true;
+  m.desktop.invoke=async method=>{ calls.push(method); return {removed:true}; };
+  assert.deepEqual(await updates.remove('pi',asset.version),{cache:'retained',removed:0});
+  assert.deepEqual(data.get('update-pi'),pair);
+  for (const map of [updates.installed,updates.prior,updates.failures]) assert.equal(map.has('pi'),false);
+  assert.equal(updates.current('pi'),undefined);
+  assert.equal(updates.snapshot().rows[0].available,false);
+  await updates.install('pi');
+  assert.deepEqual(calls,[]);
+  assert.equal(new AdapterUpdates(m,known,keys).current('pi'),undefined);
+});

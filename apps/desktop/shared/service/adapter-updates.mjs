@@ -46,8 +46,9 @@ export function decodeIndex(envelope, keys, known) {
   return result;
 }
 
-async function downloadIndex() {
-  const response=await fetch(indexUrl,{signal:AbortSignal.timeout(8000),cache:'no-store'});
+async function downloadIndex(version) {
+  const url=version ? `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${version}/index.json` : indexUrl;
+  const response=await fetch(url,{signal:AbortSignal.timeout(8000),cache:'no-store'});
   if (!response.ok) throw Error('offline');
   const chunks=[];
   let size=0;
@@ -130,20 +131,20 @@ export class AdapterUpdates {
     if (this.prior.get(id)?.version===version) return this.prior.get(id)?.asset;
     if (version!==builtinBaseline()) invalid();
   }
+  get builtinVersion() { return builtinBaseline(); }
   current(id) {
-    if (this.installed.has(id)) return this.installed.get(id)?.version ?? builtinBaseline();
     const connection=this.manager.connections[id];
     if (!connection) return;
+    if (this.installed.has(id)) return this.installed.get(id)?.version ?? builtinBaseline();
     const version=connection.adapter_version ?? builtinBaseline();
     return typeof version==='string' && validVersion.test(version) ? version : undefined;
   }
+  needsReceipt(id) {
+    return !!this.manager.connections[id] && !this.installed.has(id) && this.current(id)!==builtinBaseline();
+  }
   selectedAsset(id) {
-    // A missing or revoked receipt for a newer release must not silently
-    // switch a committed selection to a different, older bundled package.
-    if (this.manager.connections[id] && !this.installed.has(id)) {
-      const version=this.current(id);
-      if (!version || rank(version)>rank(builtinBaseline())) throw failure('invalid_package');
-    }
+    if (!this.manager.connections[id]) return;
+    if (this.needsReceipt(id)) throw failure('invalid_package');
     return this.installed.get(id);
   }
   // Called only after the service has released the generation and durably
@@ -158,7 +159,8 @@ export class AdapterUpdates {
     if (this.prior.has(id)) add(this.prior.get(id).asset);
     if (version===builtinBaseline()) add(undefined);
     const verified=[...targets.values()].some(a=>(a?.version??builtinBaseline())===version);
-    this.forget(id);
+    try { this.forget(id); }
+    catch { return {cache:'retained',removed:0}; }
     if (!desktop.supports?.('adapter.remove')) return {cache:'unsupported'};
     let retained=!verified, removed=0;
     for (const asset of targets.values()) {
@@ -172,10 +174,11 @@ export class AdapterUpdates {
     return {cache:retained?'retained':'clean',removed};
   }
   forget(id) {
-    this.manager.save('update-'+id,{current:null,previous:null});
+    // The connection deletion is already durable, even if this write fails.
     this.installed.delete(id);
     this.prior.delete(id);
     this.failures.delete(id);
+    this.manager.save('update-'+id,{current:null,previous:null});
   }
   select(id,{asset,receipt}) {
     const active=this.manager.connections[id]?.adapter_version;
@@ -211,13 +214,31 @@ export class AdapterUpdates {
     });
     return {rows,configured:this.keys.length>0,builtin:!this.catalog,checking:!!this.checking,invalid:this.invalid,offline:this.offline};
   }
-  offlineInstall(id,receipt) {
+  offlineInstall(id,receipt,expected) {
     try {
       const asset=decodeIndex(receipt,this.keys,this.known).get(id);
       if (!asset || asset.version.split('.').length!==6 ||
-          rank(asset.version)<rank(builtinBaseline())) invalid();
+          rank(asset.version)<rank(builtinBaseline()) || (expected && asset.version!==expected)) invalid();
       return {asset,receipt:{payload:receipt.payload,signature:receipt.signature}};
     } catch { throw failure('invalid_index'); }
+  }
+  // Repair a lost receipt without changing the latest offer or selecting a
+  // different release. Only the signed index can authorize the archive.
+  async repairReceipt(id,{offline,index}={}) {
+    const version=this.current(id);
+    if (!this.keys.length || !version || version.split('.').length!==6) throw failure('invalid_package');
+    if (index) return this.offlineInstall(id,index,version);
+    const prior=this.prior.get(id);
+    if (prior?.asset?.version===version) return this.offlineInstall(id,prior.receipt,version);
+    if (this.catalog?.get(id)?.version===version) return this.offlineInstall(id,this.receipt,version);
+    if (offline) throw failure('invalid_package');
+    let raw;
+    try { raw=await this.download(version); }
+    catch (e) { throw failure(e.message==='invalid_index'?'invalid_index':'download_failed'); }
+    let receipt;
+    try { receipt=JSON.parse(raw); }
+    catch { throw failure('invalid_index'); }
+    return this.offlineInstall(id,receipt,version);
   }
   async firstInstall(id) {
     if (!this.keys.length) invalid();
