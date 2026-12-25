@@ -1,7 +1,7 @@
 //! Lifetime of one adapter started over the private owner channel.
 use std::{io, time::Duration};
 use tokio::{
-    process::{Child, Command},
+    process::{Child, ChildStdout, Command},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -10,8 +10,24 @@ mod windows_job;
 
 const REAP_GRACE: Duration = Duration::from_secs(2);
 
+// EOF can precede process exit. Conversely, a descendant can hold the pipe
+// open after the root has exited. Only the root determines when to return.
+async fn drain_until_exit<T>(
+    stdout: &mut (impl tokio::io::AsyncRead + Unpin),
+    exit: impl Future<Output = T>,
+) -> T {
+    let mut sink = tokio::io::sink();
+    tokio::pin!(exit);
+    tokio::select! {
+        result = &mut exit => result,
+        _ = tokio::io::copy(stdout, &mut sink) => exit.await,
+    }
+}
+
 pub(super) struct OwnedAdapter {
     pub(super) process: Child,
+    // A timed-out unregister must leave the reader open for the next wait.
+    release_output: Option<ChildStdout>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
@@ -25,6 +41,7 @@ impl OwnedAdapter {
         let job = Some(windows_job::assign(&process)?);
         Ok(Self {
             process,
+            release_output: None,
             #[cfg(windows)]
             job,
         })
@@ -34,6 +51,7 @@ impl OwnedAdapter {
         // Close even if the slot is retained for recovery after an unexpected exit.
         #[cfg(windows)]
         drop(self.job.take());
+        self.release_output = None;
     }
 
     pub(super) fn exited(&mut self) -> io::Result<bool> {
@@ -44,8 +62,18 @@ impl OwnedAdapter {
         Ok(true)
     }
 
-    pub(super) async fn wait(&mut self) -> io::Result<()> {
-        self.process.wait().await?;
+    // Only enter once no more replies can be consumed. A late inventory frame
+    // may fill the pipe before the adapter can finish its own cleanup.
+    pub(super) async fn wait_draining(&mut self) -> io::Result<()> {
+        drop(self.process.stdin.take());
+        if self.release_output.is_none() {
+            self.release_output = self.process.stdout.take();
+        }
+        if let Some(stdout) = &mut self.release_output {
+            drain_until_exit(stdout, self.process.wait()).await?;
+        } else {
+            self.process.wait().await?;
+        }
         self.release_tree();
         Ok(())
     }
@@ -61,21 +89,7 @@ impl OwnedAdapter {
             let send_by = deadline.min(Instant::now() + Duration::from_secs(1));
             let _ = timeout_at(send_by, crate::wire::write_frame(input, br#"{"op":"stop"}"#)).await;
         }
-        drop(self.process.stdin.take());
-        // A cancelled owner request can still produce a large reply. Drain it
-        // without waiting for an inherited stdout handle after the root exits.
-        let mut output = self.process.stdout.take();
-        let graceful = async {
-            if let Some(stdout) = &mut output {
-                let mut sink = tokio::io::sink();
-                tokio::select! {
-                    result = self.wait() => return result,
-                    _ = tokio::io::copy(stdout, &mut sink) => {}
-                }
-            }
-            self.wait().await
-        };
-        if !matches!(timeout_at(deadline, graceful).await, Ok(Ok(()))) {
+        if !matches!(timeout_at(deadline, self.wait_draining()).await, Ok(Ok(()))) {
             self.release_tree();
             let _ = self.process.start_kill();
             let _ = timeout(REAP_GRACE, self.process.wait()).await;
@@ -85,6 +99,7 @@ impl OwnedAdapter {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Slot;
     use super::*;
     use std::io::{Read, Write};
     use std::process::Stdio;
@@ -133,13 +148,17 @@ mod tests {
         let mut output = std::io::stdout().lock();
         output.write_all(&[0]).unwrap();
         output.flush().unwrap();
-        if role == "reject" {
+        if role == "reject" || role == "accept" {
             let mut frame = [0; 17];
             input.read_exact(&mut frame).unwrap();
             assert_eq!(&frame, b"\0\0\0\r{\"op\":\"stop\"}");
-            let busy = br#"{"error":"wait_confirmation"}"#;
-            output.write_all(&(busy.len() as u32).to_be_bytes()).unwrap();
-            output.write_all(busy).unwrap();
+            let reply: &[u8] = if role == "reject" {
+                br#"{"error":"wait_confirmation"}"#
+            } else {
+                br#"{"stopped":true}"#
+            };
+            output.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+            output.write_all(reply).unwrap();
             output.flush().unwrap();
         }
         let mut rest = Vec::new();
@@ -147,7 +166,11 @@ mod tests {
         assert!(rest.is_empty());
         if role == "busy" {
             // A late inventory reply can exceed the pipe's buffer.
-            output.write_all(&vec![b'x'; 900_000]).unwrap();
+            let roots = vec![r#"{"path":"/project","count":1}"#; 28_000].join(",");
+            let frame = format!(r#"{{"roots":[{roots}]}}"#);
+            output.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
+            output.write_all(frame.as_bytes()).unwrap();
+            output.flush().unwrap();
         }
     }
 
@@ -164,6 +187,87 @@ mod tests {
         .await
         .unwrap();
         adapter
+    }
+
+    fn draining_slot(child: OwnedAdapter) -> Slot {
+        Slot {
+            child,
+            ready: serde_json::Value::Null,
+            launch: serde_json::Value::Null,
+            revision: 0,
+            roots: Default::default(),
+            grants: Vec::new(),
+            retired: Vec::new(),
+            supervisor: None,
+            phase: "draining",
+        }
+    }
+
+    #[tokio::test]
+    async fn stdout_eof_and_root_exit_can_arrive_in_either_order() {
+        let mut eof = tokio::io::empty();
+        let (finish, exit) = tokio::sync::oneshot::channel();
+        let wait = drain_until_exit(&mut eof, exit);
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("EOF alone must not release a running root"),
+            _ = std::future::ready(()) => {}
+        }
+        finish.send(()).unwrap();
+        timeout(LIMIT, wait).await.unwrap().unwrap();
+
+        let (mut output, inherited) = tokio::io::duplex(1);
+        timeout(LIMIT, drain_until_exit(&mut output, std::future::ready(())))
+            .await
+            .unwrap();
+        drop(inherited);
+    }
+
+    #[tokio::test]
+    async fn unregister_retries_a_late_inventory_drain_without_closing_the_pipe() {
+        let mut slot = draining_slot(ready("busy").await);
+        slot.phase = "recovery_required";
+        // An expired RPC has removed stdin. Hold the writer outside the slot
+        // to delay the late reply until the first wait has been cancelled.
+        let writer = slot.child.process.stdin.take().unwrap();
+        tokio::select! {
+            biased;
+            result = slot.stop() => panic!("unexpected early release: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(slot.phase, "releasing");
+        assert!(!slot.child.exited().unwrap());
+        #[cfg(windows)]
+        assert!(slot.child.job.is_some());
+        drop(writer);
+        timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
+        assert!(slot.child.process.try_wait().unwrap().unwrap().success());
+        #[cfg(windows)]
+        assert!(slot.child.job.is_none());
+    }
+
+    #[tokio::test]
+    async fn accepted_unregister_sends_one_stop_then_eof() {
+        let mut slot = draining_slot(ready("accept").await);
+        timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
+        // The fixture checks the exact stop frame and rejects trailing bytes.
+        assert!(slot.child.process.try_wait().unwrap().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn rejected_unregister_keeps_both_pipes_and_the_generation_alive() {
+        let mut slot = draining_slot(ready("reject").await);
+        assert_eq!(
+            timeout(LIMIT, slot.stop()).await.unwrap(),
+            Err("wait_confirmation")
+        );
+        assert_eq!(slot.phase, "draining");
+        assert!(slot.child.process.stdin.is_some());
+        assert!(slot.child.process.stdout.is_some());
+        assert!(!slot.child.exited().unwrap());
+        slot.child.shutdown(false, Instant::now() + LIMIT).await;
+        assert!(slot.child.process.try_wait().unwrap().unwrap().success());
     }
 
     #[tokio::test]
@@ -189,6 +293,20 @@ mod tests {
         assert!(!other.exited().unwrap());
         other.shutdown(true, Instant::now() + LIMIT).await;
         assert!(other.process.try_wait().unwrap().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn release_observes_root_exit_while_a_descendant_holds_stdout() {
+        let mut slot = draining_slot(ready("tree").await);
+        let writer = slot.child.process.stdin.take().unwrap();
+        slot.phase = "releasing";
+        // Only the fixture root exits. The leaf cannot close its inherited
+        // stdout until the owner observes root exit and releases this job.
+        slot.child.process.start_kill().unwrap();
+        timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
+        assert!(slot.child.job.is_none());
+        drop(writer);
     }
 
     #[cfg(windows)]

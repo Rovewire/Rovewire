@@ -177,6 +177,22 @@ fn update(agent: &str, slot: &Value, workspaces: Value) -> Value {
 
 #[tokio::test]
 async fn owner_routes_each_registered_agent_and_rejects_aliases_and_stale_commands() {
+    let ids: Value = serde_json::from_str(include_str!(
+        "../../../scripts/distribution/adapter-ids.json"
+    ))
+    .unwrap();
+    assert_eq!(ids["session_host"], json!(NEW_AGENTS));
+    let mut expected: Vec<&str> = ids["legacy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .chain(NEW_AGENTS)
+        .collect();
+    expected.sort_unstable();
+    let mut managed = MANAGED_AGENTS;
+    managed.sort_unstable();
+    assert_eq!(managed.as_slice(), expected);
     let mut h = Harness::start().await;
     for agent in ["qoder-cn", "Qoder", "kimi", "unknown", "cursor:managed"] {
         let reply = h.command(json!({"op":"host.status","agent_id":agent})).await;

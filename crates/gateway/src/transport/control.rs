@@ -303,9 +303,7 @@ impl Slot {
                 Ok(r) if r["stopped"] == true => {}
                 // A stop or rejected grant can close the control stream before
                 // exit. An ambiguous stop must never become resumable.
-                Err("disconnected" | "timeout") => {
-                    drop(self.child.process.stdin.take());
-                }
+                Err("disconnected" | "timeout") => {}
                 Ok(_) | Err("bad_ready" | "release_pending") => {
                     self.phase = "recovery_required";
                     return Err("release_pending");
@@ -314,7 +312,9 @@ impl Slot {
             }
             self.phase = "releasing";
         }
-        timeout(Duration::from_secs(10), self.child.wait())
+        // A retry only resumes draining and waiting. It must never resend stop
+        // or force an adapter that has not finished its own cleanup.
+        timeout(Duration::from_secs(10), self.child.wait_draining())
             .await
             .map_err(|_| "release_pending")?
             .map_err(|_| "release_pending")?;
