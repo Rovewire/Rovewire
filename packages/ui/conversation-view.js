@@ -1151,6 +1151,7 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'sync-session-btn',
+            disabled: !store.bindingReady || !store.sseConnected || store.selectingSession,
             class: 'btn-ghost icon-only compact',
             type: 'button',
             title: '同步当前会话状态与历史',
@@ -1243,6 +1244,11 @@ export function createConversationView(rootEl, callbacks) {
       draftField = null;
     }
     ensureStageMounted();
+    // Retain navigation if the gateway disconnects. A stale binding must not
+    // accept edits, invoke tools or acknowledge a pending request.
+    const offline = !store.bindingReady;
+    conversationTabs.body.inert = offline;
+    composerHostEl.closest('.composer-dock').inert = offline;
 
     const gapCount = transcript.update(session, store);
     headerHostEl.replaceChildren(renderHeader(session, store));

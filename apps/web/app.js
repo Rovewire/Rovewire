@@ -387,15 +387,23 @@ function clearChanges(key) {
   }
 }
 
+function retireSession(key) {
+  store.sessions.delete(key);
+  store.modelCatalog.delete(key);
+  store.permissionsCatalog.delete(key);
+  store.commandCache.delete(key);
+  clearChanges(key);
+  for (const cache of [store.expandedGroups, store.expandedSteps, store.expandedChanges, store.expandedChangeFiles]) {
+    for (const id of cache.keys()) if (id.startsWith(key + ':')) cache.delete(id);
+  }
+}
+
 function installSnapshot(session) {
   const current = store.sessions.get(session.key);
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
   if (!sameScope(current, session)) {
-    clearChanges(session.key);
-    store.modelCatalog.delete(session.key);
-    store.permissionsCatalog.delete(session.key);
-    store.commandCache.delete(session.key);
+    retireSession(session.key);
   } else if (current.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
     for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
       session[field] = current[field];
@@ -414,11 +422,7 @@ function installSnapshot(session) {
   }
   if (store.sessions.size > 16) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
-    store.sessions.delete(retired);
-    store.modelCatalog.delete(retired);
-    store.permissionsCatalog.delete(retired);
-    store.commandCache.delete(retired);
-    clearChanges(retired);
+    retireSession(retired);
   }
   const pending = store.pendingRequests[session.key];
   if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
@@ -474,30 +478,33 @@ async function promoteSessionLink(session) {
   writeLink(readLink().cursor);
 }
 
-async function updateSessionLink(session, push) {
+async function updateSessionLink(session, push, tab) {
   const revision = ++linkRevision;
   activePath = null;
   const path = await sessionPath(session, store.status?.instance);
-  if (revision !== linkRevision || session.key !== store.activeKey) return;
+  if (revision !== linkRevision || session.key !== store.activeKey || store.selectingSession) return;
   if (!path) {
     if (push && workbench.fromList) workbench.link(location.href, true, true);
+    if (tab && !store.settingsOpen) workbench.showDetails(tab);
     return;
   }
   activePath = path;
   const cursor = !push && readLink()?.cursor;
   const ordinal = !push && !location.hash && Number(new URL(location.href).searchParams.get('turn'));
   writeLink(cursor, push);
+  // Overlay history belongs to the resolved session, never its predecessor.
+  if (tab && !store.settingsOpen) workbench.showDetails(tab);
   if (cursor || Number.isSafeInteger(ordinal) && ordinal > 0) {
     await locateLinkedMessage(cursor, ordinal, revision);
   }
 }
 
-function activateSession(session, view = 'conversation', push = false) {
+function activateSession(session, view = 'conversation', push = false, tab) {
   liveRefresh.reset();
   installSnapshot(session);
   triggerReqId++;
   store.activeKey = session.key;
-  store.mainTab = 'chat';
+  if (push) store.mainTab = 'chat';
   store.narrowView = view;
   store.claimedCommand = null;
   store.sendPopoverOpen = false;
@@ -511,7 +518,7 @@ function activateSession(session, view = 'conversation', push = false) {
   store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
   store.saveActivePointer(session);
   renderAll();
-  void updateSessionLink(session, push);
+  void updateSessionLink(session, push, tab);
   if (session.mode === 'continue' && canListSessionModels(session)) void loadSessionModels(session.key);
 }
 
@@ -537,8 +544,7 @@ async function selectSession(host, action, request, tab) {
     if (!session?.key) throw new Error('会话不可用');
     store.selectingSession = false;
     store.notice = null;
-    activateSession(session, 'conversation', true);
-    if (tab) toggleDiagnostics(tab);
+    activateSession(session, 'conversation', true, tab);
     void fetchCatalog();
     return session;
   } catch (err) {
@@ -1718,6 +1724,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     workbench.resetPanels();
     store.narrowView = 'conversation';
     store.saveActivePointer(store.sessions.get(store.activeKey));
+    if (workbench.compact && workbench.fromList) workbench.link(location.href, true, true);
     renderAll();
     void syncActiveSession();
   },
@@ -1784,16 +1791,13 @@ const conversationView = createConversationView(conversationRoot, {
   onToggleDiagnostics: toggleDiagnostics,
   onToggleGroupSteps: (groupKey, shouldExpand) => {
     store.expandedGroups.set(groupKey, shouldExpand);
-    conversationView.render(store);
   },
   onToggleStep: (stepKey, shouldExpand) => {
     store.expandedSteps.set(stepKey, shouldExpand);
-    conversationView.render(store);
   },
   onFetchChangesSummary: (sessionKey, seq) => void fetchChangesSummary(sessionKey, seq),
   onToggleChangesCard: (changeKey, shouldOpen) => {
     store.expandedChanges.set(changeKey, shouldOpen);
-    conversationView.render(store);
   },
   onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void toggleChangeFileDiff(sessionKey, seq, index, shouldOpen),
   onQueueAction: (key, action, itemId) => void handleQueueAction(key, action, itemId),
@@ -1927,8 +1931,9 @@ function dismissTransient() {
     popover.hidePopover();
     return true;
   }
-  if (sidebarView.goBack()) return true;
-  const dialog = document.querySelector('dialog[open]');
+  const topDialog = document.querySelector('.media-dialog[open], .agent-dialog[open]');
+  if (!topDialog && sidebarView.goBack()) return true;
+  const dialog = topDialog || document.querySelector('dialog[open]');
   if (dialog) {
     if (dialog.requestClose) dialog.requestClose();
     else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
@@ -1948,11 +1953,24 @@ function dismissTransient() {
   return true;
 }
 
+function leaveSelection() {
+  if (!store.selectingSession) return;
+  // Invalidate only the pending selection. Already-submitted turns and their
+  // receipts remain tied to the session that initiated them.
+  store.selectionGen++;
+  store.selectingSession = false;
+  store.notice = null;
+}
+
 const workbench = createWorkbench({
   root: shellRoot, store, settings: settingsView, conversation: conversationView,
   sidebar: sidebarView, diagnostics: diagnosticsDrawer, render: renderAll,
-  closeMenus: () => { closeAllPopovers(); closeTriggerMenu(); },
-  visibility, followLink, dismissTransient,
+  closeMenus: () => {
+    document.querySelectorAll(':popover-open').forEach(panel => panel.hidePopover());
+    closeAllPopovers();
+    closeTriggerMenu();
+  },
+  visibility, followLink, dismissTransient, leaveSelection,
 });
 
 filePicker.addEventListener('change', (event) => {
@@ -1976,6 +1994,7 @@ const recovery = createSessionRecovery({
 function followLink(screen) {
   const link = readLink();
   const revision = ++linkRevision;
+  leaveSelection();
   if (store.notice === missingMessage) store.notice = null;
   workbench.resetPanels();
   store.narrowView = screen?.view || 'conversation';

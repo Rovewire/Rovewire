@@ -5,7 +5,7 @@ import { bindBackGesture, createLayerHistory } from './workbench-navigation.js';
 // Layout decisions and browser navigation share the mounted views. The
 // session controller still owns binding, recovery and link authorization.
 export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics,
-  render, closeMenus, dismissTransient, visibility, followLink }) {
+  render, closeMenus, dismissTransient, visibility, followLink, leaveSelection }) {
   const chat = root.querySelector('#conversation-root');
   const settingsRoot = root.querySelector('#settings-root');
   const inspector = root.querySelector('#diagnostics-root');
@@ -36,7 +36,6 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
     store.diagnosticsOpen = Boolean(page || hasRail);
     store.diagnosticsTab = page || contextTab;
-    chat.inert = Boolean(store.activeKey && !store.bindingReady);
     present(settingsRoot, store.settingsOpen, compact ? 'translateX(100%)' : 'translateX(16px)');
     settingsRoot.inert = !store.settingsOpen || Boolean(page);
     const toggle = chat.querySelector('#chat-tools-btn');
@@ -64,6 +63,8 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function restore(screen) {
     const wasSettings = store.settingsOpen;
     const wasInspector = Boolean(page || overlay);
+    const wasInspection = store.mainTab !== 'chat';
+    if (screen.view === 'list') leaveSelection();
     closeMenus();
     store.narrowView = screen.view;
     store.mainTab = screen.tab;
@@ -75,6 +76,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (store.settingsOpen && !page && settings.page !== screen.detail) settings.navigate(screen.detail);
     if (wasSettings && !store.settingsOpen) focusBack(returnFromSettings);
     else if (wasInspector && !page && !overlay) focusBack(document.getElementById(trigger));
+    else if (wasInspection && store.mainTab === 'chat') focusBack(document.getElementById('chat-more-btn'));
     store.saveActivePointer(active());
     const next = afterBack;
     afterBack = null;
@@ -106,14 +108,17 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function closeDiagnostics() {
     if (page && nav.back('inspector')) return;
+    if (!page && !afterBack) layout.preferContext(false);
     if (overlay && nav.back('context')) return;
-    if (!page) layout.preferContext(false);
     overlay = false;
     page = null;
     contextTab = 'activity';
     refreshLayout();
     nav.replace();
     focusBack(document.getElementById(trigger || 'chat-tools-btn'));
+    const next = afterBack;
+    afterBack = null;
+    next?.();
   }
 
   function selectMainTab(tab) {
@@ -132,9 +137,13 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     focusBack(document.getElementById(tab === 'chat' ? 'chat-more-btn' : 'main-tab-' + tab));
   }
 
-  function toggleDiagnostics(tab, source = 'chat-tools-btn') {
-    if (!store.settingsOpen && active() && (tab === 'overview' || tab === 'session')) return selectMainTab(tab);
+  function toggleDiagnostics(tab, source) {
     if (store.diagnosticsOpen && !page && tab === 'activity') return closeDiagnostics();
+    showDetails(tab, source);
+  }
+
+  function showDetails(tab, source = 'chat-tools-btn') {
+    if (!store.settingsOpen && active() && (tab === 'overview' || tab === 'session')) return selectMainTab(tab);
     closeMenus();
     trigger = source;
     if (store.settingsOpen || !active()) {
@@ -144,7 +153,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     } else {
       contextTab = tab;
       overlay = !layout.current.dockable;
-      layout.preferContext(true);
+      if (layout.current.context !== 'docked') layout.preferContext(true);
       refreshLayout();
       if (overlay) nav.enter('context');
       else nav.replace();
@@ -161,9 +170,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function showList() {
     if (store.mainTab !== 'chat') return selectMainTab('chat');
     if (nav.entry?.fromList && nav.back('')) return;
+    leaveSelection();
     store.narrowView = 'list';
     overlay = false;
-    refreshLayout();
+    render();
     nav.replace();
     store.saveActivePointer(active());
   }
@@ -205,6 +215,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   }
 
   function resetPanels() {
+    afterBack = null;
     overlay = false;
     page = null;
     contextTab = 'activity';
@@ -240,14 +251,19 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       else sidebar.toggleSearch(true);
     } else if (key === 'b' && !layout.current.compact && !store.settingsOpen && !page && !overlay) {
       event.preventDefault();
-      layout.collapse();
+      collapseSidebar();
     }
   });
 
+  function collapseSidebar() {
+    closeMenus();
+    layout.collapse();
+  }
+
   return {
-    sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics,
+    sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics, showDetails,
     onSelectTab, showList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
-    toggleSidebar: () => layout.collapse(),
+    toggleSidebar: collapseSidebar,
     get compact() { return layout.current.compact; },
     get fromList() { return nav.entry?.screen.view === 'list'; },
     link: nav.link, replace: nav.replace,

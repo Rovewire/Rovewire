@@ -109,6 +109,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
   let saved = store.loadActivePointer();
+  let resuming = false;
   let epoch = 0, timer, checking = false, delay = 250, failure;
 
   function pause() {
@@ -118,7 +119,10 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     checking = false;
     delay = 250;
     const active = store.sessions.get(store.activeKey);
-    if (active) saved = { ...store.sessionPointer(active), narrowView: store.narrowView };
+    if (active) {
+      saved = { ...store.sessionPointer(active), narrowView: store.narrowView };
+      resuming = true;
+    }
     store.bindingReady = false;
     store.selectingSession = false;
     store.selectionGen++;
@@ -278,8 +282,11 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         delete store.drafts[pointer.key];
         store.saveDraft(session.key, text);
       }
-      const view = link ? 'conversation' : pointer.narrowView;
+      // Explicit deep links open the conversation. A transport reconnect
+      // retains the currently visible list for the same authorized binding.
+      const view = link && (linked || !resuming) ? 'conversation' : pointer.narrowView;
       saved = null;
+      resuming = false;
       store.bindingReady = true;
       activate(session, view);
     } catch (err) {
@@ -301,6 +308,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   }
 
   function select() {
+    resuming = false;
     if (!store.bindingReady) store.activeKey = null;
     saved = null;
     store.bindingReady = true;
