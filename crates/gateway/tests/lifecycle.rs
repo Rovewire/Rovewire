@@ -351,6 +351,7 @@ fn control_command(config: &Path, op: &str) -> Command {
         .arg("--config")
         .arg(config)
         .env_remove("ROVEWIRE_GATEWAY_DATA_DIR")
+        .env_remove("ROVEWIRE_BRIDGE_LIFETIME")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -427,18 +428,17 @@ async fn control_rejects_a_recycled_address_without_stopping_the_other_gateway()
     assert!(other.wait_exit().await.success());
 }
 
-#[tokio::test]
-async fn bridge_exit_keeps_the_original_owner_when_metadata_changes() {
-    use tokio::io::AsyncReadExt;
-    let live = TempDir::new().unwrap();
-    let mut other = RunningGateway::start(&plain_config(&live)).await;
-    let dir = TempDir::new().unwrap();
-    let config = plain_config(&dir);
-    let identity = control_command(&config, "bridge")
-        .arg("--print-identity")
-        .output()
-        .await
-        .unwrap();
+async fn bridge_config(dir: &TempDir) -> (PathBuf, String) {
+    let config = dir.path().join("gateway.json");
+    let identity = tokio::time::timeout(
+        Duration::from_secs(10),
+        control_command(&config, "bridge")
+            .arg("--print-identity")
+            .output(),
+    )
+    .await
+    .expect("bridge identity expired")
+    .unwrap();
     assert!(identity.status.success(), "{identity:?}");
     let key = String::from_utf8(identity.stdout).unwrap();
     let settings = json!({
@@ -447,11 +447,17 @@ async fn bridge_exit_keeps_the_original_owner_when_metadata_changes() {
         "relay": false
     });
     std::fs::write(&config, settings.to_string()).unwrap();
-    let mut bridge = control_command(&config, "bridge")
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = bridge.stdout.take().unwrap();
+    (config, key.trim().to_owned())
+}
+
+async fn bridge_before_hello(config: &Path, key: &str, attach_only: bool) -> Child {
+    use tokio::io::AsyncReadExt;
+    let mut command = control_command(config, "bridge");
+    if attach_only {
+        command.arg("--attach-only");
+    }
+    let mut bridge = command.stdin(Stdio::piped()).spawn().unwrap();
+    let stdout = bridge.stdout.as_mut().unwrap();
     let ready = tokio::time::timeout(Duration::from_secs(20), async {
         let size = stdout.read_u32().await.unwrap();
         assert!(size <= 16 * 1024);
@@ -461,7 +467,149 @@ async fn bridge_exit_keeps_the_original_owner_when_metadata_changes() {
     })
     .await
     .expect("bridge readiness expired");
-    assert_eq!(ready["identity"], key.trim());
+    assert_eq!(ready["identity"], key);
+    bridge
+}
+
+#[tokio::test]
+async fn bridge_child_observes_lifetime_eof_already_present_at_startup() {
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    let (reader, writer) = std::io::pipe().unwrap();
+    // The bridge can die immediately after spawn, before the child runs.
+    // Keep stdout readable so a broken readiness write cannot end the test.
+    drop(writer);
+    let child = control_command(&config, "start")
+        .env("ROVEWIRE_BRIDGE_LIFETIME", "stdin")
+        .stdin(reader)
+        .spawn()
+        .unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(12), child.wait_with_output())
+        .await
+        .expect("Gateway ignored the closed lifetime pipe")
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!dir.path().join(LOCK_FILE).exists());
+}
+
+#[tokio::test]
+async fn host_eof_interrupts_bridge_connect_before_readiness() {
+    use rovewire_gateway::{ControlServer, ControlStatus, EndpointAddr, PiStatus};
+    use tokio::time::timeout;
+
+    let dir = TempDir::new().unwrap();
+    let config = plain_config(&dir);
+    // Publish a reachable control endpoint but leave the QUIC handshake
+    // unanswered. Its first datagram is the barrier for closing host stdin.
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = EndpointAddr::new(SecretKey::generate().public())
+        .with_ip_addr(socket.local_addr().unwrap());
+    let status = ControlStatus {
+        gateway: "running".into(),
+        pid: std::process::id(),
+        instance: endpoint.id.to_string(),
+        endpoint: Some(serde_json::to_string(&endpoint).unwrap()),
+        config: "gateway.json".into(),
+        pi: "disabled".into(),
+        started_at_unix_ms: 0,
+    };
+    let (control, stop) =
+        ControlServer::bind(Arc::new(std::sync::Mutex::new(status)), PiStatus::Disabled)
+            .await
+            .unwrap();
+    let owner = hold_instance(&dir, control.address);
+    let mut bridge = control_command(&config, "bridge")
+        .arg("--attach-only")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut packet = vec![0; 65_535];
+    timeout(Duration::from_secs(12), socket.recv_from(&mut packet))
+        .await
+        .expect("bridge never attempted to connect")
+        .unwrap();
+    drop(bridge.stdin.take());
+    let output = timeout(Duration::from_secs(5), bridge.wait_with_output())
+        .await
+        .expect("host EOF did not interrupt bridge startup")
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(!*stop.borrow());
+    assert_eq!(&lock_record(&dir), owner.record());
+}
+
+#[tokio::test]
+async fn killing_bridge_before_hello_releases_its_gateway() {
+    let dir = TempDir::new().unwrap();
+    let (config, key) = bridge_config(&dir).await;
+    let mut bridge = bridge_before_hello(&config, &key, false).await;
+    let owned = lock_record(&dir);
+    assert_eq!(owned.status().unwrap().pid, owned.pid);
+
+    // Keep the host input open. Only the bridge's death can close the
+    // lifetime writer. The Gateway inherits stderr, so waiting for its EOF
+    // also waits for the grandchild without polling a potentially reused PID.
+    let _input = bridge.stdin.take().unwrap();
+    bridge.start_kill().unwrap();
+    let exited = tokio::time::timeout(Duration::from_secs(12), bridge.wait_with_output()).await;
+    if exited.is_err() {
+        let _ = owned.request_stop();
+    }
+    let output = exited.expect("orphaned Gateway held stderr open").unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!dir.path().join(LOCK_FILE).exists());
+    assert!(owned.status().is_err());
+}
+
+#[tokio::test]
+async fn bridge_loss_preserves_an_independently_started_gateway() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let dir = TempDir::new().unwrap();
+    let (config, key) = bridge_config(&dir).await;
+    // A normal terminal start must tolerate EOF on its own stdin.
+    let mut gateway = control_command(&config, "start").spawn().unwrap();
+    let mut stdout = BufReader::new(gateway.stdout.take().unwrap());
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(20), stdout.read_line(&mut line))
+        .await
+        .expect("terminal Gateway readiness expired")
+        .unwrap();
+    let _: Value = serde_json::from_str(&line).unwrap();
+    let owner = lock_record(&dir);
+    assert_eq!(gateway.id(), Some(owner.pid));
+    for attach_only in [false, true] {
+        let mut bridge = bridge_before_hello(&config, &key, attach_only).await;
+        if attach_only {
+            bridge.start_kill().unwrap();
+        } else {
+            drop(bridge.stdin.take());
+        }
+        let output = tokio::time::timeout(Duration::from_secs(12), bridge.wait_with_output())
+            .await
+            .expect("attached bridge did not exit")
+            .unwrap();
+        assert_eq!(output.status.success(), !attach_only, "{output:?}");
+        assert_eq!(lock_record(&dir), owner);
+        assert_eq!(owner.status().unwrap().pid, owner.pid);
+    }
+    owner.request_stop().unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(12), gateway.wait())
+        .await
+        .expect("terminal Gateway did not exit")
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn bridge_exit_keeps_the_original_owner_when_metadata_changes() {
+    let live = TempDir::new().unwrap();
+    let mut other = RunningGateway::start(&plain_config(&live)).await;
+    let dir = TempDir::new().unwrap();
+    let (config, key) = bridge_config(&dir).await;
+    let mut bridge = bridge_before_hello(&config, &key, false).await;
     let owned = lock_record(&dir);
     assert_ne!(Some(owned.pid), other.pid());
 

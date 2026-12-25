@@ -29,7 +29,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use crate::lifecycle::active_instance;
+use crate::lifecycle::{InstanceLockRecord, active_instance};
 use crate::{ALPN, EndpointAddr, GatewayError, RelayMode, SecretKey};
 
 const HELLO_LIMIT: usize = 16 * 1024;
@@ -94,89 +94,111 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
         return Ok(());
     }
 
+    let running = running_endpoint(&options.data_dir)?;
+    if running.is_none() && options.attach_only {
+        return Err(
+            "no running Gateway to attach to; start it with `rovewire-gateway start`".into(),
+        );
+    }
+
+    // Keep ownership outside the cancellable future. Host EOF can arrive
+    // before the child publishes its lock, while connecting, or during Hello.
+    let (mut requests, eof) = stdin_frames();
     let mut owned = None;
-    let endpoint_addr = match running_endpoint(&options.data_dir)? {
-        Some(addr) => addr,
-        None if options.attach_only => {
-            return Err(
-                "no running Gateway to attach to; start it with `rovewire-gateway start`".into(),
-            );
-        }
-        None => {
-            let mut child = spawn_gateway(&options.config_path)?;
-            let addr = match await_readiness(&mut child).await {
-                Ok(addr) => addr,
-                Err(error) => {
-                    let _ = child.kill().await;
-                    return Err(error);
-                }
-            };
+    let mut link = None;
+    let serve = async {
+        let endpoint_addr = if let Some(addr) = running {
+            addr
+        } else {
+            let gateway = owned.insert(spawn_gateway(&options.config_path)?);
+            let addr = await_readiness(&mut gateway.child).await?;
             // The child publishes its lock before it writes readiness. Retain that
             // exact owner so a later replacement never inherits our shutdown.
             let record = active_instance(&options.data_dir)?
-                .filter(|record| Some(record.pid) == child.id())
+                .filter(|record| Some(record.pid) == gateway.child.id())
                 .ok_or("Gateway readiness does not match the published owner")?;
-            owned = Some((child, record));
+            gateway.owner = Some(record);
             addr
-        }
+        };
+
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>()?)?
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await?;
+        let connection = timeout(STARTUP, endpoint.connect(endpoint_addr.clone(), ALPN)).await??;
+        let (_, connection) = link.insert((endpoint, connection));
+
+        // The host reads exactly this one readiness frame before sending requests.
+        let readiness = serde_json::to_vec(&json!({
+            "address": endpoint_addr.id.to_string(),
+            "identity": public,
+        }))?;
+        let mut stdout = tokio::io::stdout();
+        write_frame(&mut stdout, &readiness).await?;
+        relay(connection, &mut requests, &mut stdout).await
     };
-
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .secret_key(key)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>()?)?
-        .relay_mode(RelayMode::Disabled)
-        .bind()
-        .await?;
-    let connection = timeout(STARTUP, endpoint.connect(endpoint_addr.clone(), ALPN)).await??;
-
-    // The host reads exactly this one readiness frame before sending requests.
-    let readiness = serde_json::to_vec(&json!({
-        "address": endpoint_addr.id.to_string(),
-        "identity": public,
-    }))?;
-    let mut stdout = tokio::io::stdout();
-    write_frame(&mut stdout, &readiness).await?;
-
-    let (mut requests, eof) = stdin_frames();
-    let relay_result: Result<(), Box<dyn std::error::Error + Send + Sync>> = tokio::select! {
+    let result = tokio::select! {
         biased;
-        eof = eof => eof.map_err(|_| "stdin reader stopped")?,
-        result = relay(&connection, &mut requests, &mut stdout) => result,
+        eof = eof => eof.unwrap_or_else(|_| Err("stdin reader stopped".into())),
+        result = serve => result,
     };
 
-    // Closing the link is enough for the Gateway; it does not own this
-    // endpoint. Only an instance this bridge created is stopped here.
-    connection.close(0u32.into(), b"bridge exit");
-    endpoint.close().await;
-    if let Some((mut child, record)) = owned
-        && child.try_wait()?.is_none()
-    {
-        let _ = record.request_stop();
-        match timeout(SHUTDOWN, child.wait()).await {
-            Ok(exit) => {
-                exit?;
-            }
-            Err(_) => child.kill().await?,
-        }
+    if let Some((endpoint, connection)) = link {
+        connection.close(0u32.into(), b"bridge exit");
+        endpoint.close().await;
     }
-    relay_result
+    if let Some(gateway) = owned {
+        gateway.shutdown().await?;
+    }
+    result
 }
 
-fn spawn_gateway(
-    config_path: &Path,
-) -> Result<tokio::process::Child, Box<dyn std::error::Error + Send + Sync>> {
+struct BridgeChild {
+    child: tokio::process::Child,
+    lifetime: io::PipeWriter,
+    owner: Option<InstanceLockRecord>,
+}
+
+impl BridgeChild {
+    async fn shutdown(mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if let Some(record) = self.owner {
+            let _ = record.request_stop();
+        }
+        // No control address is needed when startup was interrupted.
+        drop(self.lifetime);
+        match timeout(SHUTDOWN, self.child.wait()).await {
+            Ok(exit) => exit.map(|_| ()),
+            Err(_) => self.child.kill().await,
+        }
+    }
+}
+
+fn spawn_gateway(config_path: &Path) -> io::Result<BridgeChild> {
     let exe = env::current_exe()?;
+    // Both ends are non-inheritable. Pass only the reader as the child's
+    // stdin. Even a hard kill closes the bridge's sole writer on both OSes.
+    let (reader, lifetime) = io::pipe()?;
     let child = Command::new(exe)
         .arg("start")
         .arg("--config")
         .arg(config_path)
-        .stdin(Stdio::null())
+        .env("ROVEWIRE_BRIDGE_LIFETIME", "stdin")
+        .stdin(reader)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()?;
-    Ok(child)
+    Ok(BridgeChild {
+        child,
+        lifetime,
+        owner: None,
+    })
 }
 
 async fn await_readiness(

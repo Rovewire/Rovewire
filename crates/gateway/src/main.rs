@@ -21,7 +21,6 @@ use rovewire_gateway::{
 use rovewire_host_adapter::GatewayLifecycleEvent;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-#[cfg(not(feature = "node-core"))]
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -383,6 +382,16 @@ async fn run_stop(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Err
 }
 
 async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Only the bridge's own child has this private, empty pipe. Terminal
+    // starts ignore stdin and --owned keeps its separate command protocol.
+    let bridge_closed = async {
+        if !owned && env::var("ROVEWIRE_BRIDGE_LIFETIME").as_deref() == Ok("stdin") {
+            stdin_closed().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(bridge_closed);
     let config_path = resolve_config_path(config)?;
     let config_bytes = std::fs::read(&config_path).map_err(|error| {
         format!(
@@ -438,7 +447,11 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         pi: "unknown".into(),
         started_at_unix_ms: unix_ms(),
     }));
-    let (control, mut stop_rx) = ControlServer::bind(status.clone(), pi_status).await?;
+    let (control, mut stop_rx) = tokio::select! {
+        biased;
+        _ = &mut bridge_closed => return Ok(()),
+        result = ControlServer::bind(status.clone(), pi_status) => result?,
+    };
     let lock_data_dir = data_dir.clone();
     let lock_fingerprint = fingerprint.clone();
     let lock_config_path = config_path.display().to_string();
@@ -535,89 +548,99 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         .cloned()
         .collect();
 
-    #[cfg(feature = "node-core")]
-    let gateway = if let Some(database) = configuration.database.or_else(|| {
-        owned.then(|| {
-            data_dir
-                .join("owner-core.db")
-                .to_string_lossy()
-                .into_owned()
-        })
-    }) {
-        let mut authority = Authority::default();
-        for peer in configuration.allowed_peers {
-            authority.add_member(&peer.to_string());
-        }
-        for workspace in configuration.workspaces {
-            authority.add_workspace(&workspace.id, workspace.root);
-            for peer in workspace.peers {
-                authority.grant_workspace(&peer.to_string(), &workspace.id);
+    // The bridge can disappear while binding or waiting for the relay.
+    // Before publication the lock and control server clean up on drop.
+    let initialize = async {
+        #[cfg(feature = "node-core")]
+        let gateway = if let Some(database) = configuration.database.or_else(|| {
+            owned.then(|| {
+                data_dir
+                    .join("owner-core.db")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        }) {
+            let mut authority = Authority::default();
+            for peer in configuration.allowed_peers {
+                authority.add_member(&peer.to_string());
             }
-        }
-        // Host-bound Sessions reuse the canonical log and detail stores, so
-        // their workspaces and the union of their peer lists are registered
-        // here. Per-class host grants are still enforced by every handler.
-        for settings in &pi_settings {
-            for (workspace_id, root, peers) in settings.workspace_peers() {
-                authority.add_workspace(&workspace_id, root);
-                for peer in peers {
-                    authority.grant_workspace(&peer.to_string(), &workspace_id);
+            for workspace in configuration.workspaces {
+                authority.add_workspace(&workspace.id, workspace.root);
+                for peer in workspace.peers {
+                    authority.grant_workspace(&peer.to_string(), &workspace.id);
                 }
             }
+            // Host-bound Sessions reuse the canonical log and detail stores, so
+            // their workspaces and the union of their peer lists are registered
+            // here. Per-class host grants are still enforced by every handler.
+            for settings in &pi_settings {
+                for (workspace_id, root, peers) in settings.workspace_peers() {
+                    authority.add_workspace(&workspace_id, root);
+                    for peer in peers {
+                        authority.grant_workspace(&peer.to_string(), &workspace_id);
+                    }
+                }
+            }
+            Gateway::bind_with_core(
+                config,
+                CoreConfig {
+                    database,
+                    authority,
+                    executor: host_runtime.as_ref().map(|runtime| runtime.executor()),
+                },
+            )
+            .await?
+        } else {
+            Gateway::bind(config).await?
+        };
+        #[cfg(not(feature = "node-core"))]
+        let gateway = Gateway::bind(config).await?;
+
+        let gateway = if let Some(dsh) = configuration.dsh_host {
+            let token = std::fs::read_to_string(dsh.token_file)?;
+            gateway.with_dsh_host(DshHost::new(
+                dsh.address,
+                token.trim().to_owned(),
+                dsh.creation_grants,
+            )?)?
+        } else {
+            gateway
+        };
+
+        #[cfg(feature = "node-core")]
+        let gateway = match host_runtime {
+            Some(runtime) => gateway.with_host_session(runtime).await?,
+            None => gateway,
+        };
+
+        let mut gateway = gateway;
+        for (key, cfg) in configuration.session_hosts {
+            let token = std::fs::read_to_string(config_dir.join(cfg.token_file))?;
+            gateway = gateway.with_framed_host(
+                key,
+                DshHost::new(cfg.address, token.trim().to_owned(), cfg.creation_grants)?
+                    .scoped(cfg.workspaces),
+            )?;
         }
-        Gateway::bind_with_core(
-            config,
-            CoreConfig {
-                database,
-                authority,
-                executor: host_runtime.as_ref().map(|runtime| runtime.executor()),
-            },
-        )
-        .await?
-    } else {
-        Gateway::bind(config).await?
-    };
-    #[cfg(not(feature = "node-core"))]
-    let gateway = Gateway::bind(config).await?;
+        #[cfg(feature = "node-core")]
+        let gateway = gateway.with_r3(&data_dir.join("sessions-r3.db"))?;
+        let mut supervisors = Vec::new();
+        for settings in pi_settings {
+            supervisors.push(PiHostSupervisor::start((*settings).clone()).await?);
+        }
 
-    let gateway = if let Some(dsh) = configuration.dsh_host {
-        let token = std::fs::read_to_string(dsh.token_file)?;
-        gateway.with_dsh_host(DshHost::new(
-            dsh.address,
-            token.trim().to_owned(),
-            dsh.creation_grants,
-        )?)?
-    } else {
-        gateway
+        let handle = gateway.attach();
+        if configuration.relay {
+            handle.online().await?;
+        }
+        Ok::<_, Box<dyn std::error::Error>>((gateway, handle, supervisors))
     };
-
-    #[cfg(feature = "node-core")]
-    let gateway = match host_runtime {
-        Some(runtime) => gateway.with_host_session(runtime).await?,
-        None => gateway,
+    let (gateway, handle, supervisors) = tokio::select! {
+        biased;
+        _ = &mut bridge_closed => return Ok(()),
+        result = initialize => result?,
     };
-
-    let mut gateway = gateway;
-    for (key, cfg) in configuration.session_hosts {
-        let token = std::fs::read_to_string(config_dir.join(cfg.token_file))?;
-        gateway = gateway.with_framed_host(
-            key,
-            DshHost::new(cfg.address, token.trim().to_owned(), cfg.creation_grants)?
-                .scoped(cfg.workspaces),
-        )?;
-    }
-    #[cfg(feature = "node-core")]
-    let gateway = gateway.with_r3(&data_dir.join("sessions-r3.db"))?;
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
-    let mut supervisors = Vec::new();
-    for settings in pi_settings {
-        supervisors.push(PiHostSupervisor::start((*settings).clone()).await?);
-    }
-
-    let handle = gateway.attach();
-    if configuration.relay {
-        handle.online().await?;
-    }
     let address = serde_json::to_vec(&handle.addr())?;
     {
         let mut published = status.lock().expect("control status lock");
@@ -698,6 +721,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
         }
     } else {
         tokio::select! {
+            _ = &mut bridge_closed => {},
             _ = &mut control_stop => {},
             result = &mut shutdown => result?,
         }
@@ -770,7 +794,9 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
             if !rovewire_protocol::exchange::strict_json(&data) {
                 return None;
             }
-            serde_json::from_slice::<Value>(&data).ok().filter(Value::is_object)
+            serde_json::from_slice::<Value>(&data)
+                .ok()
+                .filter(Value::is_object)
         };
         tokio::pin!(read);
         let mut request = loop {
@@ -807,7 +833,7 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
         });
     }
 }
-#[cfg(not(feature = "node-core"))]
+
 async fn stdin_closed() {
     let (done, wait) = oneshot::channel();
     std::thread::spawn(move || {
