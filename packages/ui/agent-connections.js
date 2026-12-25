@@ -11,7 +11,8 @@ export function syncButton(row, run, disabled=false) {
 }
 
 const remedies = {
-  external_locked:'目标对话被外部应用占用，请在占用解除后重试，或从会话中分叉。',
+  external_locked:'这段对话正在外部应用中运行，请在占用解除后重试。',
+  backpressure:'工作台正忙，请稍后重试。',
   timeout:'等待宿主响应超时，请检查本机 Agent 后重试。',
   auth_timeout:'登录验证超时，请在本机 Agent 确认登录后重试。',
   permission_denied:'访问被拒绝，请检查程序和数据目录的权限后重试。',
@@ -55,8 +56,10 @@ const remedies = {
 export function hostProblem(code, reason='') {
   const known=Object.hasOwn(remedies,code) && remedies[code];
   // Workspace actions can receive an error already localized by the transport.
-  if (known && reason === known + '（' + code + '）') return reason;
-  const detail=reason && reason!==code && !/^(?:Host exchange failed|HTTP \d+|[a-z_]+)$/.test(reason) ? reason : '';
+  if (known && typeof reason === 'string' && reason.endsWith(known + '（' + code + '）')) return reason;
+  const generic = /^(?:Host exchange failed|HTTP \d+|[a-z_]+)$/.test(reason) ||
+    (code === 'backpressure' && reason === 'Gateway busy');
+  const detail=reason && reason!==code && !generic ? reason : '';
   const message=detail && known && !known.includes(detail) ? detail+' · '+known
     : known || detail || '宿主未给出详细原因，请检查安装版本和登录状态后重试。';
   return /^[a-z0-9_-]{1,60}$/i.test(code||'') ? message+'（'+code+'）' : message;

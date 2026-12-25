@@ -426,6 +426,20 @@ test('reconnecting management waits for a verified /status even with no Agent bi
   ]);
 });
 
+test('busy gateways get one local remedy and workspace errors keep their specific detail once', () => {
+  for (const reason of ['Gateway busy', 'backpressure', 'Host exchange failed', 'HTTP 422']) {
+    const message = hostProblem('backpressure', reason);
+    assert.match(message, /工作台正忙/);
+    assert.doesNotMatch(message, /Gateway busy|登录|安装|切换模型/);
+    assert.equal(hostProblem('backpressure', message), message);
+  }
+  const detail = hostProblem('workspace_unavailable', '目录不可用');
+  assert.match(detail, /目录不可用/);
+  assert.equal(hostProblem('workspace_unavailable', detail), detail);
+  // Only a session snapshot can offer a fork. A transport error has no capabilities.
+  assert.doesNotMatch(hostProblem('external_locked'), /分叉/);
+});
+
 test('a rejected operation asks for a status check while a pending switch still offers confirmation', async t => {
   const code = 'wait_confirmation';
   const transportMessage = hostProblem(code, code);

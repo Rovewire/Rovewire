@@ -1062,6 +1062,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       return;
     }
     const retained = restored === 'separate' ? '原消息保留在对话中' : files.length ? '草稿和附件已保留' : '草稿已保留';
+    if (err.code === 'backpressure') return setNotice('warn', '工作台正忙，' + retained + '。请稍后发送。');
     const reason = err.message || err.code;
     setNotice('error', '发送失败，' + retained + (reason ? '。' + reason : '。'));
     return;
