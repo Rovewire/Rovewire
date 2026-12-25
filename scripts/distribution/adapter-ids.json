@@ -1,0 +1,7 @@
+{
+  "legacy": ["codex", "claude-code", "antigravity", "dsh", "pi"],
+  "session_host": [
+    "zcode", "kimi-code", "opencode", "copilot", "hermes",
+    "minimax-code", "cline", "kilo", "qoder", "cursor"
+  ]
+}

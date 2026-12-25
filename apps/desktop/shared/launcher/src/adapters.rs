@@ -1,16 +1,51 @@
 //! The v1 producer uses only stored entries. Parse local headers only after
 //! authenticating the entire archive against the built-in catalog or a service-authenticated release.
 use crate::platform::DesktopPlatform;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
     path::Path,
+    sync::LazyLock,
 };
 type Result<T> = std::result::Result<T, &'static str>;
 const BAD: &str = "invalid_package";
 const IO: &str = "installation_io";
+
+#[derive(Deserialize)]
+struct AdapterIds {
+    legacy: BTreeSet<String>,
+    session_host: BTreeSet<String>,
+}
+
+static IDS: LazyLock<AdapterIds> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../../scripts/distribution/adapter-ids.json"
+    ))
+    .unwrap()
+});
+
+fn known_agent(agent: &str) -> bool {
+    IDS.legacy.contains(agent) || IDS.session_host.contains(agent)
+}
+
+// A verified index can introduce a supported adapter after the desktop was
+// packaged. Without a receipt, only the exact built-in artifact is trusted.
+fn select_asset<'a>(
+    catalog: &'a Value,
+    agent: &str,
+    selected: Option<&'a Value>,
+) -> Result<&'a Value> {
+    if !known_agent(agent) {
+        return Err("unknown_agent");
+    }
+    selected
+        .or_else(|| catalog["adapters"][agent]["artifacts"].get(0))
+        .ok_or("not_installed")
+}
+
 fn valid_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     (1..=6).contains(&parts.len())
@@ -19,7 +54,7 @@ fn valid_version(version: &str) -> bool {
             .all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 fn update_url(agent: &str, version: &str) -> Result<String> {
-    if !valid_version(version) || version.split('.').count() != 6 {
+    if !known_agent(agent) || !valid_version(version) || version.split('.').count() != 6 {
         return Err(BAD);
     }
     Ok(format!(
@@ -73,6 +108,97 @@ fn entries(mut bytes: &[u8]) -> Option<BTreeMap<&str, &[u8]>> {
     }
     (bytes.starts_with(b"PK\x01\x02") && files.contains_key("launch.mjs")).then_some(files)
 }
+
+// The managed launcher loads different modules from the standalone CLI.
+// Both connectors are imported at startup in every shared session host.
+fn has_runtime(agent: &str, files: &BTreeMap<&str, &[u8]>) -> bool {
+    let session = IDS.session_host.contains(agent);
+    let required: &[&str] = match agent {
+        "codex" => &[
+            "dist/cli.js",
+            "dist/index.js",
+            "dist/discovery.js",
+            "dist/compatibility.js",
+            "dist/host.js",
+            "dist/server.js",
+        ],
+        "pi" => &[
+            "dist/cli.js",
+            "dist/pi/discovery.js",
+            "dist/pi/approval.js",
+            "dist/host.js",
+            "dist/server.js",
+        ],
+        "dsh" => &["dist/index.js", "dsh-bootstrap.mjs", "dist/dsh-host.js"],
+        "claude-code" | "antigravity" => &[
+            "dist/cli.js",
+            "dist/installation.js",
+            "dist/host.js",
+            "dist/server.js",
+            "dist/driver.js",
+            "dist/native-history.js",
+            "dist/journal.js",
+            "index.mjs",
+        ],
+        _ if session => &[
+            "session-host/acp-config.mjs",
+            "session-host/acp-events.mjs",
+            "session-host/acp-interactions.mjs",
+            "session-host/acp.mjs",
+            "session-host/changes.mjs",
+            "session-host/controls.mjs",
+            "session-host/host.mjs",
+            "session-host/index.mjs",
+            "session-host/installation.mjs",
+            "session-host/interactions.mjs",
+            "session-host/inventory.mjs",
+            "session-host/pool.mjs",
+            "session-host/rpc.mjs",
+            "session-host/turn.mjs",
+            "session-host/zcode-projection.mjs",
+            "session-host/zcode-rpc.mjs",
+            "session-host/zcode.mjs",
+        ],
+        _ => return false,
+    };
+    let present = |name: &str| files.get(name).is_some_and(|data| !data.is_empty());
+    if !present("launch.mjs") || !required.iter().all(|name| present(name)) {
+        return false;
+    }
+
+    // The original five shipped before common exported server and journal.
+    // Check the modules declared by this authenticated package, including any
+    // newer exports, without imposing the new layout on those installations.
+    let Some(common) = files
+        .get("node_modules/@rovewire-labs/common/package.json")
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+    else {
+        return false;
+    };
+    let Some(exports) = common["exports"].as_object() else {
+        return false;
+    };
+    if common["name"] != "@rovewire-labs/common"
+        || common["type"] != "module"
+        || ![".", "./contract-data", "./workspace", "./launch-contract"]
+            .iter()
+            .all(|key| exports.contains_key(*key))
+        || (session && (!exports.contains_key("./journal") || !exports.contains_key("./server")))
+    {
+        return false;
+    }
+    exports.iter().all(|(key, target)| {
+        let Some(path) = target.as_str().and_then(|s| s.strip_prefix("./dist/")) else {
+            return false;
+        };
+        let Some(name) = path.strip_suffix(".js") else {
+            return false;
+        };
+        let valid = (key == "." && name == "index") || key.strip_prefix("./") == Some(name);
+        valid && present(&format!("node_modules/@rovewire-labs/common/dist/{path}"))
+    })
+}
+
 fn read(path: &Path, size: usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     fs::File::open(path)
@@ -80,6 +206,37 @@ fn read(path: &Path, size: usize) -> Result<Vec<u8>> {
         .map_err(|_| IO)?;
     Ok(data)
 }
+// Only a first import without a bundled pin needs a sidecar. The service
+// verifies the signature using its embedded keys before selecting an asset.
+// Neither the ZIP nor its adjacent index can supply a local path or a URL.
+pub(crate) fn offline_selection(agent: &str, file: &Path, pinned: bool) -> Result<Value> {
+    let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+    if !known_agent(agent) {
+        return Err("unknown_agent");
+    }
+    if pinned || select_asset(&catalog, agent, None).is_ok() {
+        return Ok(json!({"selected":true}));
+    }
+    signed_selection(file)
+}
+
+fn signed_selection(file: &Path) -> Result<Value> {
+    const LIMIT: usize = 65_536;
+    let path = file.with_file_name("index.json");
+    let meta = fs::symlink_metadata(&path).map_err(|_| "invalid_index")?;
+    if !meta.file_type().is_file() || meta.len() > LIMIT as u64 {
+        return Err("invalid_index");
+    }
+    let data = read(&path, LIMIT)?;
+    if data.len() > LIMIT {
+        return Err("invalid_index");
+    }
+    let envelope: Value = serde_json::from_slice(&data).map_err(|_| "invalid_index")?;
+    let payload = envelope["payload"].as_str().ok_or("invalid_index")?;
+    let signature = envelope["signature"].as_str().ok_or("invalid_index")?;
+    Ok(json!({"selected":true,"index":{"payload":payload,"signature":signature}}))
+}
+
 fn matches_tree(root: &Path, dir: &Path, expected: &mut BTreeMap<&str, &[u8]>) -> Option<()> {
     for e in fs::read_dir(dir).ok()? {
         let e = e.ok()?;
@@ -122,11 +279,7 @@ pub fn acquire_selected(
     mut progress: impl FnMut(usize, usize) -> io::Result<()>,
 ) -> Result<Value> {
     let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
-    let builtin = &catalog["adapters"][agent]["artifacts"][0];
-    if builtin.is_null() {
-        return Err("unknown_agent");
-    }
-    let asset = selected.unwrap_or(builtin);
+    let asset = select_asset(&catalog, agent, selected)?;
     let sha = asset["sha256"].as_str().ok_or(BAD)?;
     let size = asset["size_bytes"]
         .as_u64()
@@ -194,7 +347,8 @@ pub fn acquire_selected(
         serde_json::from_slice(files.get("adapter.json").ok_or(BAD)?).map_err(|_| BAD)?;
     let package: Value =
         serde_json::from_slice(files.get("package.json").ok_or(BAD)?).map_err(|_| BAD)?;
-    if package["version"] != version
+    if !has_runtime(agent, &files)
+        || package["version"] != version
         || manifest["agent_id"] != agent
         || manifest["adapter_id"] != agent
         || manifest["version"] != version
@@ -240,7 +394,186 @@ pub fn acquire_selected(
 
 #[cfg(test)]
 mod tests {
-    use super::{supports_node, update_url, valid_version};
+    use super::{IDS, has_runtime, select_asset, supports_node, update_url, valid_version};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn first_offline_import_forwards_only_a_bounded_adjacent_envelope() {
+        let root = tempfile::tempdir().unwrap();
+        let zip = root.path().join("adapter.zip");
+        let index = root.path().join("index.json");
+        assert_eq!(super::signed_selection(&zip), Err("invalid_index"));
+        for bad in [b"{}".to_vec(), vec![b' '; 65_537]] {
+            std::fs::write(&index, bad).unwrap();
+            assert_eq!(super::signed_selection(&zip), Err("invalid_index"));
+        }
+        let envelope = json!({"payload":"body","signature":"sig","path":"ignored"});
+        std::fs::write(&index, envelope.to_string()).unwrap();
+        assert_eq!(super::signed_selection(&zip).unwrap(),
+            json!({"selected":true,"index":{"payload":"body","signature":"sig"}}));
+        assert_eq!(super::offline_selection("kimi-code", &zip, true).unwrap(),
+            json!({"selected":true}));
+    }
+
+    #[test]
+    fn signed_assets_can_extend_a_legacy_catalog_only_for_supported_agents() {
+        let builtin = json!({"sha256": "builtin"});
+        let catalog = json!({"adapters": {"pi": {"artifacts": [builtin]}}});
+        let version = "0.0.1.26.1225.2";
+        let signed = json!({"version": version, "sha256": "selected"});
+        assert_eq!(select_asset(&catalog, "pi", None), Ok(&builtin));
+        assert_eq!(select_asset(&catalog, "pi", Some(&signed)), Ok(&signed));
+        for agent in &IDS.session_host {
+            assert_eq!(select_asset(&catalog, agent, None), Err("not_installed"));
+            assert_eq!(select_asset(&catalog, agent, Some(&signed)), Ok(&signed));
+            let url = update_url(agent, version).unwrap();
+            assert_eq!(
+                url,
+                format!(
+                    "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-x64-v{version}.zip"
+                )
+            );
+        }
+        for agent in ["", "qoder-cn", "../pi", "cursor/extra", "arbitrary"] {
+            assert_eq!(
+                select_asset(&catalog, agent, Some(&signed)),
+                Err("unknown_agent")
+            );
+            assert!(update_url(agent, version).is_err());
+        }
+    }
+
+    fn assert_runtime(agent: &str, modules: &[&str], expanded_common: bool) {
+        let mut common = json!({
+            "name": "@rovewire-labs/common", "type": "module",
+            "exports": {
+                ".": "./dist/index.js",
+                "./gateway-transport": "./dist/gateway-transport.js",
+                "./gateway-wire": "./dist/gateway-wire.js",
+                "./json": "./dist/json.js",
+                "./manifest": "./dist/manifest.js",
+                "./session-exchange": "./dist/session-exchange.js",
+                "./live-window": "./dist/live-window.js",
+                "./contract-data": "./dist/contract-data.js",
+                "./workspace": "./dist/workspace.js",
+                "./launch-contract": "./dist/launch-contract.js"
+            }
+        });
+        if expanded_common {
+            common["exports"]["./journal"] = json!("./dist/journal.js");
+            common["exports"]["./server"] = json!("./dist/server.js");
+        }
+        let package = serde_json::to_vec(&common).unwrap();
+        let paths: Vec<_> = common["exports"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| {
+                let path = v.as_str().unwrap().strip_prefix("./").unwrap();
+                format!("node_modules/@rovewire-labs/common/{path}")
+            })
+            .collect();
+        let mut files: BTreeMap<&str, &[u8]> = BTreeMap::new();
+        files.insert("launch.mjs", b"launch");
+        let manifest = "node_modules/@rovewire-labs/common/package.json";
+        files.insert(manifest, &package);
+        let shared = paths.iter().map(String::as_str);
+        for path in shared.chain(modules.iter().copied()) {
+            files.insert(path, b"module");
+        }
+        assert!(has_runtime(agent, &files), "{agent} complete");
+        for &name in files.keys() {
+            let mut incomplete = files.clone();
+            incomplete.remove(name);
+            assert!(!has_runtime(agent, &incomplete), "{agent} missing {name}");
+            incomplete.insert(name, &[]);
+            assert!(!has_runtime(agent, &incomplete), "{agent} empty {name}");
+        }
+        // A file on disk cannot be imported via an absent or misdirected export.
+        let mut imports = vec!["./workspace", "./launch-contract"];
+        if IDS.session_host.contains(agent) {
+            imports.extend(["./journal", "./server"]);
+        }
+        for key in imports {
+            let mut invalid = common.clone();
+            invalid["exports"].as_object_mut().unwrap().remove(key);
+            let missing = serde_json::to_vec(&invalid).unwrap();
+            invalid["exports"][key] = json!("./dist/index.js");
+            let redirected = serde_json::to_vec(&invalid).unwrap();
+            let mut broken = files.clone();
+            broken.insert(manifest, &missing);
+            assert!(!has_runtime(agent, &broken), "{agent} unexported {key}");
+            broken.insert(manifest, &redirected);
+            assert!(!has_runtime(agent, &broken), "{agent} redirected {key}");
+        }
+    }
+
+    #[test]
+    fn compiled_adapters_support_original_and_expanded_common_exports() {
+        let cli_host = [
+            "index.mjs",
+            "dist/cli.js",
+            "dist/driver.js",
+            "dist/host.js",
+            "dist/installation.js",
+            "dist/journal.js",
+            "dist/native-history.js",
+            "dist/server.js",
+        ];
+        let codex = [
+            "dist/cli.js",
+            "dist/compatibility.js",
+            "dist/discovery.js",
+            "dist/host.js",
+            "dist/index.js",
+            "dist/server.js",
+        ];
+        let dsh = ["dsh-bootstrap.mjs", "dist/dsh-host.js", "dist/index.js"];
+        let pi = [
+            "dist/cli.js",
+            "dist/host.js",
+            "dist/pi/approval.js",
+            "dist/pi/discovery.js",
+            "dist/server.js",
+        ];
+        for (agent, paths) in [
+            ("codex", codex.as_slice()),
+            ("claude-code", cli_host.as_slice()),
+            ("antigravity", cli_host.as_slice()),
+            ("dsh", dsh.as_slice()),
+            ("pi", pi.as_slice()),
+        ] {
+            assert_runtime(agent, paths, false);
+            assert_runtime(agent, paths, true);
+        }
+    }
+
+    #[test]
+    fn session_hosts_need_both_connectors_and_inventory_without_an_adapter_dist() {
+        let modules = [
+            "session-host/index.mjs",
+            "session-host/installation.mjs",
+            "session-host/inventory.mjs",
+            "session-host/host.mjs",
+            "session-host/pool.mjs",
+            "session-host/turn.mjs",
+            "session-host/changes.mjs",
+            "session-host/controls.mjs",
+            "session-host/interactions.mjs",
+            "session-host/rpc.mjs",
+            "session-host/acp.mjs",
+            "session-host/acp-config.mjs",
+            "session-host/acp-events.mjs",
+            "session-host/acp-interactions.mjs",
+            "session-host/zcode.mjs",
+            "session-host/zcode-rpc.mjs",
+            "session-host/zcode-projection.mjs",
+        ];
+        for agent in &IDS.session_host {
+            assert_runtime(agent, &modules, true);
+        }
+    }
 
     #[test]
     fn checks_minimum_node_before_install() {

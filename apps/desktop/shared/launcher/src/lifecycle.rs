@@ -159,8 +159,13 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                             Ok(Some(file)) => match method.as_str() {
                                                 "picker.workspace" => Ok(json!({"path":file})),
                                                 "picker.adapter" => {
-                                                    selection = Some((agent, file));
-                                                    Ok(json!({"selected":true}))
+                                                    let picked = crate::adapters::offline_selection(
+                                                        &agent, &file, !params["asset"].is_null()
+                                                    );
+                                                    if picked.is_ok() {
+                                                        selection = Some((agent, file));
+                                                    }
+                                                    picked
                                                 }
                                                 _ => Ok(json!(crate::discovery::scan(
                                                     &platform,

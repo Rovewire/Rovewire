@@ -4,8 +4,6 @@ use std::{
     fs,
 };
 
-const ADAPTER_VERSION: &str = "0.0.1.26.1224.1";
-
 fn isolated() -> io::Result<Windows> {
     let mut os = Windows::new()?;
     os.sid.push_str(&format!(
@@ -54,6 +52,14 @@ impl DesktopPlatform for Harness {
             net::TcpListener,
         };
         let filename = url.rsplit('/').next().unwrap();
+        let (_, version) = filename.split_once("-windows-x64-v").unwrap();
+        let version = version.strip_suffix(".zip").unwrap();
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{filename}"
+            )
+        );
         let bytes = fs::read(self.data.join(filename))?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
@@ -171,56 +177,6 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires the five pinned ZIPs in ROVEWIRE_TEST_ADAPTERS"]
-fn verified_offline_packages_reject_damage_and_repair() -> io::Result<()> {
-    use rovewire_desktop_launcher::adapters::acquire;
-    let os = isolated()?;
-    let source = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_ADAPTERS").unwrap());
-    let tmp = tempfile::tempdir()?;
-    for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
-        let zip = source.join(format!("{agent}-windows-x64-v{ADAPTER_VERSION}.zip"));
-        let run = |file: Option<&Path>| {
-            acquire(&os, tmp.path(), agent, file.is_some(), file, |_, _| Ok(()))
-        };
-        let mut bytes = fs::read(&zip)?;
-        bytes[20] ^= 1;
-        let corrupt = tmp.path().join("bad.zip");
-        fs::write(&corrupt, &bytes)?;
-        assert_eq!(run(Some(&corrupt)).unwrap_err(), "invalid_package");
-        let http = Harness {
-            os: isolated()?,
-            data: source.clone(),
-            opens: Cell::new(0),
-            descendant: RefCell::new(None),
-        };
-        if agent == "dsh" {
-            let failure = acquire(&http, tmp.path(), agent, true, None, |_, _| {
-                Err(io::ErrorKind::Interrupted.into())
-            });
-            assert_eq!(failure.unwrap_err(), "cancelled");
-            assert_eq!(run(None).unwrap_err(), "not_installed");
-        }
-        let mut received = 0;
-        let online = acquire(&http, tmp.path(), agent, true, None, |n, total| {
-            assert!(n > received && n <= total);
-            received = n;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(received, bytes.len());
-        let result = run(Some(&zip)).unwrap();
-        assert_eq!(online, result);
-        assert_eq!(result, run(None).unwrap());
-        let entry = Path::new(result["adapter"].as_str().unwrap());
-        assert!(entry.is_file());
-        fs::write(entry.with_file_name("extra.js"), "unexpected")?;
-        assert_eq!(run(None).unwrap_err(), "invalid_package");
-        assert_eq!(result, run(Some(&zip)).unwrap());
-    }
-    Ok(())
-}
-
-#[test]
 fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     use rovewire_desktop_launcher::discovery::scan;
     let os = isolated()?;
@@ -253,57 +209,420 @@ fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a signed release fixture in ROVEWIRE_TEST_UPDATES and pinned ZIPs"]
-fn updates_isolate_versions_and_bind_manifest() -> io::Result<()> {
-    use rovewire_desktop_launcher::adapters::{acquire, acquire_selected};
-    let mut http = Harness::worker()?;
-    http.data = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_UPDATES").unwrap());
-    let source = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_ADAPTERS").unwrap());
-    use rovewire_desktop_launcher::platform::Metadata;
-    let envelope: Metadata = fs::read_to_string(http.data.join("index.json"))?
-        .parse()
-        .unwrap();
-    let payload: Metadata = envelope["payload"].as_str().unwrap().parse().unwrap();
-    let tmp = tempfile::tempdir()?;
-    for agent in ["pi", "codex", "claude-code", "antigravity", "dsh"] {
-        let zip = source.join(format!("{agent}-windows-x64-v{ADAPTER_VERSION}.zip"));
-        let old = acquire(&http, tmp.path(), agent, true, Some(&zip), |_, _| Ok(())).unwrap();
-        let asset = &payload["adapters"][agent];
-        let install = |value: &Metadata, file: Option<&Path>| {
-            acquire_selected(&http, tmp.path(), agent, true, file, Some(value), |_, _| {
-                Ok(())
+mod adapter_installation {
+    use super::*;
+    use rovewire_desktop_launcher::{
+        adapters::{acquire, acquire_selected},
+        platform::Metadata,
+    };
+
+    fn catalog() -> Metadata {
+        include_str!("../../../shared/launcher/rules/catalog.json")
+            .parse()
+            .unwrap()
+    }
+
+    fn published_dir() -> PathBuf {
+        std::env::var_os("ROVEWIRE_TEST_ADAPTERS")
+            .expect("directory containing the pinned Windows ZIPs")
+            .into()
+    }
+
+    fn archive(dir: &Path, agent: &str, version: &str) -> PathBuf {
+        dir.join(format!("{agent}-windows-x64-v{version}.zip"))
+    }
+
+    #[test]
+    fn online_install_requires_a_verified_selection() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut http = Harness::worker()?;
+        http.data = tmp.path().to_owned();
+        let catalog = catalog();
+        let ids: Metadata = include_str!("../../../../../scripts/distribution/adapter-ids.json")
+            .parse()
+            .unwrap();
+        let online = |id| acquire(&http, tmp.path(), id, true, None, |_, _| unreachable!());
+        for group in ["legacy", "session_host"] {
+            for id in ids[group].as_array().unwrap() {
+                let id = id.as_str().unwrap();
+                let pinned = catalog["adapters"].get(id).is_some();
+                if group == "legacy" {
+                    assert!(pinned, "missing published pin for {id}");
+                }
+                let expected = if pinned {
+                    "invalid_package"
+                } else {
+                    "not_installed"
+                };
+                assert_eq!(online(id), Err(expected), "{id}");
+            }
+        }
+        assert_eq!(online("qoder-cn"), Err("unknown_agent"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the pinned ZIPs in ROVEWIRE_TEST_ADAPTERS"]
+    fn published_verified_offline_packages_reject_damage_and_repair() -> io::Result<()> {
+        let os = isolated()?;
+        let source = published_dir();
+        let tmp = tempfile::tempdir()?;
+        let catalog = catalog();
+        let version = catalog["catalog_version"].as_str().unwrap();
+        for agent in catalog["adapters"].as_object().unwrap().keys() {
+            let zip = archive(&source, agent, version);
+            let run = |file: Option<&Path>| {
+                acquire(&os, tmp.path(), agent, file.is_some(), file, |_, _| Ok(()))
+            };
+            let mut bytes = fs::read(&zip)?;
+            bytes[20] ^= 1;
+            let corrupt = tmp.path().join("bad.zip");
+            fs::write(&corrupt, &bytes)?;
+            assert_eq!(run(Some(&corrupt)), Err("invalid_package"), "{agent}");
+            assert_eq!(run(None), Err("not_installed"), "{agent}");
+            let result = run(Some(&zip)).unwrap();
+            assert_eq!(result["adapter_version"], version);
+            assert_eq!(result, run(None).unwrap());
+            let entry = Path::new(result["adapter"].as_str().unwrap());
+            assert!(entry.metadata()?.permissions().readonly());
+            let extra = entry.with_file_name("extra.js");
+            fs::write(&extra, "unexpected")?;
+            assert_eq!(run(None), Err("invalid_package"));
+            assert_eq!(result, run(Some(&zip)).unwrap());
+            assert!(!extra.exists());
+            assert_eq!(result, run(None).unwrap());
+        }
+        Ok(())
+    }
+
+    // Use the service's Ed25519 verifier and receipt reader. Rust receives the
+    // same selections as adapter.install and adapter.verify, never raw index data.
+    const SELECT_RELEASE: &str = r#"
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
+import { AdapterUpdates } from '../shared/service/adapter-updates.mjs';
+import { AGENT_IDS, SESSION_HOST_IDS, catalogAgentIds } from '../../../scripts/distribution/adapter-catalog.mjs';
+
+const [kind, dir] = process.argv.slice(1);
+const catalog = JSON.parse(readFileSync('../shared/launcher/rules/catalog.json'));
+const node = JSON.parse(readFileSync('../../../scripts/distribution/node-windows-x64.json'));
+const pinned = catalogAgentIds(catalog, catalog.catalog_version);
+const expected = kind === 'published' ? pinned : AGENT_IDS;
+const known = new Set(AGENT_IDS);
+const production = readFileSync('../shared/update-public-keys/adapter-index-public.pem');
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const testKey = publicKey.export({ type: 'spki', format: 'pem' });
+function signed(adapters) {
+  const payload = JSON.stringify({ format: 'rovewire-windows-x64-r3-v1', adapters });
+  return { payload, signature: sign(null, Buffer.from(payload), privateKey).toString('base64') };
+}
+function describe(bytes, version) {
+  return { version, notes: 'Installation fixture', size_bytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+function nextVersion(baseline) {
+  const parts = baseline.split('.').map(Number);
+  const index = parts.findLastIndex(part => part < 999999);
+  assert.ok(index >= 0);
+  parts[index]++;
+  return parts.join('.');
+}
+
+// A complete ZIP32 STORE archive, including CRCs and a central directory.
+// Fixture modules are inert. No downloaded package is ever executed.
+function storedZip(files) {
+  const local = [], central = [];
+  let offset = 0;
+  for (const [name, content] of files) {
+    const path = Buffer.from(name), data = Buffer.from(content);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x2821, 12);
+    header.writeUInt32LE(crc32(data), 14);
+    header.writeUInt32LE(data.length, 18);
+    header.writeUInt32LE(data.length, 22);
+    header.writeUInt16LE(path.length, 26);
+    const record = Buffer.alloc(46);
+    record.writeUInt32LE(0x02014b50);
+    record.writeUInt16LE(20, 4);
+    header.copy(record, 6, 4);
+    record.writeUInt32LE(offset, 42);
+    local.push(header, path, data);
+    central.push(record, path);
+    offset += header.length + path.length + data.length;
+  }
+  const directory = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(files.size, 8);
+  end.writeUInt16LE(files.size, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, directory, end]);
+}
+
+function fixtureZip(id, version) {
+  const manifest = { schema_version: 1, agent_id: id, adapter_id: id, version, platform: 'windows',
+    arch: 'x64', entry: 'launch.mjs', protocol_revision: 3, launch_contract: 1,
+    runtime: 'node', min_node_version: node.version };
+  const files = new Map([
+    ['adapter.json', JSON.stringify(manifest)],
+    ['package.json', JSON.stringify({ version, type: 'module', main: './launch.mjs' })],
+    ['launch.mjs', 'export {};'],
+  ]);
+  const common = { name: '@rovewire-labs/common', type: 'module', version, exports: {} };
+  const prefix = 'node_modules/@rovewire-labs/common/';
+  for (const name of ['index', 'contract-data', 'workspace', 'launch-contract', 'journal', 'server']) {
+    const path = 'dist/' + name + '.js';
+    common.exports[name === 'index' ? '.' : './' + name] = './' + path;
+    files.set(prefix + path, 'export {};');
+  }
+  files.set(prefix + 'package.json', JSON.stringify(common));
+  if (SESSION_HOST_IDS.includes(id)) {
+    for (const name of ['acp-config', 'acp-events', 'acp-interactions', 'acp', 'changes', 'controls',
+      'host', 'index', 'installation', 'interactions', 'inventory', 'pool', 'rpc', 'turn',
+      'zcode-projection', 'zcode-rpc', 'zcode']) {
+      files.set('session-host/' + name + '.mjs', 'export {};');
+    }
+  } else {
+    const modules = {
+      codex: ['cli', 'index', 'discovery', 'compatibility', 'host', 'server'],
+      pi: ['cli', 'pi/discovery', 'pi/approval', 'host', 'server'],
+      dsh: ['index', 'dsh-host'],
+    };
+    const cli = ['cli', 'installation', 'host', 'server', 'driver', 'native-history', 'journal'];
+    for (const name of modules[id] ?? cli) files.set('dist/' + name + '.js', 'export {};');
+    if (!modules[id]) files.set('index.mjs', 'export {};');
+    if (id === 'dsh') files.set('dsh-bootstrap.mjs', 'export {};');
+  }
+  return storedZip(files);
+}
+
+let key = production, envelope;
+if (kind === 'generated') {
+  const version = nextVersion(catalog.catalog_version);
+  const adapters = {};
+  for (const id of expected) {
+    const bytes = fixtureZip(id, version);
+    writeFileSync(join(dir, id + '-windows-x64-v' + version + '.zip'), bytes, { flag: 'wx' });
+    adapters[id] = describe(bytes, version);
+  }
+  key = testKey;
+  envelope = signed(adapters);
+} else {
+  // A controlled external release may have an independently supplied test
+  // key. Never take a key from an index, the ZIP directory, or a failed retry.
+  if (kind === 'external' && process.env.ROVEWIRE_TEST_UPDATE_PUBLIC_KEY) {
+    key = readFileSync(process.env.ROVEWIRE_TEST_UPDATE_PUBLIC_KEY);
+  }
+  const raw = readFileSync(join(dir, 'index.json'));
+  assert.ok(raw.length <= 65536);
+  envelope = JSON.parse(raw);
+}
+
+const records = new Map();
+const manager = { connections: {}, changed() {}, read: name => records.get(name),
+  save: (name, record) => records.set(name, structuredClone(record)) };
+const updates = new AdapterUpdates(manager, known, [key], async () => JSON.stringify(envelope));
+const selected = {}, restored = {};
+for (const id of expected) {
+  const choice = await updates.firstInstall(id);
+  assert.deepEqual(updates.offlineInstall(id, envelope), choice);
+  selected[id] = choice.asset;
+  updates.select(id, choice);
+  manager.connections[id] = { adapter_version: choice.asset.version };
+}
+assert.equal(updates.catalog.size, expected.length);
+const restart = new AdapterUpdates(manager, known, [key]);
+for (const id of expected) {
+  restored[id] = restart.selectedAsset(id);
+  assert.deepEqual(restored[id], selected[id]);
+}
+
+const target = expected.includes('cursor') ? 'cursor' : 'codex';
+const signature = Buffer.from(envelope.signature, 'base64');
+signature[0] ^= 1;
+const forged = { ...envelope, signature: signature.toString('base64') };
+const bad = new AdapterUpdates(manager, known, [key], async () => JSON.stringify(forged));
+await assert.rejects(bad.firstInstall(target), /invalid_index/);
+assert.throws(() => bad.offlineInstall(target, forged), /invalid_index/);
+records.get('update-' + target).current = forged;
+const damaged = new AdapterUpdates(manager, known, [key]);
+assert.equal(damaged.installed.has(target), false);
+if (kind === 'generated') {
+  assert.throws(() => damaged.selectedAsset(target), { code: 'invalid_package' });
+}
+
+// Sign each mismatch before selection. Only the dsh case has the wrong
+// digest. The other three exercise the archive and manifest checks.
+const invalid = signed({
+  codex: describe(Buffer.from('PK\x03\x04'), selected.codex.version),
+  'claude-code': selected.antigravity,
+  pi: { ...selected.pi, version: nextVersion(selected.pi.version) },
+  dsh: { ...selected.dsh, sha256: '0'.repeat(64) },
+});
+const fixture = new AdapterUpdates({ connections: {} }, known, [testKey]);
+const rejected = {};
+for (const id of ['codex', 'claude-code', 'pi', 'dsh']) {
+  rejected[id] = fixture.offlineInstall(id, invalid).asset;
+}
+const pinnedOnly = new AdapterUpdates({ connections: {} }, known, [production]);
+assert.throws(() => pinnedOnly.offlineInstall('codex', invalid), /invalid_index/);
+process.stdout.write(JSON.stringify({ selected, restored, rejected }));
+"#;
+
+    fn selections(kind: &str, source: &Path) -> io::Result<Metadata> {
+        let node = std::env::var_os("ROVEWIRE_TEST_NODE").expect("absolute path to node.exe");
+        let output = std::process::Command::new(node)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--input-type=module", "--eval", SELECT_RELEASE, "--", kind])
+            .arg(source)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{kind} selection verification failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout).unwrap().parse().unwrap())
+    }
+
+    #[test]
+    #[ignore = "requires ROVEWIRE_TEST_NODE and ROVEWIRE_TEST_ADAPTERS with ZIPs and index.json"]
+    fn signed_published_packages_match_builtin_pins() -> io::Result<()> {
+        exercise_release("published", published_dir(), None)
+    }
+
+    #[test]
+    #[ignore = "requires ROVEWIRE_TEST_NODE, optional signed 15-agent ROVEWIRE_TEST_UPDATES"]
+    fn updates_isolate_versions_and_bind_manifest() -> io::Result<()> {
+        let generated = tempfile::tempdir()?;
+        let supplied = std::env::var_os("ROVEWIRE_TEST_UPDATES").filter(|s| !s.is_empty());
+        let (kind, source) = match supplied {
+            Some(path) => ("external", PathBuf::from(path)),
+            None => ("generated", generated.path().to_owned()),
+        };
+        let prior = std::env::var_os("ROVEWIRE_TEST_ADAPTERS")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        exercise_release(kind, source, prior.as_deref())
+    }
+
+    fn exercise_release(kind: &str, source: PathBuf, prior: Option<&Path>) -> io::Result<()> {
+        let mut http = Harness::worker()?;
+        http.data = source;
+        let release = selections(kind, &http.data)?;
+        let selected = release["selected"].as_object().unwrap();
+        let catalog = catalog();
+        let pins = catalog["adapters"].as_object().unwrap();
+        let baseline = catalog["catalog_version"].as_str().unwrap();
+        if kind == "published" {
+            assert_eq!(selected.len(), pins.len());
+        } else {
+            assert_eq!(selected.len(), 15);
+        }
+        let tmp = tempfile::tempdir()?;
+        let data = tmp.path();
+        let import = |root: &Path, id: &str, asset: &Metadata, zip: &Path| {
+            acquire_selected(&http, root, id, true, Some(zip), Some(asset), |_, _| {
+                unreachable!("offline imports must not download")
             })
         };
-        let mut wrong = asset.clone();
-        wrong["sha256"] = "0".repeat(64).into();
-        assert_eq!(install(&wrong, None).unwrap_err(), "invalid_package");
-        let path = http.data.join(format!(
-            "{agent}-windows-x64-v{}.zip",
-            asset["version"].as_str().unwrap()
-        ));
-        wrong = asset.clone();
-        wrong["version"] = "9.9.9.9.9.9".into();
-        assert_eq!(install(&wrong, Some(&path)).unwrap_err(), "invalid_package");
-        let new = install(asset, None).unwrap();
-        assert_ne!(old["adapter"], new["adapter"]);
-        assert_eq!(
-            new,
-            acquire_selected(
-                &http,
-                tmp.path(),
-                agent,
-                false,
-                None,
-                Some(asset),
-                |_, _| Ok(())
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            old,
-            acquire(&http, tmp.path(), agent, false, None, |_, _| Ok(())).unwrap()
-        );
+        let rejected = &release["rejected"];
+        let broken = data.join("truncated.zip");
+        fs::write(&broken, b"PK\x03\x04")?;
+        let original = |id: &str| archive(&http.data, id, selected[id]["version"].as_str().unwrap());
+        for (id, path) in [
+            ("codex", broken),
+            ("claude-code", original("antigravity")),
+            ("pi", original("pi")),
+        ] {
+            let bytes = fs::read(&path)?;
+            let asset = &rejected[id];
+            assert_eq!(asset["size_bytes"], bytes.len());
+            assert_eq!(asset["sha256"], http.sha256(&bytes)?);
+            assert_eq!(import(data, id, asset, &path), Err("invalid_package"), "{id}");
+        }
+        let bad_digest = &rejected["dsh"];
+        assert_ne!(bad_digest["sha256"], selected["dsh"]["sha256"]);
+        let mut received = 0;
+        let result = acquire_selected(&http, data, "dsh", true, None, Some(bad_digest), |n, _| {
+            received = n;
+            Ok(())
+        });
+        assert_eq!(bad_digest["size_bytes"], received);
+        assert_eq!(result, Err("invalid_package"));
+        assert_eq!(fs::read_dir(data.join("adapters"))?.count(), 0);
+
+        let offline = tempfile::tempdir()?;
+        for (agent, asset) in selected {
+            let version = asset["version"].as_str().unwrap();
+            let zip = original(agent);
+            let builtin = |file: Option<&Path>| {
+                acquire(&http, data, agent, file.is_some(), file, |_, _| Ok(()))
+            };
+            let pin = &catalog["adapters"][agent]["artifacts"][0];
+            if kind == "published" {
+                assert_eq!(version, baseline);
+                assert_eq!(asset["sha256"], pin["sha256"], "{agent}");
+                assert_eq!(asset["size_bytes"], pin["size_bytes"], "{agent}");
+            } else if !pins.contains_key(agent) {
+                assert_eq!(builtin(Some(&zip)), Err("not_installed"), "{agent}");
+            } else if pin["sha256"] != asset["sha256"] {
+                assert_eq!(builtin(Some(&zip)), Err("invalid_package"), "{agent}");
+            }
+            let old = prior
+                .filter(|_| pins.contains_key(agent))
+                .map(|dir| builtin(Some(&archive(dir, agent, baseline))).unwrap());
+
+            let verify = |root: &Path| {
+                let receipt = &release["restored"][agent];
+                acquire_selected(&http, root, agent, false, None, Some(receipt), |_, _| {
+                    unreachable!("receipt recovery must not download")
+                })
+            };
+            // Prove a first offline import can succeed without an online cache.
+            let imported = import(offline.path(), agent, asset, &zip).unwrap();
+            assert_eq!(imported["adapter_version"], version);
+            assert_eq!(verify(offline.path()).unwrap(), imported);
+
+            let size = asset["size_bytes"].as_u64().unwrap() as usize;
+            if agent == "dsh" && old.is_none() {
+                let cancelled =
+                    acquire_selected(&http, data, agent, true, None, Some(asset), |_, _| {
+                        Err(io::ErrorKind::Interrupted.into())
+                    });
+                assert_eq!(cancelled, Err("cancelled"));
+                assert_eq!(verify(data), Err("not_installed"));
+            }
+            let mut received = 0;
+            let online = acquire_selected(&http, data, agent, true, None, Some(asset), |n, total| {
+                assert_eq!(total, size);
+                assert!(n > received && n <= total);
+                received = n;
+                Ok(())
+            })
+            .unwrap_or_else(|code| panic!("{agent} online install: {code}"));
+            assert_eq!(received, size);
+            assert_eq!(online["adapter_version"], version);
+            let entry = Path::new(online["adapter"].as_str().unwrap());
+            let dest = data.join("adapters").join(asset["sha256"].as_str().unwrap());
+            assert_eq!(entry, dest.join("launch.mjs"));
+            assert!(entry.is_file());
+            assert_eq!(verify(data).unwrap(), online);
+            if let Some(old) = old {
+                if pin["sha256"] != asset["sha256"] {
+                    assert_ne!(old["adapter"], online["adapter"]);
+                }
+                assert_eq!(builtin(None).unwrap(), old);
+            } else if kind == "published" {
+                assert_eq!(builtin(None).unwrap(), online);
+            } else if !pins.contains_key(agent) {
+                assert_eq!(builtin(None), Err("not_installed"), "{agent}");
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
