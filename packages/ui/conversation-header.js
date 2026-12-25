@@ -101,7 +101,7 @@ export function createConversationHeader(callbacks) {
 
     const linked = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected;
     const waiting = session.summary?.count || session.pending?.length || session.pendingKinds?.length;
-    const status = !store.sseConnected ? '正在重连' : !linked ? '未连接' :
+    const status = !store.sseConnected ? '正在重连' : store.selectingSession ? '正在切换' : !linked ? '未连接' :
       store.cancelling.has(key) ? '正在停止' : waiting ? '待处理' : session.running ? '运行中' : '';
     if (state.textContent !== status) state.textContent = status;
     indicator.hidden = !status;

@@ -365,6 +365,7 @@ function createTabList(select) {
 function markSelected(bar, tab) {
   for (const button of bar.children) {
     const selected = button.dataset.tab === tab;
+    if (button.getAttribute('aria-selected') === String(selected)) continue;
     button.setAttribute('aria-selected', String(selected));
     button.tabIndex = selected ? 0 : -1;
   }
@@ -394,10 +395,11 @@ export function createConversationTabs(timeline, select) {
     const tab = store.mainTab;
     const changed = lastTab !== tab || lastKey !== store.activeKey;
     markSelected(bar, tab);
-    bar.hidden = tab === 'chat';
-    protocol.title = gapCount ? `协议与时序（含 ${gapCount} 条已隔离适配记录）` : '协议与时序';
-    timeline.inert = tab !== 'chat';
-    details.hidden = tab === 'chat';
+    bar.toggleAttribute('hidden', tab === 'chat');
+    const title = gapCount ? `协议与时序（含 ${gapCount} 条已隔离适配记录）` : '协议与时序';
+    if (protocol.title !== title) protocol.title = title;
+    timeline.toggleAttribute('inert', tab !== 'chat');
+    details.toggleAttribute('hidden', tab === 'chat');
     if (details.hidden) {
       if (changed) details.replaceChildren();
     } else {
@@ -475,15 +477,17 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     }
     markSelected(bar, tab);
     const files = bar.querySelector('[data-tab="files"]');
-    if (files) files.textContent = store.inbox.length ? '文件 (' + store.inbox.length + ')' : '文件';
+    const fileLabel = store.inbox.length ? '文件 (' + store.inbox.length + ')' : '文件';
+    if (files && files.textContent !== fileLabel) files.textContent = fileLabel;
     const changed = entering || lastTab !== tab;
-    const scroll = changed ? 0 : content.scrollTop;
-    if (tabbed) content.setAttribute('aria-labelledby', 'tab-' + tab);
-    else content.removeAttribute('aria-labelledby');
+    if (changed) {
+      if (tabbed) content.setAttribute('aria-labelledby', 'tab-' + tab);
+      else content.removeAttribute('aria-labelledby');
+    }
     const body = tabs[tab].body(store);
     if (body !== content.firstElementChild) content.replaceChildren(body);
-    content.scrollTop = scroll;
     if (changed) {
+      if (lastTab) content.scrollTop = 0;
       if (!entering) reveal(content, 'translateY(4px)', true);
       const target = tabbed ? bar.querySelector('[aria-selected="true"]') : store.settingsOpen ? back : close;
       // Automatically docking the summary must not steal focus from the composer.

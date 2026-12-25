@@ -921,6 +921,30 @@ export function createConversationView(rootEl, callbacks) {
     if (store.mainTab !== 'chat') conversationTabs.render(store, transcript.gapCount);
   }
 
+  // Leave the previous transcript and its scroll anchor alone while opening
+  // a session. The heading shows progress and the old editor is noninteractive.
+  function beginSelection(store) {
+    if (!stageMounted || !store.activeKey || lastRenderedSessionKey !== store.activeKey) return render(store);
+    composerHostEl.closest('.composer-dock').inert = true;
+    if (textareaEl) textareaEl.disabled = true;
+    refreshSessionHint(store);
+  }
+
+  // The optional lookup can finish after the reader has started typing.
+  // A new provider label should not refresh a transcript or its pending forms.
+  function refreshModel(store) {
+    const session = store.sessions.get(store.activeKey);
+    if (!session || !stageMounted || session.key !== lastRenderedSessionKey) return;
+    if (store.modelPopoverOpen) return render(store);
+    const control = composerHostEl.querySelector('.model-thinking-group, .model-readonly-chip');
+    if (!control) return;
+    const next = renderModelControl(session, store);
+    if (control.isEqualNode(next)) return;
+    const focused = control.contains(document.activeElement);
+    control.replaceWith(next);
+    if (focused) next.querySelector('button')?.focus({ preventScroll: true });
+  }
+
   function renderLive(store) {
     const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
     if (!session || !stageMounted || lastRenderedSessionKey !== session.key) {
@@ -969,8 +993,8 @@ export function createConversationView(rootEl, callbacks) {
     // Retain navigation if the gateway disconnects. A stale binding must not
     // accept edits, invoke tools or acknowledge a pending request.
     const offline = !store.bindingReady;
-    conversationTabs.body.inert = offline;
-    composerHostEl.closest('.composer-dock').inert = offline;
+    conversationTabs.body.toggleAttribute('inert', offline);
+    composerHostEl.closest('.composer-dock').toggleAttribute('inert', offline || store.selectingSession);
 
     const gapCount = transcript.update(session, store);
     header.update(session, store);
@@ -1069,5 +1093,5 @@ export function createConversationView(rootEl, callbacks) {
     return transcript?.locateEvent(target) ?? false;
   }
 
-  return { render, renderLive, renderTrigger, refreshSessionHint, focusComposer, getTextarea, scrollToBottom, locateMessage, locateEvent };
+  return { render, renderLive, renderTrigger, beginSelection, refreshSessionHint, refreshModel, focusComposer, getTextarea, scrollToBottom, locateMessage, locateEvent };
 }

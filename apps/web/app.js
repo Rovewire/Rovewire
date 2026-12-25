@@ -83,13 +83,14 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => store.flushDrafts());
 
-function renderAll() {
+function renderAll({ opening = false } = {}) {
   connectionView.sync(store.status);
   workbench.sync();
   visibility();
   sidebarView.render(store);
   settingsView.render(store);
-  conversationView.render(store);
+  if (opening) conversationView.beginSelection(store);
+  else conversationView.render(store);
   diagnosticsDrawer.render(store);
 }
 
@@ -217,7 +218,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       error: err.message || err.code || 'unknown_error',
     });
   }
-  if (store.activeKey === sessionKey) conversationView.render(store);
+  if (store.activeKey === sessionKey) conversationView.refreshModel(store);
 }
 
 async function loadSessionPermissions(sessionKey, force = false) {
@@ -511,16 +512,17 @@ async function selectSession(host, action, request, tab) {
   workbench.resetPanels();
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
-  renderAll();
-  const opening=action==='打开';
-  const signal=opening ? AbortSignal.timeout(150000) : undefined;
-  const slow=opening && setTimeout(()=>{
+  const opening = action === '打开';
+  const signal = opening ? AbortSignal.timeout(150000) : undefined;
+  const slow = opening && setTimeout(() => {
     if (gen!==store.selectionGen) return;
     store.notice={kind:'info',text:'正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…'};
     renderAll();
   },4000);
   try {
-    const { session } = await request(signal);
+    const result = request(signal);
+    renderAll({ opening });
+    const { session } = await result;
     if (gen !== store.selectionGen) return;
     if (!session?.key) throw new Error('会话不可用');
     store.selectingSession = false;
