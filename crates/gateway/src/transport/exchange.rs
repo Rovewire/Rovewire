@@ -180,6 +180,20 @@ fn restrict_state_kinds(manifest: &mut Value, request_profile: Option<&Value>) {
     }
 }
 
+fn finish_projection(m: &mut Value, before: &str, request_profile: Option<&Value>) {
+    restrict_state_kinds(m, None);
+    let after = Journal::fingerprint(m);
+    if after != before {
+        m["profile_epoch"] = json!(after);
+    }
+    // The old snapshot can withhold fields for this single state.wait
+    // response. This transient omission must not mint an epoch that the
+    // very next write will reject against the current discovery profile.
+    if request_profile.is_some() {
+        restrict_state_kinds(m, request_profile);
+    }
+}
+
 impl Runtime {
     pub(super) fn open(path: &Path, registry: Registry) -> Result<Self, GatewayError> {
         Ok(Self {
@@ -366,11 +380,7 @@ impl Route<'_> {
                             | "request.lookup"
                     ))
         });
-        restrict_state_kinds(m, request_profile);
-        let after = Journal::fingerprint(m);
-        if after != before {
-            m["profile_epoch"] = json!(after)
-        }
+        finish_projection(m, &before, request_profile);
     }
     async fn describe(&self, c: &LocalConnection, h: &str, x: &Exchange) -> R<Value> {
         c.probe(self.link.conn.remote_id()).await.map_err(code)?;
@@ -1211,8 +1221,24 @@ impl Route<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::restrict_state_kinds;
+    use super::{Journal, finish_projection, restrict_state_kinds};
     use serde_json::json;
+
+    #[test]
+    fn controls_discovered_during_a_wait_keep_the_next_writable_epoch() {
+        let prior = json!({"operations":{"mode.list":{"enabled":false}}});
+        let mut next = json!({"profile_epoch":"next","operations":{
+            "mode.list":{"enabled":true},
+            "state.wait":{"kinds":["session.mode","session.state"]},
+            "state.read":{"kinds":["session.mode","session.state"]}
+        }});
+        let before = Journal::fingerprint(&next);
+        finish_projection(&mut next, &before, Some(&prior));
+        assert_eq!(next["profile_epoch"], "next");
+        for op in ["state.read", "state.wait"] {
+            assert_eq!(next["operations"][op]["kinds"], json!(["session.state"]));
+        }
+    }
 
     #[test]
     fn state_kinds_preserve_public_keys_and_controls_readable_in_both_profiles() {
