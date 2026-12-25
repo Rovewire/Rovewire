@@ -11,9 +11,14 @@ test('default palette uses the selected scheme and retains separate color choice
   const dark = resolveAppearance('system', prefs, { dark: true });
   assert.equal(light.variables.accent, '#17547b');
   assert.equal(dark.variables.accent, '#3169c7');
-  assert.equal(dark.variables['surface-l0'], '#191919');
-  assert.equal(dark.variables['surface-l1'], '#1c1c1c');
-  assert.equal(dark.variables['composer-fill'], '#363636');
+  assert.equal(dark.variables['surface-l0'], '#0d0d0e');
+  assert.equal(dark.variables['surface-l1'], '#19191a');
+  assert.equal(dark.variables['surface-l2'], '#222223');
+  assert.equal(dark.variables['surface-l3'], '#2c2c2c');
+  assert.equal(dark.variables['accent-bright'], '#8bb6ff');
+  assert.equal(dark.variables['composer-fill'], '#202020');
+  assert.equal(light.variables['composer-fill'], '#f5f5f5');
+  assert.equal(resolveAppearance('dark', { ...prefs, preset: 'neutral' }).variables['surface-l0'], '#191919');
   assert.equal(resolveAppearance('light', prefs, { dark: true }).scheme, 'light');
   assert.equal(resolveAppearance('dark', prefs, { dark: false }).scheme, 'dark');
   assert.equal(resolveAppearance('light', defaultAppearance).variables.accent, '#285fc2');
@@ -94,7 +99,7 @@ test('appearance tracks system changes once; storage failures do not prevent liv
   const dark = targets.get('(prefers-color-scheme: dark)');
   dark.matches = true;
   dark.dispatchEvent(new Event('change'));
-  assert.equal(styles.get('--surface-l0'), '#191919');
+  assert.equal(styles.get('--surface-l0'), '#0d0d0e');
   assert.equal(root.dataset.theme, undefined);
   applyAppearance('light');
   assert.equal(targets.get('(prefers-color-scheme: dark)'), dark);

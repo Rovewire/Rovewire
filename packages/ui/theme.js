@@ -1,11 +1,31 @@
 // Only the known options below are allowed to reach style properties. A theme
 // file never carries CSS, URLs, environment details or session information.
 export const presets = {
-  glacier: ['Rovewire',      ['#ffffff', '#171717', '#285fc2'], ['#191919', '#f2f2f2', '#3169c7']],
+  glacier: ['Rovewire',      ['#ffffff', '#171717', '#285fc2'], ['#0d0d0e', '#f5f5f5', '#3169c7']],
+  neutral: ['中性灰',         ['#fcfcfc', '#171717', '#515151'], ['#191919', '#f2f2f2', '#dedede']],
   tide:    ['青碧',           ['#f8fcfb', '#132626', '#0f766e'], ['#131d1e', '#e9f5f4', '#2db6a5']],
   paper:   ['暖灰',           ['#fcfaf6', '#302a26', '#95512c'], ['#211e1c', '#f4efe6', '#d99266']],
   mist:    ['冷灰',           ['#f7f9fc', '#192331', '#475980'], ['#171c25', '#e6ebf5', '#88a7da']],
   alloy:   ['钛灰与黄',       ['#f3f3f2', '#232424', '#e4b722'], ['#1c1d1e', '#f3f2ee', '#ecc645']],
+};
+// Preserve the workbench's established ink surfaces independently of a
+// user's custom accent or font. Other palettes derive these from the canvas.
+const originalSurfaces = {
+  dark: {
+    'surface-l1': '#19191a', 'surface-l2': '#222223', 'surface-l3': '#2c2c2c',
+    'surface-active': '#323234', 'surface-user-bubble': '#2b2b2b', 'surface-code': '#202020',
+    'surface-shell': '#0d0d0e', 'composer-fill': '#202020',
+    'shadow-l2': '0 2px 5px rgb(0 0 0 / 12%)', 'shadow-l3': '0 10px 30px rgb(0 0 0 / 22%)',
+    scrim: 'rgba(6, 8, 12, 0.48)',
+  },
+  light: {
+    'surface-l1': '#f7f7f7', 'surface-l2': '#ffffff', 'surface-l3': '#ffffff',
+    'surface-active': '#e9e9e9', 'surface-user-bubble': '#efefef', 'surface-code': '#f7f7f7',
+    'surface-shell': '#f4f6f8', 'composer-fill': '#f5f5f5',
+    'shadow-l2': '0 2px 9px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%)',
+    'shadow-l3': '0 12px 32px rgb(15 23 42 / 11%), 0 2px 8px rgb(15 23 42 / 6%)',
+    scrim: 'rgba(15, 23, 42, 0.24)',
+  },
 };
 const fonts = {
   system: '"Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif',
@@ -131,7 +151,8 @@ export function resolveAppearance(mode, prefs, system = {}) {
   const canvas = adjust(wanted.background, paper, fits);
   // Interpolate from the same rounded endpoints so all intermediate
   // surfaces stay within the tested range, even on saturated backgrounds.
-  const height = dark ? 0.128 : 0.09;
+  const original = prefs.preset === 'glacier' && canvas === base;
+  const height = dark ? original ? 0.155 : 0.128 : 0.09;
   const front = adjust(mix(canvas, ink, height), canvas, fits);
   const surface = level => mix(canvas, front, level / height);
   const visible = (color, ratio = minimum) =>
@@ -190,6 +211,28 @@ export function resolveAppearance(mode, prefs, system = {}) {
     'dur-tier3-release': duration(190), 'dur-ripple': duration(330),
     'dur-page': duration(260),
   };
+  if (original) {
+    Object.assign(variables, originalSurfaces[scheme]);
+    if (!high) {
+      variables['surface-hover'] = dark ? 'rgb(255 255 255 / 5%)' : 'rgb(20 20 20 / 5%)';
+      variables['border-l1'] = dark ? 'rgb(255 255 255 / 7%)' : 'rgb(15 23 42 / 7.5%)';
+      variables['border-l2'] = dark ? 'rgb(255 255 255 / 16%)' : 'rgb(20 20 20 / 14%)';
+      variables['border-l3'] = dark ? 'rgb(255 255 255 / 20%)' : 'rgb(20 20 20 / 20%)';
+      if (wanted.foreground === foreground) {
+        variables['text-secondary'] = dark ? '#c2c2c2' : '#545454';
+        variables['text-muted'] = dark ? '#aaaaaa' : '#626262';
+        variables['shell-text'] = dark ? '#e2e7f0' : '#182230';
+        variables['shell-muted'] = dark ? '#7f8897' : '#536172';
+        variables['shell-add'] = dark ? '#6ee7b7' : '#116343';
+        variables['shell-del'] = dark ? '#fca5a5' : '#932336';
+      }
+      if (wanted.accent === accent) {
+        variables['accent-bright'] = dark ? '#8bb6ff' : '#2058d9';
+        variables['accent-hover'] = dark ? '#295eb9' : '#164ac5';
+        variables['accent-soft'] = dark ? 'rgb(129 174 255 / 12%)' : 'rgb(35 92 226 / 8%)';
+      }
+    }
+  }
   return { mode, scheme, dark, reduced, systemReduced: Boolean(system.reduced), high: Boolean(high), wanted, variables, prefs };
 }
 
