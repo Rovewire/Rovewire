@@ -9,6 +9,8 @@ import {
  * (`packages/ui/state.js`), and independent Views (`sidebar-view.js`,
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
+import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
+import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
@@ -50,7 +52,7 @@ const diagnosticsRoot = document.querySelector('#diagnostics-root');
 const filePicker = document.querySelector('#file-picker');
 
 let triggerReqId = 0;
-let catalogRequest = 0;
+const catalogPages = createCatalogPages({ store, transport, commit: applyCatalog, render: renderCatalog });
 
 applyTheme(store.theme);
 bindGlobalRipple(document);
@@ -168,49 +170,16 @@ function applyCatalog(catalog) {
     const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
     store.newWorkspaceKey = first?.key || '';
   }
+  renderCatalog();
+}
+
+function renderCatalog() {
   renderSidebarAndDrawer();
   if (!store.activeKey) conversationView.render(store);
 }
 
-async function fetchCatalog() {
-  if (!store.bindingReady) return recovery.check();
-  const request = ++catalogRequest;
-  try {
-    // Session filters must not narrow the launcher's list of available workspaces.
-    const catalog = await transport.getCatalog();
-    if (request !== catalogRequest) return;
-    applyCatalog(catalog);
-  } catch {
-    if (request !== catalogRequest) return;
-    store.catalogError = true;
-    renderSidebarAndDrawer();
-    if (!store.activeKey) conversationView.render(store);
-  }
-}
-
-async function loadMoreCatalog(hostKey, pageToken) {
-  if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
-  const catalog = store.catalog;
-  const request = catalogRequest;
-  try {
-    const nextData = await transport.getCatalog({
-      host: hostKey,
-      page: pageToken,
-    });
-    if (request === catalogRequest && store.catalog === catalog) {
-      catalog.hosts[hostKey] = nextData.hosts[hostKey];
-      const identity = s => JSON.stringify([s.host, s.workspaceId, s.nativeHandle || s.boundKey]);
-      const existingIds = new Set(catalog.sessions.map(identity));
-      for (const s of nextData.sessions || []) {
-        const id = identity(s);
-        if (!existingIds.has(id)) catalog.sessions.push(s);
-        existingIds.add(id);
-      }
-      renderSidebarAndDrawer();
-    }
-  } catch (err) {
-    if (request === catalogRequest && store.catalog === catalog) setNotice('error', `加载更多失败：${err.message}`);
-  }
+function fetchCatalog() {
+  return store.bindingReady ? catalogPages.refresh() : recovery.check();
 }
 
 async function loadSessionModels(sessionKey, force = false, page = null) {
@@ -562,6 +531,8 @@ async function selectSession(host, action, request, tab) {
   } catch (err) {
     if (gen !== store.selectionGen) return;
     store.selectingSession = false;
+    // The previously active session may have finished while its refresh was suspended.
+    if (store.activeKey) liveRefresh.request();
     const timedOut=signal?.aborted || err.code==='timeout';
     const unknown=err.code==='outcome_unknown';
     if(opening && (timedOut||unknown)){
@@ -609,6 +580,7 @@ async function updateWorkspaces(input) {
 function updateConnections(data) {
   if (!data || !store.status) return;
   store.status.connections = data;
+  catalogPages.checkAccess(store.status);
   connections.update(data);
 }
 
@@ -691,6 +663,7 @@ async function startWithFolder(host, text, selectedWorkspace) {
   } finally {
     if (current()) {
       store.selectingSession = false;
+      if (store.activeKey) liveRefresh.request();
       renderAll();
     }
   }
@@ -892,14 +865,6 @@ async function readOlderHistory(session, request) {
   }
 }
 
-async function ensureBackendCommands(key) {
-  const cached = store.commandCache.get(key);
-  if (cached) return cached;
-  const res = await transport.getCandidates(key, { kind: 'command', query: '' });
-  store.commandCache.set(key, res);
-  return res;
-}
-
 async function runLocalCommand(cmd) {
   if (cmd.host) {
     const session = store.sessions.get(store.activeKey);
@@ -950,94 +915,31 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     return setNotice('warn', err.message);
   }
 
-  // Case 1: Claimed backend command
-  if (store.claimedCommand) {
-    if (session.capabilities?.commands === false) {
-      setNotice('warn', '当前会话不支持宿主命令');
-      return;
-    }
-    const cmd = store.claimedCommand;
-    const reqId = crypto.randomUUID();
-    setNotice('info', `正在执行 /${cmd.id}${trimmed ? ' ' + trimmed : ''}…`);
-    try {
-      const res = await transport.invokeCommand(session.key, {
-        commandId: cmd.id,
-        arguments: trimmed,
-        requestId: reqId,
-      });
-      if (res.status !== 'ok') {
-        setNotice('error', `命令派发被拒绝（${res.code}）：${res.message}`);
-        return;
-      }
-      store.claimedCommand = null;
-      store.saveDraft(session.key, '');
-      setNotice('good', `命令 /${cmd.id} 已受理（状态：${res.result?.receipt?.state || 'accepted'}）`);
-      renderConversationAndDrawer();
-      void syncActiveSession();
-    } catch (err) {
-      setNotice('error', `命令 /${cmd.id} 执行失败（${err.code}）：${err.message}`);
-    }
-    return;
-  }
-
-  if (!trimmed) {
+  if (!store.claimedCommand && !trimmed) {
     if (files.length) setNotice('info', '当前宿主需要文字说明。请为附件输入一条消息。');
     return;
   }
 
-  // Case 2: Leading slash typed directly
-  if (trimmed.startsWith('/')) {
+  if (store.claimedCommand || trimmed.startsWith('/')) {
     const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-    const cmdName = match?.[1] || '';
-    const cmdArgs = (match?.[2] || '').trim();
-
-    const local = getLocalCommands().find((c) => c.id === cmdName);
+    const id = store.claimedCommand?.id || match?.[1] || '';
+    const local = !store.claimedCommand && getLocalCommands().find(cmd => cmd.id === id);
     if (local) {
       store.saveDraft(session.key, '');
       closeTriggerMenu();
-      await runLocalCommand(local);
-      return;
+      return runLocalCommand(local);
     }
-
-    if (session.capabilities?.commands === false) {
-      setNotice('warn', `当前会话不支持宿主命令，已拦截 /${cmdName}，不会发给模型`);
-      return;
-    }
-
-    const cached = await ensureBackendCommands(session.key);
-    if (!cached.supported) {
-      setNotice('warn', `${cached.message}（已拦截 /${cmdName}，未擅自发给模型）`);
-      return;
-    }
-    const found = (cached.candidates || []).find((c) => c.id === cmdName);
-    if (!found) {
-      setNotice('warn', `未知命令 /${cmdName}：不在当前宿主命令列表中，已拦截且不会发给模型。`);
-      return;
-    }
-
-    const reqId = crypto.randomUUID();
-    setNotice('info', `正在执行 /${cmdName}${cmdArgs ? ' ' + cmdArgs : ''}…`);
-    try {
-      const res = await transport.invokeCommand(session.key, {
-        commandId: cmdName,
-        arguments: cmdArgs,
-        requestId: reqId,
-      });
-      if (res.status !== 'ok') {
-        setNotice('error', `命令被拒绝（${res.code}）：${res.message}`);
-        return;
-      }
-      store.saveDraft(session.key, '');
-      closeTriggerMenu();
-      setNotice('good', `命令 /${cmdName} 已受理（状态：${res.result?.receipt?.state || 'accepted'}）`);
-      void syncActiveSession();
-    } catch (err) {
-      setNotice('error', `命令 /${cmdName} 失败（${err.code}）：${err.message}`);
-    }
-    return;
+    return dispatchHostCommand({
+      session, store, transport, id, args: (match?.[2] || '').trim(), notify: setNotice,
+      onAccepted(consumed) {
+        if (consumed) closeTriggerMenu();
+        renderConversationAndDrawer();
+        void syncActiveSession();
+      },
+    });
   }
 
-  // Case 3: Paused queue guard & explicit confirmation before sending
+  // Paused queue guard & explicit confirmation before sending
   if (session.queueRevision && !session.running) {
     if (session.queueStatus === 'unknown') {
       setNotice('warn', '当前无法确认运行时队列状态，请先点击同步刷新会话后再发送。');
@@ -1057,7 +959,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     }
   }
 
-  // Case 4: Normal message submit
+  // Normal message submit
   const key = session.key;
   if (store.sending.has(key) || session.mode === 'read') return;
   if (store.pendingRequests[key]) {
@@ -1111,7 +1013,8 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     res = await transport.submitMessage(key, payload);
   } catch (err) {
     store.sending.delete(key);
-    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
+    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) ||
+        (err.effect && err.effect !== 'none') || (err.code === 'failed' && !err.effect)) {
       if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。'+(err.code?'（'+err.code+'）':''));
       return;
     }
@@ -1189,33 +1092,33 @@ function restoreRejected(key, send) {
 
 async function handleLookupPending() {
   const key = store.activeKey;
-  const pending = key ? store.pendingRequests[key] : null;
-  if (!key || !pending) return;
+  const pending = key && store.pendingRequests[key];
+  if (!pending || !store.bindingReady) return;
+  const instance = store.status?.instance;
+  const active = () => store.activeKey === key && !store.selectingSession && store.status?.instance === instance;
   try {
     const res = await transport.lookupRequest(key, { requestId: pending.requestId });
-    if (store.pendingRequests[key] !== pending) return;
-    if (!res.lookup?.found || res.lookup.outcome?.effect === 'unknown' || !res.lookup.outcome) {
-      setNotice('warn','尚无确定回执，继续保留草稿并等待核对。');
+    if (store.pendingRequests[key] !== pending || store.status?.instance !== instance) return;
+    const result = receiptDisposition(res.lookup);
+    if (result === 'pending') {
+      if (active()) setNotice('warn', '尚无确定回执，请稍后再查。为避免重复，暂时不能重新发送。');
       return;
     }
     delete store.pendingRequests[key];
     store.savePendingRequests();
-    if (res.lookup?.found) {
-      const failed = ['failed', 'rejected'].includes(res.lookup.outcome?.state);
-      if (failed) restoreRejected(key, pending);
-      else if (!pending.queued && pending.cut) store.outgoing.set(key, pending);
-      installSnapshot(res.snapshot);
-      if (store.activeKey !== key) return;
-      setNotice(failed ? 'error' : 'good', `已找回原请求回执（状态：${res.lookup.outcome?.state || 'unknown'}，未重复发送）`);
-    } else {
-      installSnapshot(res.snapshot);
-      if (!hasUserEcho(res.snapshot.rows || [], pending)) restoreRejected(key, pending);
-      if (store.activeKey !== key) return;
-      setNotice('warn', '暂未找到回执，请核对会话记录后再决定是否重发。');
+    if (result === 'unsent') restoreRejected(key, pending);
+    else if (!pending.queued && pending.cut) {
+      if (result === 'failed-after-submit') pending.failed = true;
+      store.outgoing.set(key, pending);
     }
+    if (res.snapshot) installSnapshot(res.snapshot);
+    if (!active()) return;
+    if (result === 'unsent') setNotice('error', '原请求未生效，已保留消息内容和附件。');
+    else if (result === 'failed-after-submit') setNotice('warn', '宿主已接收原请求，但执行失败。请核对会话记录，避免重复发送。');
+    else setNotice('good', '已确认原请求送达。');
     renderAll();
   } catch (err) {
-    if (store.activeKey === key) setNotice('error', `查询回执失败（${err.code}）：${err.message}`);
+    if (active() && store.pendingRequests[key] === pending) setNotice('error', '查询回执失败。' + err.message);
   }
 }
 
@@ -1270,7 +1173,7 @@ async function handleQueueAction(key, action, itemId) {
       renderAll();
     }
   } catch (err) {
-    setNotice('error', `队列操作失败（${err.code}）：${err.message}`);
+    if (store.activeKey === key) setNotice('error', `队列操作失败（${err.code}）：${err.message}`);
   }
 }
 
@@ -1279,6 +1182,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
   if (!session || !store.bindingReady || store.activeKey !== key || store.selectingSession ||
       session.mode === 'read' || session.controls?.can_respond === false) return;
   const identity = interactionKey(session, item);
+  if (store.respondingInteractions.has(identity) || store.answeredInteractions.has(identity)) return;
   if (!session.pending?.some(row => interactionKey(session, row) === identity)) return;
   const instance = store.status?.instance;
   const remember = () => {
@@ -1289,6 +1193,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
   };
   const card = triggerBtn?.closest?.('.interaction-card');
   if (!card || card.inert) return;
+  store.respondingInteractions.add(identity);
   card.inert = true;
   card.setAttribute('aria-busy', 'true');
   try {
@@ -1314,8 +1219,11 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
       if (store.activeKey === key) setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
     }
   } finally {
+    store.respondingInteractions.delete(identity);
     card.inert = false;
     card.removeAttribute('aria-busy');
+    if (store.activeKey === key && store.status?.instance === instance && !card.isConnected &&
+        !store.answeredInteractions.has(identity)) conversationView.render(store);
   }
 }
 
@@ -1597,7 +1505,7 @@ function pickTriggerItem(item) {
       return;
     }
     store.claimedCommand = { id: item.id, description: item.description };
-    store.saveDraft(session.key, '');
+    store.saveDraft(session.key, commandPrefix(store.claimedCommand));
     closeTriggerMenu();
     setNotice('info', `已选中宿主命令 /${item.id}（${item.description}），可输入参数后按 Enter 执行`);
     conversationView.focusComposer();
@@ -1810,7 +1718,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     if (store.collapsedGroups.has(groupId)) store.collapsedGroups.delete(groupId);
     else store.collapsedGroups.add(groupId);
   },
-  onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
+  onLoadMore: (hostKey, nextToken) => void catalogPages.more(hostKey, nextToken),
   onToggleSettings: () => workbench.openSettings(),
   onToggleDiagnostics: toggleDiagnostics,
 });
@@ -1849,7 +1757,11 @@ const conversationView = createConversationView(conversationRoot, {
   onQueueAction: (key, action, itemId) => void handleQueueAction(key, action, itemId),
   onConfirmQueueSend: () => {
     const qc = store.queueConfirm;
-    if (!qc) return;
+    if (!queueConfirmationValid(store)) {
+      store.queueConfirm = null;
+      setNotice('warn', '草稿或队列已变化，请核对后重新发送。');
+      return;
+    }
     void handleSend({ confirmedQueue: true, queueRevision: qc.queueRevision });
   },
   onCancelQueueSend: () => {
@@ -1861,9 +1773,14 @@ const conversationView = createConversationView(conversationRoot, {
     if (!store.activeKey) return;
     clearSuccess();
     const hadDraft = Boolean(store.drafts[store.activeKey]?.trim());
-    store.saveDraft(store.activeKey, val, { typing: true });
+    const draft = commandPrefix(store.claimedCommand) + val;
+    store.saveDraft(store.activeKey, draft, { typing: true });
+    if (store.queueConfirm) {
+      store.queueConfirm = null;
+      conversationView.render(store);
+    }
     void updateTriggerMenu(val, cursorPos);
-    if (hadDraft !== Boolean(val.trim())) sidebarView.render(store);
+    if (hadDraft !== Boolean(draft.trim())) sidebarView.render(store);
   },
   onCursorMove: (cursorPos) => {
     if (!store.activeKey) return;
@@ -1914,15 +1831,21 @@ const conversationView = createConversationView(conversationRoot, {
       const result = await transport.control(key, op, body);
       if (result.snapshot) installSnapshot(result.snapshot);
       if (store.activeKey === key) renderAll();
-    } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
+    } catch (err) {
+      if (store.activeKey === key) setNotice('warn', err.code || '请重新检查会话');
+    }
   },
   onLookupPending: () => void handleLookupPending(),
   mediaReader,
   onPickFiles: () => pickFiles(store.activeKey),
   onToggleFileAttachment: toggleAttachment,
   onClearClaimedCommand: () => {
+    const key = store.activeKey;
+    store.saveDraft(key, conversationView.getTextarea()?.value ?? '');
     store.claimedCommand = null;
+    if (store.notice?.kind === 'info') store.notice = null;
     conversationView.render(store);
+    sidebarView.render(store);
   },
   onMoreModels: (key,page) => void loadSessionModels(key,true,page),
   onSwitchModel: key => {
@@ -2010,6 +1933,7 @@ function leaveSelection() {
   store.selectionGen++;
   store.selectingSession = false;
   store.notice = null;
+  if (store.activeKey) liveRefresh.request();
 }
 
 const workbench = createWorkbench({
@@ -2031,10 +1955,10 @@ filePicker.addEventListener('change', (event) => {
 
 // --- SSE Event Stream via Thin Transport ---
 const recovery = createSessionRecovery({
-  store, transport, applyCatalog, activate: activateSession, render: renderAll, readLink,
+  store, transport, applyCatalog: catalogPages.replace, activate: activateSession, render: renderAll, readLink,
   invalidate() {
     liveRefresh.reset();
-    catalogRequest++;
+    catalogPages.invalidate();
     linkRevision++;
     mediaReader.clear();
     triggerReqId++;
@@ -2063,7 +1987,7 @@ function followLink(screen) {
     return;
   }
   activePath = null;
-  catalogRequest++;
+  catalogPages.invalidate();
   void recovery.navigate();
 }
 
@@ -2089,6 +2013,7 @@ const events = transport.connectEvents({
       updateConnections(msg);
       renderAll();
     } else if (type === 'status.changed') {
+      catalogPages.checkAccess(msg);
       const active = store.sessions.get(store.activeKey);
       const visible=id=>msg.connections?.directories?.some(d=>d.id===id&&!d.offline);
       if(msg.connections?.directories){

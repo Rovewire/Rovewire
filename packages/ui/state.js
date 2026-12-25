@@ -702,6 +702,7 @@ export function createStore() {
     selectionGen: 0,
     cancelling: new Set(),
     answeredInteractions: new Set(),
+    respondingInteractions: new Set(),
     // Process-step manual expansion overrides (groupId/stepId -> boolean)
     expandedGroups: new Map(),
     expandedSteps: new Map(),

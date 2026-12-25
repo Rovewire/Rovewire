@@ -26,6 +26,7 @@ import {
 } from './icons.js';
 import { createMessageMedia } from './markdown.js';
 import { createComposerField } from './composer-field.js';
+import { composerText } from './session-actions.js';
 import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { createInteractionView } from './interaction-view.js';
@@ -763,7 +764,7 @@ export function createConversationView(rootEl, callbacks) {
               onclick: () => callbacks.onSyncSession?.() }, refreshIcon(19)))));
     }
 
-    const draftValue = store.drafts[session.key] ?? '';
+    const draftValue = composerText(store, session.key);
     const mode = sendMode(session);
     const alternate = isRunning && sendMode(session, true);
     const hasChoice = alternate && alternate !== mode;
