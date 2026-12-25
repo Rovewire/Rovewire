@@ -678,6 +678,26 @@ test('long process groups preserve chronology, attention rows, focus and direct 
   assert.equal(steps().length, 0);
 });
 
+test('a browser scroll during rewrap keeps a pinned history until the new width settles', t => {
+  const { root, view } = transcript(t);
+  const scroller = root.querySelector('#timeline-wrap');
+  const column = root.querySelector('#timeline');
+  column.clientWidth = 768;
+  Object.assign(scroller, { clientHeight: 454, scrollHeight: 615, scrollTop: 161 });
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, true);
+  // The browser anchors content before delivering the resize observation.
+  column.clientWidth = 358;
+  Object.assign(scroller, { clientHeight: 476, scrollHeight: 746, scrollTop: 71 });
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, true);
+  view.afterLayout(false);
+  assert.ok(scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight);
+  scroller.scrollTop = 71;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, false);
+});
+
 test('reflow keeps the active draft paragraph in place and preserves bottom following', t => {
   const { root, view } = transcript(t, { running: true, drafts: [{ kind: 'text', text: '长段落\n\n正在阅读' }] });
   const scroller = root.querySelector('#timeline-wrap');

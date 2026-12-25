@@ -6,6 +6,7 @@ const preferenceKey = 'rw_workbench_layout_v1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
 const leftMin = 224;
 const rightMin = 244;
+const splitMin = 480;
 const centerMin = 540;
 
 // Keep preferred widths separate from the widths that fit this window. A
@@ -17,7 +18,7 @@ export function layoutFor(width, prefs = {}, { session = false, useful = false, 
   const dock = session && dockable && (overlay || prefs.context === 'open' ||
     (prefs.context !== 'closed' && useful));
   const context = dock ? 'docked' : session && overlay ? 'overlay' : 'closed';
-  const maxLeft = Math.min(480, width - (dock ? rightMin + centerMin : 480));
+  const maxLeft = Math.min(480, width - (dock ? rightMin + centerMin : splitMin));
   const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
   const left = clamp(preferredLeft, leftMin, compact ? 320 : maxLeft);
   const inset = sidebar ? left : 0;
@@ -142,6 +143,9 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   let paneToggle = false;
   const left = root.querySelector('#sidebar-root');
   const stage = root.querySelector('.workbench-stage');
+  // A direct jump from three panes to a phone can leave both old insets
+  // in place until the observer runs. Avoid wrapping the transcript at 0px.
+  stage.style.minWidth = `min(100%, ${splitMin}px)`;
   const right = root.querySelector('#diagnostics-root');
   const backdrop = root.querySelector('#context-scrim');
   backdrop.addEventListener('click', onCloseOverlay);

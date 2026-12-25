@@ -673,10 +673,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       id: 'timeline-wrap',
       class: 'timeline-scroll',
       onscroll: event => {
-        // A queued scroll from pinning the last message can arrive after
-        // the drawer rewraps the text but before the resize callback.
+        // Browser anchoring can move scrollTop after text rewraps but
+        // before ResizeObserver runs. Let it restore a pinned transcript.
         const delta = event.currentTarget.scrollTop - lastScrollTop;
-        if (!delta) return;
+        if (!delta || (stickyBottom && columnWidth > 0 && column.clientWidth !== columnWidth)) return;
         historyWindow.coverJump(Math.abs(delta));
         updateBackToBottomVisibility();
       },
