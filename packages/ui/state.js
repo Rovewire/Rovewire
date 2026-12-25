@@ -787,6 +787,11 @@ export function createStore() {
       return loadStorageJson(STORAGE_KEYS.ACTIVE, null);
     },
 
+    forgetActivePointer(key) {
+      // A different tab may have activated a new session in the meantime.
+      if (this.loadActivePointer()?.key === key) saveStorageJson(STORAGE_KEYS.ACTIVE, null);
+    },
+
     restoreBinding(saved) {
       if (!saved?.nativeHandle || !saved.host || !saved.workspaceId) return null;
       const host = this.catalog?.hosts?.[saved.host];

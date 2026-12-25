@@ -13,7 +13,7 @@ import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisp
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
-import { createRefreshQueue, onlyLiveText, sameScope } from '../../packages/ui/session-refresh.js';
+import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference } from '../../packages/ui/dom.js';
@@ -362,6 +362,7 @@ function clearChanges(key) {
 }
 
 function retireSession(key) {
+  if (store.loadingHistory?.key === key) store.loadingHistory = null;
   store.sessions.delete(key);
   store.modelCatalog.delete(key);
   store.permissionsCatalog.delete(key);
@@ -373,6 +374,7 @@ function retireSession(key) {
 }
 
 function installSnapshot(session) {
+  if (!retainsAccess(session, store.status)) return;
   const current = store.sessions.get(session.key);
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
@@ -476,6 +478,7 @@ async function updateSessionLink(session, push, tab) {
 }
 
 function activateSession(session, view = 'conversation', push = false, tab) {
+  if (!retainsAccess(session, store.status)) throw Error('工作区访问权限已变化，请重新打开会话。');
   liveRefresh.reset();
   installSnapshot(session);
   closeTriggerMenu();
@@ -577,8 +580,37 @@ async function updateWorkspaces(input) {
 function updateConnections(data) {
   if (!data || !store.status) return;
   store.status.connections = data;
-  catalogPages.checkAccess(store.status);
+  checkAccess(store.status);
   connections.update(data);
+}
+
+function checkAccess(status) {
+  let removed = false;
+  for (const [key, session] of store.sessions) {
+    if (retainsAccess(session, status)) continue;
+    retireSession(key);
+    if (key === store.activeKey) removed = true;
+  }
+  if (removed) {
+    liveRefresh.reset();
+    store.forgetActivePointer(store.activeKey);
+    store.selectionGen++;
+    linkRevision++;
+    activePath = null;
+    store.activeKey = null;
+    store.selectingSession = false;
+    store.mainTab = 'chat';
+    store.narrowView = 'list';
+    store.claimedCommand = store.queueConfirm = store.notice = null;
+    closeTriggerMenu();
+    void transport.subscribe(null);
+    const url = new URL(location.href);
+    url.hash = '';
+    url.searchParams.delete('turn');
+    workbench.link(url, false);
+  }
+  catalogPages.checkAccess(status);
+  if (removed) renderAll();
 }
 
 async function changeDirectory(action, id) {
@@ -1545,7 +1577,7 @@ const settingsView = createSettingsView(settingsRoot, {
     try {
       await transport.shutdown();
       showShutdown();
-    } catch { setNotice('error', '退出失败，请检查本机服务。'); }
+    } catch { return '退出失败，请检查本机服务后重试。'; }
   },
 });
 
@@ -1902,19 +1934,7 @@ const events = transport.connectEvents({
       updateConnections(msg);
       renderAll();
     } else if (type === 'status.changed') {
-      catalogPages.checkAccess(msg);
-      const active = store.sessions.get(store.activeKey);
-      const visible=id=>msg.connections?.directories?.some(d=>d.id===id&&!d.offline);
-      if(msg.connections?.directories){
-        for(const [key,s] of store.sessions)if(!visible(s.workspaceId))store.sessions.delete(key);
-        if(!visible(store.newWorkspaceKey?.slice(6)))store.newWorkspaceKey='';
-      }
-      if (msg.connections && active && (msg.agents?.[active.host]?.hostRef !== active.hostRef ||
-          msg.connections.directories&&!visible(active.workspaceId))) {
-        store.activeKey = null;
-        store.bindingReady = false;
-        transport.subscribe(null);
-      }
+      checkAccess(msg);
       void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
       liveRefresh.request();

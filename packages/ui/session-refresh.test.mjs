@@ -1,7 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRefreshQueue, onlyLiveText, sameScope } from './session-refresh.js';
+import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from './session-refresh.js';
 import { reconcileHistory } from './session-stream.js';
+
+test('workspace removal, going offline and installation changes invalidate the old grant', () => {
+  const session = { key: 'a', host: 'agent', hostRef: 'installation', workspaceId: 'project' };
+  const status = { agents: { agent: { hostRef: 'installation', connected: false } } };
+  assert.equal(retainsAccess(session, status), true);
+  status.connections = { directories: [{ id: 'project' }] };
+  assert.equal(retainsAccess(session, status), true);
+  status.connections.directories[0].offline = true;
+  assert.equal(retainsAccess(session, status), false);
+  status.connections.directories = [{ id: 'other' }];
+  assert.equal(retainsAccess(session, status), false);
+  status.connections.directories.push({ id: 'project' });
+  status.agents.agent.hostRef = 'replacement';
+  assert.equal(retainsAccess(session, status), false);
+  delete status.agents.agent;
+  assert.equal(retainsAccess(session, status), false);
+});
 
 function harness(read) {
   const frames = new Set();

@@ -95,9 +95,23 @@ function createGeneralPage(callbacks) {
   const diagnostic = link('overview', 'sidebar-diag-btn', '连接与诊断');
   const connection = service.row('diagnostics', '连接与诊断', '检查运行环境和会话状态。',
     diagnostic.button, '协议 日志 网关 Agent');
-  const shutdown = settingsButton('退出', callbacks.onShutdown, 'btn-secondary is-danger-text');
+  const failure = el('p', { class: 'setting-feedback', role: 'alert' });
+  let stopping = false;
+  let offline = false;
+  const shutdown = settingsButton('退出', async () => {
+    if (stopping) return;
+    stopping = shutdown.disabled = true;
+    failure.textContent = '';
+    try {
+      failure.textContent = await callbacks.onShutdown() || '';
+    } finally {
+      stopping = false;
+      shutdown.disabled = offline;
+    }
+  }, 'btn-secondary is-danger-text');
   shutdown.id = 'shutdown-btn';
   const exit = service.row('shutdown', '退出 Rovewire', '停止本机服务和正在运行的任务。', shutdown, '关闭');
+  exit.querySelector('.setting-copy').append(failure);
   page.sync = store => {
     grouping.querySelector('select').value = getSidebarGrouping();
     files.label.textContent = store.inbox.length + ' 个文件';
@@ -106,7 +120,8 @@ function createGeneralPage(callbacks) {
     connection.querySelector('.setting-note').textContent = environment
       ? '当前环境为 ' + environment : '检查运行环境和会话状态。';
     exit.hidden = !callbacks.onShutdown || !store.status;
-    shutdown.disabled = !store.sseConnected;
+    offline = !store.sseConnected;
+    shutdown.disabled = stopping || offline;
   };
   return page;
 }

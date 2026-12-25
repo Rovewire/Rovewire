@@ -53,3 +53,12 @@ export function sameScope(previous, next) {
     JSON.stringify(previous.features) === JSON.stringify(next.features) &&
     JSON.stringify(previous.capabilities?.operations) === JSON.stringify(next.capabilities?.operations));
 }
+
+// An SSE update can revoke a workspace before the next /status request
+// completes. A simple offline transition alone is not a new installation.
+export function retainsAccess(session, status) {
+  const directories = status?.connections?.directories;
+  if (Array.isArray(directories) && !directories.some(row => row.id === session.workspaceId && !row.offline)) return false;
+  const hosts = status?.agents ?? status?.hosts;
+  return !hosts || !session.hostRef || hosts[session.host]?.hostRef === session.hostRef;
+}
