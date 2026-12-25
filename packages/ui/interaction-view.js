@@ -10,10 +10,14 @@ export function createInteractionView(callbacks) {
   const element = el('div', { class: 'interactions-stack' });
   const mounted = new Map();
 
+  function hostOnly(item, text = '请在原应用中作答。') {
+    return el('div', { class: 'interaction-card', 'data-interaction-id': item.interaction_id, text });
+  }
+
   function renderQuestion(item, session) {
     const questions = item.questions || [];
     if (!questions.length || questions.some(q => q.is_secret)) {
-      return el('p', { text: '请在原应用中作答。' });
+      return hostOnly(item);
     }
     const key = JSON.stringify([session.key, item.interaction_id, item.revision]);
     const states = new Map();
@@ -76,7 +80,9 @@ export function createInteractionView(callbacks) {
         (custom || last) && el('div', { class: 'answer-row' }, custom, last && submit));
     });
     checkReady();
-    return el('div', { class: 'interaction-card question-card', 'data-interaction-id': item.interaction_id }, ...blocks);
+    return el('div', { class: 'interaction-card question-card', 'data-interaction-id': item.interaction_id },
+      item.prompt && !questions.some(q => q.text === item.prompt) &&
+        el('div', { class: 'interaction-body', text: item.prompt }), ...blocks);
   }
 
   function createCard(item, session) {
@@ -84,7 +90,10 @@ export function createInteractionView(callbacks) {
 
     if (['approval', 'command_approval', 'file_approval', 'permissions', 'elicitation'].includes(item.kind)) {
       if (item.form?.fields?.some(field => field.is_secret)) {
-        return el('p', { text: '请在原应用中作答。' });
+        return hostOnly(item);
+      }
+      if (!item.prompt?.trim() && !item.form?.message?.trim() && !item.rules?.length && !item.permissions?.length) {
+        return hostOnly(item, '未提供授权说明，请在原应用中确认。');
       }
       const selected = new Set();
       const fields = Object.create(null);
@@ -94,11 +103,8 @@ export function createInteractionView(callbacks) {
         type: 'button', text,
         onclick: event => {
           if (item.form?.fields && decision === 'allow_once') {
-            const invalid = event.currentTarget.closest('.interaction-card').querySelector(':invalid');
-            if (invalid) {
-              invalid.reportValidity();
-              return;
-            }
+            const inputs = event.currentTarget.closest('.interaction-card').querySelectorAll('input, select');
+            if ([...inputs].some(input => !input.reportValidity())) return;
           }
           const answer = { decision };
           if (rule) answer.rule_id = rule.id;
@@ -108,21 +114,26 @@ export function createInteractionView(callbacks) {
         },
       });
       return el('div',{class:'interaction-card','data-interaction-id':id},
-        el('strong',{text:item.form?.message || item.prompt || '等待授权'}),
+        el('strong', { class: 'interaction-body', text: item.form?.message || item.prompt || '等待授权' }),
+        item.form?.message && item.prompt && item.prompt !== item.form.message &&
+          el('div', { class: 'interaction-body', text: item.prompt }),
         item.form?.url && el('p',{text:item.form.url}),
         ...(item.permissions || []).map(g => el('label',{},
           el('input',{type:'checkbox',onchange:ev => ev.target.checked ? selected.add(g.id) : selected.delete(g.id)}),
           g.display)),
         ...(item.form?.fields || []).map(f => {
+          const multiple = f.type === 'multi_enum';
           const change = ev => {
             const input = ev.target;
             if (!input.value) delete fields[f.id];
+            else if (multiple) fields[f.id] = [...input.selectedOptions].map(option => option.value);
             else fields[f.id] = f.type === 'boolean' ? input.value === 'true'
               : ['number','integer'].includes(f.type) ? input.valueAsNumber : input.value;
           };
           const choices = f.type === 'boolean' ? [{id:'true',label:'是'},{id:'false',label:'否'}] : f.choices;
-          return el('label',{}, f.label, f.required ? ' *' : '',
-            choices ? el('select',{onchange:change, required: f.required},el('option',{value:'',text:'请选择'}),
+          return el('label', {}, f.label, multiple ? '（可多选）' : '', f.required ? ' *' : '',
+            choices ? el('select', { onchange: change, required: f.required, multiple },
+              !multiple && el('option', { value: '', text: '请选择' }),
               ...choices.map(o => el('option',{value:o.id,text:o.label}))) :
             el('input',{class:'interaction-input',type:f.type === 'string' ? 'text' : 'number',
               min: f.min, max: f.max, step: f.type === 'number' ? 'any' : undefined,
@@ -136,113 +147,74 @@ export function createInteractionView(callbacks) {
       return renderQuestion(item, session);
     }
 
-    if (item.kind === 'confirm') {
-      return el(
-        'div',
-        { class: 'interaction-card', 'data-interaction-id': id },
-        el(
-          'div',
-          { class: 'interaction-head' },
-          el('span', { class: 'status-dot is-warn' }),
-          el('span', { class: 'interaction-title', text: item.title || '确认操作' }),
-          el('span', { class: 'interaction-badge', text: '待确认' })
-        ),
-        item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
-        el(
-          'div',
-          { class: 'interaction-actions' },
-          el('button', {
-            class: 'btn-primary',
-            type: 'button',
-            text: '确认',
-            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: true }, e.currentTarget),
-          }),
-          el('button', {
-            class: 'btn-secondary is-danger-text',
-            type: 'button',
-            text: '拒绝',
-            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: false }, e.currentTarget),
-          }),
-          el('button', {
-            class: 'btn-ghost',
-            type: 'button',
-            text: '取消',
-            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
-          })
-        )
-      );
+    const confirm = item.kind === 'confirm';
+    const select = item.kind === 'select';
+    const editor = item.kind === 'editor';
+    if ((select && !item.choices?.length) || (!select && !confirm && !editor && item.kind !== 'input')) {
+      return hostOnly(item);
     }
-
-    if (item.kind === 'select') {
-      return el(
-        'div',
-        { class: 'interaction-card', 'data-interaction-id': id },
-        el(
-          'div',
-          { class: 'interaction-head' },
-          el('span', { class: 'status-dot is-warn' }),
-          el('span', { class: 'interaction-title', text: item.title || '请选择一项' }),
-          el('span', { class: 'interaction-badge', text: '待选择' })
-        ),
-        item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
-        el(
-          'div',
-          { class: 'interaction-actions' },
-          ...(item.choices || []).map((c) =>
-            el('button', {
-              class: 'btn-secondary',
-              type: 'button',
-              text: c.label,
-              onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: c.id }, e.currentTarget),
-            })
-          ),
-          el('button', {
-            class: 'btn-ghost',
-            type: 'button',
-            text: '取消',
-            onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
-          })
-        )
-      );
+    const title = item.title || (confirm ? '确认操作' : select ? '请选择一项' : '请输入内容');
+    // R3 value requests carry their instructions in prompt. Keep the title
+    // and reason supplied by older hosts, without repeating the same text.
+    const instructions = [...new Set([item.prompt, item.reason])].filter(text => text && text !== title);
+    if (confirm && ![item.prompt, item.title, item.reason].some(text => text?.trim())) {
+      return hostOnly(item, '未提供操作说明，请在原应用中确认。');
     }
-
-    const field = el(item.kind === 'editor' ? 'textarea' : 'input', {
-      class: 'interaction-input',
-      'aria-label': item.title || '请输入内容',
-      value: item.prefill || '',
-      placeholder: item.placeholder || '请输入内容…',
-      ...(item.kind === 'editor' ? { rows: 3 } : { type: 'text' }),
+    const field = !confirm && !select && el(editor ? 'textarea' : 'input', {
+      class: 'interaction-input', 'aria-label': item.prompt || title,
+      value: item.prefill || '', placeholder: item.placeholder || '请输入内容…',
+      ...(editor ? { rows: 3 } : { type: 'text' }),
     });
-    if (item.kind === 'editor') field.value = item.prefill || '';
-    return el(
-      'div',
-      { class: 'interaction-card', 'data-interaction-id': id },
-      el(
-        'div',
-        { class: 'interaction-head' },
+    if (editor) field.value = item.prefill || '';
+    const action = (label, className, answer, description) => el('button', {
+      type: 'button', class: className,
+      onclick: event => callbacks.onRespondInteraction?.(session.key, item, answer(), event.currentTarget),
+    }, label, description && el('span', { class: 'question-option-desc', text: ' · ' + description }));
+    const actions = confirm ? [
+      action('确认', 'btn-primary', () => ({ value: true })),
+      action('拒绝', 'btn-secondary is-danger-text', () => ({ value: false })),
+    ] : select ? (item.choices || []).map(choice =>
+      action(choice.label, 'btn-secondary', () => ({ value: choice.id }), choice.description))
+      : [action('提交', 'btn-primary', () => ({ value: field.value }))];
+    if (!item.available_decisions || item.available_decisions.includes('cancel')) {
+      actions.push(action('取消', 'btn-ghost', () => ({ decision: 'cancel' })));
+    }
+    return el('div', { class: 'interaction-card', 'data-interaction-id': id },
+      el('div', { class: 'interaction-head' },
         el('span', { class: 'status-dot is-warn' }),
-        el('span', { class: 'interaction-title', text: item.title || '请输入内容' }),
-        el('span', { class: 'interaction-badge', text: '待输入' })
-      ),
-      item.reason ? el('div', { class: 'interaction-body', text: item.reason }) : null,
+        el('span', { class: 'interaction-title', text: title }),
+        el('span', { class: 'interaction-badge', text: confirm ? '待确认' : select ? '待选择' : '待输入' })),
+      ...instructions.map(text => el('div', { class: 'interaction-body', text })),
       field,
-      el(
-        'div',
-        { class: 'interaction-actions' },
-        el('button', {
-          class: 'btn-primary',
-          type: 'button',
-          text: '提交',
-          onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { value: field.value }, e.currentTarget),
-        }),
-        el('button', {
-          class: 'btn-ghost',
-          type: 'button',
-          text: '取消',
-          onclick: (e) => callbacks.onRespondInteraction?.(session.key, item, { decision: 'cancel' }, e.currentTarget),
-        })
-      )
-    );
+      el('div', { class: 'interaction-actions' }, ...actions));
+  }
+
+  function pendingButton(session, pending) {
+    const summary = session.summary;
+    const count = summary?.count;
+    const claim = summary?.claimable;
+    // Snapshots can retain the previous interaction.read result after a reply.
+    // Compare the summary to the unanswered cards, never to that stale array.
+    const kinds = summary?.kinds || session.pendingKinds || [];
+    const hasWaiting = count == null
+      ? claim || summary?.unclaimed || summary?.blocking || kinds.length
+      : count > 0;
+    if (!hasWaiting) return null;
+    if (!claim && pending.size && (count == null || count <= pending.size)) {
+      const visibleKinds = new Set([...pending.values()].map(item => item.kind));
+      if (kinds.every(kind => visibleKinds.has(kind))) return null;
+    }
+    // Reading pending details can also claim a request on explicit-claim
+    // hosts. Only the deliberate button click may call this endpoint.
+    const ops = session.capabilities?.operations;
+    const canRead = session.mode !== 'read' && ops?.['interaction.read']?.enabled !== false &&
+      (claim ? ops?.['interaction.claim']?.enabled !== false : Boolean(session.controls?.can_respond));
+    const label = !canRead ? '只读待答' : claim ? '接手作答' : '查看待答';
+    return el('button', {
+      class: 'btn-secondary', type: 'button', disabled: !canRead,
+      text: count == null ? label : label + ' · ' + count,
+      onclick: () => callbacks.onControl?.(session.key, 'pending'),
+    });
   }
 
   // Reuse each field while the request is unchanged. Inserting a sibling or
@@ -258,7 +230,8 @@ export function createInteractionView(callbacks) {
       mounted.delete(key);
     }
     let index = 0;
-    const writable = session.mode !== 'read' && session.controls?.can_respond !== false;
+    const writable = session.mode !== 'read' && session.controls?.can_respond !== false &&
+      session.capabilities?.operations?.['interaction.respond']?.enabled !== false;
     for (const [key, item] of pending) {
       const version = JSON.stringify([writable, item]);
       let record = mounted.get(key);
@@ -266,9 +239,15 @@ export function createInteractionView(callbacks) {
       if (fresh) {
         record?.node.remove();
         const node = writable ? createCard(item, session) :
-          el('div', { class: 'interaction-card', text: '此请求需要在原应用中处理。' });
+          hostOnly(item, '此请求需要在原应用中处理。');
         record = { version, node };
         mounted.set(key, record);
+      }
+      const busy = store.respondingInteractions?.has(key) === true;
+      if (record.node.inert !== busy) {
+        record.node.inert = busy;
+        if (busy) record.node.setAttribute('aria-busy', 'true');
+        else record.node.removeAttribute('aria-busy');
       }
       const previous = element.children[index++];
       if (previous !== record.node) {
@@ -278,6 +257,7 @@ export function createInteractionView(callbacks) {
       if (fresh) reveal(record.node, 'translateY(5px)');
     }
     element.hidden = !index;
+    return pendingButton(session, pending);
   }
   return { element, update };
 }

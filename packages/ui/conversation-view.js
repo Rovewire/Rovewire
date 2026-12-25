@@ -975,8 +975,7 @@ export function createConversationView(rootEl, callbacks) {
 
     if (store.mainTab !== 'chat' || store.settingsOpen) transcript.dismiss();
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
-    const summary = session.summary;
-    const canRead = session.mode !== 'read' && (summary?.claimable || session.controls?.can_respond);
+    const pendingButton = interactions.update(session, store);
     const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
       session.occupancy === 'detached_idle' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
@@ -988,17 +987,13 @@ export function createConversationView(rootEl, callbacks) {
           el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
         session.mode !== 'read' && session.occupancy === 'external_unknown' &&
           el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
-        summary?.count > 0 && !session.pending?.length &&
-          el('button',{class:'btn-secondary',type:'button',disabled:!canRead,
-            text:(canRead ? summary.claimable ? '接手作答' : '查看待答' : '只读待答')+' · '+summary.count,
-            onclick:() => control('pending')}));
+        pendingButton);
     dockStatus.replaceChildren(...[
       renderOccupancyNotice(session, store),
       (ownershipNode.textContent || ownershipNode.querySelector('button, select')) && ownershipNode,
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
     ].filter(Boolean));
-    interactions.update(session, store);
     dockCardsHostEl.hidden = !dockStatus.childElementCount && interactions.element.hidden;
 
     if (!switchingSession && !store.modelPopoverOpen && !store.permissionsPopoverOpen && !store.sendPopoverOpen) {
