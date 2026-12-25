@@ -13,9 +13,11 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
   const prefix = baseUrl.replace(/\/+$/, '');
 
   let client, desired, subscribed, session;
+  let epoch = 0;
   let mediaPlayback = false;
   let updates = Promise.resolve();
   function resetClient(id) {
+    epoch++;
     session = undefined;
     mediaPlayback = false;
     client = id;
@@ -34,7 +36,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     return updates;
   }
   async function requestJson(method, path, body, signal) {
-    const owner = client;
+    const requestEpoch = epoch;
     const init = {
       method,
       signal, headers: { Accept: 'application/json', ...(client && {'X-Rovewire-Client':client}) },
@@ -48,7 +50,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     const data = await res.json().catch(() => ({}));
     // A successful shutdown can end the SSE stream before its HTTP reply arrives.
     const stopping = path === '/api/shutdown' && res.status === 202 && data.status === 'stopping';
-    if (owner && owner !== client && !stopping) {
+    if (requestEpoch !== epoch && !stopping) {
       throw Object.assign(Error('连接已切换，请检查操作结果。'), { effect: 'unknown' });
     }
     if (!res.ok) {
@@ -60,25 +62,35 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       err.data = data;
       throw err;
     }
-    if (path === '/status') session = res.headers?.get('X-Rovewire-Session');
+    if (path === '/status') {
+      session = undefined;
+      mediaPlayback = false;
+      if (data?.revision !== 3 || data.method !== 'host_exchange' || data.capability !== 'host_session_v1_r3')
+        throw Error('本机服务版本不兼容');
+      session = res.headers?.get('X-Rovewire-Session');
+      mediaPlayback = data.mediaPlayback === true;
+    }
     return data;
   }
 
   const get = (path) => requestJson('GET', path);
   const post = (path, body = {}) => requestJson('POST', path, body);
 
+  // A new SSE hello invalidates the previous service session. Discovery and
+  // setup must wait for this client's status, even if the old gateway was ready.
+  const sessionReady = () => Boolean(client && session);
+  async function manage(path, body) {
+    if (!sessionReady()) throw Object.assign(Error('本机服务授权尚未就绪'), { code: 'session_required' });
+    return post(path, body);
+  }
+
   return {
     subscribe,
-    connections(action,id) { return post('/api/connections',{action,id}); },
-    pickWorkspace(agent) { return post('/api/agents/'+encodeURIComponent(agent)+'/pick-workspace'); },
-    shutdown() { return post('/api/shutdown'); },
-    async getStatus() {
-      const status = await get('/status');
-      if (status.revision !== 3 || status.method !== 'host_exchange' || status.capability !== 'host_session_v1_r3')
-        throw Error('本机服务版本不兼容');
-      mediaPlayback = status.mediaPlayback === true;
-      return status;
-    },
+    get sessionReady() { return sessionReady(); },
+    connections(action,id) { return manage('/api/connections',{action,id}); },
+    pickWorkspace(agent) { return manage('/api/agents/'+encodeURIComponent(agent)+'/pick-workspace'); },
+    shutdown() { return manage('/api/shutdown'); },
+    getStatus() { return get('/status'); },
     async exchange(request, signal) {
       const reply = await requestJson('POST','/api/exchange',request,signal);
       const data = reply.body?.data;

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { useFakeDom } from './test-dom.mjs';
+import { createStore } from './state.js';
+import { createHttpTransport } from './transport.js';
+import { createSessionRecovery } from './session-recovery.js';
 import { adapterKeywords, AgentConnectionStore, AgentConnectionsView } from './agent-connections.js';
 
 function snapshot(row = {}, adapter = {}) {
@@ -48,7 +51,7 @@ function setup(t, data = snapshot(), updates = false) {
   const sync = (connections, instance = 'one') => view.sync({ ready: true, connections, instance });
   const mount = (adapters, offline = false) => view.mountSettings(root, adapters, offline);
   sync(data);
-  mount(updates);
+  if (updates !== null) mount(updates);
   const button = action => root.querySelector('[data-focus="' + action + 'kilo"]');
   const dialog = () => doc.body.querySelector('.adapter-confirm');
   const accept = () => dialog().querySelector('.agent-actions').children[1];
@@ -258,4 +261,167 @@ test('a change during confirmation focus restoration cannot retarget a removal',
   accept().click();
   assert.equal(dialog(), null);
   assert.deepEqual(calls, []);
+});
+
+test('failed first-run preference saves leave a visible local exit and do not repeat on Escape', async t => {
+  const data = { installations: [], showOnboarding: true };
+  const { view, calls, pending, last } = setup(t, data, null);
+  await last();
+  const { dialog } = view;
+  const close = () => dialog.querySelector('[data-focus="close"]');
+  const saving = view.close();
+  assert.match(dialog.textContent, /正在保存偏好/);
+  assert.equal(close().disabled, false);
+  assert.equal(dialog.querySelector('[data-focus="add"]').disabled, true);
+  pending[0].reject({ code: 'permission_denied' });
+  await saving;
+  assert.equal(dialog.open, true);
+  assert.match(dialog.querySelector('[role="alert"]').textContent, /未能保存偏好.*下次启动/);
+  assert.equal(close().textContent, '仅本次关闭');
+  dialog.dispatchEvent({ type: 'cancel' });
+  assert.equal(dialog.open, false);
+  assert.deepEqual(calls, [['later', undefined]]);
+});
+
+test('a delayed preference save cannot trap the user or close a replacement setup', async t => {
+  const data = { installations: [], showOnboarding: true };
+  const { view, calls, pending, last, sync } = setup(t, data, null);
+  await last();
+  const saving = view.close();
+  view.dialog.querySelector('[data-focus="close"]').click();
+  assert.equal(view.dialog.open, false);
+  assert.deepEqual(calls, [['later', undefined]]);
+  sync(data, 'next');
+  await last();
+  pending[0].resolve({ connections: { ...data, showOnboarding: false } });
+  await saving;
+  assert.equal(view.dialog.open, true);
+  assert.match(view.dialog.textContent, /稍后配置/);
+  view.sync({ ready: true, instance: 'unmanaged' });
+  assert.equal(view.dialog.open, false);
+  assert.equal(view.model.data, null);
+});
+
+test('disconnected setup allows local dismissal, without posting or reopening on the next hello', async t => {
+  const data = { installations: [], showOnboarding: true };
+  const { view, calls, model, last, sync } = setup(t, data, null);
+  await last();
+  model.transport.sessionReady = false;
+  sync(data);
+  assert.match(view.dialog.textContent, /连接暂不可用.*仅本次关闭/);
+  assert.equal(view.dialog.querySelector('[data-focus="scan"]').disabled, true);
+  assert.equal(await model.act('add'), false);
+  view.dialog.querySelector('[data-focus="close"]').click();
+  model.transport.sessionReady = true;
+  sync({ ...data });
+  assert.equal(view.dialog.open, false);
+  assert.deepEqual(calls, []);
+});
+
+test('discovery progress does not suppress a failed scan or revive a superseded error', async t => {
+  const { model, sync, root, last } = setup(t);
+  await last();
+  const request = Promise.withResolvers();
+  model.transport.connections = () => request.promise;
+  const scan = model.act('scan');
+  sync({ ...snapshot(), scanning: true });
+  sync({ ...snapshot(), scanning: false });
+  request.reject({ code: 'permission_denied' });
+  assert.equal(await scan, false);
+  assert.match(root.querySelector('[role="alert"]').textContent, /未能扫描本机安装.*permission_denied/);
+  const late = Promise.withResolvers();
+  model.transport.connections = () => late.promise;
+  const stale = model.act('scan');
+  model.transport.connections = async () => ({ connections: snapshot() });
+  await model.act('scan');
+  late.reject({ code: 'timeout' });
+  assert.equal(await stale, false);
+  assert.equal(root.querySelector('[role="alert"]'), null);
+});
+
+test('reconnecting management waits for a verified /status even with no Agent binding', async t => {
+  const { root } = useFakeDom(t);
+  const previous = globalThis.EventSource;
+  let events;
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+  };
+  t.after(() => {
+    if (previous) globalThis.EventSource = previous;
+    else delete globalThis.EventSource;
+  });
+  const status = {
+    ready: true, instance: 'service', gateway: { state: 'ready' }, workbench: { state: 'ready' }, agents: {},
+    revision: 3, method: 'host_exchange', capability: 'host_session_v1_r3',
+    connections: { installations: [], adapters: { configured: true, rows: [] } },
+  };
+  const reply = (key, data = status) => Response.json(data, {
+    headers: key ? { 'X-Rovewire-Session': key } : {},
+  });
+  let response = reply('one');
+  const posts = [];
+  t.mock.method(globalThis, 'fetch', async (path, { headers, body }) => {
+    if (path === '/status') return response;
+    posts.push([path, JSON.parse(body).action, headers['X-Rovewire-Client'], headers['X-Rovewire-Session']]);
+    return Response.json({ connections: status.connections });
+  });
+  const store = createStore();
+  const transport = createHttpTransport();
+  const view = new AgentConnectionsView(new AgentConnectionStore(transport, assert.fail));
+  let updates = false;
+  const render = () => {
+    view.sync(store.status);
+    if (store.status?.connections) view.mountSettings(root, updates, !store.sseConnected || !store.status.ready);
+  };
+  const recovery = createSessionRecovery({ store, transport, render, activate: assert.fail, invalidate() {},
+    applyCatalog: catalog => { store.catalog = catalog; } });
+  let opening;
+  transport.connectEvents({ onOpen: () => { opening = recovery.open(); }, onError: recovery.disconnect });
+  function hello(id) {
+    events.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify({ id, revision: 3 }) }));
+    return opening;
+  }
+
+  await hello('first');
+  assert.equal(store.bindingReady, false);
+  assert.deepEqual(posts, [['/api/connections', 'scan', 'first', 'one']]);
+  events.onerror();
+  assert.match(root.textContent, /连接已断开/);
+  const gate = Promise.withResolvers();
+  response = gate.promise;
+  const reconnect = hello('second');
+  assert.match(root.textContent, /本机服务授权尚未就绪/);
+  assert.equal(transport.sessionReady, false);
+  assert.equal(root.querySelector('[data-focus="scan"]').disabled, true);
+  await assert.rejects(transport.connections('scan'), { code: 'session_required' });
+  await assert.rejects(transport.pickWorkspace('agent'), { code: 'session_required' });
+  await assert.rejects(transport.shutdown(), { code: 'session_required' });
+  assert.equal(posts.length, 1);
+  gate.resolve(reply('two'));
+  await reconnect;
+  assert.equal(root.querySelector('[data-focus="scan"]').disabled, false);
+  assert.deepEqual(posts.slice(1), [['/api/connections', 'scan', 'second', 'two']]);
+
+  events.onerror();
+  updates = true;
+  response = reply(null);
+  await hello('third');
+  assert.equal(transport.sessionReady, false);
+  assert.equal(root.querySelector('[data-focus="check-updates"]').disabled, true);
+  response = reply('invalid', { ...status, revision: 2 });
+  await assert.rejects(transport.getStatus(), /版本不兼容/);
+  assert.equal(transport.sessionReady, false);
+  const stale = Promise.withResolvers();
+  response = stale.promise;
+  const late = transport.getStatus();
+  events.onerror();
+  response = reply('four');
+  await hello('fourth');
+  stale.resolve(reply('old'));
+  await assert.rejects(late, { effect: 'unknown' });
+  await transport.connections('scan');
+  assert.deepEqual(posts.slice(2), [
+    ['/api/connections', 'check-updates', 'fourth', 'four'],
+    ['/api/connections', 'scan', 'fourth', 'four'],
+  ]);
 });

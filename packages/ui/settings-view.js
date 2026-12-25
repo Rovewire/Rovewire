@@ -121,7 +121,7 @@ function createGeneralPage(callbacks) {
     connection.querySelector('.setting-note').textContent = environment
       ? '当前环境为 ' + environment : '检查运行环境和会话状态。';
     exit.hidden = !callbacks.onShutdown || !store.status;
-    offline = !store.sseConnected;
+    offline = !store.sseConnected || callbacks.connectionView?.sessionReady === false;
     shutdown.disabled = stopping || offline;
   };
   return page;
@@ -169,7 +169,7 @@ function createWorkspacePage(callbacks) {
   page.show = store => {
     const managed = store.status.connections;
     const disabled = Boolean(store.updatingWorkspaces || store.selectingSession || managed.updating ||
-      !store.sseConnected || !store.status.ready);
+      !store.sseConnected || !store.status.ready || callbacks.connectionView?.sessionReady === false);
     // Directory snapshots are replaced by the gateway. Adapter progress
     // may bring fresh objects for identical grants; preserve keyboard focus.
     const directories = managed.directories ?? [];

@@ -534,3 +534,29 @@ test('an old connection result cannot replace installations or errors after a se
   assert.equal(await connect, true);
   assert.equal(refreshes, 1);
 });
+
+test('a reconnecting settings page gates service changes but leaves diagnostics and local preferences usable', t => {
+  const { view, callbacks, store, find, actions } = settings(t, 'wide');
+  const { connectionView } = callbacks;
+  store.status.connections = { installations: [], directories: [{ id: 'one', path: '/project' }] };
+  connectionView.model.sessionReady = false;
+  connectionView.sync(store.status);
+  view.render(store);
+  assert.equal(find('#shutdown-btn').disabled, true);
+  assert.ok(!find('#sidebar-diag-btn').disabled);
+  assert.ok(!find('#setting-general-grouping select').disabled);
+  view.navigate('workspaces');
+  const remove = find('.authorized-directories button');
+  const add = find('#setting-workspaces-add button');
+  assert.equal(remove.disabled, true);
+  assert.equal(add.disabled, true);
+  remove.click();
+  add.click();
+  assert.deepEqual(actions, []);
+  connectionView.model.sessionReady = true;
+  connectionView.sync(store.status);
+  view.render(store);
+  assert.equal(remove.disabled, false);
+  assert.equal(add.disabled, false);
+  assert.equal(find('#shutdown-btn').disabled, false);
+});

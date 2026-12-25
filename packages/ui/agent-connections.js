@@ -47,6 +47,7 @@ const remedies = {
   release_pending:'原连接尚未完全断开，请在状态刷新后再试。',
   stale_generation:'安装选择已变化，请重新检查当前连接。',
   session_busy:'此 Agent 正在处理其他任务，请稍后重试。',
+  session_required:'本机服务授权尚未就绪，请等待重连或刷新页面。',
   wait_confirmation:'此 Agent 正在运行，结束后将继续同步工作区。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
   gateway_unavailable:'本机网关已断开，请重启 Rovewire。',
@@ -131,7 +132,9 @@ export class AgentConnectionStore {
     this.data = data;
     this.render?.();
   }
+  get sessionReady() { return this.transport.sessionReady !== false; }
   async act(action, id) {
+    if (!this.sessionReady) return false;
     // File pickers and scans can outlive the local service that started
     // them. Do not apply old paths or close a newer onboarding dialog.
     const instance = this.instance;
@@ -147,6 +150,7 @@ export class AgentConnectionStore {
       target = selected.row.id;
       this.pendingAdapters.set(id, action);
     }
+    const request = this.latestRequest = {};
     this.error = '';
     this.removal = null;
     if (lifecycle) this.render?.();
@@ -154,13 +158,15 @@ export class AgentConnectionStore {
       const result = await this.transport.connections(action, target);
       if (instance !== this.instance || (discovery && revision !== this.snapshotRevision)) return false;
       if (action === 'remove-adapter') this.removal = { id, text: removalResult(result) };
-      this.update(result.connections);
+      if (action !== 'later' || revision === this.snapshotRevision) this.update(result.connections);
       if (lifecycle || ['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
       return instance === this.instance;
     } catch (e) {
-      if (instance !== this.instance || (discovery && revision !== this.snapshotRevision)) return false;
+      // A scan emits progress and final snapshots even when the HTTP request
+      // fails. Those snapshots invalidate stale data, not the latest error.
+      if (instance !== this.instance || action === 'later' || (discovery && request !== this.latestRequest)) return false;
       if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
-        this.error=remedy(e.code);
+        this.error=(action==='scan'?'未能扫描本机安装。':'')+remedy(e.code);
       this.render?.();
       return false;
     } finally {
@@ -184,29 +190,45 @@ export class AgentConnectionsView {
       if (this.panel) this.render(this.panel, this.panelUpdates);
     };
   }
+  get sessionReady() { return this.model.sessionReady !== false; }
+
   sync(status) {
-    if (!status?.ready || !status.connections) return;
-    const starting=!this.statusData || this.instance!==status.instance;
-    if (!starting && this.statusData===status.connections) return;
-    this.instance=status.instance;
-    this.statusData=status.connections;
-    if (starting || this.model.data!==status.connections) this.model.update(status.connections, status.instance ?? null);
+    const wasOffline = this.dialogOffline;
+    this.dialogOffline = !this.sessionReady || !status?.ready || !status.connections;
+    if (this.dialogOffline) {
+      this.confirmation?.dismiss();
+      if (this.sessionReady && status?.ready && !status.connections && this.statusData) {
+        // A replacement gateway without a manager must not inherit a picker.
+        if (this.dialog.open) this.dialog.close();
+        this.statusData = null;
+        this.model.update(null, status.instance ?? null);
+      } else if (!wasOffline && this.dialog.open) this.render();
+      return;
+    }
+    const starting = !this.statusData || this.instance !== status.instance;
+    if (!starting && !wasOffline && this.statusData === status.connections) return;
+    if (starting && this.dialog.open) this.dialog.close();
+    this.instance = status.instance;
+    this.statusData = status.connections;
+    if (starting || wasOffline || this.model.data !== status.connections)
+      this.model.update(status.connections, status.instance ?? null);
     if (starting && status.connections.showOnboarding) this.open(true);
   }
 
   // Settings and the first-run dialog share actions, progress and errors. Only
   // the active page subscribes to changes or asks the service to rescan.
   mountSettings(panel, updates, offline) {
+    const blocked = offline ? '连接已断开，恢复后可继续管理。' : this.sessionReady ? '' : remedies.session_required;
     const entering=this.panel!==panel || this.panelUpdates!==updates;
-    if (!entering && this.offline===offline) return;
-    if (entering || offline) this.confirmation?.dismiss();
+    if (!entering && this.blockReason===blocked) return;
+    if (entering || blocked) this.confirmation?.dismiss();
     this.panel=panel;
     this.panelUpdates=updates;
-    this.offline=offline;
+    this.blockReason = blocked;
     if (entering) this.model.error='';
     this.render(panel,updates);
     const data=this.model.data;
-    if (offline || !data || this.dialog.open) return;
+    if (blocked || !data || this.dialog.open) return;
     if (!updates && !data.scanning) void this.model.act('scan');
     const adapters=data.adapters;
     if (updates && Array.isArray(adapters?.rows) && adapters.configured!==false && !adapters.checking &&
@@ -233,7 +255,7 @@ export class AgentConnectionsView {
     // button would affect. Never carry a confirmation to the new selection.
     const valid = () => {
       const current = adapterSelection(this.model.data, agent);
-      return this.panel === panel && !this.offline && instance === this.model.instance &&
+      return this.panel === panel && !this.blockReason && this.sessionReady && instance === this.model.instance &&
         current?.actions.includes(action) && !current.busy && !pending() &&
         current.identity === selection.identity;
     };
@@ -293,25 +315,39 @@ export class AgentConnectionsView {
   }
 
   open(welcome=false,settings=false) {
+    this.dismissal = null;
     this.settings=settings;
     this.welcome=welcome;
     this.model.error='';
     this.render();
     if (!this.dialog.open) this.dialog.showModal();
     reveal(this.dialog,'translateY(8px)');
+    if (this.dialogOffline || !this.sessionReady) return;
     if (!settings) void this.model.act('scan');
     else void this.model.act('check-updates');
   }
   async close() {
-    if (this.welcome && this.model.data.showOnboarding && !await this.model.act('later')) return;
-    this.dialog.close();
+    if (!this.dialog.open) return;
+    // Leaving setup is a local action. A second dismissal, a disconnection or
+    // a failed preference write must never trap the user behind this dialog.
+    if (!this.welcome || !this.model.data?.showOnboarding || this.dialogOffline || this.dismissal) {
+      this.dialog.close();
+      return;
+    }
+    const decision = this.dismissal = { pending: true };
+    this.render();
+    const saved = await this.model.act('later');
+    if (!this.dialog.open || this.dismissal !== decision) return;
+    if (saved) return this.dialog.close();
+    decision.pending = false;
+    this.render();
   }
   render(target=this.dialog,settings=this.settings) {
     const {data,error}=this.model;
     const standalone=target===this.dialog;
     if (!data) {
       if (!standalone) target.replaceChildren(el('p',{class:'agent-state',role:'status',
-        text:this.offline?'等待连接恢复。':'正在读取安装信息…'}));
+        text:this.blockReason || '正在读取安装信息…'}));
       return;
     }
     const welcome=standalone && this.welcome;
@@ -337,7 +373,7 @@ export class AgentConnectionsView {
         updates.checking || Boolean(pending(a.id)), 'btn-secondary');
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
       :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
-    const message=el('span',{role:'status',class:'agent-error',text:error||''});
+    const message=el('span',{role:error?'alert':'status',class:'agent-error',text:error||''});
     const installations=Array.isArray(data.installations) ? data.installations : [];
     let tools;
     if (settings && updates) {
@@ -421,15 +457,30 @@ export class AgentConnectionsView {
       const title=settings?'适配器更新':welcome?'连接本机 Agent':'Agent 与连接';
       const note=settings?'更新后将在下次连接时生效，当前会话可继续使用。'
         :'连接后可同步工作区，或只添加一个文件夹。已连接的 Agent 可读写导入的目录。';
+      const setup = welcome && data.showOnboarding;
+      const saving = this.dismissal?.pending;
+      const later = this.dialogOffline || this.dismissal ? '仅本次关闭' : '稍后配置';
+      const close = button(setup ? later : '完成', 'close');
+      if (this.dialogOffline) {
+        message.textContent = setup ? '连接暂不可用。下次启动时可能再次提示配置。' : '连接已断开，恢复后可继续管理。';
+      } else if (saving) {
+        message.className = 'agent-state';
+        message.textContent = '正在保存偏好，可直接关闭。';
+      } else if (setup && this.dismissal && !error) {
+        message.setAttribute('role', 'alert');
+        message.textContent = '未能保存偏好。下次启动时可能再次提示配置。';
+      }
       target.replaceChildren(
         el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
           el('h1',{id:'connections-title',text:title}),el('p',{text:note}))),
-        tools,list,el('div',{class:'agent-footer'},message,
-          button(welcome&&data.showOnboarding?'稍后配置':'完成','close')));
+        tools,list,el('div',{class:'agent-footer'},message,close));
+      if (saving || this.dialogOffline) {
+        for (const control of target.querySelectorAll('button')) control.disabled = control !== close;
+      }
     } else {
-      if (this.offline) message.textContent='连接已断开，恢复后可继续管理。';
+      if (this.blockReason) message.textContent = this.blockReason;
       target.replaceChildren(tools,message,list);
-      if (this.offline) for (const control of target.querySelectorAll('button')) control.disabled=true;
+      if (this.blockReason) for (const control of target.querySelectorAll('button')) control.disabled=true;
     }
     list.scrollTop=scroll;
     if (active) [...target.querySelectorAll('button')].find(b=>b.dataset.focus===active)?.focus({preventScroll:true});
