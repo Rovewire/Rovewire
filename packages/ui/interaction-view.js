@@ -97,6 +97,7 @@ export function createInteractionView(callbacks) {
       }
       const selected = new Set();
       const fields = Object.create(null);
+      const scopes = { once: '单次', turn: '当前回合', session: '当前会话', request: '当前请求' };
       const labels = { allow_once: '允许一次', allow_session: '本会话允许', decline: '拒绝', cancel: '取消' };
       const action = (text, decision, rule) => el('button', {
         class: decision === 'allow_once' ? 'btn-primary' : decision === 'cancel' ? 'btn-ghost' : 'btn-secondary',
@@ -114,6 +115,9 @@ export function createInteractionView(callbacks) {
         },
       });
       return el('div',{class:'interaction-card','data-interaction-id':id},
+        Object.hasOwn(scopes, item.scope) && el('span', {
+          class: 'interaction-badge', text: '请求范围 · ' + scopes[item.scope],
+        }),
         el('strong', { class: 'interaction-body', text: item.form?.message || item.prompt || '等待授权' }),
         item.form?.message && item.prompt && item.prompt !== item.form.message &&
           el('div', { class: 'interaction-body', text: item.prompt }),
@@ -200,7 +204,10 @@ export function createInteractionView(callbacks) {
       ? claim || summary?.unclaimed || summary?.blocking || kinds.length
       : count > 0;
     if (!hasWaiting) return null;
-    if (!claim && pending.size && (count == null || count <= pending.size)) {
+    // Explicit-claim hosts may still advertise claimable after a successful
+    // read. Only suppress that action if the cards already cover the summary.
+    if (pending.size && (count == null || count <= pending.size) &&
+        (!claim || [...pending.keys()].every(key => mounted.get(key)?.answerable))) {
       const visibleKinds = new Set([...pending.values()].map(item => item.kind));
       if (kinds.every(kind => visibleKinds.has(kind))) return null;
     }
@@ -240,7 +247,7 @@ export function createInteractionView(callbacks) {
         record?.node.remove();
         const node = writable ? createCard(item, session) :
           hostOnly(item, '此请求需要在原应用中处理。');
-        record = { version, node };
+        record = { version, node, answerable: Boolean(node.querySelector('button')) };
         mounted.set(key, record);
       }
       const busy = store.respondingInteractions?.has(key) === true;

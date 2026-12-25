@@ -1932,19 +1932,21 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   gap: 7px;
 }
 .interaction-title {
-  font-size: 14px;
+  font-size: var(--ui-text);
   font-weight: var(--weight-heading);
   color: var(--text-primary);
   flex: 1;
 }
 .interaction-badge {
-  font-size: 12px;
+  font-size: var(--ui-caption);
   color: var(--text-muted);
 }
 .interaction-body {
-  font-size: 13px;
+  font-size: var(--ui-text);
   color: var(--text-primary);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
 }
 .interaction-actions {
   display: flex;

@@ -127,6 +127,23 @@ test('an answered cached request cannot hide the next pending summary or trigger
   assert.equal(controls.length, 1);
 });
 
+test('explicit claim stays available only for pending work not covered by answerable cards', t => {
+  const { session, store, callbacks, controls } = scenario(t, [
+    request('command_approval', '运行检查？', { available_decisions: ['allow_once', 'decline'], scope: 'turn' }),
+  ]);
+  const view = createInteractionView(callbacks);
+  session.summary.claimable = true;
+  assert.equal(view.update(session, store), null);
+  assert.equal(view.element.querySelector('.interaction-badge').textContent, '请求范围 · 当前回合');
+  session.summary.count = 2;
+  assert.equal(view.update(session, store).textContent, '接手作答 · 2');
+  session.summary.count = 1;
+  session.controls.can_respond = false;
+  assert.equal(view.update(session, store).textContent, '接手作答 · 1');
+  assert.equal(view.element.querySelector('button'), null);
+  assert.deepEqual(controls, []);
+});
+
 test('unknown pending counts stay actionable only with an available host operation', t => {
   const { session, store, callbacks, operations, controls } = scenario(t, []);
   const view = createInteractionView(callbacks);
