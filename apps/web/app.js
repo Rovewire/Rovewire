@@ -523,14 +523,16 @@ async function selectSession(host, action, request, tab) {
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
   const opening = action === '打开';
-  const signal = opening ? AbortSignal.timeout(150000) : undefined;
-  const slow = opening && setTimeout(() => {
-    if (gen!==store.selectionGen) return;
-    store.notice={kind:'info',text:'正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…'};
+  // A completed bind should not keep a long-lived timeout signal per click.
+  const controller = opening ? new AbortController() : null;
+  const timeout = opening ? setTimeout(() => controller.abort(), 150_000) : undefined;
+  const slow = opening ? setTimeout(() => {
+    if (gen !== store.selectionGen) return;
+    store.notice = { kind: 'info', text: '正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…' };
     renderAll();
-  },4000);
+  }, 4000) : undefined;
   try {
-    const result = request(signal);
+    const result = request(controller?.signal);
     renderAll({ opening });
     const { session } = await result;
     if (gen !== store.selectionGen) return;
@@ -545,18 +547,20 @@ async function selectSession(host, action, request, tab) {
     store.selectingSession = false;
     // The previously active session may have finished while its refresh was suspended.
     if (store.activeKey) liveRefresh.request();
-    const timedOut=signal?.aborted || err.code==='timeout';
-    const unknown=err.code==='outcome_unknown';
-    if(opening && (timedOut||unknown)){
-      store.notice={kind:'warn',text:timedOut?'读取会话超时（timeout），可以重试。'
-        :'宿主尚未确认会话是否已打开（outcome_unknown）。可以重试读取。',
-        retry: () => selectSession(host, action, request, tab)};
-    }else{
-      store.notice = { kind: 'error', text: action+'会话失败：'+err.message };
+    const timedOut = controller?.signal.aborted || err.code === 'timeout';
+    if (opening && (timedOut || err.code === 'outcome_unknown')) {
+      store.notice = {
+        kind: 'warn',
+        text: timedOut ? '读取会话超时，可以重试。' : '宿主尚未确认会话是否已打开。可以重试读取。',
+        retry: () => selectSession(host, action, request, tab),
+      };
+    } else {
+      store.notice = { kind: 'error', text: action + '会话失败：' + err.message };
     }
     renderAll();
   } finally {
-    if(slow)clearTimeout(slow);
+    clearTimeout(slow);
+    clearTimeout(timeout);
   }
 }
 
