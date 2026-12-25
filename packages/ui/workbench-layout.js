@@ -182,7 +182,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     left.toggleAttribute('inert', Boolean(block || !(list || next.sidebar)));
     stage.toggleAttribute('inert', Boolean(block || list));
     right.toggleAttribute('inert', Boolean(!state.page && (next.context === 'closed' || state.settings)));
-    backdrop.toggleAttribute('hidden', !overlay || state.settings);
+    present(backdrop, overlay && !state.settings, null);
     if (!before || next.sidebar !== before.sidebar || next.left !== before.left || next.maxLeft !== before.maxLeft) syncLeft(next);
     if (!before || next.context !== before.context || next.right !== before.right || next.maxRight !== before.maxRight) syncRight(next);
     for (const divider of root.querySelectorAll('.pane-divider')) divider.toggleAttribute('inert', Boolean(block));
@@ -249,13 +249,14 @@ export function present(node, visible, from = '20px 0', afterClose) {
   }
   // Start at the displayed position, including a partially completed gesture.
   // Both directions ease out, even when a previous transition is interrupted.
-  const offscreen = { translate: from, opacity: from.includes('100%') ? 1 : .35 };
-  const resting = { translate: '0px 0px', opacity: 1 };
+  const fade = from === null;
+  const offscreen = fade ? { opacity: 0 } : { translate: from, opacity: from.includes('100%') ? 1 : .35 };
+  const resting = fade ? { opacity: 1 } : { translate: '0px 0px', opacity: 1 };
   const style = previous || !visible ? getComputedStyle(node) : null;
-  const origin = style ? { translate: style.translate, opacity: style.opacity } : offscreen;
+  const origin = style ? { ...(fade ? {} : { translate: style.translate }), opacity: style.opacity } : offscreen;
   previous?.animation.cancel();
   const animation = node.animate([origin, visible ? resting : offscreen], {
-    id: 'rw-page', ...motionTiming('page'),
+    id: fade ? 'rw-scrim' : 'rw-page', ...motionTiming(fade ? 'tier1-in' : 'page'),
   });
   transitions.set(node, { animation, visible });
   animation.onfinish = () => {

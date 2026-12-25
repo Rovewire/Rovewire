@@ -94,9 +94,7 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
   inset: 0;
   z-index: 3;
   background: var(--scrim);
-  animation: rw-fade-in var(--dur-tier1-in) var(--ease-tier1);
 }
-@keyframes rw-fade-in { from { opacity: 0; } }
 [data-layout="compact"] :is(.sidebar, .workbench-stage) { width: 100%; inset-inline: 0; }
 [data-layout="compact"][data-view="list"] .workbench-stage { translate: 100% 0; }
 [data-layout="compact"][data-view="conversation"] .sidebar { translate: -6% 0; }
