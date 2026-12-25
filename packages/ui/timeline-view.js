@@ -12,25 +12,88 @@ import {
 import { featureEnabled } from './session-stream.js';
 import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } from './state.js';
 
+const diffChunkLines = 80;
+const maxStaticDiffRuns = 640;
+
+function diffTone(line) {
+  return /^(?:\+\+\+|---)(?:\s|$)/.test(line) ? ' is-meta' : line.startsWith('@@') ? ' is-hunk'
+    : line.startsWith('+') ? ' is-add' : line.startsWith('-') ? ' is-del' : '';
+}
+
+// Keep real newlines at every boundary, including empty lines and the final
+// newline. Text selection and copying must not depend on the current coloring.
+function diffRuns(lines, byTone, limit = Infinity) {
+  const count = lines.at(-1) === '' ? lines.length - 1 : lines.length;
+  const runs = [];
+  for (let start = 0; start < count;) {
+    if (runs.length === limit) return null;
+    const tone = byTone ? diffTone(lines[start]) : '';
+    let end = Math.min(start + diffChunkLines, count);
+    if (byTone) {
+      let next = start + 1;
+      while (next < end && diffTone(lines[next]) === tone) next++;
+      end = next;
+    }
+    const text = lines.slice(start, end).join('\n') + (end < lines.length ? '\n' : '');
+    runs.push({ tone, text, count: end - start });
+    start = end;
+  }
+  return runs;
+}
+
+// A replacement on every other line can otherwise create tens of thousands
+// of elements. Keep all source text, and color only the current chunk and its
+// neighbors. The listener belongs to this scroller and dies with its subtree.
+function colorDiffWindow(view, chunks) {
+  const colored = new Set();
+  function paint(center) {
+    const selection = document.getSelection?.();
+    const held = node => selection && !selection.isCollapsed &&
+      (node.contains(selection.anchorNode) || node.contains(selection.focusNode));
+    for (const i of colored) {
+      if (Math.abs(i - center) <= 1 || held(chunks[i])) continue;
+      chunks[i].replaceChildren(document.createTextNode(chunks[i].textContent));
+      colored.delete(i);
+    }
+    for (let i = Math.max(0, center - 1); i <= center + 1 && i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (colored.has(i) || held(chunk)) continue;
+      const runs = diffRuns(chunk.textContent.split('\n'), true);
+      chunk.replaceChildren(...runs.map(({ tone, text }) =>
+        tone ? el('span', { class: 'diff-ink' + tone, text }) : document.createTextNode(text)));
+      colored.add(i);
+    }
+  }
+
+  let current = 0;
+  paint(current);
+  view.addEventListener('scroll', () => {
+    if (!view.isConnected) return;
+    // Fixed-height, unwrapped lines make a proportional page estimate
+    // sufficient. Read the viewport before changing any spans.
+    const fraction = view.scrollTop / Math.max(1, view.scrollHeight);
+    const center = Math.max(0, Math.min(chunks.length - 1, Math.floor(fraction * chunks.length)));
+    if (center === current) return;
+    current = center;
+    paint(current);
+  }, { passive: true });
+}
+
 function renderDiffBlock(diffText) {
   const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
   const content = el('div', { class: 'diff-code-lines' });
-  const tone = line => /^(?:\+\+\+|---)(?:\s|$)/.test(line) ? ' is-meta' : line.startsWith('@@') ? ' is-hunk'
-    : line.startsWith('+') ? ' is-add' : line.startsWith('-') ? ' is-del' : '';
-  for (let start = 0; start < lines.length;) {
-    const cls = tone(lines[start]);
-    let end = start + 1;
-    while (end < lines.length && end - start < 80 && tone(lines[end]) === cls) end++;
-    const text = lines.slice(start, end).map(line => line || ' ').join('\n');
-    const chunk = el('div', { class: 'diff-line' + cls, text });
-    if (end - start > 1) {
+  const view = el('div', { class: 'diff-code-view' }, content);
+  const grouped = diffRuns(lines, true, maxStaticDiffRuns);
+  for (const { tone, text, count } of grouped ?? diffRuns(lines, false)) {
+    const chunk = el('div', { class: 'diff-line' + tone, text });
+    if (count > 1) {
       chunk.classList.add('is-chunk');
-      chunk.style.setProperty('--line-count', end - start);
+      chunk.style.setProperty('--line-count', count);
     }
     content.append(chunk);
-    start = end;
   }
-  return el('div', { class: 'diff-code-view' }, content);
+  if (!grouped) colorDiffWindow(view, content.children);
+  return view;
 }
 
 function formatHunksAsUnifiedDiff(diffData) {
