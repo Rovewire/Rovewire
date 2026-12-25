@@ -80,7 +80,7 @@ export class AgentConnectionStore {
       if (['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
       return true;
     } catch (e) {
-      if (e.code!=='cancelled' && !this.data?.installations.some(r=>r.id===id && r.error))
+      if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
         this.error=remedy(e.code);
       this.render?.();
       return false;
@@ -94,15 +94,43 @@ export class AgentConnectionsView {
     this.dialog=el('dialog',{class:'agent-dialog','aria-labelledby':'connections-title',
       oncancel:event=>{event.preventDefault();this.close();}});
     document.body.append(this.dialog);
-    model.render=()=>{ if (this.dialog.open) this.render(); };
+    model.render=()=>{
+      if (this.dialog.open) this.render();
+      if (this.panel) this.render(this.panel, this.panelUpdates);
+    };
   }
   sync(status) {
     if (!status?.ready || !status.connections) return;
-    if (this.instance===status.instance) return;
+    const starting=!this.statusData || this.instance!==status.instance;
+    if (!starting && this.statusData===status.connections) return;
     this.instance=status.instance;
-    this.model.update(status.connections);
-    if (status.connections.showOnboarding) this.open(true);
+    this.statusData=status.connections;
+    if (this.model.data!==status.connections) this.model.update(status.connections);
+    if (starting && status.connections.showOnboarding) this.open(true);
   }
+
+  // Settings and the first-run dialog share actions, progress and errors. Only
+  // the active page subscribes to changes or asks the service to rescan.
+  mountSettings(panel, updates, offline) {
+    const entering=this.panel!==panel || this.panelUpdates!==updates;
+    if (!entering && this.offline===offline) return;
+    this.panel=panel;
+    this.panelUpdates=updates;
+    this.offline=offline;
+    if (entering) this.model.error='';
+    this.render(panel,updates);
+    const data=this.model.data;
+    if (offline || !data || this.dialog.open) return;
+    if (!updates && !data.scanning) void this.model.act('scan');
+    const adapters=data.adapters;
+    if (updates && adapters && adapters.configured!==false && !adapters.checking &&
+        !adapters.rows.some(row=>row.percent!=null)) void this.model.act('check-updates');
+  }
+
+  unmountSettings(panel) {
+    if (this.panel===panel) this.panel=null;
+  }
+
   open(welcome=false,settings=false) {
     this.settings=settings;
     this.welcome=welcome;
@@ -117,17 +145,23 @@ export class AgentConnectionsView {
     if (this.welcome && this.model.data.showOnboarding && !await this.model.act('later')) return;
     this.dialog.close();
   }
-  render() {
+  render(target=this.dialog,settings=this.settings) {
     const {data,error}=this.model;
-    if (!data) return;
-    const active=document.activeElement?.dataset.focus;
-    const scroll=this.dialog.querySelector('.agent-list')?.scrollTop || 0;
+    const standalone=target===this.dialog;
+    if (!data) {
+      if (!standalone) target.replaceChildren(el('p',{class:'agent-state',role:'status',
+        text:this.offline?'等待连接恢复。':'正在读取安装信息…'}));
+      return;
+    }
+    const welcome=standalone && this.welcome;
+    const active=target.contains(document.activeElement) && document.activeElement?.dataset.focus;
+    const scroll=target.querySelector('.agent-list')?.scrollTop || 0;
     const button=(text,action,id,disabled=false,cls='btn-ghost')=>el('button',{
       type:'button',class:cls,disabled,text,dataset:{focus:action+(id||'')},
       onclick:async()=>{
         if (action==='close') return this.close();
         const ok=await this.model.act(action,id);
-        if (ok && action==='workspace' && this.welcome) this.dialog.close();
+        if (ok && action==='workspace' && welcome) this.dialog.close();
       },
     });
     const list=el('div',{class:'agent-list','aria-live':'polite'});
@@ -138,73 +172,87 @@ export class AgentConnectionsView {
     const update=a=>a?.percent!=null?el('span',{class:'agent-state',text:'正在更新 '+a.percent+'%'})
       :a?.available&&button(a.error?'重试':'有新版本 '+a.latest,'update',a.id,updates.checking,'btn-secondary');
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
-      :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:this.settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
-    const footer=el('div',{class:'agent-footer'},el('span',{role:'status',class:'agent-error',text:error||''}),
-      button(this.welcome&&data.showOnboarding?'稍后配置':'完成','close'));
-    if (this.settings && updates) {
-      const names={dsh:'DSH',pi:'Pi',codex:'Codex','claude-code':'Claude Code',antigravity:'Antigravity'};
+      :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
+    const message=el('span',{role:'status',class:'agent-error',text:error||''});
+    const installations=data.installations || [];
+    let tools;
+    if (settings && updates) {
+      const names=new Map(installations.map(row=>[row.agent,row.label]));
+      if (!updates.rows.length) list.append(el('p',{class:'agent-empty',
+        text:updates.checking?'正在检查更新…':'当前没有可用的适配器。'}));
       for (const a of updates.rows) {
+        const name=a.label || names.get(a.id) || a.id;
         const version=a.current?'已安装 '+a.current:'未安装';
         list.append(el('div',{class:'agent-row'},
-          el('div',{class:'agent-choice'},agentIcon(names[a.id],28),
-            el('div',{class:'agent-copy'},el('strong',{text:names[a.id]}),
+          el('div',{class:'agent-choice'},agentIcon(name,28),
+            el('div',{class:'agent-copy'},el('strong',{text:name}),
               el('span',{class:'agent-state',text:version+(a.active&&a.active!==a.current?' · 运行中 '+a.active:'')+
                 (a.available||!a.current&&a.latest?' · 可用 '+a.latest:'')}),
               a.notes&&el('span',{class:'agent-path',text:a.notes}),result(a))),
           update(a)));
       }
-      this.dialog.replaceChildren(
-        el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
-          el('h1',{id:'connections-title',text:'适配器更新'}),
-          el('p',{text:'更新后将在下次连接时生效，当前会话可继续使用。'}))),
-        el('div',{class:'agent-tools'},
-          updates.builtin&&el('span',{role:'status',class:'agent-state',
-            text:updates.invalid?'索引校验失败':updates.offline?'无法下载更新索引':'当前使用内置清单'}),
-          updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all),
-        list,footer);
+      tools=el('div',{class:'agent-tools'},
+        updates.builtin&&el('span',{role:'status',class:'agent-state',
+          text:updates.invalid?'索引校验失败':updates.offline?'无法下载更新索引':'当前使用内置清单'}),
+        updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all);
     } else {
-      const rows=[...data.installations].sort((a,b)=>Number(a.ignored)-Number(b.ignored)||a.label.localeCompare(b.label));
+      const label=row=>row.label || row.agent;
+      const rows=[...installations].sort((a,b)=>Number(!!a.ignored)-Number(!!b.ignored)||label(a).localeCompare(label(b)));
+      const busyAgents=new Set(rows.filter(row=>row.phase).map(row=>row.agent));
+      const adapters=new Map(updates?.rows.map(row=>[row.id,row]));
       if (!rows.length) list.append(el('p',{class:'agent-empty',text:data.scanning?'正在查找本机安装…':'未发现支持的安装。可手动选择程序或软件包入口。'}));
       for (const r of rows) {
-        const busy=rows.some(x=>x.agent===r.agent && x.phase);
+        const busy=busyAgents.has(r.agent);
         const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
-          :r.phase?phaseLabel[r.phase]+(r.phase==='download'?' '+(r.percent||0)+'%':'')
+          :r.phase?(phaseLabel[r.phase]||'处理中')+(r.phase==='download'?' '+(r.percent||0)+'%':'')
           :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':'';
         const actions=el('div',{class:'agent-actions'});
-        const adapter=updates?.rows.find(a=>a.id===r.agent);
+        const adapter=adapters.get(r.agent);
         if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
         if (r.phase) {
           if (r.phase==='wait_confirmation') actions.append(button('继续切换','confirm',r.id));
           if (!['workspace','sync'].includes(r.phase)) actions.append(button('取消','cancel',r.id));
         } else if (r.ignored) actions.append(button('恢复','restore',r.id,busy));
         else if (r.connected) actions.append(syncButton(r,async(action,id)=>{
-          if(await this.model.act(action,id)&&this.welcome)this.dialog.close();
+          if(await this.model.act(action,id)&&welcome)this.dialog.close();
         },busy));
-        else if (!r.connected) {
+        else {
+          if (!standalone && !r.missing) actions.append(button('连接','connect',r.id,busy,'btn-secondary'));
           if (!r.missing) actions.append(button('离线导入','offline',r.id,busy));
           actions.append(button('忽略','ignore',r.id,busy));
         }
-        list.append(el('div',{class:'agent-row'},
-          el('button',{class:'agent-choice',type:'button',disabled:r.ignored||r.missing||r.connected||busy,
-            dataset:{focus:'connect'+r.id},onclick:()=>this.model.act('connect',r.id)},
-            agentIcon(r.label,28),
-            el('span',{class:'agent-copy'},el('strong',{text:r.label+(r.version?'  '+r.version:'')}),
+        const entry=standalone
+          ? el('button',{class:'agent-choice',type:'button',disabled:r.ignored||r.missing||r.connected||busy,
+              dataset:{focus:'connect'+r.id},onclick:()=>this.model.act('connect',r.id)})
+          : el('div',{class:'agent-choice'});
+        entry.append(agentIcon(label(r),28),
+            el('span',{class:'agent-copy'},el('strong',{text:label(r)+(r.version?'  '+r.version:'')}),
               el('span',{class:'agent-path',title:r.path,text:r.path}),
               status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
               r.connected && result(adapter),
-              r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)}))),
-          actions));
+              r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)})));
+        list.append(el('div',{class:'agent-row'},entry,actions));
       }
-      this.dialog.replaceChildren(
+      tools=el('div',{class:'agent-tools'},standalone && all,
+        rows.some(r=>r.connected)&&button('添加工作区','workspace',null,data.updating),
+        button(data.scanning?'扫描中…':'重新扫描','scan',null,data.scanning),
+        button('手动添加','add',null,data.scanning,'btn-secondary'));
+    }
+    if (standalone) {
+      const title=settings?'适配器更新':welcome?'连接本机 Agent':'Agent 与连接';
+      const note=settings?'更新后将在下次连接时生效，当前会话可继续使用。'
+        :'连接后可同步工作区，或只添加一个文件夹。已连接的 Agent 可读写导入的目录。';
+      target.replaceChildren(
         el('div',{class:'agent-heading'},rovewireMark(38),el('div',{},
-          el('h1',{id:'connections-title',text:this.welcome?'连接本机 Agent':'Agent 与连接'}),
-          el('p',{text:'连接后可同步工作区，或只添加一个文件夹。已连接的 Agent 可读写导入的目录。'}))),
-        el('div',{class:'agent-tools'},all,rows.some(r=>r.connected)&&button('添加工作区','workspace',null,data.updating),button(data.scanning?'扫描中…':'重新扫描','scan',null,data.scanning),
-          button('手动添加','add',null,data.scanning,'btn-secondary')),
-        list,
-        footer);
+          el('h1',{id:'connections-title',text:title}),el('p',{text:note}))),
+        tools,list,el('div',{class:'agent-footer'},message,
+          button(welcome&&data.showOnboarding?'稍后配置':'完成','close')));
+    } else {
+      if (this.offline) message.textContent='连接已断开，恢复后可继续管理。';
+      target.replaceChildren(tools,message,list);
+      if (this.offline) for (const control of target.querySelectorAll('button')) control.disabled=true;
     }
     list.scrollTop=scroll;
-    if (active) [...this.dialog.querySelectorAll('button')].find(b=>b.dataset.focus===active)?.focus({preventScroll:true});
+    if (active) [...target.querySelectorAll('button')].find(b=>b.dataset.focus===active)?.focus({preventScroll:true});
   }
 }

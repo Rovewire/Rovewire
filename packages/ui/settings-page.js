@@ -5,8 +5,8 @@ import { chevronIcon } from './icons.js';
 // descriptions stay mounted so status updates do not interrupt text editing.
 export function createSettingsPage({ id, title, description, category, icon }) {
   const heading = el('h1', { id: 'settings-' + id + '-title', text: title, tabindex: '-1' });
-  const content = el('div', { class: 'settings-content' }, heading,
-    el('p', { class: 'settings-description', text: description }));
+  const intro = el('p', { class: 'settings-description', text: description });
+  const content = el('div', { class: 'settings-content' }, heading, intro);
   const element = el('article', {
     id: 'settings-' + id, class: 'settings-scroll', 'aria-labelledby': heading.id, hidden: true,
   }, content);
@@ -30,7 +30,7 @@ export function createSettingsPage({ id, title, description, category, icon }) {
     }
     return { group, row };
   }
-  return { id, title, category, icon, heading, element, rows, section, available: true };
+  return { id, title, category, icon, heading, intro, content, element, rows, section, available: true };
 }
 
 export function settingsButton(label, onClick, className = 'btn-secondary') {
@@ -58,7 +58,8 @@ export function searchSettings(pages, query) {
   for (const page of pages) {
     if (!page.available) continue;
     const title = normalize(page.title);
-    if (terms.every(term => title.includes(term))) hits.push({ page, rank: 0 });
+    const pageKeywords = normalize(page.keywords || '');
+    if (terms.every(term => title.includes(term) || pageKeywords.includes(term))) hits.push({ page, rank: 0 });
     for (const row of page.rows) {
       if (row.node.hidden || row.group.hidden) continue;
       const name = normalize(row.label);

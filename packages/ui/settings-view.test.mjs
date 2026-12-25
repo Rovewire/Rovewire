@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AgentConnectionsView } from './agent-connections.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createQuickSettings, createSettingsView, connectionSummary } from './settings-view.js';
 import { applyAppearance, currentAppearance, defaultAppearance, encodeTheme, maxThemeBytes } from './theme.js';
@@ -27,12 +28,20 @@ function settings(t, layout = 'compact') {
     status: { ready: true, agents: {}, gateway: { state: 'ready' } },
   };
   const actions = [];
+  const connectionView = new AgentConnectionsView({
+    update(data) { this.data = data; this.render(); },
+    act(action, id) {
+      actions.push(['connection', action, id]);
+      return true;
+    },
+  });
   const callbacks = {
+    connectionView,
     onSettingsNavigate: page => actions.push(['page', page]),
     onBack: exit => actions.push(['back', exit]),
     onDiagnostics: (...args) => actions.push(['diagnostics', ...args]),
-    onConnections: () => actions.push(['connections']),
-    onAdapterUpdates: () => actions.push(['updates']),
+    onOpenSettings: () => actions.push(['settings']),
+    onSettingsDiagnostics: () => actions.push(['diagnostics']),
     onDirectory: (...args) => actions.push(['directory', ...args]),
     onShutdown: () => actions.push(['shutdown']),
     onThemeChange(mode) { store.theme = mode; applyAppearance(mode); },
@@ -100,7 +109,7 @@ test('settings drill-in preserves search, focus and scroll through status change
 });
 
 test('settings filter real capabilities, refresh search and route each desktop action', t => {
-  const { find, store, search, actions, view } = settings(t, 'wide');
+  const { find, store, search, actions, view, callbacks } = settings(t, 'wide');
   assert.equal(find('#sidebar-diag-btn').textContent, '暂无 Agent');
   find('#sidebar-diag-btn').click();
   find('#settings-files-btn').click();
@@ -112,12 +121,16 @@ test('settings filter real capabilities, refresh search and route each desktop a
   view.render(store);
   assert.equal(find('.settings-result'), null);
   assert.equal(find('[data-page="workspaces"]').hidden, false);
-  store.status.connections.adapters = { rows: [{ available: true }] };
+  store.status.connections.adapters = { rows: [{ id: 'custom', label: 'Custom', latest: '1.1', available: true }] };
+  const { connectionView } = callbacks;
+  connectionView.sync(store.status);
   view.render(store);
   find('.settings-result').click();
-  assert.equal(view.page, 'agents');
-  find('#setting-agents-updates button').click();
-  assert.deepEqual(actions.at(-1), ['updates']);
+  assert.equal(view.page, 'adapters');
+  assert.equal(actions.some(([, action]) => action === 'check-updates'), true);
+  assert.equal(find('#settings-adapters .agent-copy strong').textContent, 'Custom');
+  find('#settings-adapters [data-focus="updatecustom"]').click();
+  assert.deepEqual(actions.at(-1), ['connection', 'update', 'custom']);
   delete store.status.connections.adapters;
   view.render(store);
   assert.equal(find('.settings-result'), null);
@@ -190,26 +203,19 @@ test('file import refuses oversized or invalid themes without applying partial u
   assert.equal(currentAppearance().prefs.preset, 'tide');
 });
 
-test('quick actions and diagnostic status follow connection state', t => {
+test('quick settings keeps diagnostics and preferences separate from connection management', t => {
   const { store, callbacks, actions } = settings(t);
   const quick = createQuickSettings(callbacks);
-  const [manage, update] = quick.panel.querySelectorAll('.quick-setting');
-  quick.render(store);
-  assert.equal(manage.hidden, true);
-  assert.equal(update.hidden, true);
   store.status.connections = { adapters: { rows: [] } };
   store.status.agents = { sample: { label: 'Sample', connected: true } };
   quick.render(store);
   assert.equal(connectionSummary(store), '1/1 已连接');
-  assert.equal(manage.hidden, false);
-  assert.equal(update.hidden, false);
-  manage.click();
-  update.click();
-  assert.deepEqual(actions, [['connections'], ['updates']]);
+  const buttons = quick.panel.querySelectorAll('.quick-setting');
+  assert.deepEqual(buttons.map(b => b.textContent), ['连接与诊断', '全部设置']);
+  for (const button of buttons) button.click();
+  assert.deepEqual(actions, [['diagnostics'], ['settings']]);
   store.sseConnected = false;
   quick.render(store);
-  assert.equal(manage.disabled, true);
-  assert.equal(update.disabled, true);
   assert.equal(connectionSummary(store), '正在重连');
   store.status.gateway.state = 'error';
   assert.equal(connectionSummary(store), '网关不可用');
@@ -254,4 +260,91 @@ test('returning from a closed workspace resets the menu without replacing pages'
   assert.equal(general.hidden, false);
   assert.equal(appearance.hidden, true);
   assert.equal(find('[data-page="general"]').getAttribute('aria-current'), 'page');
+});
+
+test('connection pages start on demand, stay offline-safe and detach while hidden', t => {
+  const { doc, find, view, store, actions, callbacks, search } = settings(t);
+  const { connectionView } = callbacks;
+  const candidate = { id: 'tool', agent: 'orb', label: 'Orbit', path: '/tools/bin/orbit' };
+  store.status.connections = {
+    installations: [candidate], directories: [{ id: 'w', path: '/project' }],
+    adapters: { configured: false, rows: [{ id: 'orb', current: '1.0' }] },
+  };
+  connectionView.sync(store.status);
+  view.render(store);
+  assert.equal(find('#settings-agents .agent-list'), null);
+  assert.equal(find('.authorized-directories button'), null);
+  assert.deepEqual(actions, []);
+  search('离线导入');
+  find('.settings-result').click();
+  assert.equal(view.page, 'agents');
+  assert.equal(find('#settings-agents .agent-path').textContent, candidate.path);
+  assert.equal(find('#settings-agents .agent-copy strong').textContent, 'Orbit');
+  const button = action => find('#settings-agents [data-focus="' + action + 'tool"]');
+  button('connect').click();
+  button('offline').click();
+  assert.deepEqual(actions.slice(-2), [['connection', 'connect', 'tool'], ['connection', 'offline', 'tool']]);
+  view.render(store);
+  assert.equal(actions.filter(([, action]) => action === 'scan').length, 1);
+  button('ignore').focus();
+  connectionView.model.update({ ...store.status.connections, scanning: true });
+  assert.equal(doc.activeElement, button('ignore'));
+  connectionView.model.update({ ...store.status.connections, installations: [{ ...candidate, phase: 'wait_confirmation' }] });
+  button('confirm').click();
+  button('cancel').click();
+  assert.deepEqual(actions.slice(-2), [['connection', 'confirm', 'tool'], ['connection', 'cancel', 'tool']]);
+  store.sseConnected = false;
+  view.render(store);
+  assert.equal(button('confirm').disabled, true);
+  assert.equal(button('cancel').disabled, true);
+  assert.match(find('#settings-agents').textContent, /连接已断开/);
+  view.back();
+  assert.equal(connectionView.panel, null);
+  const list = find('#settings-agents .agent-list');
+  store.sseConnected = true;
+  connectionView.model.update(store.status.connections);
+  assert.equal(find('#settings-agents .agent-list'), list);
+  view.navigate('adapters');
+  assert.equal(find('#settings-adapters .agent-copy strong').textContent, 'Orbit');
+  assert.equal(actions.some(([, action]) => action === 'check-updates'), false);
+  store.settingsOpen = false;
+  view.render(store);
+  assert.equal(connectionView.panel, null);
+});
+
+test('onboarding and standalone management still work without an active settings page', async t => {
+  const { store, actions, callbacks } = settings(t);
+  const { connectionView } = callbacks;
+  const { dialog } = connectionView;
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  store.status.connections = { installations: [], showOnboarding: true };
+  connectionView.sync(store.status);
+  assert.equal(dialog.open, true);
+  assert.match(dialog.textContent, /稍后配置/);
+  assert.deepEqual(actions, [['connection', 'scan', undefined]]);
+  await connectionView.close();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(actions.at(-1), ['connection', 'later', undefined]);
+  connectionView.sync({ ...store.status, connections: { ...store.status.connections } });
+  assert.equal(dialog.open, false);
+  connectionView.open();
+  assert.equal(dialog.open, true);
+  assert.match(dialog.textContent, /手动添加/);
+  await connectionView.close();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(actions.at(-1), ['connection', 'scan', undefined]);
+});
+
+test('read-only gateways show host status without offering unsupported connection actions', t => {
+  const { view, store, find, search, actions } = settings(t, 'wide');
+  store.status.agents = { cloud: { label: 'Cloud', version: '1.0', connected: true } };
+  view.render(store);
+  view.navigate('agents');
+  assert.match(find('#settings-agents .setting-agent').textContent, /Cloud1.0已连接/);
+  assert.equal(find('#settings-agents .agent-tools'), null);
+  assert.equal(find('[data-page="adapters"]').hidden, true);
+  search('离线导入');
+  assert.equal(find('.settings-result'), null);
+  assert.deepEqual(actions, []);
 });

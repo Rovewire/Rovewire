@@ -28,8 +28,6 @@ export function createQuickSettings(callbacks) {
       onclick: () => { panel.hidePopover(); run(); },
     }, icon, label);
   }
-  const agents = shortcut(modelIcon(17), 'Agent 与连接', callbacks.onConnections);
-  const updates = shortcut(refreshIcon(17), '适配器更新', callbacks.onAdapterUpdates);
   const panel = el('div', {
     id: 'quick-settings', class: 'popover-panel quick-settings', popover: 'auto', role: 'group',
     'aria-label': '快捷设置', onclick: event => event.stopPropagation(),
@@ -40,7 +38,7 @@ export function createQuickSettings(callbacks) {
       panel.hidePopover();
       trigger.focus({ preventScroll: true });
     },
-  }, theme, agents, updates,
+  }, theme,
     shortcut(pulseIcon(17), '连接与诊断', callbacks.onSettingsDiagnostics),
     shortcut(settingsIcon(17), '全部设置', callbacks.onOpenSettings));
   function position() {
@@ -73,9 +71,6 @@ export function createQuickSettings(callbacks) {
   window.addEventListener('resize', position);
   function render(store) {
     for (const input of theme.elements) input.checked = input.value === store.theme;
-    agents.hidden = !store.status?.connections;
-    updates.hidden = !store.status?.connections?.adapters;
-    agents.disabled = updates.disabled = !store.sseConnected || !store.status?.ready;
     if (store.settingsOpen || store.newSessionDialogOpen || store.filterPopoverOpen) panel.hidePopover();
   }
   return { trigger, panel, render };
@@ -168,7 +163,9 @@ function createWorkspacePage(callbacks) {
   page.sync = store => {
     const managed = store.status?.connections;
     page.available = Boolean(managed && callbacks.onDirectory);
-    if (!page.available) return;
+  };
+  page.show = store => {
+    const managed = store.status.connections;
     const disabled = Boolean(store.updatingWorkspaces || store.selectingSession || managed.updating ||
       !store.sseConnected || !store.status.ready);
     add.disabled = disabled;
@@ -191,40 +188,49 @@ function createWorkspacePage(callbacks) {
   return page;
 }
 
-function createAgentPage(callbacks) {
-  const page = createSettingsPage({
+function createAgentPage({ connectionView }, updates = false) {
+  const page = createSettingsPage(updates ? {
+    id: 'adapters', title: '适配器更新', category: '工作台', icon: () => refreshIcon(18),
+    description: '更新将在下次连接时生效，当前会话可继续使用。',
+  } : {
     id: 'agents', title: 'Agent 与连接', category: '工作台', icon: () => modelIcon(18),
-    description: '管理本机安装、工作区同步和适配器更新',
+    description: '查看工作台当前可用的 Agent 和连接状态。',
   });
-  const tools = page.section('管理');
-  const manage = settingsButton('管理连接', callbacks.onConnections);
-  tools.row('connect', '连接管理', '查找本机安装，连接 Agent 或同步工作区。', manage, '离线导入 扫描 手动添加');
-  const updates = settingsButton('检查更新', callbacks.onAdapterUpdates);
-  const versions = tools.row('updates', '适配器更新', '查看版本和可用更新。', updates, '安装 下载 重试');
-  const agents = page.section('接入状态');
-  const hosts = el('div', { class: 'settings-hosts' });
-  agents.group.append(hosts);
+  const summary = page.intro.textContent;
+  const panel = el('div', { class: 'settings-agent-panel' });
+  page.content.append(panel);
   let lastHosts;
   page.sync = store => {
-    const managed = store.status?.connections;
+    const managed = store.status?.connections && connectionView;
+    page.available = updates
+      ? Boolean(managed && store.status.connections.adapters)
+      : Boolean(managed || getHostEntries(store.status, store.catalog).length);
+    const description = !updates && managed
+      ? '连接本机 Agent 后，可以同步工作区。已连接的 Agent 可读写导入的目录。' : summary;
+    if (page.intro.textContent !== description) page.intro.textContent = description;
+    page.keywords = !managed ? '' : updates ? '检查 安装 下载 版本 重试'
+      : '连接管理 手动添加 扫描 忽略 恢复 离线导入 同步工作区';
+  };
+  page.show = store => {
+    if (store.status?.connections && connectionView) {
+      lastHosts = null;
+      connectionView.mountSettings(panel, updates, !store.sseConnected || !store.status.ready);
+      return;
+    }
+    // Gateways without installation management still expose live host status.
+    connectionView?.unmountSettings(panel);
     const entries = getHostEntries(store.status, store.catalog);
-    page.available = Boolean(managed || entries.length);
-    tools.group.hidden = !managed;
-    manage.disabled = updates.disabled = !store.sseConnected || !store.status?.ready;
-    versions.hidden = !managed?.adapters;
-    const count = managed?.adapters?.rows?.filter(row => row.available).length;
-    versions.querySelector('.setting-note').textContent = count ? count + ' 项可更新' : '查看版本和可用更新。';
-    agents.group.hidden = !entries.length;
     const key = JSON.stringify([store.sseConnected, entries.map(h => [h.host, h.label, h.version, h.connected])]);
     if (key === lastHosts) return;
     lastHosts = key;
-    hosts.replaceChildren(...entries.map(host => el('div', { class: 'setting-agent' },
+    panel.replaceChildren(...entries.map(host => el('div', { class: 'setting-agent' },
       agentIcon(host.label, 19),
       el('span', { class: 'setting-path', text: host.label }),
       host.version && el('span', { class: 'setting-state', text: host.version }),
       el('span', { class: 'status-dot ' + (host.connected && store.sseConnected ? 'is-good' : 'is-warn') }),
       !store.sseConnected ? '正在重连' : host.connected ? '已连接' : '未连接')));
   };
+  page.hide = () => connectionView?.unmountSettings(panel);
   return page;
 }
 
@@ -235,7 +241,7 @@ export function createSettingsView(root, callbacks) {
   const compact = () => shell.dataset.layout === 'compact';
   const back = el('button', {
     type: 'button', class: 'btn-ghost settings-back', onclick: () => callbacks.onBack({ exit: true }),
-  }, backIcon(18), '返回应用');
+  }, backIcon(18), '返回工作台');
   const input = el('input', {
     type: 'search', placeholder: '搜索设置', 'aria-label': '搜索设置', autocomplete: 'off', maxlength: '120',
   });
@@ -248,11 +254,12 @@ export function createSettingsView(root, callbacks) {
     type: 'button', class: 'btn-ghost settings-up', 'aria-label': '返回设置菜单', onclick: () => callbacks.onBack(),
   }, backIcon(18), '设置');
   const detail = el('div', { class: 'settings-detail-pane' }, el('header', { class: 'settings-mobile-bar' }, up));
-  let pages, selected, layer = null, wasOpen = false, returnTo, searchOnBack = false;
+  let pages, selected, active, currentStore, layer = null, wasOpen = false, returnTo, searchOnBack = false;
   let query = '', resultIds = '';
 
   function mount() {
-    pages = [createGeneralPage, createAppearancePage, createShortcutPage, createWorkspacePage, createAgentPage]
+    pages = [createGeneralPage, createAppearancePage, createShortcutPage, createWorkspacePage,
+      createAgentPage, options => createAgentPage(options, true)]
       .map(create => create(callbacks));
     const groups = new Map();
     for (const page of pages) {
@@ -273,13 +280,23 @@ export function createSettingsView(root, callbacks) {
     new MutationObserver(syncLayers).observe(shell, { attributes: true, attributeFilter: ['data-layout'] });
   }
 
+  // Keep inactive content in place for scroll restoration; only the visible
+  // page updates lists, subscribes to changes or talks to the gateway.
+  function show(page) {
+    if (active !== page) active?.hide?.();
+    active = page;
+    active?.show?.(currentStore);
+  }
+
   function syncLayers() {
+    if (!wasOpen) return;
     const narrow = compact();
     const showing = Boolean(layer);
     const focus = document.activeElement;
     if (root.dataset.detail !== String(showing)) root.dataset.detail = String(showing);
     if (nav.inert !== (narrow && showing)) nav.inert = narrow && showing;
     if (detail.inert !== (narrow && !showing)) detail.inert = narrow && !showing;
+    show(detail.inert ? null : selected);
     if (nav.inert && nav.contains(focus)) selected.heading.focus({ preventScroll: true });
     if (detail.inert && detail.contains(focus)) selected.button.focus({ preventScroll: true });
   }
@@ -366,8 +383,10 @@ export function createSettingsView(root, callbacks) {
   });
 
   function render(store) {
+    currentStore = store;
     if (!store.settingsOpen) {
       if (wasOpen) {
+        show(null);
         layer = null;
         searchOnBack = false;
       }

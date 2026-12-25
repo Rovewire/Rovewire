@@ -152,6 +152,71 @@
 }
 .setting-state { max-width: 34%; overflow-wrap: anywhere; }
 .setting-feedback { margin: 10px 0 0; }
+
+/* Reuse the installation actions without the modal's inner scroll surface.
+   The settings article owns scrolling and restores it across navigation. */
+.settings-agent-panel { margin-block-start: clamp(22px, 4dvh, 36px); }
+.settings-agent-panel .agent-tools {
+  margin: 0 0 12px;
+  gap: 6px;
+}
+.settings-agent-panel .agent-tools .agent-state { margin-inline-end: auto; }
+.settings-agent-panel .agent-tools:empty,
+.settings-agent-panel .agent-actions:empty,
+.settings-agent-panel .agent-error:empty { display: none; }
+.settings-agent-panel > .agent-error {
+  display: block;
+  margin-block-end: 12px;
+  overflow-wrap: anywhere;
+}
+.settings-agent-panel .agent-list {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.settings-agent-panel .agent-row {
+  border-block-start: 1px solid var(--border-l1);
+  gap: 12px;
+  padding: calc(16px + var(--density-step)) 0;
+}
+.settings-agent-panel .agent-choice {
+  padding: 0;
+  gap: 12px;
+}
+.settings-agent-panel .agent-copy {
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.settings-agent-panel .agent-copy strong { font-weight: 550; }
+.settings-agent-panel :is(.agent-path, .agent-state, .agent-error, .agent-ok, .agent-empty) {
+  font-size: calc(var(--ui-text) - 1px);
+}
+.settings-agent-panel button {
+  font-size: calc(var(--ui-text) - 1px);
+  min-height: max(32px, var(--menu-row));
+  padding-inline: 10px;
+}
+.settings-agent-panel .agent-actions {
+  justify-content: end;
+  gap: 5px;
+  max-width: 48%;
+}
+.settings-agent-panel .sync-folders small {
+  font-size: var(--ui-caption);
+  white-space: normal;
+}
+@container settings-detail (width < 620px) {
+  .settings-agent-panel .agent-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .settings-agent-panel .agent-actions { max-width: 100%; }
+  .settings-agent-panel button { min-height: 36px; }
+  .settings-agent-panel .agent-tools { justify-content: start; }
+  .settings-agent-panel .agent-row > button { align-self: end; }
+}
 .setting-feedback:empty { display: none; }
 .setting-feedback[role="alert"] { color: var(--danger); }
 .setting-control { max-width: 55%; }
