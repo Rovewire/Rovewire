@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { visibleRange } from './sidebar-list.js';
 import { createSidebarView } from './sidebar-view.js';
+import { createSessionLauncher } from './session-launcher.js';
 import { useFakeDom } from './test-dom.mjs';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, loadSidebarFolds, saveSidebarFolds,
@@ -186,4 +187,70 @@ test('text-only streams retain visible nodes and focus while collapsed groups un
   assert.ok(root.querySelector('.dir-group-head .status-dot.is-warn'));
   doc.activeElement.click();
   assert.match(root.querySelector('.session-row.is-active').textContent, /待处理2/);
+});
+
+test('the launcher mounts choices only while open and sends the selected host-local workspace ID', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = true;
+  store.newWorkspaceKey = 'path:/project/client';
+  const calls = [];
+  const launcher = createSessionLauncher({ onCreateSession: (...args) => calls.push(args) });
+  root.append(launcher.root);
+  launcher.render(store);
+  const picker = root.querySelector('.launch-folder .workspace-picker');
+  const trigger = picker.querySelector('.workspace-trigger');
+  assert.equal(root.querySelectorAll('.workspace-option').length, 0);
+  trigger.click();
+  assert.equal(picker.querySelectorAll('.workspace-option').length, 3);
+  const search = picker.querySelector('.workspace-search input');
+  assert.notEqual(doc.activeElement, search, 'touch selection must not open the keyboard');
+  search.value = 'server';
+  search.dispatchEvent({ type: 'input' });
+  search.dispatchEvent({ type: 'keydown', isComposing: true, key: 'Enter' });
+  assert.equal(store.newWorkspaceKey, 'path:/project/client');
+  search.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  assert.equal(store.newWorkspaceKey, 'path:/project/server');
+  assert.equal(picker.querySelectorAll('.workspace-option').length, 0);
+  const host = root.querySelector('.launch-host[data-host="codex"]');
+  host.focus();
+  launcher.render(store);
+  assert.equal(doc.activeElement, root.querySelector('.launch-host[data-host="codex"]'));
+  host.click();
+  assert.deepEqual(calls, [['codex', 'shared']]);
+});
+
+test('touch Agent selection keeps the first-message drafts separate and never submits IME confirmation', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.sseConnected = store.status.ready = store.bindingReady = true;
+  store.status.agents.pi.hostRef = 'pi-installation';
+  store.status.agents.codex.hostRef = 'codex-installation';
+  store.catalog.workspaces[1].canCreate = true;
+  store.newWorkspaceKey = 'path:/project/client';
+  const calls = [];
+  const launcher = createSessionLauncher({ onPickWorkspace: (...args) => calls.push(args) }, { startPage: true });
+  root.append(launcher.root);
+  launcher.render(store);
+  const agent = root.querySelector('.start-controls .workspace-trigger[aria-label="Agent"]');
+  const popup = agent.parentElement.querySelector('.workspace-options');
+  const input = root.querySelector('.start-input');
+  function type(value) {
+    input.value = value;
+    input.dispatchEvent({ type: 'input' });
+  }
+  type('给 Pi 的消息');
+  input.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true });
+  input.dispatchEvent({ type: 'keydown', key: 'Enter', keyCode: 229 });
+  assert.deepEqual(calls, []);
+  agent.click();
+  popup.querySelectorAll('.workspace-option')[1].click();
+  assert.equal(doc.activeElement, agent);
+  assert.equal(input.value, '');
+  type('给 Codex 的消息');
+  input.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  assert.deepEqual(calls, [['codex', '给 Codex 的消息', 'first']]);
+  agent.click();
+  popup.querySelectorAll('.workspace-option')[0].click();
+  assert.equal(input.value, '给 Pi 的消息');
 });
