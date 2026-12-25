@@ -480,7 +480,6 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   let lastScrollTop = 0;
   let reading, columnWidth;
   const stepPages = new Map();
-  let timelineObserver;
 
   const historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
   const outgoingHostEl = el('div', { class: 'timeline-outgoing' });
@@ -522,21 +521,16 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     'aria-labelledby': 'main-tab-chat',
   }, scrollEl, backToBottomEl, turnNavigation.rail, turnNavigation.preview);
 
-  function observeDock(dock) {
-    timelineObserver = new ResizeObserver(entries => {
-      if (entries.every(entry => entry.target === column) && column.clientWidth === columnWidth) return;
-      const dockSize = entries.find(entry => entry.target === dock);
-      if (dockSize) {
-        timeline.style.setProperty('--dock-height', dockSize.borderBoxSize[0].blockSize + 'px');
-      }
-      if (!scrollEl.clientHeight) return;
-      applyScrollAfterTimelineUpdate();
-      turnNavigation.resize();
-    });
-    timelineObserver.observe(timeline);
-    timelineObserver.observe(column);
-    timelineObserver.observe(dock, { box: 'border-box' });
-  }
+  // The stage gives the transcript exactly the space above the input dock.
+  // Its own dimensions cover draft growth, keyboard changes and side panels.
+  const timelineObserver = new ResizeObserver(entries => {
+    if (entries.every(entry => entry.target === column) && column.clientWidth === columnWidth) return;
+    if (!scrollEl.clientHeight) return;
+    applyScrollAfterTimelineUpdate();
+    turnNavigation.resize();
+  });
+  timelineObserver.observe(timeline);
+  timelineObserver.observe(column);
 
   function updateBackToBottomVisibility() {
     if (!scrollEl.clientHeight) return;
@@ -1313,12 +1307,12 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   function disconnect() {
     rememberPosition();
-    timelineObserver?.disconnect();
+    timelineObserver.disconnect();
     historyWindow.disconnect();
   }
 
   return {
-    element: timeline, observeDock, update: updateTimeline, disconnect,
+    element: timeline, update: updateTimeline, disconnect,
     dismiss: turnNavigation.dismiss, scrollToBottom, locateMessage, locateEvent,
     get pinned() { return stickyBottom; },
     get gapCount() { return projection?.diagnosticsGaps.length ?? 0; },

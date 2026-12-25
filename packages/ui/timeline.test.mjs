@@ -186,6 +186,26 @@ test('streaming retains adjacent articles and live tools, and resets at access b
   assert.doesNotMatch(root.textContent, /继续检查/);
 });
 
+test('a new permission preset invalidates exposed tool details and rich text even at the same cursor', t => {
+  const tool = { kind: 'tool', cursor: '2', callId: 'check', name: 'read',
+    argumentsState: 'available', arguments: { path: 'example.md' }, availability: 'available', output: '原文件内容' };
+  const { root, view, session, render } = transcript(t, {
+    permissions: { current: 'full' },
+    rows: [{ kind: 'assistant', cursor: '1', text: '**检查**' }, tool],
+    drafts: [{ kind: 'text', text: '正在继续' }], running: true,
+  });
+  assert.equal(view.locateEvent({ callId: 'check' }), true);
+  const oldNodes = ['.step-detail-box', '.turn-assistant strong', '#live-slot .md-p'].map(s => root.querySelector(s));
+  assert.ok(oldNodes.every(node => node?.isConnected));
+  assert.match(root.textContent, /原文件内容/);
+  session.permissions.current = 'read';
+  tool.argumentsState = tool.availability = 'restricted';
+  render(true);
+  assert.ok(oldNodes.every(node => !node.isConnected));
+  assert.doesNotMatch(root.textContent, /原文件内容|example\.md/);
+  assert.match(root.textContent, /权限受限/);
+});
+
 test('a cold history page mounts on demand and disclosing one tool preserves the adjacent answer', t => {
   const rows = [];
   for (let i = 0; i < 50; i++) {
