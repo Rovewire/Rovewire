@@ -484,7 +484,9 @@ button:disabled {
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hidden; }
+/* The dialog mounts directly under body. Restrict the check to that level so
+   recycling sidebar rows and history pages cannot invalidate the whole UI. */
+body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: hidden; }
 .trigger-popover {
   bottom: calc(100% + 8px);
   left: 0;
