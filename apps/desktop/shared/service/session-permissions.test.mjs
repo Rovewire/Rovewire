@@ -273,3 +273,60 @@ test('current model input capabilities take effect independently on selection an
   await hub.read(e);
   assert.deepEqual(e.content,['text','image']);
 });
+
+test('deferred selections use the next model for effort choices without changing the active model', async () => {
+  const active = {provider_id:'local', model_id:'old', reasoning_effort:'low', revision:'model-1'};
+  const next = {provider_id:'local', model_id:'next/version'};
+  const selectable = {enabled:true, scopes:['session']};
+  const operations = {'message.submit':{}, 'model.list':{enabled:true}, 'model.select':selectable,
+    'reasoning.select':selectable, 'permission.select':selectable, 'session.release':{enabled:true}};
+  const writes = [];
+  let head = 'before';
+  const hub = new SessionHub({call:async (op, target, body, id, match) => {
+    if (op === 'state.read') return {head, profile_epoch:'epoch', state:'idle', controls:{}, model:active,
+      permissions:{preset_id:'profile', revision:'policy-1'}, pending_interactions_summary:{count:0, kinds:[]},
+      capabilities:{profile_epoch:'epoch', operations}};
+    if (op === 'history.page') return {records:[]};
+    if (op === 'model.list') return {has_more:false, models:[
+      {...active, efforts:['low']}, {...next, efforts:['high']},
+    ]};
+    writes.push({op,body,match});
+    return {receipt:{state:op === 'session.release' ? 'completed' : 'accepted'}};
+  }});
+  const entry = {host:'codex', key:'key', target:{}, mode:'continue', generation:0};
+  hub.sessions.set('key',entry);
+  await hub.read(entry);
+  const choose = (op, data) => hub.directory('key',op,{action:'select', requestId:'id-'+writes.length, confirm:true, ...data});
+  const view = (await choose('models',{model:next})).snapshot;
+  assert.deepEqual(view.model,{...active, provider:'local'});
+  assert.equal(view.thinkingLevel,'low');
+  const choices = (await hub.directory('key','reasoning')).result;
+  assert.deepEqual(choices.efforts,['high']);
+  assert.equal(choices.current,null);
+  await choose('permissions',{id:':read-only'});
+  const settings = (await choose('reasoning',{effort:'high'})).snapshot.pendingSettings;
+  assert.deepEqual(settings,{model:next, effort:'high', presetId:':read-only'});
+  assert.deepEqual(writes.at(-1),{op:'reasoning.select', body:{...next, scope:'session', reasoning_effort:'high'},
+    match:{profile_epoch:'epoch', entity_revision:'model-1'}});
+  assert.equal((await hub.directory('key','reasoning')).result.pending,'high');
+  const reset = await choose('models',{model:active});
+  assert.equal(reset.snapshot.pendingSettings.effort,undefined);
+  assert.equal(reset.snapshot.pendingSettings.presetId,':read-only');
+  assert.deepEqual((await hub.directory('key','reasoning')).result.efforts,['low']);
+  await hub.directory('key','release',{requestId:'release'});
+  assert.equal(hub.snapshot(entry).pendingSettings,undefined);
+  await choose('models',{model:next});
+  head = 'after';
+  await hub.read(entry);
+  assert.equal(hub.snapshot(entry).pendingSettings,undefined);
+  assert.deepEqual((await hub.directory('key','reasoning')).result.efforts,['low']);
+  const call = hub.call;
+  hub.call = async (...args) => {
+    if (args[0] === 'model.select') {
+      head = 'advanced-before-reply';
+      await hub.syncSession(entry);
+    }
+    return call(...args);
+  };
+  assert.equal((await choose('models',{model:next})).snapshot.pendingSettings,undefined);
+});

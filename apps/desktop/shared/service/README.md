@@ -63,8 +63,12 @@ returned `next` as `page` for subsequent pages. To select a model, replace
 `id` in the selection example with `model` containing `provider_id` and
 `model_id`. Preserve the entire model name, including any slashes.
 
-An empty request to `reasoning` finds the active provider and model across
-the model pages. It returns `result.efforts` and `result.current`. Submit
+An empty request to `reasoning` finds the model selected for the next
+turn across the model pages. It returns `result.efforts` and `result.current`.
+When a host defers a model change, the snapshot retains the active model and
+shows acknowledged choices in `pendingSettings`. The new model's effort list
+has `current: null` until it becomes active. A deferred effort appears as
+`result.pending`. Changing models clears the previous pending effort. Submit
 `effort` instead of `id` to select one of those values for that model.
 Re-read these choices after a model change. A model can return reasoning
 text without offering an effort selector.

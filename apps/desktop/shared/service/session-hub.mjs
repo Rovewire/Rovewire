@@ -12,6 +12,20 @@ function permissionView(policy, items = []) {
   if (!policy) return;
   return { current:policy.preset_id ?? policy.current ?? policy.sandbox, live:policy.live === true, items };
 }
+const sameModel = (a,b) => a?.provider_id === b.provider_id && a?.model_id === b.model_id;
+function pendingSettings(previous, op, body) {
+  const settings = {...previous};
+  if (op === 'model.select' || op === 'reasoning.select') {
+    const model = {provider_id:body.provider_id, model_id:body.model_id};
+    if (!sameModel(settings.model, model)) delete settings.effort;
+    settings.model = model;
+    if (op === 'reasoning.select') settings.effort = body.thinking_level ?? body.reasoning_effort;
+  }
+  if (op === 'permission.select') settings.presetId = body.selection.preset_id;
+  if (op === 'mode.select') settings.modeId = body.mode_id;
+  return settings;
+}
+
 const toolRow = b => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
   argumentsState: b.tool.arguments_state, arguments: b.tool.arguments,
@@ -456,6 +470,7 @@ export class SessionHub {
       queue:(q?.items ?? []).map(i => ({...i, id:i.queue_id, text:i.content?.map(p => p.text).join('')})),
       queueStatus:q?.status, queueRevision:q?.queue_revision, expiredQueue:q?.expired_queue ?? [],
       summary:s.pending_interactions_summary, pendingKinds:s.pending_interactions_summary.kinds, pending:e.pending,
+      ...(e.intent && {pendingSettings:structuredClone(e.intent.settings)}),
       notice:e.intent ? '待下次发送生效' : e.notice, commands:[], telemetry:{recent:[]},
       rows, cut:h.cut, next:h.next, hasMore:h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
       drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(toolRow),
@@ -465,7 +480,8 @@ export class SessionHub {
   async write(e, op, body, id, match = {}) {
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();
-    const result = await this.call(op, e.target, body, requestId, {profile_epoch:e.state.profile_epoch, ...match});
+    const {head, profile_epoch:epoch} = e.state;
+    const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
     if (result.receipt?.effect === 'unknown') fail('outcome_unknown');
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
     if (op === 'attempt.cancel') this.#forgetPending(e);
@@ -473,8 +489,11 @@ export class SessionHub {
       e.pendingRequest = null;
       e.pending = [];
     }
-    if (result.receipt?.state === 'accepted' && op.endsWith('.select')) {
-      e.intent = {head:e.state.head, epoch:e.state.profile_epoch};
+    if (result.receipt?.state === 'accepted' && op.endsWith('.select') &&
+        e.state.head === head && e.state.profile_epoch === epoch) {
+      // Some hosts apply the selected settings together on the next turn.
+      // Preserve their observed state and track only acknowledged choices.
+      e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
     }
     if (op === 'session.rename' && typeof result.title === 'string') {
       for (const entry of this.sessions.values()) {
@@ -569,15 +588,20 @@ export class SessionHub {
   }
 
   async reasoningCatalog(e) {
-    // R3 publishes effort options on the current entry in model.list.
-    const model = e.state.model;
+    const active = e.state.model;
+    const pending = e.intent?.settings;
+    const model = pending?.model ?? active;
     if (!model?.model_id || !model.provider_id || !e.features.has('model.list')) fail('unsupported_capability');
     const seen = new Set();
     let page;
     do {
       const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
-      const selected = data.models.find(item => item.provider_id === model.provider_id && item.model_id === model.model_id);
-      if (selected) return {current:model.thinking_level ?? model.reasoning_effort, efforts:selected.efforts, model:selected};
+      const selected = data.models.find(item => sameModel(item, model));
+      if (selected) return {
+        current:sameModel(active, model) ? active.thinking_level ?? active.reasoning_effort : null,
+        ...(pending?.effort !== undefined && {pending:pending.effort}),
+        efforts:selected.efforts, model:selected,
+      };
       if (!data.has_more) fail('model_unavailable');
       page = data.next;
       if (!page || seen.has(page)) fail('stale_cursor');
@@ -664,7 +688,7 @@ export class SessionHub {
         if (!validId(body.id)) fail('invalid_request');
         input = {selection:{preset_id:body.id}};
       } else {
-        const model = body.model ?? (name === 'reasoning' ? s.model : undefined);
+        const model = body.model ?? (name === 'reasoning' ? e.intent?.settings?.model ?? s.model : undefined);
         const provider_id = model?.provider_id ?? model?.provider, model_id = model?.model_id;
         if (!validId(provider_id) || !validId(model_id)) fail('invalid_request');
         input = {provider_id, model_id};
