@@ -1,8 +1,8 @@
 /**
- * Safe DOM helpers, restrained micro-ripple feedback, and system/manual theme control.
+ * Safe DOM helpers and restrained motion feedback.
  */
 
-import { applyAppearance, motionTiming } from './theme.js';
+import { motionTiming } from './theme.js';
 
 export function reducedMotion() {
   return typeof window !== 'undefined' && (document.documentElement?.dataset.reducedMotion === 'true' ||
@@ -64,8 +64,6 @@ export function retirePanel(panel, host) {
   const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], motionTiming('tier1-out'));
   exit.finished.then(() => panel.remove(), () => panel.remove());
 }
-
-const STORAGE_THEME = 'rw_local_theme_v1';
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -180,31 +178,6 @@ export function bindGlobalRipple(root = document) {
       triggerRipple(target, event);
     }
   });
-}
-
-export function getThemePreference() {
-  try {
-    const val = localStorage.getItem(STORAGE_THEME);
-    if (val === 'dark' || val === 'light' || val === 'system') return val;
-  } catch {
-    // Ignore storage issues.
-  }
-  return 'system';
-}
-
-export function setThemePreference(pref) {
-  const safe = pref === 'dark' || pref === 'light' ? pref : 'system';
-  try {
-    localStorage.setItem(STORAGE_THEME, safe);
-  } catch {
-    // Ignore storage issues.
-  }
-  applyTheme(safe);
-  return safe;
-}
-
-export function applyTheme(pref = getThemePreference()) {
-  applyAppearance(pref);
 }
 
 export function loadStorageJson(key, fallback) {

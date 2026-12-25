@@ -102,6 +102,11 @@ and availability while keeping controls mounted. Register the factory in
 `settings-view.js` alongside the other pages. Hide unavailable functionality
 from both navigation and search.
 
+The document head loads `theme.js` as the `workbench-theme` module before
+the main application runs. Keep this entry free of imports so the first
+paint can use the chosen background even when the OS uses the opposite
+color scheme. The store reads the mode from the same module instance.
+
 `theme.js` validates versioned appearance files, resolves system preferences,
 checks text contrast and sets semantic CSS variables. Keep imported values
 within the supported choices. A saved theme contains only mode and appearance

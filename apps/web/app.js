@@ -22,7 +22,8 @@ import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
-import { applyTheme, bindGlobalRipple, setThemePreference } from '../../packages/ui/dom.js';
+import { bindGlobalRipple } from '../../packages/ui/dom.js';
+import { setThemePreference } from '../../packages/ui/theme.js';
 import {
   addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
   hasUserEcho, hostLabel, launchTarget, modelPickerState, nextTurnSettings,
@@ -73,7 +74,6 @@ const { update: updateTriggerMenu, close: closeTriggerMenu } = candidates;
 const changes = createChangeReader({ store, transport, render: renderConversationAndDrawer });
 const catalogPages = createCatalogPages({ store, transport, commit: applyCatalog, render: renderCatalog });
 
-applyTheme(store.theme);
 bindGlobalRipple(document);
 
 function getLocalCommands() {

@@ -2,7 +2,8 @@ import { occupancyLabels, featureEnabled } from './session-stream.js';
 /**
  * Decoupled State Store, Dynamic Host Helpers & Path-Safe Workspace Grouping.
  */
-import { loadStorageJson, saveStorageJson, getThemePreference } from './dom.js';
+import { loadStorageJson, saveStorageJson } from './dom.js';
+import { getThemePreference } from './theme.js';
 
 export const STORAGE_KEYS = {
   ACTIVE: 'rw_local_active_session_v2',

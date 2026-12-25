@@ -57,6 +57,7 @@ export const defaultAppearance = {
   light: {}, dark: {},
 };
 
+const modeKey = 'rw_local_theme_v1';
 const activeKey = 'rw_local_appearance_v1';
 const savedKey = 'rw_local_appearance_backup_v1';
 export const maxThemeBytes = 16 * 1024;
@@ -245,6 +246,22 @@ let current, media;
 
 export function currentAppearance() { return current; }
 
+function safeMode(mode) {
+  return mode === 'dark' || mode === 'light' ? mode : 'system';
+}
+
+export function getThemePreference() {
+  if (current) return current.mode;
+  try { return safeMode(localStorage.getItem(modeKey)); } catch { return 'system'; }
+}
+
+export function setThemePreference(mode) {
+  const safe = safeMode(mode);
+  try { localStorage.setItem(modeKey, safe); } catch { /* Use the preference in this window. */ }
+  applyAppearance(safe);
+  return safe;
+}
+
 // WAAPI shares the exact resolved CSS tokens without forcing style resolution
 // while a new transcript or context section is being inserted.
 export function motionTiming(name) {
@@ -287,4 +304,10 @@ export function applyAppearance(mode, prefs = current?.prefs || readTheme(active
 export function changeAppearance(prefs) {
   applyAppearance(current.mode, prefs);
   return writeTheme(activeKey, current.mode, prefs);
+}
+
+// The workbench also loads this dependency-free module in the document head.
+// The first paint can use the saved palette while the rest of the UI loads.
+if (globalThis.document?.getElementById?.('workbench-theme')) {
+  applyAppearance(getThemePreference());
 }

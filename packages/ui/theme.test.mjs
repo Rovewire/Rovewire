@@ -82,6 +82,36 @@ test('theme transfer accepts complete known values only and rejects injected or 
     ' '.repeat(maxThemeBytes) + JSON.stringify(data)]) assert.equal(decodeTheme(text), null);
 });
 
+test('the head entry restores the full palette before a store exists and only listens once', async t => {
+  const original = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage };
+  t.after(() => Object.assign(globalThis, original));
+  const window = new EventTarget(), queries = [], styles = new Map();
+  window.matchMedia = name => {
+    queries.push(name);
+    return Object.assign(new EventTarget(), { matches: false });
+  };
+  const root = { dataset: {}, style: { setProperty: (name, value) => styles.set(name, value) } };
+  const document = { documentElement: root, getElementById: id => id === 'workbench-theme' ? {} : null };
+  const saved = new Map([
+    ['rw_local_theme_v1', 'dark'],
+    ['rw_local_appearance_v1', encodeTheme('system', {
+      ...defaultAppearance, dark: { background: '#10283b' }, density: 'compact', width: 920,
+    })],
+  ]);
+  const storage = { getItem: key => saved.get(key), setItem: () => { throw Error('disabled'); } };
+  Object.assign(globalThis, { document, window, localStorage: storage });
+  const entry = await import('./theme.js?initial-paint');
+  assert.equal(root.dataset.theme, 'dark');
+  assert.equal(root.dataset.density, 'compact');
+  assert.equal(styles.get('--surface-l0'), '#10283b');
+  assert.equal(styles.get('--reading-width'), '920px');
+  assert.equal(entry.getThemePreference(), 'dark');
+  entry.setThemePreference('light');
+  assert.equal(styles.get('--surface-l0'), '#ffffff');
+  assert.equal(entry.getThemePreference(), 'light');
+  assert.equal(queries.length, 3);
+});
+
 test('appearance tracks system changes once; storage failures do not prevent live editing', t => {
   const targets = new Map(), saved = new Map(), styles = new Map();
   const window = new EventTarget();
