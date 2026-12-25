@@ -1122,6 +1122,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   gap: calc(19px + var(--density-step));
 }
 .history-page {
+  contain: layout style;
   display: flex;
   flex-direction: column;
   gap: inherit;
