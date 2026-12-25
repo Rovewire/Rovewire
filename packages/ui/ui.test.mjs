@@ -382,6 +382,49 @@ test('switching sessions while loading an older page prevents a late bind or dra
   assert.equal(catalog.sessions.length, 50);
 });
 
+test('a status read started before a grant change cannot restore the previous installation', async () => {
+  const { recovery, store, transport } = recoveryFixture();
+  store.sseConnected = store.bindingReady = true;
+  const stale = { ...store.status, agents: { agent: { hostRef: 'agent:local' } } };
+  const first = Promise.withResolvers(), next = Promise.withResolvers();
+  const current = { agent: { hostRef: 'agent:replacement' } };
+  let reads = 0;
+  transport.getStatus = () => ++reads === 1 ? first.promise : next.promise;
+  const pending = recovery.check();
+  const connections = { directories: [{ id: 'local' }] };
+  recovery.observeAccess({ connections });
+  recovery.observeAccess({ instance: 'original', agents: current, ready: false });
+  assert.equal(store.status.agents, current);
+  assert.equal(store.status.connections, connections);
+  assert.equal(store.status.ready, true);
+  first.resolve(stale);
+  await pending;
+  assert.equal(reads, 2);
+  assert.equal(store.status.agents, current);
+  assert.equal(store.status.connections, connections);
+  const confirmed = { ...stale, agents: current, connections };
+  next.resolve(confirmed);
+  await next.promise;
+  assert.equal(store.status, confirmed);
+});
+
+test('revoking a grant during a rebind leaves the text at its original key', async () => {
+  for (const event of [{ agents: {} }, { connections: { directories: [] } }]) {
+    const { recovery, store, original, transport } = recoveryFixture();
+    const bind = Promise.withResolvers(), request = Promise.withResolvers();
+    transport.bindSession = () => { request.resolve(); return bind.promise; };
+    const pending = recovery.open();
+    await request.promise;
+    recovery.observeAccess(event);
+    bind.resolve({ session: { ...original, key: 'after' } });
+    await pending;
+    assert.equal(store.bindingReady, false);
+    assert.equal(store.activeKey, null);
+    assert.deepEqual(store.drafts, { before: 'unsent text' });
+    assert.ok(!store.sessions.has('after'));
+  }
+});
+
 test('a transient disconnect reuses a live binding and recovers an evicted binding without gaining access', async () => {
   const { recovery, status, store, transport, calls } = recoveryFixture('read');
   status.instance = 'original';

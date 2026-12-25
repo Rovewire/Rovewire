@@ -548,8 +548,7 @@ async function updateWorkspaces(input) {
 
 function updateConnections(data) {
   if (!data || !store.status) return;
-  store.status.connections = data;
-  checkAccess(store.status);
+  checkAccess(recovery.observeAccess({ connections: data }));
   connections.update(data);
 }
 
@@ -1918,7 +1917,7 @@ const events = transport.connectEvents({
       updateConnections(msg);
       renderAll();
     } else if (type === 'status.changed') {
-      checkAccess(msg);
+      checkAccess(recovery.observeAccess(msg));
       void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
       liveRefresh.request();

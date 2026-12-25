@@ -1,4 +1,5 @@
 import { catalogSession, gatewayReady, waitingForAgent } from './state.js';
+import { retainsAccess } from './session-refresh.js';
 
 const RECOVERY_PAGES = 8;
 const RECOVERY_TIMEOUT_MS = 5000;
@@ -110,7 +111,23 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   let pendingCheck = false;
   let saved = store.loadActivePointer();
   let resuming = false;
-  let epoch = 0, timer, checking = false, delay = 250, failure;
+  let epoch = 0, accessRevision = 0, timer, checking = false, delay = 250, failure;
+
+  // A bind can resolve between the event announcing a new installation and
+  // the next HTTP status. Check it against the new grants immediately. Only
+  // /status can establish the service instance and startup readiness.
+  function observeAccess(event) {
+    accessRevision++;
+    const previous = store.status;
+    if (!previous || (event.instance && event.instance !== previous.instance)) return event;
+    const agents = event.agents ?? event.hosts;
+    store.status = {
+      ...previous,
+      ...(agents && { agents, hosts: agents }),
+      ...(event.connections && { connections: event.connections }),
+    };
+    return store.status;
+  }
 
   function pause() {
     pendingCheck = false;
@@ -171,8 +188,13 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     const current = () => connection === epoch && store.selectionGen === selection;
     let binding = false;
     try {
+      const revision = accessRevision;
       const status = await transport.getStatus();
       if (!current()) return;
+      if (revision !== accessRevision) {
+        pendingCheck = true;
+        return;
+      }
       const changed = store.status && status.instance !== store.status.instance;
       if (store.bindingReady && (changed || !gatewayReady(status) || waitingForAgent(status))) return open();
       store.status = status;
@@ -266,7 +288,8 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         ({ session } = await transport.bindSession(target));
         if (!current()) return;
       }
-      if (!matches(session, pointer, mode)) throw Error('Unexpected session identity or access');
+      if (!matches(session, pointer, mode) || !retainsAccess(session, store.status))
+        throw Error('Unexpected session identity or access');
       if (!linked && session.key !== pointer.key && (store.drafts[session.key] || store.pendingRequests[session.key] ||
           store.selectedFiles[session.key]?.length)) {
         return unavailable('新连接已有未处理的内容，无法自动合并。请重新打开会话，原草稿仍保存在本机。');
@@ -330,5 +353,5 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     return check();
   }
 
-  return { open, disconnect, check, select, navigate };
+  return { open, disconnect, check, select, navigate, observeAccess };
 }
