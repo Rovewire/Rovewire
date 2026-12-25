@@ -2,9 +2,16 @@
  * Safe DOM helpers, restrained micro-ripple feedback, and system/manual theme control.
  */
 
+import { applyAppearance } from './theme.js';
+
+export function reducedMotion() {
+  return typeof window !== 'undefined' && (document.documentElement?.dataset.reducedMotion === 'true' ||
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
+
 // Animate the arriving surface only. No layout interpolation or timeouts.
 export function reveal(node, from, quick = false, opacity = 0.55) {
-  if (!node?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!node?.animate || reducedMotion()) return;
   const timing = getComputedStyle(node);
   const duration = parseFloat(timing.getPropertyValue(quick ? '--dur-tier1-in' : '--dur-tier2'));
   const easing = timing.getPropertyValue(quick ? '--ease-tier1' : '--ease-tier2').trim();
@@ -39,7 +46,7 @@ export function toggleDisclosure(button, scroller, update) {
 // Popovers are replaced along with their triggers. Keep the outgoing panel
 // inert for the exit animation and release it even on interruption.
 export function retirePanel(panel, host) {
-  if (!panel || !panel.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!panel || !panel.animate || reducedMotion()) return;
   const rect = panel.getBoundingClientRect();
   if (!rect.width) return;
   const css = getComputedStyle(panel);
@@ -105,9 +112,7 @@ export function svgEl(tag, attrs = {}, ...children) {
  */
 export function triggerRipple(hostEl, event) {
   if (!hostEl || hostEl.disabled) return;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-    return;
-  }
+  if (reducedMotion()) return;
   const rect = hostEl.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
 
@@ -159,12 +164,7 @@ export function setThemePreference(pref) {
 }
 
 export function applyTheme(pref = getThemePreference()) {
-  const root = document.documentElement;
-  if (pref === 'dark' || pref === 'light') {
-    root.dataset.theme = pref;
-  } else {
-    delete root.dataset.theme;
-  }
+  applyAppearance(pref);
 }
 
 export function loadStorageJson(key, fallback) {

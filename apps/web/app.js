@@ -10,6 +10,7 @@ import {
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import { createHttpTransport } from '../../packages/ui/transport.js';
+import { createRefreshQueue, onlyLiveText, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
@@ -32,6 +33,7 @@ const STATIC_LOCAL_COMMANDS = [
 const transport = createHttpTransport();
 const mediaReader = createMediaReader(transport);
 const store = createStore();
+const liveRefresh = createRefreshQueue(() => syncActiveSession({ fromStream: true }));
 const connections = new AgentConnectionStore(transport, async () => {
   await recovery.check();
   await fetchCatalog();
@@ -272,8 +274,10 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
     error: '',
   });
   // Opening the picker renders this loading state in the same turn.
+  const loading = store.modelCatalog.get(sessionKey);
   try {
     const res = await transport.listModels(sessionKey, page ? {page} : {});
+    if (store.modelCatalog.get(sessionKey) !== loading) return;
     const result = res.result || {};
     store.modelCatalog.set(sessionKey, {
       loaded: true,
@@ -285,6 +289,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       error: '',
     });
   } catch (err) {
+    if (store.modelCatalog.get(sessionKey) !== loading) return;
     store.modelCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
@@ -309,9 +314,11 @@ async function loadSessionPermissions(sessionKey, force = false) {
     data: existing?.data ?? ses.permissions,
     error: '',
   });
+  const loading = store.permissionsCatalog.get(sessionKey);
   conversationView.render(store);
   try {
     const res = await transport.listPermissions(sessionKey);
+    if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     const val = res.result?.value ?? ses.permissions;
     store.permissionsCatalog.set(sessionKey, {
       loaded: true,
@@ -321,6 +328,7 @@ async function loadSessionPermissions(sessionKey, force = false) {
     });
     if (val && ses) ses.permissions = val;
   } catch (err) {
+    if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     store.permissionsCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
@@ -333,18 +341,22 @@ async function loadSessionPermissions(sessionKey, force = false) {
 
 async function fetchChangesSummary(sessionKey, seq) {
   const changeKey = `${sessionKey}:${seq}`;
+  const session = store.sessions.get(sessionKey);
+  if (sessionKey !== store.activeKey || !store.bindingReady || !session?.features?.includes('changes.summary')) return;
   const existing = store.changesCache.get(changeKey);
   if (existing && (existing.loading || existing.availability)) return;
-  store.changesCache.set(changeKey, {
+  const loading = {
     loading: true,
     availability: null,
     lifetime: 'session',
     data: null,
     error: '',
     diffs: new Map(),
-  });
+  };
+  store.changesCache.set(changeKey, loading);
   try {
     const res = await transport.getChangesSummary(sessionKey, { seq });
+    if (store.changesCache.get(changeKey) !== loading) return;
     const val = res.result?.value || {};
     store.changesCache.set(changeKey, {
       loading: false,
@@ -355,6 +367,7 @@ async function fetchChangesSummary(sessionKey, seq) {
       diffs: new Map(),
     });
   } catch (err) {
+    if (store.changesCache.get(changeKey) !== loading) return;
     store.changesCache.set(changeKey, {
       loading: false,
       availability: err.code === 'unsupported_capability' ? 'unavailable' : 'error',
@@ -364,7 +377,7 @@ async function fetchChangesSummary(sessionKey, seq) {
       diffs: new Map(),
     });
   }
-  if (store.activeKey === sessionKey) conversationView.render(store);
+  if (store.activeKey === sessionKey) renderConversationAndDrawer();
 }
 
 async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
@@ -375,14 +388,30 @@ async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
   if (!shouldOpen) return;
 
   const entry = store.changesCache.get(changeKey);
-  if (!entry || entry.availability !== 'available') return;
+  if (!entry || entry.availability !== 'available' || !store.bindingReady ||
+      !store.sessions.get(sessionKey)?.features?.includes('changes.diff')) return;
   const existingDiff = entry.diffs.get(index);
   if (existingDiff && (existingDiff.loading || existingDiff.availability)) return;
 
   entry.diffs.set(index, { loading: true, availability: null, data: null, error: '' });
   conversationView.render(store);
   try {
-    const res = await transport.getChangesDiff(sessionKey, { seq, index });
+    const read = () => transport.getChangesDiff(sessionKey, { seq, index });
+    let res;
+    try {
+      res = await read();
+    } catch (error) {
+      // The service retains a short list of summaries. Refresh a retired
+      // entry once, but never use an index across different file identities.
+      const fileId = entry.data?.files?.[index]?.file_id;
+      if (error.code !== 'invalid_request' || !fileId || store.changesCache.get(changeKey) !== entry) throw error;
+      const refreshed = (await transport.getChangesSummary(sessionKey, { seq })).result?.value?.data;
+      if (store.changesCache.get(changeKey) !== entry) return;
+      if (refreshed?.change_id !== entry.data.change_id || refreshed?.files?.[index]?.file_id !== fileId) {
+        throw Error('文件列表已发生变化，请同步会话后重新查看。');
+      }
+      res = await read();
+    }
     const val = res.result?.value || {};
     entry.diffs.set(index, {
       loading: false,
@@ -409,16 +438,31 @@ function reconcileOutgoing(session) {
   if (send && hasUserEcho(session.rows || [], send)) store.outgoing.delete(session.key);
 }
 
+function clearChanges(key) {
+  for (const id of store.changesCache.keys()) {
+    if (id.startsWith(key + ':')) store.changesCache.delete(id);
+  }
+}
+
 function installSnapshot(session) {
   const current = store.sessions.get(session.key);
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
-  if (current?.viewId === session.viewId && current?.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
+  if (!sameScope(current, session)) {
+    clearChanges(session.key);
+    store.modelCatalog.delete(session.key);
+    store.permissionsCatalog.delete(session.key);
+    store.commandCache.delete(session.key);
+  } else if (current.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
     for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
       session[field] = current[field];
     }
   } else {
     reconcileHistory(current, session);
+    if (current.rows !== session.rows) clearChanges(session.key);
+    if (JSON.stringify(current.permissions) !== JSON.stringify(session.permissions)) {
+      store.permissionsCatalog.delete(session.key);
+    }
   }
   store.sessions.delete(session.key);
   store.sessions.set(session.key, session);
@@ -430,7 +474,8 @@ function installSnapshot(session) {
     store.sessions.delete(retired);
     store.modelCatalog.delete(retired);
     store.permissionsCatalog.delete(retired);
-    for (const key of store.changesCache.keys()) if (key.startsWith(retired + ':')) store.changesCache.delete(key);
+    store.commandCache.delete(retired);
+    clearChanges(retired);
   }
   const pending = store.pendingRequests[session.key];
   if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
@@ -499,6 +544,7 @@ async function updateSessionLink(session, push) {
 }
 
 function activateSession(session, view = 'conversation', push = false) {
+  liveRefresh.reset();
   installSnapshot(session);
   triggerReqId++;
   store.activeKey = session.key;
@@ -726,18 +772,23 @@ function openCatalogSession(item, tab) {
   }, tab);
 }
 
-async function syncActiveSession({ occupancyRetry = false } = {}) {
+async function syncActiveSession({ occupancyRetry = false, fromStream = false } = {}) {
   if (!store.activeKey || !store.bindingReady || store.selectingSession) return null;
   const key = store.activeKey;
   const gen = store.selectionGen;
   try {
     const res = await transport.getSnapshot(key);
     if (gen !== store.selectionGen || store.activeKey !== key) return null;
+    const previous = store.sessions.get(key);
+    const outgoing = store.outgoing.get(key);
+    const notice = store.notice;
     installSnapshot(res.session);
-    // Clear stale volatile changes cache entries on manual sync so restarted sessions report honest availability
-    for (const ck of [...store.changesCache.keys()]) {
-      if (ck.startsWith(`${key}:`)) store.changesCache.delete(ck);
+    if (fromStream && outgoing === store.outgoing.get(key) && notice === store.notice &&
+        onlyLiveText(previous, store.sessions.get(key))) {
+      conversationView.renderLive(store);
+      return res.session;
     }
+    if (!fromStream) clearChanges(key);
     renderAll();
     if (occupancyRetry) {
       const current = store.sessions.get(key);
@@ -1973,6 +2024,7 @@ filePicker.addEventListener('change', (event) => {
 const recovery = createSessionRecovery({
   store, transport, applyCatalog, activate: activateSession, render: renderAll, readLink,
   invalidate() {
+    liveRefresh.reset();
     catalogRequest++;
     linkRevision++;
     mediaReader.clear();
@@ -2037,7 +2089,7 @@ const events = transport.connectEvents({
       }
       void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
-      void syncActiveSession();
+      liveRefresh.request();
     }
   },
 });

@@ -1,0 +1,55 @@
+// A change event only invalidates the active snapshot. One outstanding read
+// plus a trailing frame is enough, even when several events arrive mid-read.
+export function createRefreshQueue(read, schedule = requestAnimationFrame, cancel = cancelAnimationFrame) {
+  let frame = null;
+  let pending = false;
+  let reading = false;
+  let epoch = 0;
+
+  function request() {
+    pending = true;
+    if (reading || frame !== null) return;
+    const version = epoch;
+    frame = schedule(async () => {
+      frame = null;
+      pending = false;
+      reading = true;
+      try {
+        await read();
+      } finally {
+        if (version === epoch) {
+          reading = false;
+          if (pending) request();
+        }
+      }
+    });
+  }
+
+  function reset() {
+    epoch++;
+    if (frame !== null) cancel(frame);
+    frame = null;
+    pending = reading = false;
+  }
+
+  return { request, reset };
+}
+
+// History reconciliation checks revisions, redactions and attachment access
+// before reusing a rows array. Everything except live text and its cursor
+// contributes to the view, including future fields from new hosts.
+function controls({ rows, drafts, live, generation, ...rest }) {
+  return JSON.stringify(rest);
+}
+
+export function onlyLiveText(previous, next) {
+  return Boolean(previous && previous.rows === next.rows && controls(previous) === controls(next));
+}
+
+export function sameScope(previous, next) {
+  return Boolean(previous && ['key', 'host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'viewId', 'epoch', 'mode']
+    .every(key => previous[key] === next[key]) &&
+    JSON.stringify(previous.features) === JSON.stringify(next.features) &&
+    JSON.stringify(previous.capabilities?.operations) === JSON.stringify(next.capabilities?.operations));
+}
+
