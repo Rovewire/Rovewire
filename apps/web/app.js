@@ -11,6 +11,7 @@ import {
  */
 import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
 import { createChangeReader } from '../../packages/ui/change-reader.js';
+import { createAcceptedMessages } from '../../packages/ui/accepted-message.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createModePicker } from '../../packages/ui/execution-mode.js';
@@ -40,6 +41,7 @@ const STATIC_LOCAL_COMMANDS = [
 const transport = createHttpTransport();
 const mediaReader = createMediaReader(transport);
 const store = createStore();
+const accepted = createAcceptedMessages();
 const liveRefresh = createRefreshQueue(() => syncActiveSession({ fromStream: true }));
 const connections = new AgentConnectionStore(transport, async () => {
   await recovery.check();
@@ -279,7 +281,25 @@ async function loadSessionPermissions(sessionKey, force = false) {
 
 function reconcileOutgoing(session) {
   const send = store.outgoing.get(session.key);
-  if (send && hasUserEcho(session.rows || [], send)) store.outgoing.delete(session.key);
+  if (send && (hasUserEcho(session.rows || [], send) ||
+      (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)))) {
+    store.outgoing.delete(session.key);
+    accepted.discard(session.key, send.requestId);
+  }
+}
+
+// Admission settles the request, not its execution. A host can return to
+// idle without ever publishing a user row. Keep the text recoverable without
+// blocking a new prompt or replaying a submitted message.
+function rememberAdmission(key, send, submittedScope, attemptId) {
+  if (send.queued || store.outgoing.get(key) !== send || !submittedScope) return;
+  const session = store.sessions.get(key);
+  if (!accepted.matches(store.status, session, submittedScope)) {
+    store.outgoing.delete(key);
+    return;
+  }
+  const copy = accepted.save(store.status, session, { ...send, attemptId });
+  store.outgoing.set(key, copy ? { ...copy, files: send.files } : { ...send, acceptedScope: submittedScope, attemptId });
 }
 
 function clearChanges(key) {
@@ -290,6 +310,7 @@ function clearChanges(key) {
 
 function retireSession(key) {
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
+  if (store.outgoing.get(key)?.acceptedScope) store.outgoing.delete(key);
   store.sessions.delete(key);
   store.modelCatalog.delete(key);
   store.permissionsCatalog.delete(key);
@@ -337,6 +358,10 @@ function installSnapshot(session, { resetAccess = false } = {}) {
   }
   const pending = store.pendingRequests[session.key];
   if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
+  else if (accessChanged && !pending && !store.outgoing.has(session.key)) {
+    const copy = accepted.restore(store.status, session);
+    if (copy) store.outgoing.set(session.key, copy);
+  }
   reconcileOutgoing(session);
   store.notice = reconcileCancelNotice(store.notice, session);
 }
@@ -523,6 +548,7 @@ function updateConnections(data) {
 }
 
 function checkAccess(status) {
+  if (status?.instance) accepted.prune(status);
   let removed = false;
   for (const [key, session] of store.sessions) {
     if (retainsAccess(session, status)) continue;
@@ -943,10 +969,14 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
     cut: session.cut, at: Date.now(), queued: session.running, mode };
+  const submittedScope = accepted.scope(store.status, session);
   store.sending.add(key);
   store.pendingRequests[key] = send;
   store.savePendingRequests();
-  if (!send.queued) store.outgoing.set(key, send);
+  if (!send.queued) {
+    accepted.discard(key);
+    store.outgoing.set(key, send);
+  }
   store.saveDraft(key, '');
   if (files.length) {
     store.selectedFiles[key] = [];
@@ -1033,6 +1063,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     current.running = true;
     if (res.activeAttemptId) current.activeAttemptId = res.activeAttemptId;
   }
+  rememberAdmission(key, send, submittedScope, res.activeAttemptId ?? res.result?.receipt?.attempt_id);
   if (store.activeKey === key) {
     store.notice = send.queued && !res.snapshot ? { kind: 'good', text: '追加消息已受理' } : null;
     renderConversationAndDrawer();
@@ -1061,6 +1092,7 @@ async function handleLookupPending() {
   const pending = key && store.pendingRequests[key];
   if (!pending || !store.bindingReady) return;
   const instance = store.status?.instance;
+  const submittedScope = accepted.scope(store.status, store.sessions.get(key));
   const active = () => store.activeKey === key && !store.selectingSession && store.status?.instance === instance;
   try {
     const res = await transport.lookupRequest(key, { requestId: pending.requestId });
@@ -1078,6 +1110,7 @@ async function handleLookupPending() {
       store.outgoing.set(key, pending);
     }
     if (res.snapshot) installSnapshot(res.snapshot);
+    if (result === 'submitted') rememberAdmission(key, pending, submittedScope, res.lookup?.outcome?.attempt_id);
     if (!active()) return;
     if (result === 'unsent') setNotice('error', '原请求未生效，已保留消息内容和附件。');
     else if (result === 'failed-after-submit') setNotice('warn', '宿主已接收原请求，但执行失败。请核对会话记录，避免重复发送。');
@@ -1587,7 +1620,16 @@ const conversationView = createConversationView(conversationRoot, {
   onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
-  onSyncSession: () => void syncActiveSession(),
+  onSyncSession: () => syncActiveSession(),
+  onDismissAdmission(key, requestId) {
+    const send = store.outgoing.get(key);
+    if (store.activeKey !== key || !send?.acceptedScope || send.requestId !== requestId) return;
+    const focused = document.activeElement?.matches('.admission-actions button:focus-visible');
+    store.outgoing.delete(key);
+    accepted.discard(key, requestId);
+    renderConversationAndDrawer();
+    if (focused) document.getElementById('chat-more-btn')?.focus({ preventScroll: true });
+  },
   onRetryOccupied: () => void syncActiveSession({ occupancyRetry: true }),
   onForkSession: () => void handleForkSession(),
   onMainTab: selectMainTab,
@@ -1866,6 +1908,7 @@ let stopped = false;
 function showShutdown() {
   if (stopped) return;
   stopped = true;
+  accepted.clear();
   events.close();
   recovery.disconnect();
   const message = document.createElement('p');

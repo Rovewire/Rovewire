@@ -10,7 +10,7 @@ import {
   isStepActiveOrAttention, stepStatus, toolKind,
 } from './timeline-model.js';
 import { featureEnabled } from './session-stream.js';
-import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } from './state.js';
+import { canSwitchSessionModel, emptyConversationText, hasPendingInteractions, hasUserEcho, hostLabel } from './state.js';
 
 const diffChunkLines = 80;
 const maxStaticDiffRuns = 640;
@@ -1168,6 +1168,63 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     );
   }
 
+  function submissionStatus(send, session, store, admitted) {
+    if (send.failed) return '发送失败';
+    if (store.sending.has(session.key)) return '发送中…';
+    if (store.pendingRequests[session.key]) return '等待确认';
+    if (!admitted) return '已受理';
+    const outcome = send.attemptId && session.rows?.find(row =>
+      row.kind === 'turn' && row.attemptId === send.attemptId)?.status;
+    if (outcome === 'failed') return '请求已送达，执行失败';
+    if (outcome === 'interrupted') return '执行已中断';
+    if (outcome === 'completed') return '执行已结束，等待会话记录';
+    return '请求已送达，尚未收到执行结果';
+  }
+
+  // An accepted request is not proof that the host produced a conversation
+  // record. Keep the original selectable and offer reads only, never a retry.
+  let recovery;
+  function admissionActions(send, session) {
+    const key = session.key;
+    if (recovery?.send === send) return recovery.row;
+    const copy = el('button', {
+      type: 'button', class: 'btn-ghost compact', text: '复制原文',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(send.text);
+          copy.textContent = '已复制';
+        } catch {
+          if (!copy.isConnected) return;
+          const text = outgoingHostEl.querySelector('.user-bubble-text');
+          if (text) document.getSelection()?.selectAllChildren(text);
+          copy.textContent = '请手动复制';
+        }
+      },
+    });
+    const sync = el('button', {
+      type: 'button', class: 'btn-ghost compact', text: '同步会话',
+      onclick: async () => {
+        if (sync.hasAttribute('aria-busy')) return;
+        sync.setAttribute('aria-busy', 'true');
+        sync.textContent = '同步中…';
+        try {
+          const snapshot = await callbacks.onSyncSession?.();
+          sync.textContent = snapshot?.key === key ? '再次同步' : '同步会话';
+        } finally {
+          sync.removeAttribute('aria-busy');
+        }
+      },
+    });
+    const row = el('div', { class: 'admission-actions', role: 'group', 'aria-label': '本次提交的本机副本' },
+      sync, copy, el('button', {
+        type: 'button', class: 'btn-ghost compact', text: '移除副本',
+        title: '仅移除此处的本机副本，已提交的请求不会撤销',
+        onclick: () => callbacks.onDismissAdmission?.(key, send.requestId),
+      }));
+    recovery = { send, row };
+    return row;
+  }
+
   function renderSegment(seg, session, store) {
     if (seg.type === 'user') return userBubble(seg.text, mediaView.row(session, store, seg.media, 'user'));
     if (seg.type === 'turn-outcome') {
@@ -1390,13 +1447,19 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       historyWindow.refresh(stickyBottom);
     }
     if (refresh && send) {
-      const status = send.failed ? '发送失败' : store.sending.has(session.key) ? '发送中…'
-        : store.pendingRequests[session.key] ? '等待确认' : '已受理';
+      const admitted = send.acceptedScope && !session.running && !session.queue?.length &&
+        !hasPendingInteractions(session) && !store.pendingRequests[session.key] && store.bindingReady;
+      const status = submissionStatus(send, session, store, admitted);
       const media = send.files.map((resourceId, index) => ({
         resourceId, type: send.fileKinds?.[index] || 'file', availability: 'available',
       }));
-      outgoingHostEl.replaceChildren(userBubble(send.text, mediaView.row(session, store, media, 'user'), status));
+      const preserve = admitted && !media.length && recovery?.send === send && recovery.status === status;
+      const bubble = preserve ? recovery.bubble : userBubble(send.text, mediaView.row(session, store, media, 'user'), status);
+      if (!admitted) recovery = null;
+      syncChildren(outgoingHostEl, admitted ? [bubble, admissionActions(send, session)] : [bubble]);
+      if (admitted) Object.assign(recovery, { bubble, status });
     } else if (!send && outgoingHostEl.firstChild) {
+      recovery = null;
       outgoingHostEl.replaceChildren();
     }
     updateLive(live, JSON.stringify([accessKey, session.live?.epoch, session.activeAttemptId]));

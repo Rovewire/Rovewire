@@ -371,6 +371,34 @@ function transcript(t, overrides = {}, setup) {
   return { root, store, session, view, render };
 }
 
+test('admission without an echo keeps the submitted text and sync action stable until there is a matching outcome', t => {
+  const { root, store, session, render } = transcript(t, { rows: [], running: false });
+  const send = { text: '已提交的原文', attemptId: 'current', requestId: 'one', files: [], acceptedScope: {} };
+  store.outgoing.set(session.key, send);
+  store.drafts[session.key] = '不同的草稿';
+  render();
+  const label = () => root.querySelector('.send-status').textContent;
+  assert.match(label(), /尚未收到执行结果/);
+  const original = root.querySelector('.user-bubble-text');
+  const sync = root.querySelector('.admission-actions button');
+  sync.focus();
+  store.sessions.set(session.key, { ...session, rows: [{ kind: 'turn', status: 'failed', attemptId: 'other' }] });
+  render();
+  assert.match(label(), /尚未收到执行结果/);
+  assert.equal(root.querySelector('.user-bubble-text'), original);
+  assert.equal(root.querySelector('.admission-actions button'), sync);
+  assert.equal(store.drafts[session.key], '不同的草稿');
+  store.sessions.set(session.key, { ...session, rows: [{ kind: 'turn', status: 'failed', attemptId: 'current' }] });
+  render();
+  assert.match(label(), /执行失败/);
+  store.sessions.set(session.key, { ...session, running: true });
+  render();
+  assert.equal(root.querySelector('.admission-actions'), null);
+  store.outgoing.delete(session.key);
+  render();
+  assert.equal(root.querySelector('.send-status'), null);
+});
+
 test('inbox deliveries refresh the matching media and leave other previews mounted', t => {
   const { root, store, render } = transcript(t, { rows: [
     { kind: 'assistant', cursor: '1', text: '附件', media: [{ type: 'image', resourceId: 'picture' }] },

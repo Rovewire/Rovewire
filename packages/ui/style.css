@@ -1182,6 +1182,15 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   font-size: 12px;
   text-align: right;
 }
+.admission-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-block-start: 4px;
+}
+.admission-actions .btn-ghost { min-height: var(--menu-row); font-size: var(--ui-small); }
+.admission-actions [aria-busy] { color: var(--text-muted); }
 .steer-remove {
   color: inherit;
   font: inherit;
