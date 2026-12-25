@@ -190,6 +190,44 @@ test('revealing a retained selection reuses measurements until a notice moves th
   assert.equal(root.scrollTop, 145);
 });
 
+test('a delayed startup binding preserves the restored scroll, then a search selection reveals its row', t => {
+  const { root } = useFakeDom(t);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => key === 'rw_sidebar_position_v1' ? JSON.stringify({ workspace: 118.25 }) : null,
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = true;
+  store.bindingReady = false;
+  store.status.connections = null;
+  const source = store.catalog.sessions[0];
+  const sessions = store.catalog.sessions = Array.from({ length: 200 }, (_, i) => ({
+    ...source, title: '会话 ' + i, nativeHandle: 'n' + i, boundKey: 'key-' + i, lastActivity: 200 - i,
+  }));
+  store.loadActivePointer = () => store.sessionPointer({ ...sessions[0], key: 'previous-binding' });
+  const sidebar = createSidebarView(root, {});
+  const scroll = root.querySelector('.sidebar-scroll');
+  scroll.clientHeight = 320;
+  root.querySelector('.sidebar-list').offsetHeight = 201 * 32;
+  sidebar.render(store);
+  assert.equal(scroll.scrollTop, 118.25 * 32);
+  function activate(item) {
+    store.bindingReady = true;
+    store.activeKey = item.boundKey;
+    store.sessions.set(item.boundKey, { ...item, key: item.boundKey });
+    sidebar.render(store);
+  }
+  activate(sessions[0]);
+  assert.equal(scroll.scrollTop, 118.25 * 32);
+  activate(sessions[190]);
+  assert.equal(scroll.scrollTop, 191 * 32 - (320 - 32) / 2);
+  assert.match(root.querySelector('.session-row.is-active').textContent, /会话 190/);
+});
+
 test('sidebar controls group new and search actions while offline status stays readable without management links', t => {
   const { root } = useFakeDom(t);
   const store = catalogStore();

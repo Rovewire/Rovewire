@@ -805,12 +805,24 @@ export function createSidebarView(rootEl, callbacks) {
   let previousNarrowView;
   let previousSelection;
   let locateSelection;
+  let restoringSession;
+
+  const sessionIdentity = session => session.nativeHandle ? sessionRowKey(session) : session.key;
 
   function revealSelection(store, rows, restored) {
+    // Startup restores the catalog before its active binding arrives. Only
+    // that saved session should inherit the reader's original scroll offset.
+    if (restored && !store.bindingReady && !store.activeKey) {
+      const saved = store.loadActivePointer?.();
+      restoringSession = saved && sessionIdentity(saved);
+    }
     if (store.activeKey !== previousSelection) {
       previousSelection = store.activeKey;
-      locateSelection = Boolean(store.activeKey && !restored);
+      const active = restoringSession && store.sessions.get(store.activeKey);
+      const resumed = active && sessionIdentity(active) === restoringSession;
+      locateSelection = Boolean(store.activeKey && !restored && !resumed);
     }
+    if (store.bindingReady) restoringSession = null;
     if (!locateSelection || !rows.length) return;
     const index = rows.findIndex(row => row.item && activeRow(row.item));
     if (index < 0) return;
