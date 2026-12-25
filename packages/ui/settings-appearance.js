@@ -67,7 +67,8 @@ function colorField(key, title, change) {
   }
   hex.addEventListener('change', commit);
   hex.addEventListener('keydown', event => {
-    if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
+    if (event.isComposing || event.keyCode === 229 || !['Enter', 'Escape'].includes(event.key)) return;
+    if (event.key === 'Escape' && hex.value === old()) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.key === 'Escape') hex.value = old();
@@ -116,9 +117,9 @@ export function createAppearancePage({ onThemeChange }) {
   const colors = new Map();
   const notice = el('p', { class: 'setting-feedback', role: 'status' });
   const prefs = () => currentAppearance().prefs;
-  function change(next, message = '') {
+  function change(next, message = '', output = notice) {
     const saved = changeAppearance(next);
-    notice.textContent = saved ? message : '更改已应用，但此浏览器无法保存偏好。';
+    output.textContent = saved ? message : '更改已应用，但此浏览器无法保存偏好。';
   }
   function option(group, key, label, note, keywords = '') {
     const control = settingsSelect(label, themeOptions[key], value => change({ ...prefs(), [key]: value }));
@@ -163,9 +164,9 @@ export function createAppearancePage({ onThemeChange }) {
 
   const manage = page.section('主题管理');
   const actions = (...controls) => el('div', { class: 'setting-actions' }, ...controls);
-  function load({ mode, appearance }, message) {
-    change(appearance, message);
+  function load({ mode, appearance }, message, output) {
     if (mode !== currentAppearance().mode) onThemeChange(mode);
+    change(appearance, message, output);
   }
   const restore = settingsButton('恢复', () => {
     const snapshot = savedTheme();
@@ -180,26 +181,54 @@ export function createAppearancePage({ onThemeChange }) {
   });
   manage.row('snapshot', '保存与恢复', '在此浏览器保留一份当前外观，方便稍后恢复。', actions(restore, save), '备份');
   const picker = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  const open = settingsButton('导入', () => picker.click());
+  const open = settingsButton('导入', () => {
+    cancelImport();
+    picker.click();
+  });
+  const hint = '用 JSON 文件在设备之间传递外观设置。';
+  const transfer = manage.row('transfer', '导入与导出', hint,
+    actions(picker, open, settingsButton('导出', downloadTheme)), '主题文件');
+  const feedback = transfer.querySelector('.setting-note');
+  feedback.classList.add('setting-feedback');
+  feedback.setAttribute('role', 'status');
+  open.setAttribute('aria-describedby', feedback.id);
+  let pendingImport;
+  function cancelImport() {
+    if (!pendingImport && feedback.textContent === hint) return;
+    pendingImport = null;
+    open.removeAttribute('aria-busy');
+    feedback.classList.remove('is-error');
+    if (feedback.textContent !== hint) feedback.textContent = hint;
+  }
+  // A slow file provider must not overwrite a later edit, restore or import.
+  page.element.addEventListener('input', () => { if (pendingImport) cancelImport(); });
   picker.addEventListener('change', async () => {
     const file = picker.files?.[0];
-    if (!file) return;
     picker.value = '';
-    open.disabled = true;
+    if (!file || !previous) return;
+    const request = {};
+    pendingImport = request;
+    notice.textContent = '';
+    open.setAttribute('aria-busy', 'true');
+    if (document.activeElement === picker || document.activeElement === document.body) {
+      open.focus({ preventScroll: true });
+    }
+    let profile, error;
     try {
-      if (file.size > maxThemeBytes) {
-        notice.textContent = '主题文件过大，请选择 16 KB 以内的 JSON 文件。';
-        return;
-      }
-      const profile = decodeTheme(await file.text());
-      if (profile) load(profile, '主题已导入。');
-      else notice.textContent = '无法识别主题，请选择从 Rovewire 导出的 JSON 文件。';
+      if (file.size > maxThemeBytes) error = '主题文件过大，请选择 16 KB 以内的 JSON 文件。';
+      else profile = decodeTheme(await file.text());
     } catch {
-      notice.textContent = '无法读取文件，请重新选择。';
-    } finally { open.disabled = false; }
+      error = '无法读取文件，请重新选择。';
+    }
+    if (pendingImport !== request) return;
+    cancelImport();
+    if (profile) load(profile, '主题已导入。', feedback);
+    else {
+      feedback.classList.add('is-error');
+      feedback.textContent = error || '无法识别主题，请选择从 Rovewire 导出的 JSON 文件。';
+    }
+    if (document.activeElement === open) transfer.scrollIntoView({ block: 'nearest' });
   });
-  manage.row('transfer', '导入与导出', '用 JSON 文件在设备之间传递外观设置。',
-    actions(picker, open, settingsButton('导出', downloadTheme)), '主题文件');
   const reset = settingsButton('恢复默认', () => {
     load({ mode: 'system', appearance: defaultAppearance }, '已恢复默认外观。');
   });
@@ -210,6 +239,7 @@ export function createAppearancePage({ onThemeChange }) {
   function sync() {
     const theme = currentAppearance();
     if (previous === theme) return;
+    cancelImport();
     previous = theme;
     for (const input of mode.elements) input.checked = input.value === theme.mode;
     currentMode.textContent = theme.scheme === 'dark' ? '深色' : '浅色';
@@ -233,6 +263,7 @@ export function createAppearancePage({ onThemeChange }) {
     sync();
   };
   page.hide = () => {
+    cancelImport();
     previous = null;
     window.removeEventListener('rw-appearance', sync);
   };

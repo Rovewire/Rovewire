@@ -193,7 +193,8 @@ test('appearance controls apply values, save a snapshot, reset and restore both 
 });
 
 test('file import refuses oversized or invalid themes without applying partial updates', async t => {
-  const { find } = settings(t);
+  const { find, view } = settings(t);
+  view.navigate('appearance');
   const picker = find('#setting-appearance-transfer input');
   let reads = 0;
   async function choose(size, text) {
@@ -210,6 +211,88 @@ test('file import refuses oversized or invalid themes without applying partial u
   await choose(300, encodeTheme('dark', { ...defaultAppearance, preset: 'tide' }));
   assert.equal(currentAppearance().mode, 'dark');
   assert.equal(currentAppearance().prefs.preset, 'tide');
+});
+
+test('file errors stay next to the import button and a retry keeps keyboard focus', async t => {
+  const { view, doc, find } = settings(t);
+  view.navigate('appearance');
+  const row = find('#setting-appearance-transfer');
+  const picker = row.querySelector('input');
+  const open = row.querySelector('button');
+  const feedback = row.querySelector('[role="status"]');
+  assert.equal(open.getAttribute('aria-describedby'), feedback.id);
+  const scroll = t.mock.method(row, 'scrollIntoView');
+  open.focus();
+  const read = Promise.withResolvers();
+  picker.files = [{ size: 10, text: () => read.promise }];
+  picker.dispatchEvent({ type: 'change' });
+  assert.equal(open.getAttribute('aria-busy'), 'true');
+  assert.ok(!open.disabled);
+  read.reject(new Error('unreadable'));
+  await assert.rejects(read.promise);
+  assert.equal(doc.activeElement, open);
+  assert.match(feedback.textContent, /无法读取/);
+  assert.equal(feedback.classList.contains('is-error'), true);
+  assert.equal(scroll.mock.callCount(), 1);
+  assert.equal(open.getAttribute('aria-busy'), null);
+  const retry = Promise.resolve(encodeTheme('dark', defaultAppearance));
+  picker.files = [{ size: 128, text: () => retry }];
+  picker.dispatchEvent({ type: 'change' });
+  await retry;
+  assert.match(feedback.textContent, /已导入/);
+  assert.equal(feedback.classList.contains('is-error'), false);
+  assert.equal(doc.activeElement, open);
+});
+
+test('a late theme file cannot override a reset, a different page or a more recent import', async t => {
+  const { view, find } = settings(t);
+  view.navigate('appearance');
+  const picker = find('#setting-appearance-transfer input');
+  const content = encodeTheme('dark', { ...defaultAppearance, preset: 'tide' });
+  const read = () => {
+    const pending = Promise.withResolvers();
+    picker.files = [{ size: 512, text: () => pending.promise }];
+    picker.dispatchEvent({ type: 'change' });
+    return pending;
+  };
+  for (const cancel of [() => find('#setting-appearance-reset button').click(),
+    () => { view.back(); view.navigate('appearance'); }]) {
+    const file = read();
+    cancel();
+    file.resolve(content);
+    await file.promise;
+    assert.equal(currentAppearance().mode, 'system');
+    assert.deepEqual(currentAppearance().prefs, defaultAppearance);
+  }
+  const old = read();
+  const fresh = read();
+  fresh.resolve(encodeTheme('light', defaultAppearance));
+  await fresh.promise;
+  old.reject(new Error('unreadable'));
+  await assert.rejects(old.promise);
+  assert.equal(currentAppearance().mode, 'light');
+  assert.match(find('#setting-appearance-transfer .setting-note').textContent, /已导入/);
+});
+
+test('Escape cancels only a pending color edit and then bubbles to navigation', t => {
+  const { view, find } = settings(t);
+  view.navigate('appearance');
+  const hex = find('#setting-appearance-accent input[type="text"]');
+  hex.focus();
+  const original = hex.value;
+  function escape(keyCode = 27) {
+    const result = [];
+    hex.dispatchEvent({ type: 'keydown', key: 'Escape', keyCode,
+      preventDefault: () => result.push('prevented'), stopPropagation: () => result.push('stopped') });
+    return result;
+  }
+  hex.value = '#213456';
+  assert.deepEqual(escape(229), []);
+  assert.equal(hex.value, '#213456');
+  assert.deepEqual(escape(), ['prevented', 'stopped']);
+  assert.equal(hex.value, original);
+  assert.deepEqual(escape(), []);
+  assert.equal(currentAppearance().wanted.accent, original);
 });
 
 test('quick settings keeps diagnostics and preferences separate from connection management', t => {

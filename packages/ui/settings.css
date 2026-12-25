@@ -232,7 +232,7 @@
   .settings-agent-panel .agent-tools { justify-content: start; }
 }
 .setting-feedback:empty { display: none; }
-.setting-feedback[role="alert"] { color: var(--danger); }
+.setting-feedback[role="alert"], .setting-feedback.is-error { color: var(--danger); }
 .setting-control { max-width: 55%; }
 .setting-control:is(button), .setting-actions button, .setting-select select, .setting-color {
   min-height: max(31px, var(--menu-row));
