@@ -4,6 +4,7 @@ function createFakeDom() {
   const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
   function matchesCompound(node, part) {
     if (node.nodeType !== 1) return false;
+    if (part.includes(':popover-open') && !node.popoverOpen) return false;
     let rest = part;
     for (const [rule, attr] of part.matchAll(/:not\(\[(hidden|disabled)\]\)/g)) {
       if (node[attr]) return false;
@@ -138,6 +139,10 @@ function createFakeDom() {
       }
     }
     appendChild(node) { this.append(node); return node; }
+    prepend(...nodes) {
+      const current = this.children.filter(child => !nodes.includes(child));
+      this.replaceChildren(...nodes, ...current);
+    }
     replaceChildren(...nodes) {
       for (const child of this.children) child.parentNode = null;
       this.children = [];
@@ -196,9 +201,15 @@ function createFakeDom() {
       this.attributes.delete(name);
       if (name.startsWith('data-')) delete this.dataset[dataKey(name)];
     }
-    addEventListener(type, listener) {
+    addEventListener(type, listener, options = {}) {
+      if (options.signal?.aborted) return;
       if (!this.listeners.has(type)) this.listeners.set(type, []);
       this.listeners.get(type).push(listener);
+      options.signal?.addEventListener('abort', () => this.removeEventListener(type, listener), { once: true });
+    }
+    removeEventListener(type, listener) {
+      const previous = this.listeners.get(type);
+      if (previous) this.listeners.set(type, previous.filter(fn => fn !== listener));
     }
     dispatchEvent(event) {
       const evt = event || {};
@@ -215,8 +226,16 @@ function createFakeDom() {
     select() { this.setSelectionRange(0, this.value.length); }
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     scrollIntoView() {}
-    showPopover() {}
-    hidePopover() {}
+    showPopover() {
+      if (this.popoverOpen) return;
+      this.dispatchEvent({ type: 'beforetoggle', oldState: 'closed', newState: 'open' });
+      this.popoverOpen = true;
+    }
+    hidePopover() {
+      if (!this.popoverOpen) return;
+      this.dispatchEvent({ type: 'beforetoggle', oldState: 'open', newState: 'closed' });
+      this.popoverOpen = false;
+    }
     scrollTo(options) { if (options && typeof options.top === 'number') this.scrollTop = options.top; }
     getBoundingClientRect() { return { top: 0, left: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
     getAnimations() { return []; }
@@ -247,6 +266,10 @@ function createFakeDom() {
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   }
   const doc = {
+    listeners: new Map(),
+    addEventListener: FakeNode.prototype.addEventListener,
+    removeEventListener: FakeNode.prototype.removeEventListener,
+    dispatchEvent: FakeNode.prototype.dispatchEvent,
     createElement: (tag) => new FakeNode(tag),
     createElementNS: (ns, tag) => new FakeNode(tag, ns),
     createDocumentFragment: () => Object.assign(new FakeNode('#document-fragment'), { nodeType: 11 }),
