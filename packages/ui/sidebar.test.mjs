@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { visibleRange } from './sidebar-list.js';
+import { createSidebarView } from './sidebar-view.js';
+import { useFakeDom } from './test-dom.mjs';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, loadSidebarFolds, saveSidebarFolds,
 } from './sidebar-model.js';
@@ -127,4 +129,61 @@ test('virtual windows keep the whole viewport mounted at each density and clamp 
       assert.ok(last >= Math.min(count, Math.ceil((offset + 450) / rowSize)));
     }
   }
+});
+
+test('a large live catalog bounds mounted rows while keyboard navigation can reach both ends', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = true;
+  store.status.connections = null;
+  const source = store.catalog.sessions[0];
+  store.catalog.sessions = Array.from({ length: 1500 }, (_, i) => ({
+    ...source, title: '测试 ' + i, boundKey: 'key-' + i, nativeHandle: 'handle-' + i, lastActivity: 1500 - i,
+  }));
+  const calls = [];
+  const sidebar = createSidebarView(root, { onSelectSession: item => calls.push(item.boundKey) });
+  const scroller = root.querySelector('.sidebar-scroll');
+  scroller.clientHeight = 440;
+  sidebar.render(store);
+  const first = root.querySelector('.session-row');
+  assert.ok(root.querySelectorAll('.session-row').length < 40);
+  first.focus();
+  scroller.dispatchEvent({ type: 'keydown', key: 'End', target: first });
+  assert.match(doc.activeElement.textContent, /测试 1499/);
+  doc.activeElement.click();
+  assert.deepEqual(calls, ['key-1499']);
+  assert.ok(root.querySelectorAll('.session-row').length < 40);
+  scroller.dispatchEvent({ type: 'keydown', key: 'Home', target: doc.activeElement });
+  assert.ok(doc.activeElement.matches('.dir-group-head'));
+});
+
+test('text-only streams retain visible nodes and focus while collapsed groups unmount and reload current state', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = true;
+  const key = store.activeKey = 'client-pi';
+  store.sessions.set(key, { key, host: 'pi', running: true, drafts: [] });
+  const sidebar = createSidebarView(root, {
+    onToggleGroup: id => {
+      if (store.collapsedGroups.has(id)) store.collapsedGroups.delete(id);
+      else store.collapsedGroups.add(id);
+    },
+  });
+  sidebar.render(store);
+  const current = root.querySelector('.session-row.is-active');
+  const group = root.querySelector('.dir-group-head');
+  current.focus();
+  store.sessions.set(key, { ...store.sessions.get(key), drafts: [{ text: '新的回复' }] });
+  sidebar.render(store);
+  assert.equal(root.querySelector('.session-row.is-active'), current);
+  assert.equal(doc.activeElement, current);
+  group.focus();
+  group.click();
+  assert.equal(root.querySelector('.session-row.is-active'), null);
+  assert.equal(doc.activeElement.getAttribute('aria-expanded'), 'false');
+  store.sessions.get(key).summary = { count: 2 };
+  sidebar.render(store);
+  assert.ok(root.querySelector('.dir-group-head .status-dot.is-warn'));
+  doc.activeElement.click();
+  assert.match(root.querySelector('.session-row.is-active').textContent, /待处理2/);
 });

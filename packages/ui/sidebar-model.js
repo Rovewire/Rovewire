@@ -136,6 +136,7 @@ export function flattenGroups(groups, collapsed) {
 function projectionKey(store, hosts, mode, query) {
   return JSON.stringify([
     store.catalog?.sessions?.length, store.activeKey, Boolean(store.status?.connections),
+    store.catalog?.workspaces?.map(w => w.canCreate),
     mode, query, store.hostFilter, store.statusFilter,
     hosts.map(host => [host.host, host.label]),
     Array.from(store.sessions, ([key, s]) => [
@@ -169,7 +170,7 @@ export function createSidebarProjection() {
         }
       }
     }
-    projection = { groups: organizeGroups(groups, mode, store.status, directories), counts };
+    projection = { groups: organizeGroups(groups, mode, store.status, directories), counts, directories };
     catalog = store.catalog;
     previous = key;
     return projection;

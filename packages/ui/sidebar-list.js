@@ -2,8 +2,10 @@ import { el } from './dom.js';
 
 // All headers and sessions use the same CSS track. Measure the resulting
 // height instead of duplicating font, density and touch rules in JavaScript.
+const eagerLimit = 80;
+
 export function visibleRange(count, offset, height, rowSize) {
-  if (count <= 80) return [0, count];
+  if (count <= eagerLimit) return [0, count];
   const extra = Math.max(6, Math.ceil(height / rowSize / 2));
   const first = Math.min(count, Math.max(0, Math.floor(offset / rowSize) - extra));
   const last = Math.max(first, Math.min(count, Math.ceil((offset + height) / rowSize) + extra));
@@ -22,7 +24,8 @@ export function createSidebarList(scroller, label, renderRow) {
   const size = () => root.offsetHeight / rows.length || 34;
 
   function draw(force = false) {
-    const [first, last] = visibleRange(rows.length, scroller.scrollTop - root.offsetTop, scroller.clientHeight, size());
+    const [first, last] = rows.length <= eagerLimit ? [0, rows.length]
+      : visibleRange(rows.length, scroller.scrollTop - root.offsetTop, scroller.clientHeight, size());
     if (!force && range && range[0] === first && range[1] === last) return;
     range = [first, last];
 
@@ -61,7 +64,7 @@ export function createSidebarList(scroller, label, renderRow) {
   }
 
   function schedule() {
-    if (!frame && rows.length > 80) frame = requestAnimationFrame(() => {
+    if (!frame && rows.length > eagerLimit) frame = requestAnimationFrame(() => {
       frame = null;
       draw();
     });
@@ -74,9 +77,9 @@ export function createSidebarList(scroller, label, renderRow) {
   function update(nextRows, nextVersion, scrollTop) {
     const changed = rows !== nextRows || version !== nextVersion;
     if (!changed && scrollTop == null) return;
+    if (rows.length !== nextRows.length) root.style.setProperty('--rows', nextRows.length);
     rows = nextRows;
     version = nextVersion;
-    root.style.setProperty('--rows', rows.length);
     if (scrollTop != null) scroller.scrollTop = scrollTop;
     draw(changed);
   }
