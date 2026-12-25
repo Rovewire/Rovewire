@@ -1,6 +1,7 @@
 import { deliver, grantAttachments, saveCopy } from './files.mjs';
 import http from 'node:http';
 import net from 'node:net';
+import { createGatewayScheduler } from './gateway-scheduler.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { waitFor } from './wait-for.mjs';
@@ -50,18 +51,6 @@ function gatewayError(error) {
   hub.broadcast('status');
 }
 
-// Share simultaneous reads across tabs. Never coalesce writes or replay a failed call.
-const catalogs = new Map();
-function call(op, target, body = {}, request_id = randomUUID(), if_match = undefined) {
-  if (op !== 'catalog.list') return exchange(op, target, body, request_id, if_match);
-  const key = JSON.stringify([target, body, if_match]);
-  if (!catalogs.has(key)) {
-    catalogs.set(key, exchange(op, target, body, request_id, if_match).finally(() => catalogs.delete(key)));
-  }
-  return catalogs.get(key);
-}
-
-// The shared link accepts eight calls. Keep a slot available for Pause.
 // Mirror the Gateway's bounded startup and history deadline. Allow for
 // transport shutdown and return of a definitive native error.
 const loading = new Set(['session.create','session.bind','session.resume','session.fork_latest',
@@ -71,20 +60,11 @@ const loading = new Set(['session.create','session.bind','session.resume','sessi
 const hostExchange = request => transport.hostExchange(request,
   loading.has(request.op) ? {timeoutMs:115000} : undefined);
 
-let activeCalls = 0;
-const waiting = [];
-async function exchange(op, target, body, request_id, if_match) {
-  if (activeCalls >= (op === 'attempt.cancel' ? 8 : 7)) {
-    if (waiting.length >= 64) throw Object.assign(Error('Gateway busy'), { code: 'backpressure' });
-    await new Promise(resolve => waiting.push(resolve));
-  } else activeCalls++;
-  try {
-    if (closing) throw Object.assign(Error('Service stopping'), { code: 'gateway_unavailable' });
-    return await dispatch(op, target, body, request_id, if_match);
-  } finally {
-    if (waiting.length && activeCalls <= 7) waiting.shift()();
-    else activeCalls--;
-  }
+const scheduler = createGatewayScheduler(dispatch);
+const {call} = scheduler;
+// Transfers share the same eight-call link. Pin all chunks to the original link.
+function fileLink(link) {
+  return {transfer: (...args) => scheduler.run('file_transfer', () => link.transfer(...args))};
 }
 
 async function dispatch(op, target, body, request_id, if_match) {
@@ -101,7 +81,7 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
-  attachments: (entry, ids) => grantAttachments(transport, entry, ids),
+  attachments: (entry, ids) => grantAttachments(fileLink(transport), entry, ids),
   refs, labels,
   state,
   getTargets: () => targets ?? {},
@@ -292,7 +272,7 @@ async function changeWorkspaces(input) {
   try {
     const preferences=updateSettings(input,names);
     // Discovery can take seconds. Never block a conversation for a future grant.
-    const busy=()=>hub.sessions.size || activeCalls || waiting.length || closing || verifying;
+    const busy=()=>hub.sessions.size || scheduler.busy || closing || verifying;
     if (busy()) {
       saveSettings(preferences);
       return {deferred:true};
@@ -320,6 +300,7 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
+  scheduler.close();
   state.ready = false;
   hub.close();
   web.close();
@@ -447,6 +428,25 @@ const web = http.createServer(async (req, res) => {
         return sendJson(res,422,{code:'workspace_unavailable',message:'无法应用工作区设置，请检查目录和插件状态'});
       }
     }
+    if (req.method === 'POST' && pathname === '/api/subscriptions') {
+      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
+      return sendJson(res,200,{status:'ok'});
+    }
+    // Subscription watchers and service lifecycle work outlive the HTTP request.
+    return await scheduler.forClient(res, sessionRequest);
+  } catch (err) {
+    const errCode = code(err);
+    const httpStatus = errCode === 'invalid_request' || errCode === 'unknown_command' ? 400
+      : errCode === 'not_found' ? 404
+      : errCode === 'grant_denied' ? 403
+      : errCode === 'conflict' || errCode === 'stale_revision' || errCode === 'session_busy' ? 409
+      : errCode === 'payload_too_large' ? 413
+      : errCode === 'gateway_unavailable' ? 503
+      : 422;
+    return sendJson(res, httpStatus, { status: 'error', code: errCode, effect: err.effect, message: message(err) });
+  }
+
+  async function sessionRequest() {
     if (req.method === 'GET' && pathname === '/api/catalog') {
       const data = await hub.catalog({
         hostFilter: url.searchParams.get('host') || '',
@@ -473,19 +473,22 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
-    if (req.method === 'POST' && pathname === '/api/subscriptions') {
-      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
-      return sendJson(res,200,{status:'ok'});
-    }
     if (req.method === 'POST' && pathname === '/api/exchange') {
       const x = await readJsonBody(req, 1048576);
       const {method, revision, ...request} = x;
       try {
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
-        manager?.requireWorkspace(x.target);
-        if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
-          throw Object.assign(Error(),{code:'grant_denied'});
-        const exchange = () => hostExchange(request);
+        const requireTarget = () => {
+          manager?.requireWorkspace(x.target);
+          if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
+            throw Object.assign(Error(),{code:'grant_denied'});
+        };
+        requireTarget();
+        const exchange = () => scheduler.run(x.op, () => {
+          // A binding or a workspace grant may have changed during admission.
+          requireTarget();
+          return hostExchange(request);
+        });
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});
@@ -499,11 +502,11 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/files') {
       const { data, ...meta } = await readJsonBody(req, 12 * 1024 * 1024);
-      return sendJson(res, 200, await deliver(transport, meta, Buffer.from(data, 'base64')));
+      return sendJson(res, 200, await deliver(fileLink(transport), meta, Buffer.from(data, 'base64')));
     }
     if (req.method === 'POST' && pathname === '/api/save') {
       const { resource_id } = await readJsonBody(req);
-      return sendJson(res, 200, await saveCopy(transport, resource_id));
+      return sendJson(res, 200, await saveCopy(fileLink(transport), resource_id));
     }
     if (req.method === 'POST' && pathname === '/api/sessions/create') {
       const body = await readJsonBody(req);
@@ -554,16 +557,6 @@ const web = http.createServer(async (req, res) => {
     }
 
     return sendJson(res, 404, { status: 'error', code: 'not_found', message: 'Not found' });
-  } catch (err) {
-    const errCode = code(err);
-    const httpStatus = errCode === 'invalid_request' || errCode === 'unknown_command' ? 400
-      : errCode === 'not_found' ? 404
-      : errCode === 'grant_denied' ? 403
-      : errCode === 'conflict' || errCode === 'stale_revision' || errCode === 'session_busy' ? 409
-      : errCode === 'payload_too_large' ? 413
-      : errCode === 'gateway_unavailable' ? 503
-      : 422;
-    return sendJson(res, httpStatus, { status: 'error', code: errCode, effect: err.effect, message: message(err) });
   }
 });
 

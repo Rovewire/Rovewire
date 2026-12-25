@@ -22,6 +22,26 @@ An omitted `executionMode` leaves the mode unknown. An older manifest can
 still provide permission controls. A read-only binding can expose history
 and a pending summary without exposing control directories or question details.
 
+## Opening and refreshing
+
+Assign a fresh `requestId` to a create, bind or fork. Keep it until the
+initial snapshot is available. If the Gateway confirmed an open but the
+first refresh failed, repeat the same open with its original ID and inputs
+while the binding is still present. The service checks the stored receipt
+under the current grants before refreshing that binding. An unknown
+outcome requires checking the session list or receipt before starting
+another operation.
+
+The service reserves one of eight Gateway slots for cancellation. Requests
+waiting for a slot can receive `backpressure` after five seconds or when
+the queue is full. A disconnected client loses its queued requests.
+Once dispatched, a request keeps its slot until the Gateway call settles.
+Check the receipt before repeating a write after disconnecting.
+
+A confirmed rename or resume refreshes the title on other bindings to
+the same native conversation in the same workspace. A catalog read that
+started earlier cannot replace the updated title.
+
 ## Listing and selecting
 
 POST `{}` to `/api/sessions/{key}/modes` to call `mode.list`. Use

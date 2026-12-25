@@ -1,0 +1,124 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+
+const admissionMs = 5000;
+const titleChanges = new Set(['session.create', 'session.bind', 'session.fork_latest', 'session.rename', 'session.resume']);
+const backpressure = () => Object.assign(Error('Gateway busy'), {code:'backpressure'});
+const stopping = () => Object.assign(Error('Service stopping'), {code:'gateway_unavailable'});
+const abandoned = () => Object.assign(Error('Client disconnected'), {code:'aborted'});
+
+export function createGatewayScheduler(dispatch, now = () => performance.now()) {
+  const clients = new AsyncLocalStorage();
+  const ordinary = new Set(), cancels = new Set(), catalogs = new Map();
+  let active = 0, waiting = 0, closed = false;
+
+  const hasSlot = queue => active < (queue === cancels ? 8 : 7);
+
+  function forget(job) {
+    if (job.key && catalogs.get(job.key) === job) catalogs.delete(job.key);
+  }
+
+  // Only execution owns a link slot. Neither a queue timer nor a disconnected
+  // client can release it while the Gateway is still processing a request.
+  async function execute(job) {
+    active++;
+    try {
+      const data = await job.task();
+      if (titleChanges.has(job.op)) {
+        const receipt = data?.receipt ?? data?.result?.receipt;
+        if (receipt?.state !== 'failed' && receipt?.state !== 'expired') catalogs.clear();
+      }
+      return data;
+    } finally {
+      active--;
+      forget(job);
+      // Reconsider Pause even when the link just went from eight to seven.
+      while (!closed && (cancels.size || ordinary.size)) {
+        const queue = cancels.size ? cancels : ordinary;
+        if (!hasSlot(queue)) break;
+        const [next] = queue;
+        // An I/O completion can run before a due timer.
+        finishWaiting(next, now() >= next.deadline ? backpressure() : undefined);
+      }
+    }
+  }
+
+  function finishWaiting(job, error) {
+    if (!job.queue.delete(job)) return;
+    waiting -= job.waiters.size;
+    clearTimeout(job.timer);
+    for (const waiter of job.waiters) waiter.signal?.removeEventListener('abort', waiter.abort);
+    if (error) forget(job);
+    else job.flight = execute(job);
+    for (const waiter of job.waiters) {
+      if (error) waiter.reject(error);
+      else waiter.resolve(job.flight);
+    }
+    job.waiters.clear();
+  }
+
+  function run(op, task, key) {
+    const signal = clients.getStore();
+    if (closed) return Promise.reject(stopping());
+    if (signal?.aborted) return Promise.reject(abandoned());
+    const queue = op === 'attempt.cancel' ? cancels : ordinary;
+    let job = key && catalogs.get(key);
+    if (job?.flight) return job.flight;
+    if (job && now() >= job.deadline) {
+      finishWaiting(job, backpressure());
+      job = undefined;
+    }
+    if (!job && hasSlot(queue)) {
+      job = {op, task, key};
+      if (key) catalogs.set(key, job);
+      job.flight = execute(job);
+      return job.flight;
+    }
+    // Count individual waiting clients, even when sharing one catalog read.
+    // Reserve one of the 64 positions for Pause until a cancel is queued.
+    if (waiting >= (queue === cancels || cancels.size ? 64 : 63))
+      return Promise.reject(backpressure());
+    if (!job) {
+      job = {op, task, key, queue, waiters:new Set(), deadline:now() + admissionMs};
+      if (key) catalogs.set(key, job);
+      job.timer = setTimeout(() => finishWaiting(job, backpressure()), admissionMs);
+      queue.add(job);
+    }
+    // Tabs may share a queued catalog read. Remove only the departing tab.
+    const waiter = Promise.withResolvers();
+    waiter.signal = signal;
+    waiter.abort = () => {
+      if (!job.waiters.delete(waiter)) return;
+      waiting--;
+      const error = abandoned();
+      waiter.reject(error);
+      if (!job.waiters.size) finishWaiting(job, error);
+    };
+    job.waiters.add(waiter);
+    waiting++;
+    signal?.addEventListener('abort', waiter.abort, {once:true});
+    return waiter.promise;
+  }
+
+  function call(op, target, body = {}, request_id = randomUUID(), if_match) {
+    const key = op === 'catalog.list' ? JSON.stringify([target, body, if_match]) : undefined;
+    return run(op, () => dispatch(op, target, body, request_id, if_match), key);
+  }
+
+  function close() {
+    closed = true;
+    for (const queue of [cancels, ordinary]) {
+      for (const job of queue) finishWaiting(job, stopping());
+    }
+    catalogs.clear();
+  }
+
+  function forClient(res, handle) {
+    const controller = new AbortController();
+    if (res.destroyed) controller.abort();
+    else res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+    return clients.run(controller.signal, handle);
+  }
+
+  return {call, run, close, forClient, get busy() { return !!(active || waiting); }};
+}
