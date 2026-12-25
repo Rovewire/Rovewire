@@ -670,9 +670,90 @@ export function catalogSession(catalog, saved) {
     item.nativeHandle && item.nativeHandle === saved.nativeHandle);
 }
 
+// The launcher can open several tabs on the same origin. They have separate
+// editors but share the v2 storage maps. Keep only local mutations dirty,
+// including direct deletes during recovery. Never replace a live draft with
+// another tab's copy, or carry a file selection to a new binding.
+function bindingStorage(key) {
+  const edits = new Map();
+  let encoded, disk;
+  function latest() {
+    const raw = localStorage.getItem(key);
+    if (!disk || raw !== encoded) {
+      let data;
+      try { data = JSON.parse(raw); } catch { /* No valid snapshot yet. */ }
+      disk = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+      encoded = raw;
+    }
+    return disk;
+  }
+
+  let initial;
+  try { initial = latest(); } catch { initial = {}; }
+  const values = new Proxy({ ...initial }, {
+    set(target, id, value) {
+      if (target[id] !== value) edits.set(id, undefined);
+      return Reflect.set(target, id, value);
+    },
+    deleteProperty(target, id) {
+      if (Object.hasOwn(target, id)) edits.set(id, target[id]?.requestId);
+      return Reflect.deleteProperty(target, id);
+    },
+  });
+
+  function flush() {
+    if (!edits.size) return;
+    try {
+      const merged = latest();
+      for (const [id, removedRequest] of edits) {
+        if (Object.hasOwn(values, id)) merged[id] = values[id];
+        // A late receipt cannot settle a different request in another tab.
+        else if (key !== STORAGE_KEYS.PENDING_REQ || merged[id]?.requestId === removedRequest) delete merged[id];
+      }
+      const next = JSON.stringify(merged);
+      if (next !== encoded) localStorage.setItem(key, next);
+      encoded = next;
+      edits.clear();
+    } catch {
+      // Keep the editor usable and retry only local changes at the next save.
+      disk = null;
+    }
+  }
+  return { values, flush };
+}
+
+function deliveredFiles() {
+  const files = loadStorageJson(STORAGE_KEYS.DELIVERIES, []);
+  return Array.isArray(files) ? files.filter(file => file?.resource_id) : [];
+}
+
 export function createStore() {
+  const drafts = bindingStorage(STORAGE_KEYS.DRAFTS);
+  const requests = bindingStorage(STORAGE_KEYS.PENDING_REQ);
+  const selected = bindingStorage(STORAGE_KEYS.SELECTED_FILES);
+  const inbox = deliveredFiles();
+  let savedInbox = new Set(inbox);
   let draftFrame = null;
-  let dirtyDrafts = false;
+  let scheduled = false;
+
+  function writeTyping() {
+    draftFrame = null;
+    if (scheduled) return;
+    // Serialize concurrent typing across tabs where possible. Explicit saves,
+    // receipts and pagehide must complete without waiting for an async lock.
+    function commit() {
+      scheduled = false;
+      drafts.flush();
+    }
+    try {
+      if (globalThis.navigator?.locks?.request) {
+        scheduled = true;
+        navigator.locks.request(STORAGE_KEYS.DRAFTS, commit).catch(commit);
+        return;
+      }
+    } catch { /* Storage access may be restricted. */ }
+    commit();
+  }
 
   return {
     status: null,
@@ -701,10 +782,10 @@ export function createStore() {
     changesCache: new Map(), // `${key}:${seq}` -> { loading, availability, lifetime, data, error, diffs: Map }
     expandedChanges: new Map(), // `${key}:${seq}` -> boolean
     expandedChangeFiles: new Map(), // `${key}:${seq}:${index}` -> boolean
-    drafts: loadStorageJson(STORAGE_KEYS.DRAFTS, {}),
+    drafts: drafts.values,
     sending: new Set(),
     outgoing: new Map(),
-    pendingRequests: loadStorageJson(STORAGE_KEYS.PENDING_REQ, {}),
+    pendingRequests: requests.values,
     activeKey: null,
     selectionGen: 0,
     cancelling: new Set(),
@@ -723,8 +804,8 @@ export function createStore() {
     queueConfirm: null, // { sessionKey, text, files, queueCount, queueRevision }
     notice: null, // { kind, text }
     // Files (Stage 3 local delivery & save copy)
-    inbox: loadStorageJson(STORAGE_KEYS.DELIVERIES, []),
-    selectedFiles: loadStorageJson(STORAGE_KEYS.SELECTED_FILES, {}),
+    inbox,
+    selectedFiles: selected.values,
     deliveryStatus: '',
     uploading: false,
     uploadKey: null,
@@ -743,31 +824,39 @@ export function createStore() {
     saveDraft(key, text, { typing = false } = {}) {
       if (!key) return;
       this.drafts[key] = text;
-      dirtyDrafts = true;
-      // The in-memory draft is authoritative immediately, including for
-      // send/retry. Coalesce repeated edits before serializing other drafts.
       if (typing && globalThis.requestAnimationFrame) {
-        draftFrame ??= requestAnimationFrame(() => this.flushDrafts());
+        draftFrame ??= requestAnimationFrame(writeTyping);
         return;
       }
       this.flushDrafts();
     },
 
     flushDrafts() {
-      if (!dirtyDrafts) return;
       if (draftFrame != null) cancelAnimationFrame(draftFrame);
       draftFrame = null;
-      dirtyDrafts = false;
-      saveStorageJson(STORAGE_KEYS.DRAFTS, this.drafts);
+      drafts.flush();
     },
 
     savePendingRequests() {
-      saveStorageJson(STORAGE_KEYS.PENDING_REQ, this.pendingRequests);
+      requests.flush();
     },
 
     saveFiles() {
-      saveStorageJson(STORAGE_KEYS.DELIVERIES, this.inbox);
-      saveStorageJson(STORAGE_KEYS.SELECTED_FILES, this.selectedFiles);
+      // Delivery metadata is append-only. Only replace rows actually delivered
+      // in this tab, preserving newer files and order from other tabs.
+      const added = this.inbox.filter(item => !savedInbox.has(item));
+      if (added.length) {
+        const ids = new Set(added.map(item => item.resource_id));
+        const prior = deliveredFiles().filter(item => !ids.has(item.resource_id));
+        try {
+          localStorage.setItem(STORAGE_KEYS.DELIVERIES, JSON.stringify([...added, ...prior]));
+        } catch {
+          // Keep the metadata for a retry. Do not persist dangling references.
+          return;
+        }
+        savedInbox = new Set(this.inbox);
+      }
+      selected.flush();
     },
 
     sessionPointer(session) {
