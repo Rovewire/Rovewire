@@ -1659,7 +1659,11 @@ button.media-tile.is-video { cursor: pointer; }
 
 .short-prose { text-wrap-style: pretty; }
 .md-p { margin: 0 0 10px; }
-.md-run { display: inline-block; width: 100%; vertical-align: top; }
+/* A full-width float is independent of the growing line at the end of the
+   paragraph. WebKit otherwise reshapes all inline blocks on each append.
+   Keep a single paragraph for native selection and screen readers. */
+.md-p:has(> .md-run) { display: flow-root; }
+.md-run { float: inline-start; width: 100%; }
 .md-body strong { font-weight: var(--weight-heading); }
 .md-h {
   margin: 16px 0 8px;
