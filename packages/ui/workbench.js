@@ -130,9 +130,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     next?.();
   }
 
-  function openSettings() {
+  function openSettings(opener = document.activeElement) {
     if (store.settingsOpen) return;
-    returnFromSettings = document.activeElement;
+    // Pointer activation does not focus buttons on every platform.
+    returnFromSettings = opener === document.body ? null : opener;
     closeMenus();
     store.settingsOpen = true;
     page = null;
@@ -228,7 +229,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function back() {
     if (dismissTransient()) return true;
     if (page) closeDiagnostics();
-    else if (store.settingsOpen) backSettings();
+    else if (store.settingsOpen) backSettings({ exit: !layout.current.compact });
     else if (overlay) closeDiagnostics();
     else if (store.mainTab !== 'chat' && active()) selectMainTab('chat');
     else if (layout.current.compact && store.narrowView === 'conversation') showList();

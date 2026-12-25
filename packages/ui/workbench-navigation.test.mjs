@@ -39,7 +39,8 @@ function compactWorkbench(t, dismissTransient = () => false) {
   }
   window.addEventListener = doc.addEventListener.bind(doc);
   const store = {
-    narrowView: 'conversation', mainTab: 'chat', activeKey: 'a', sessions: new Map([['a', { key: 'a', rows: [] }]]),
+    narrowView: 'conversation', mainTab: 'chat', activeKey: 'a', settingsOpen: false,
+    sessions: new Map([['a', { key: 'a', rows: [] }]]),
     saveActivePointer() {},
   };
   const workbench = createWorkbench({
@@ -65,6 +66,16 @@ test('Back within a session cancels a pending search selection before restoring 
   history.go(-1);
   assert.equal(store.mainTab, 'chat');
   assert.equal(store.selectingSession, false);
+  assert.equal(doc.activeElement, more);
+});
+
+test('settings remembers the invoking button when pointer activation leaves focus elsewhere', t => {
+  const { doc, workbench, store, more, newSession } = compactWorkbench(t);
+  newSession.focus();
+  workbench.openSettings(more);
+  assert.equal(store.settingsOpen, true);
+  workbench.backSettings();
+  assert.equal(store.settingsOpen, false);
   assert.equal(doc.activeElement, more);
 });
 

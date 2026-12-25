@@ -1515,9 +1515,9 @@ const settingsView = createSettingsView(settingsRoot, {
 
 const sidebarView = createSidebarView(sidebarRoot, {
   ...settingsActions,
-  onOpenSettings: () => workbench.openSettings(),
+  onOpenSettings: () => workbench.openSettings(document.getElementById('quick-settings-btn')),
   onSettingsDiagnostics: () => {
-    workbench.openSettings();
+    workbench.openSettings(document.getElementById('quick-settings-btn'));
     toggleDiagnostics('overview', 'sidebar-diag-btn');
   },
   onToggleSidebar: () => workbench.toggleSidebar(),
@@ -1568,7 +1568,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
     else store.collapsedGroups.add(groupId);
   },
   onLoadMore: (hostKey, nextToken) => void catalogPages.more(hostKey, nextToken),
-  onToggleSettings: () => workbench.openSettings(),
+  onToggleSettings: event => workbench.openSettings(event.currentTarget),
   onToggleDiagnostics: toggleDiagnostics,
 });
 
@@ -1576,7 +1576,7 @@ const conversationView = createConversationView(conversationRoot, {
   onOpenModes: modePicker.open,
   onConnections: settingsActions.onConnections,
   onBackToList: () => workbench.showList(),
-  onOpenSettings: () => workbench.openSettings(),
+  onOpenSettings: () => workbench.openSettings(document.getElementById('chat-more-btn')),
   onWorkspaces: updateWorkspaces,
   onDirectory: changeDirectory,
   onPickWorkspace: startWithFolder,
