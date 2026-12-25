@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {AdapterUpdates, decodeIndex, rank, validVersion} from './adapter-updates.mjs';
 import {readFileSync} from 'node:fs';
-const builtin=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
+const catalog=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8'));
+const builtin=catalog.catalog_version;
+const {legacy,session_host}=JSON.parse(readFileSync(
+  new URL('../../../../scripts/distribution/adapter-ids.json',import.meta.url),'utf8'));
+const all=[...legacy,...session_host];
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -179,14 +183,12 @@ test('first installs share an in-flight signed offer without requiring an instal
 });
 
 test('signed five-agent and fifteen-agent catalogs retain the same verification boundary',async()=>{
-  const original=['dsh','pi','antigravity','codex','claude-code'];
-  const all=[...original,'zcode','kimi-code','opencode','copilot','hermes','minimax-code','cline','kilo','qoder','cursor'];
   const names=new Set(all);
   const {m}=setup();
   const bundle=ids=>signedIndex(Object.fromEntries(ids.map(id=>[id,asset])));
-  const releases=new AdapterUpdates(m,names,keys,async()=>bundle(original));
+  const releases=new AdapterUpdates(m,names,keys,async()=>bundle(legacy));
   await releases.refresh();
-  assert.deepEqual([...releases.catalog.keys()],original);
+  assert.deepEqual([...releases.catalog.keys()],legacy);
   await assert.rejects(releases.firstInstall('kilo'),/invalid_index/);
   releases.download=async()=>bundle(all);
   assert.deepEqual((await releases.firstInstall('kilo')).asset,asset);
@@ -201,6 +203,95 @@ test('signed five-agent and fifteen-agent catalogs retain the same verification 
     assert.equal(releases.catalog,undefined);
     assert.equal(releases.snapshot().invalid,true);
   }
+});
+
+test('only agents in the launcher catalog can fall back to its version without a receipt',()=>{
+  const {m}=setup();
+  const names=new Set(all);
+  for (const id of names) m.connections[id]={adapter_version:builtin};
+  for (const bundled of [undefined,legacy,all]) {
+    const updates=new AdapterUpdates(m,names,keys,undefined,bundled);
+    const expected=new Set(bundled??Object.keys(catalog.adapters));
+    for (const id of names) {
+      assert.equal(updates.current(id),builtin,id);
+      assert.equal(updates.needsReceipt(id),!expected.has(id),id);
+      if (expected.has(id)) {
+        assert.equal(updates.selectedAsset(id),undefined,id);
+        assert.equal(updates.previous(id,builtin),undefined,id);
+      } else {
+        assert.throws(()=>updates.selectedAsset(id),{code:'invalid_package'},id);
+        assert.throws(()=>updates.previous(id,builtin),/invalid_index/,id);
+      }
+    }
+  }
+  const legacyBuild=new AdapterUpdates(m,names,keys,undefined,legacy);
+  delete m.connections.pi.adapter_version;
+  delete m.connections.zcode.adapter_version;
+  assert.equal(legacyBuild.current('pi'),builtin);
+  assert.equal(legacyBuild.current('zcode'),undefined);
+  assert.throws(()=>legacyBuild.selectedAsset('zcode'),{code:'invalid_package'});
+});
+
+test('a separately installed baseline needs its exact signed release again after receipt loss',async t=>{
+  const {m,data}=setup();
+  const names=new Set(all);
+  const open=()=>new AdapterUpdates(m,names,keys,undefined,legacy);
+  const pinned={...asset,version:builtin};
+  const receipt=JSON.parse(signedIndex({zcode:pinned}));
+  const first=open();
+  first.select('zcode',first.offlineInstall('zcode',receipt));
+  m.connections.zcode={adapter_version:builtin};
+  assert.deepEqual(open().selectedAsset('zcode'),pinned);
+  data.delete('update-zcode');
+  const updates=open();
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify(receipt)));
+  assert.equal(updates.needsReceipt('zcode'),true);
+  assert.throws(()=>updates.selectedAsset('zcode'),{code:'invalid_package'});
+  await assert.rejects(updates.repairReceipt('zcode',{offline:true}),{code:'invalid_package'});
+  for (const index of [JSON.parse(signedIndex({zcode:asset})),JSON.parse(signedIndex({pi:pinned})),
+    {...receipt,payload:receipt.payload+' '}]) {
+    await assert.rejects(updates.repairReceipt('zcode',{offline:true,index}),{code:'invalid_index'});
+  }
+  assert.deepEqual(await updates.repairReceipt('zcode',{offline:true,index:receipt}),{asset:pinned,receipt});
+  assert.equal(fetch.mock.callCount(),0);
+  const repaired=await updates.repairReceipt('zcode');
+  assert.deepEqual(repaired,{asset:pinned,receipt});
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(fetch.mock.calls[0].arguments[0],
+    `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${builtin}/index.json`);
+  assert.equal(data.has('update-zcode'),false);
+  updates.select('zcode',repaired);
+  assert.deepEqual(data.get('update-zcode'),{current:receipt,previous:null});
+  const restored=open();
+  assert.deepEqual(restored.selectedAsset('zcode'),pinned);
+  assert.deepEqual(restored.previous('zcode',builtin),pinned);
+  data.set('update-zcode',{current:{...receipt,payload:receipt.payload+' '},previous:receipt});
+  const damaged=open();
+  assert.equal(damaged.needsReceipt('zcode'),true);
+  assert.deepEqual(await damaged.repairReceipt('zcode',{offline:true}),repaired);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('a local builtin marker cannot create an unbundled selection, rollback or cache target',async()=>{
+  const {m,data,calls}=setup();
+  m.connections.kilo={adapter_version:builtin};
+  const marker={builtin};
+  data.set('update-kilo',{current:marker,previous:marker});
+  const updates=new AdapterUpdates(m,new Set(all),keys,async()=>signedIndex({kilo:asset}),legacy);
+  assert.equal(updates.needsReceipt('kilo'),true);
+  assert.throws(()=>updates.select('kilo',{receipt:marker}),{code:'invalid_package'});
+  await updates.refresh();
+  await updates.install('kilo');
+  assert.deepEqual(updates.selectedAsset('kilo'),asset);
+  assert.equal(data.get('update-kilo').previous,null);
+  assert.equal(updates.canRollback('kilo'),false);
+  await assert.rejects(updates.rollback('kilo'),{code:'invalid_request'});
+  assert.throws(()=>updates.previous('kilo',builtin),/invalid_index/);
+  delete m.connections.kilo;
+  m.desktop.supports=method=>method==='adapter.remove';
+  m.desktop.invoke=async(method,params)=>{ calls.push([method,params]); return {removed:true}; };
+  assert.deepEqual(await updates.remove('kilo',builtin),{cache:'retained',removed:1});
+  assert.deepEqual(calls,[['adapter.install','kilo',asset.version],['adapter.remove',{agent_id:'kilo',asset}]]);
 });
 
 test('update all stages one archive at a time and rejects a mismatched launcher version',async()=>{

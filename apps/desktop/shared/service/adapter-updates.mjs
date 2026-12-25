@@ -5,15 +5,19 @@ const trusted = []; // Replaced only during portable assembly.
 const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json';
 export const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){0,5}$/;
 let builtinCache;
-function builtinBaseline() {
-  if (builtinCache !== undefined) return builtinCache;
+function builtinCatalog() {
+  if (builtinCache) return builtinCache;
+  // Portable assembly copies the launcher's frozen catalog into resources.
+  // A signed index can contain more agents at that very same version.
   for (const relative of ['../resources/catalog.json', '../launcher/rules/catalog.json']) {
     try {
-      const version = JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8')).catalog_version;
-      if (typeof version === 'string' && validVersion.test(version)) return (builtinCache = version);
+      const {catalog_version:version,adapters}=JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
+      if (typeof version !== 'string' || !validVersion.test(version)) continue;
+      const ids=Object.keys(adapters??{}).filter(id=>adapters[id]?.artifacts?.[0]);
+      return (builtinCache={version,ids});
     } catch { /* Try the next known catalog location. */ }
   }
-  return (builtinCache = '0.0.1');
+  return (builtinCache={version:'0.0.1',ids:[]});
 }
 // Compare numeric segments with missing trailing segments treated as zero, so
 // 0.0.2 ranks above 0.0.1.26.1224.1 and 0.0.1 ranks below any six-part extension.
@@ -67,8 +71,10 @@ export class AdapterUpdates {
   failures=new Map();
   #active=0;
   #waiting=new Set();
-  constructor(manager, known, keys=trusted, download=downloadIndex) {
+  #bundled;
+  constructor(manager, known, keys=trusted, download=downloadIndex, bundledIds=builtinCatalog().ids) {
     Object.assign(this,{manager,known,keys,download});
+    this.#bundled=new Set(bundledIds);
     for (const id of known) {
       if (!manager.connections[id]) continue;
       const pair=this.readReceipts(id);
@@ -116,10 +122,13 @@ export class AdapterUpdates {
     // pair is written, even a null previous entry supersedes the old file.
     return Object.hasOwn(record,'current') ? record : {current:record,previous:read('running')};
   }
+  #isBuiltin(id,version) {
+    return this.#bundled.has(id) && version===this.builtinVersion;
+  }
   decodeReceipt(id,receipt) {
     try {
       if (!receipt || receipt.removed===true) return;
-      if (Object.keys(receipt).length===1 && receipt.builtin===builtinBaseline())
+      if (Object.keys(receipt).length===1 && this.#isBuiltin(id,receipt.builtin))
         return {receipt,version:receipt.builtin};
       const asset=decodeIndex(receipt,this.keys,this.known).get(id);
       if (asset) return {receipt:{payload:receipt.payload,signature:receipt.signature},version:asset.version,asset};
@@ -129,18 +138,18 @@ export class AdapterUpdates {
     if (!version) invalid();
     if (this.installed.get(id)?.version===version) return this.installed.get(id);
     if (this.prior.get(id)?.version===version) return this.prior.get(id)?.asset;
-    if (version!==builtinBaseline()) invalid();
+    if (!this.#isBuiltin(id,version)) invalid();
   }
-  get builtinVersion() { return builtinBaseline(); }
+  get builtinVersion() { return builtinCatalog().version; }
   current(id) {
     const connection=this.manager.connections[id];
     if (!connection) return;
-    if (this.installed.has(id)) return this.installed.get(id)?.version ?? builtinBaseline();
-    const version=connection.adapter_version ?? builtinBaseline();
+    if (this.installed.has(id)) return this.installed.get(id)?.version ?? this.builtinVersion;
+    const version=connection.adapter_version ?? (this.#bundled.has(id) ? this.builtinVersion : undefined);
     return typeof version==='string' && validVersion.test(version) ? version : undefined;
   }
   needsReceipt(id) {
-    return !!this.manager.connections[id] && !this.installed.has(id) && this.current(id)!==builtinBaseline();
+    return !!this.manager.connections[id] && !this.installed.has(id) && !this.#isBuiltin(id,this.current(id));
   }
   selectedAsset(id) {
     if (!this.manager.connections[id]) return;
@@ -157,8 +166,8 @@ export class AdapterUpdates {
     const add=asset=>targets.set(asset?.sha256??'builtin',asset);
     if (this.installed.has(id)) add(this.installed.get(id));
     if (this.prior.has(id)) add(this.prior.get(id).asset);
-    if (version===builtinBaseline()) add(undefined);
-    const verified=[...targets.values()].some(a=>(a?.version??builtinBaseline())===version);
+    if (this.#isBuiltin(id,version)) add(undefined);
+    const verified=[...targets.values()].some(a=>(a?.version??this.builtinVersion)===version);
     try { this.forget(id); }
     catch { return {cache:'retained',removed:0}; }
     if (!desktop.supports?.('adapter.remove')) return {cache:'unsupported'};
@@ -181,13 +190,14 @@ export class AdapterUpdates {
     this.manager.save('update-'+id,{current:null,previous:null});
   }
   select(id,{asset,receipt}) {
+    if (!asset && !this.#isBuiltin(id,receipt?.builtin)) throw failure('invalid_package');
     const active=this.manager.connections[id]?.adapter_version;
     let previous=this.prior.get(id);
     // Keep the last committed release across any number of staged updates.
     // Switching back after a failed launch must still verify its original ZIP.
     if (active && active===this.current(id)) {
       const selection=this.decodeReceipt(id,this.readReceipts(id).current) ??
-        (active===builtinBaseline() ? {version:active,receipt:{builtin:active}} : undefined);
+        (this.#isBuiltin(id,active) ? {version:active,receipt:{builtin:active}} : undefined);
       if (this.installed.has(id) && (selection?.version!==active ||
           selection.asset?.sha256!==this.installed.get(id)?.sha256)) throw failure('invalid_package');
       if (selection?.version===active) previous=selection;
@@ -218,7 +228,7 @@ export class AdapterUpdates {
     try {
       const asset=decodeIndex(receipt,this.keys,this.known).get(id);
       if (!asset || asset.version.split('.').length!==6 ||
-          rank(asset.version)<rank(builtinBaseline()) || (expected && asset.version!==expected)) invalid();
+          rank(asset.version)<rank(this.builtinVersion) || (expected && asset.version!==expected)) invalid();
       return {asset,receipt:{payload:receipt.payload,signature:receipt.signature}};
     } catch { throw failure('invalid_index'); }
   }
@@ -245,7 +255,7 @@ export class AdapterUpdates {
     const offer=await this.refresh();
     if (!offer) throw Error(this.offline?'download_failed':'invalid_index');
     const asset=offer.catalog.get(id);
-    if (!asset || rank(asset.version)<rank(builtinBaseline())) invalid();
+    if (!asset || rank(asset.version)<rank(this.builtinVersion)) invalid();
     return {asset,receipt:offer.receipt};
   }
   async refresh() {
