@@ -37,12 +37,12 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     store.diagnosticsOpen = Boolean(page || hasRail);
     store.diagnosticsTab = page || contextTab;
     present(settingsRoot, store.settingsOpen, compact ? '100% 0' : '16px 0');
-    settingsRoot.inert = !store.settingsOpen || Boolean(page);
+    settingsRoot.toggleAttribute('inert', !store.settingsOpen || Boolean(page));
     const toggle = chat.querySelector('#chat-tools-btn');
-    if (toggle) {
+    if (toggle && toggle.getAttribute('aria-expanded') !== String(hasRail)) {
       toggle.setAttribute('aria-expanded', String(hasRail));
-      toggle.classList.toggle('is-active', hasRail);
     }
+    toggle?.classList.toggle('is-active', hasRail);
   }
 
   function refreshLayout() {

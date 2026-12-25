@@ -65,12 +65,41 @@ function resizer(handle, side, get, resize) {
     resize(side, actions[event.key], true);
   });
   return layout => {
-    handle.hidden = side === 'left' ? !layout.sidebar : layout.context !== 'docked';
+    const hidden = side === 'left' ? !layout.sidebar : layout.context !== 'docked';
+    if (handle.hidden !== hidden) handle.hidden = hidden;
     if (handle.hidden) return;
     handle.setAttribute('aria-valuemin', min);
     handle.setAttribute('aria-valuemax', layout[max]);
     handle.setAttribute('aria-valuenow', layout[side]);
     handle.setAttribute('aria-valuetext', layout[side] + ' 像素');
+  };
+}
+
+// Reflow the transcript once, even for a long session. On an explicit pane
+// toggle, carry its reading edge and the composer together to the new position.
+// Capture the displayed positions before cancelling a motion in progress.
+function capturePanes(stage) {
+  if (reducedMotion() || !stage.animate) return;
+  const anchor = stage.querySelector('.composer-column, .launch-panel');
+  const targets = [
+    [anchor, stage.querySelector('.conversation-content')],
+    [stage.querySelector('.chat-topbar-left')],
+    [stage.querySelector('.chat-topbar-right')],
+  ].filter(([element]) => element);
+  const previous = targets.map(([element]) => element.getBoundingClientRect().left);
+  for (const group of targets) {
+    for (const node of group) node?.getAnimations().find(a => a.id === 'rw-pane')?.cancel();
+  }
+  return () => {
+    const offsets = targets.map(([element], i) => previous[i] - element.getBoundingClientRect().left);
+    const style = getComputedStyle(stage);
+    const duration = parseFloat(style.getPropertyValue('--dur-page'));
+    const easing = style.getPropertyValue('--ease-tier2').trim();
+    targets.forEach((group, i) => {
+      if (Math.abs(offsets[i]) < .5) return;
+      const frames = [{ translate: offsets[i] + 'px 0' }, { translate: '0px 0' }];
+      for (const node of group) node?.animate(frames, { id: 'rw-pane', duration, easing });
+    });
   };
 }
 
@@ -111,6 +140,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   let width = root.clientWidth;
   let state = {};
   let current;
+  let paneToggle = false;
   const left = root.querySelector('#sidebar-root');
   const stage = root.querySelector('.workbench-stage');
   const right = root.querySelector('#diagnostics-root');
@@ -134,6 +164,8 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   function apply() {
     const before = current;
     const next = layoutFor(width, prefs, state);
+    const move = paneToggle && !next.compact && capturePanes(stage);
+    paneToggle = false;
     const overlay = next.context === 'overlay';
     const list = next.compact && state.view === 'list';
     const hidden = state.settings || state.page;
@@ -141,20 +173,23 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     if (!before || before.left !== next.left) root.style.setProperty('--sidebar-width', next.left + 'px');
     if (!before || before.right !== next.right) root.style.setProperty('--context-width', next.right + 'px');
     const mode = next.compact ? 'compact' : next.dockable ? 'wide' : 'split';
-    if (root.dataset.layout !== mode) root.dataset.layout = mode;
-    root.dataset.sidebar = next.sidebar ? 'visible' : 'collapsed';
-    root.dataset.view = state.view || 'list';
-    root.dataset.context = next.context;
-    root.dataset.workspace = state.settings ? 'settings' : 'sessions';
-    left.inert = Boolean(block || !(list || next.sidebar));
-    stage.inert = Boolean(block || list);
-    right.inert = Boolean(!state.page && (next.context === 'closed' || state.settings));
-    backdrop.hidden = !overlay || state.settings;
-    syncLeft(next);
-    syncRight(next);
-    for (const divider of root.querySelectorAll('.pane-divider')) divider.inert = Boolean(block);
-    showSidebar.hidden = next.sidebar || next.compact;
+    const attributes = {
+      layout: mode, sidebar: next.sidebar ? 'visible' : 'collapsed', view: state.view || 'list',
+      context: next.context, workspace: state.settings ? 'settings' : 'sessions',
+    };
+    for (const [key, value] of Object.entries(attributes)) {
+      if (root.dataset[key] !== value) root.dataset[key] = value;
+    }
+    left.toggleAttribute('inert', Boolean(block || !(list || next.sidebar)));
+    stage.toggleAttribute('inert', Boolean(block || list));
+    right.toggleAttribute('inert', Boolean(!state.page && (next.context === 'closed' || state.settings)));
+    backdrop.toggleAttribute('hidden', !overlay || state.settings);
+    if (!before || next.sidebar !== before.sidebar || next.left !== before.left || next.maxLeft !== before.maxLeft) syncLeft(next);
+    if (!before || next.context !== before.context || next.right !== before.right || next.maxRight !== before.maxRight) syncRight(next);
+    for (const divider of root.querySelectorAll('.pane-divider')) divider.toggleAttribute('inert', Boolean(block));
+    showSidebar.toggleAttribute('hidden', next.sidebar || next.compact);
     current = next;
+    if (move) move();
     return next;
   }
 
@@ -168,6 +203,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   function collapse(value = !prefs.collapsed) {
     if (current.compact || value === prefs.collapsed) return;
     prefs.collapsed = value;
+    paneToggle = true;
     save();
     adjust();
     (value ? showSidebar : left.querySelector('#sidebar-collapse-btn'))?.focus({ preventScroll: true });
@@ -192,6 +228,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     preferContext(open) {
       if (!current.dockable) return;
       prefs.context = open ? 'open' : 'closed';
+      paneToggle = open !== (current.context === 'docked');
       save();
     },
   };

@@ -22,8 +22,9 @@
 .sidebar {
   inset-inline-start: 0;
   width: var(--sidebar-width);
-  transition: translate var(--dur-tier2) var(--ease-tier2);
+  transition: translate var(--dur-page) var(--ease-tier2);
 }
+.app-shell:not([data-layout="compact"]) .sidebar { z-index: 2; }
 .app-shell[data-sidebar="collapsed"]:not([data-layout="compact"]) .sidebar { translate: -100% 0; }
 .workbench-stage {
   container: stage / inline-size;
