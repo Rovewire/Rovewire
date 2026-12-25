@@ -9,7 +9,10 @@ import {
  * (`packages/ui/state.js`), and independent Views (`sidebar-view.js`,
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
-import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
+import {
+  beginSubmission, commandPrefix, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
+  receiptDisposition, settleSubmission,
+} from '../../packages/ui/session-actions.js';
 import { createChangeReader } from '../../packages/ui/change-reader.js';
 import { createAcceptedMessages } from '../../packages/ui/accepted-message.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
@@ -281,10 +284,12 @@ async function loadSessionPermissions(sessionKey, force = false) {
 
 function reconcileOutgoing(session) {
   const send = store.outgoing.get(session.key);
-  if (send && (hasUserEcho(session.rows || [], send) ||
-      (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)))) {
+  if (!send || send.unsent) return;
+  if (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)) {
     store.outgoing.delete(session.key);
     accepted.discard(session.key, send.requestId);
+  } else if (hasUserEcho(session.rows || [], send)) {
+    if (!dismissSubmission(store, accepted, session.key, send.requestId)) store.outgoing.delete(session.key);
   }
 }
 
@@ -310,7 +315,8 @@ function clearChanges(key) {
 
 function retireSession(key) {
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
-  if (store.outgoing.get(key)?.acceptedScope) store.outgoing.delete(key);
+  const outgoing = store.outgoing.get(key);
+  if (outgoing?.acceptedScope || outgoing?.unsent) store.outgoing.delete(key);
   store.sessions.delete(key);
   store.modelCatalog.delete(key);
   store.permissionsCatalog.delete(key);
@@ -970,18 +976,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
     cut: session.cut, at: Date.now(), queued: session.running, mode };
   const submittedScope = accepted.scope(store.status, session);
-  store.sending.add(key);
-  store.pendingRequests[key] = send;
-  store.savePendingRequests();
-  if (!send.queued) {
-    accepted.discard(key);
-    store.outgoing.set(key, send);
-  }
-  store.saveDraft(key, '');
-  if (files.length) {
-    store.selectedFiles[key] = [];
-    store.saveFiles();
-  }
+  beginSubmission(store, key, send);
   closeTriggerMenu();
   store.sendPopoverOpen = false;
   store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
@@ -1014,16 +1009,16 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。'+(err.code?'（'+err.code+'）':''));
       return;
     }
-    delete store.pendingRequests[key];
-    store.savePendingRequests();
-    restoreRejected(key, send);
-    if (store.activeKey !== key) return;
+    const restored = settleMessage(key, send, 'unsent', submittedScope);
+    if (!restored || store.activeKey !== key || store.selectingSession) return;
     if (err.code === 'external_locked' || err.code === 'session_busy') {
       await syncActiveSession();
       if (store.activeKey !== key) return;
       const current = store.sessions.get(key);
       if (err.code === 'external_locked' || current?.occupancy === 'external_locked') {
         setNotice('warn', externalLockedCopy.blockedSend);
+      } else if (restored === 'separate') {
+        setNotice('warn', '会话正在运行，未发送的消息保留在对话中。');
       } else {
         setNotice('warn', current?.running && sendMode(current)
           ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
@@ -1036,7 +1031,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       await syncActiveSession();
       if (store.activeKey !== key) return;
       const refreshed = store.sessions.get(session.key);
-      if (refreshed && refreshed.queueRevision && !refreshed.running && (refreshed.queue?.length || 0) > 0) {
+      if (restored === 'draft' && refreshed?.queueRevision && !refreshed.running && refreshed.queue?.length) {
         store.queueConfirm = {
           sessionKey: refreshed.key,
           text: raw,
@@ -1044,19 +1039,20 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
           queueCount: refreshed.queue.length,
           queueRevision: refreshed.queueRevision,
         };
+        if (!queueConfirmationValid(store)) store.queueConfirm = null;
       }
-      setNotice('warn', '会话已更新，草稿已保留。请查看新消息后再发送。');
+      setNotice('warn', restored === 'separate' ? '会话已更新，未发送的消息保留在对话中。'
+        : '会话已更新，草稿已保留。请查看新消息后再发送。');
       renderAll();
       return;
     }
-    const retained = files.length ? '草稿和附件已保留' : '草稿已保留';
+    const retained = restored === 'separate' ? '原消息保留在对话中' : files.length ? '草稿和附件已保留' : '草稿已保留';
     const reason = err.message || err.code;
     setNotice('error', '发送失败，' + retained + (reason ? '。' + reason : '。'));
     return;
   }
   store.sending.delete(key);
-  delete store.pendingRequests[key];
-  store.savePendingRequests();
+  if (!settleMessage(key, send, 'submitted', submittedScope)) return;
   const current = store.sessions.get(key);
   if (res.snapshot) installSnapshot(res.snapshot);
   else if (current && !send.settled) {
@@ -1071,20 +1067,13 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   sidebarView.render(store);
 }
 
-function restoreRejected(key, send) {
-  if (!store.drafts[key]) {
-    store.saveDraft(key, send.text);
-    if (send.files?.length) {
-      store.selectedFiles[key] = [...new Set([...send.files, ...(store.selectedFiles[key] || [])])];
-      store.saveFiles();
-    }
-    if (store.outgoing.get(key) === send) store.outgoing.delete(key);
-  } else {
-    // Never replace newer input with the rejected prompt.
-    send.failed = true;
-    store.outgoing.set(key, send);
-  }
-  sidebarView.render(store);
+function settleMessage(key, send, result, scope) {
+  const editing = result === 'unsent' && (pickerKey === key ||
+    (store.activeKey === key && Boolean(conversationView.getTextarea()?.value)));
+  const outcome = settleSubmission(store, accepted, key, send, result, { scope, editing });
+  if (!outcome && store.activeKey === key && !store.selectingSession) renderAll();
+  else if (result === 'unsent') sidebarView.render(store);
+  return outcome;
 }
 
 async function handleLookupPending() {
@@ -1102,17 +1091,21 @@ async function handleLookupPending() {
       if (active()) setNotice('warn', '尚无确定回执，请稍后再查。为避免重复，暂时不能重新发送。');
       return;
     }
-    delete store.pendingRequests[key];
-    store.savePendingRequests();
-    if (result === 'unsent') restoreRejected(key, pending);
-    else if (!pending.queued && pending.cut) {
-      if (result === 'failed-after-submit') pending.failed = true;
+    // A lookup can also report a revoked or replaced view. Validate it
+    // before restoring any unsent text or file selection into the editor.
+    if (result === 'unsent' && res.snapshot) installSnapshot(res.snapshot);
+    const restored = settleMessage(key, pending, result, submittedScope);
+    if (!restored) return;
+    if (result !== 'unsent' && !pending.queued && pending.cut != null) {
+      if (result === 'failed-after-submit') pending.executionFailed = true;
       store.outgoing.set(key, pending);
     }
-    if (res.snapshot) installSnapshot(res.snapshot);
-    if (result === 'submitted') rememberAdmission(key, pending, submittedScope, res.lookup?.outcome?.attempt_id);
+    if (result !== 'unsent' && res.snapshot) installSnapshot(res.snapshot);
+    if (result !== 'unsent') rememberAdmission(key, pending, submittedScope, res.lookup?.outcome?.attempt_id);
     if (!active()) return;
-    if (result === 'unsent') setNotice('error', '原请求未生效，已保留消息内容和附件。');
+    if (result === 'unsent') setNotice('error', restored === 'separate'
+      ? '原请求未生效，消息保留在对话中。当前草稿和附件未改动。'
+      : '原请求未生效，已保留消息内容和附件。');
     else if (result === 'failed-after-submit') setNotice('warn', '宿主已接收原请求，但执行失败。请核对会话记录，避免重复发送。');
     else setNotice('good', '已确认原请求送达。');
     renderAll();
@@ -1622,11 +1615,8 @@ const conversationView = createConversationView(conversationRoot, {
   onRefresh: () => void fetchCatalog(),
   onSyncSession: () => syncActiveSession(),
   onDismissAdmission(key, requestId) {
-    const send = store.outgoing.get(key);
-    if (store.activeKey !== key || !send?.acceptedScope || send.requestId !== requestId) return;
+    if (store.activeKey !== key || store.selectingSession || !dismissSubmission(store, accepted, key, requestId)) return;
     const focused = document.activeElement?.matches('.admission-actions button:focus-visible');
-    store.outgoing.delete(key);
-    accepted.discard(key, requestId);
     renderConversationAndDrawer();
     if (focused) document.getElementById('chat-more-btn')?.focus({ preventScroll: true });
   },
@@ -1860,6 +1850,7 @@ const workbench = createWorkbench({
   visibility, followLink, dismissTransient, leaveSelection,
 });
 
+filePicker.addEventListener('cancel', () => { pickerKey = undefined; });
 filePicker.addEventListener('change', (event) => {
   const key = pickerKey === undefined ? store.activeKey : pickerKey;
   pickerKey = undefined;

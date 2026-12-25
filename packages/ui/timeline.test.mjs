@@ -368,7 +368,7 @@ function transcript(t, overrides = {}, setup) {
   root.append(view.element);
   render();
   t.after(view.disconnect);
-  return { root, store, session, view, render };
+  return { root, store, session, view, render, callbacks };
 }
 
 test('admission without an echo keeps the submitted text and sync action stable until there is a matching outcome', t => {
@@ -397,6 +397,52 @@ test('admission without an echo keeps the submitted text and sync action stable 
   store.outgoing.delete(session.key);
   render();
   assert.equal(root.querySelector('.send-status'), null);
+});
+
+test('a host-reported failure after admission offers reads, not a retry or an editable draft', t => {
+  const { root, store, session, render } = transcript(t, { rows: [], running: false });
+  store.outgoing.set(session.key, { text: '原文', requestId: 'A', files: [], acceptedScope: {}, executionFailed: true });
+  render();
+  assert.equal(root.querySelector('.send-status').textContent, '请求已送达，执行失败');
+  const actions = root.querySelector('.admission-actions');
+  assert.match(actions.textContent, /同步会话/);
+  assert.doesNotMatch(actions.textContent, /重试|重新发送/);
+  assert.equal(store.drafts[session.key], undefined);
+});
+
+test('admitted and rejected bubbles retain independent selection and removal targets', t => {
+  const { root, store, session, render, callbacks } = transcript(t, { rows: [], running: false });
+  const removed = [];
+  callbacks.onDismissAdmission = (key, id) => removed.push([key, id]);
+  const rejected = { requestId: 'B', text: '未发送的原文', files: [], unsent: true };
+  const admitted = { requestId: 'A', text: '之前的原文', files: [], acceptedScope: {}, rejected };
+  store.outgoing.set(session.key, admitted);
+  store.drafts[session.key] = 'C';
+  store.selectedFiles[session.key] = ['Y'];
+  render();
+  const [a, b] = root.querySelectorAll('.admission-actions');
+  assert.match(a.textContent, /同步会话/);
+  assert.doesNotMatch(b.textContent, /同步会话/);
+  assert.deepEqual(root.querySelectorAll('.user-bubble-text').map(node => node.textContent), [admitted.text, rejected.text]);
+  assert.equal(b.previousElementSibling.querySelector('.send-status').textContent, '未发送');
+  const selected = [];
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  t.after(() => {
+    if (navigator) Object.defineProperty(globalThis, 'navigator', navigator);
+    else delete globalThis.navigator;
+  });
+  document.getSelection = () => ({ selectAllChildren: node => selected.push(node.textContent) });
+  b.querySelector('button').click();
+  assert.deepEqual(selected, [rejected.text]);
+  a.querySelectorAll('button').at(-1).click();
+  store.outgoing.set(session.key, rejected);
+  render();
+  assert.equal(root.querySelector('.admission-actions'), b);
+  b.querySelectorAll('button').at(-1).click();
+  assert.deepEqual(removed, [[session.key, 'A'], [session.key, 'B']]);
+  assert.equal(store.drafts[session.key], 'C');
+  assert.deepEqual(store.selectedFiles[session.key], ['Y']);
 });
 
 test('inbox deliveries refresh the matching media and leave other previews mounted', t => {

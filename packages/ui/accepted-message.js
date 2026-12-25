@@ -37,7 +37,7 @@ function snapshot(send, acceptedScope, now) {
       !(typeof cut === 'string' || Number.isSafeInteger(cut)) || !/^\d{1,20}$/.test(cut) ||
       !Array.isArray(fileKinds) || fileKinds.length > 128 || !fileKinds.every(kind => kind === 'file' || kind === 'image')) return null;
   return { requestId, text, at, cut, mode: 'start', queued: false, fileKinds: [...fileKinds],
-    ...(id(attemptId) && { attemptId }), acceptedScope };
+    ...(id(attemptId) && { attemptId }), ...(send.executionFailed === true && { executionFailed: true }), acceptedScope };
 }
 
 function displayCopy(entry) {

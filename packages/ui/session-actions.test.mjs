@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from './state.js';
-import { commandPrefix, composerText, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from './session-actions.js';
+import { createAcceptedMessages } from './accepted-message.js';
+import {
+  beginSubmission, commandPrefix, composerText, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
+  receiptDisposition, settleSubmission,
+} from './session-actions.js';
 
 function commandFixture({ typed = false } = {}) {
   const session = { key: 'a', epoch: '1', host: 'local', mode: 'continue', capabilities: { commands: true } };
@@ -128,4 +132,129 @@ test('a queue confirmation is only valid for the reviewed text, files, revision 
   store.selectedFiles.a = ['1'];
   store.drafts.a = 'new';
   assert.equal(queueConfirmationValid(store), false);
+});
+
+function submissionFixture() {
+  const store = createStore();
+  const session = { key: 'a', host: 'pi', hostRef: 'installation', workspaceId: 'workspace', sessionId: 'session',
+    bindingId: 'a', viewId: 'view', mode: 'continue', epoch: '1', rows: [] };
+  store.status = { instance: 'service' };
+  store.sessions.set('a', session);
+  store.activeKey = 'a';
+  let data;
+  const storage = { getItem: () => data, setItem: (_, value) => { data = value; }, removeItem: () => { data = undefined; } };
+  const reload = () => createAcceptedMessages({ storage, now: () => 2 });
+  const accepted = reload();
+  const prior = { requestId: 'A', mode: 'start', text: 'already admitted', at: 1, files: [], cut: '0' };
+  store.outgoing.set('a', accepted.save(store.status, session, prior));
+  const scope = accepted.scope(store.status, session);
+  const send = { requestId: 'B', mode: 'start', text: 'second', at: 2, files: ['X'], fileKinds: ['file'], cut: '0' };
+  store.drafts.a = send.text;
+  store.selectedFiles.a = [...send.files];
+  beginSubmission(store, 'a', send);
+  const settle = (result, editing = false) => {
+    store.sending.delete('a');
+    return settleSubmission(store, accepted, 'a', send, result, { scope, editing });
+  };
+  return { store, session, accepted, send, settle, reload };
+}
+
+test('a second request can be pending and rejected without discarding the previous admission', () => {
+  const { store, session, settle, send, reload } = submissionFixture();
+  assert.equal(store.outgoing.get('a'), send);
+  assert.equal(store.drafts.a, '');
+  assert.deepEqual(store.selectedFiles.a, []);
+  settle('pending');
+  assert.equal(store.pendingRequests.a, send);
+  assert.equal(reload().restore(store.status, session).requestId, 'A');
+  assert.equal(settle('unsent'), 'draft');
+  assert.equal(store.pendingRequests.a, undefined);
+  assert.equal(store.drafts.a, 'second');
+  assert.deepEqual(store.selectedFiles.a, ['X']);
+  assert.equal(store.outgoing.get('a').requestId, 'A');
+  assert.equal(settle('submitted'), undefined);
+  assert.equal(reload().restore(store.status, session).requestId, 'A');
+});
+
+test('a rejected prompt never merges with a new attachment, upload, command, text or uncommitted edit', () => {
+  for (const change of ['file', 'upload', 'command', 'text', 'editing']) {
+    const { store, session, settle, reload } = submissionFixture();
+    if (change === 'file') store.selectedFiles.a = ['Y'];
+    if (change === 'upload') store.uploadKey = 'a';
+    if (change === 'command') store.claimedCommand = { id: 'summary' };
+    if (change === 'text') store.drafts.a = 'new draft';
+    assert.equal(settle('unsent', change === 'editing'), 'separate', change);
+    assert.equal(store.drafts.a, change === 'text' ? 'new draft' : '');
+    assert.deepEqual(store.selectedFiles.a, change === 'file' ? ['Y'] : []);
+    const original = store.outgoing.get('a');
+    assert.equal(original.requestId, 'A');
+    assert.equal(original.rejected.requestId, 'B');
+    assert.deepEqual(original.rejected.files, ['X']);
+    assert.equal(reload().restore(store.status, session).rejected, undefined);
+  }
+});
+
+test('the pending admission and a rejected follow-up are independently removable without touching the editor', () => {
+  for (const first of ['A', 'B']) {
+    const { store, session, accepted, settle, reload } = submissionFixture();
+    store.drafts.a = 'C';
+    store.selectedFiles.a = ['Y'];
+    settle('unsent');
+    assert.equal(dismissSubmission(store, accepted, 'a', 'stale'), false);
+    assert.equal(dismissSubmission(store, accepted, 'a', first), true);
+    const remaining = first === 'A' ? 'B' : 'A';
+    assert.equal(store.outgoing.get('a').requestId, remaining);
+    assert.equal(store.outgoing.get('a').rejected, undefined);
+    assert.equal(Boolean(reload().restore(store.status, session)), remaining === 'A');
+    assert.equal(dismissSubmission(store, accepted, 'a', remaining), true);
+    assert.equal(store.outgoing.has('a'), false);
+    assert.equal(store.drafts.a, 'C');
+    assert.deepEqual(store.selectedFiles.a, ['Y']);
+  }
+});
+
+test('only the originating session recovers its rejected draft, never a replacement binding', () => {
+  const { store, settle } = submissionFixture();
+  store.activeKey = 'other';
+  store.drafts.other = 'other draft';
+  store.selectedFiles.other = ['Y'];
+  store.claimedCommand = { id: 'summary' };
+  store.uploadKey = 'other';
+  assert.equal(settle('unsent'), 'draft');
+  assert.equal(store.drafts.other, 'other draft');
+  assert.deepEqual(store.selectedFiles.other, ['Y']);
+  assert.equal(store.drafts.a, 'second');
+  assert.deepEqual(store.selectedFiles.a, ['X']);
+  for (const change of ['revoke', 'replace', 'restart']) {
+    const next = submissionFixture();
+    if (change === 'revoke') next.store.status.connections = { directories: [] };
+    if (change === 'replace') next.session.bindingId = 'other';
+    if (change === 'restart') next.store.status.instance = 'other';
+    assert.equal(next.settle('unsent'), undefined);
+    assert.equal(next.store.drafts.a, '');
+    assert.deepEqual(next.store.selectedFiles.a, []);
+    assert.equal(next.store.outgoing.has('a'), false);
+  }
+});
+
+test('a late history echo for the earlier admission never suppresses the rejected message', () => {
+  const { store, session, settle, reload } = submissionFixture();
+  session.rows = [{ kind: 'user', clientMessageId: 'A', text: 'already admitted', cursor: '1' }];
+  store.selectedFiles.a = ['Y'];
+  assert.equal(settle('unsent'), 'separate');
+  assert.equal(reload().restore(store.status, session), null);
+  assert.equal(store.outgoing.get('a').requestId, 'B');
+  assert.equal(store.outgoing.get('a').unsent, true);
+  assert.deepEqual(store.selectedFiles.a, ['Y']);
+});
+
+test('a successful admission retires its predecessor even when its own echo arrived first', () => {
+  for (const outcome of ['submitted', 'failed-after-submit']) {
+    const { store, session, settle, reload } = submissionFixture();
+    store.outgoing.delete('a');
+    assert.equal(settle(outcome), outcome);
+    assert.equal(reload().restore(store.status, session), null);
+    assert.equal(store.drafts.a, '');
+    assert.deepEqual(store.selectedFiles.a, []);
+  }
 });

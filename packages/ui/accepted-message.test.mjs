@@ -33,6 +33,15 @@ test('a first accepted prompt survives a same-tab refresh as text only, never as
   assert.equal(reload().restore(status, session).text, send.text);
 });
 
+test('a confirmed execution failure retains the admission and never grants permission to replay', () => {
+  const { reload } = harness();
+  reload().save(status, session, { ...send, executionFailed: true, retry: true });
+  const restored = reload().restore(status, session);
+  assert.equal(restored.executionFailed, true);
+  assert.equal(restored.retry, undefined);
+  assert.deepEqual(restored.files, []);
+});
+
 test('changes to service, authorization, binding or history view prevent reuse and retire the prior copy', () => {
   const { reload, disk } = harness();
   for (const field of ['host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'epoch', 'viewId', 'mode']) {

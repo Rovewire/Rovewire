@@ -1,4 +1,4 @@
-import { sameScope } from './session-refresh.js';
+import { retainsAccess, sameScope } from './session-refresh.js';
 
 // Store a complete slash command. Only the active editor hides the prefix
 // behind a chip. A reload or another session can never turn its arguments
@@ -88,6 +88,73 @@ export function receiptDisposition(lookup) {
   if (result?.effect === 'none') return 'unsent';
   if (result?.effect !== 'admitted' && result?.effect !== 'applied') return 'pending';
   return lookup.error || result.state === 'failed' ? 'failed-after-submit' : 'submitted';
+}
+
+export function beginSubmission(store, key, send) {
+  store.sending.add(key);
+  store.pendingRequests[key] = send;
+  store.savePendingRequests();
+  if (!send.queued) store.outgoing.set(key, send);
+  store.saveDraft(key, '');
+  if (send.files?.length) {
+    store.selectedFiles[key] = [];
+    store.saveFiles();
+  }
+}
+
+// A pending submit temporarily occupies the bubble. Only an admission can
+// supersede an earlier accepted prompt that still has no history row.
+export function settleSubmission(store, accepted, key, send, result, { editing, scope } = {}) {
+  if (store.pendingRequests[key] !== send || !['unsent', 'submitted', 'failed-after-submit'].includes(result)) return;
+  delete store.pendingRequests[key];
+  store.savePendingRequests();
+  const current = store.outgoing.get(key);
+  const session = store.sessions.get(key);
+  // An inactive session may have left the LRU while awaiting its receipt.
+  // A revoked grant or replacement binding must not inherit the old draft.
+  const changed = scope && (session ? !accepted.matches(store.status, session, scope)
+    : scope.instance !== store.status?.instance || !retainsAccess(scope, store.status));
+  if (changed || (result === 'unsent' && session?.mode === 'read')) {
+    if (current === send) store.outgoing.delete(key);
+    return;
+  }
+  if (result !== 'unsent') {
+    if (!send.queued) accepted.discard(key);
+    return result;
+  }
+
+  // A new file selection is a draft even when the user hasn't typed yet.
+  // Never merge attachments from two turns or replace an active IME edit.
+  const free = !editing && !store.drafts[key] && !store.selectedFiles[key]?.length &&
+    store.uploadKey !== key && !(store.activeKey === key && store.claimedCommand);
+  if (free) {
+    store.saveDraft(key, send.text);
+    if (send.files?.length) {
+      store.selectedFiles[key] = [...send.files];
+      store.saveFiles();
+    }
+  }
+  const previous = current?.acceptedScope ? current : accepted.restore(store.status, session);
+  const rejected = free ? null : { ...send, unsent: true };
+  // At most one additional unsent bubble, held only in this page's memory.
+  if (previous) store.outgoing.set(key, rejected ? { ...previous, rejected } : previous);
+  else if (rejected) store.outgoing.set(key, rejected);
+  else if (current === send) store.outgoing.delete(key);
+  return free ? 'draft' : 'separate';
+}
+
+export function dismissSubmission(store, accepted, key, requestId) {
+  const send = store.outgoing.get(key);
+  if (!send || !requestId) return false;
+  if (send.rejected?.requestId === requestId) {
+    delete send.rejected;
+    return true;
+  }
+  if (send.requestId !== requestId || !(send.acceptedScope || send.unsent)) return false;
+  if (send.acceptedScope) accepted.discard(key, requestId);
+  if (send.rejected) store.outgoing.set(key, send.rejected);
+  else store.outgoing.delete(key);
+  return true;
 }
 
 export function queueConfirmationValid(store) {

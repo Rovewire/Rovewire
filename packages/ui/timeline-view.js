@@ -1207,7 +1207,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   }
 
   function submissionStatus(send, session, store, admitted) {
-    if (send.failed) return '发送失败';
+    if (send.unsent) return '未发送';
+    if (send.executionFailed) return '请求已送达，执行失败';
     if (store.sending.has(session.key)) return '发送中…';
     if (store.pendingRequests[session.key]) return '等待确认';
     if (!admitted) return '已受理';
@@ -1221,10 +1222,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   // An accepted request is not proof that the host produced a conversation
   // record. Keep the original selectable and offer reads only, never a retry.
-  let recovery;
-  function admissionActions(send, session) {
-    const key = session.key;
-    if (recovery?.send === send) return recovery.row;
+  let recovery = new Map();
+  function admissionActions(send, key) {
     const copy = el('button', {
       type: 'button', class: 'btn-ghost compact', text: '复制原文',
       onclick: async () => {
@@ -1233,13 +1232,13 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           copy.textContent = '已复制';
         } catch {
           if (!copy.isConnected) return;
-          const text = outgoingHostEl.querySelector('.user-bubble-text');
+          const text = row.previousElementSibling?.querySelector('.user-bubble-text');
           if (text) document.getSelection()?.selectAllChildren(text);
           copy.textContent = '请手动复制';
         }
       },
     });
-    const sync = el('button', {
+    const sync = !send.unsent && el('button', {
       type: 'button', class: 'btn-ghost compact', text: '同步会话',
       onclick: async () => {
         if (sync.hasAttribute('aria-busy')) return;
@@ -1253,14 +1252,38 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         }
       },
     });
-    const row = el('div', { class: 'admission-actions', role: 'group', 'aria-label': '本次提交的本机副本' },
+    const row = el('div', { class: 'admission-actions', role: 'group',
+      'aria-label': send.unsent ? '未发送的消息副本' : '本次提交的本机副本' },
       sync, copy, el('button', {
         type: 'button', class: 'btn-ghost compact', text: '移除副本',
-        title: '仅移除此处的本机副本，已提交的请求不会撤销',
+        title: send.unsent ? '仅移除此处未发送的消息，不改动当前草稿' : '仅移除此处的本机副本，已提交的请求不会撤销',
         onclick: () => callbacks.onDismissAdmission?.(key, send.requestId),
       }));
-    recovery = { send, row };
     return row;
+  }
+
+  function renderOutgoing(send, session, store) {
+    const nodes = [];
+    const next = new Map();
+    for (const item of send.rejected ? [send, send.rejected] : [send]) {
+      const admitted = item.acceptedScope && !session.running && !session.queue?.length &&
+        !hasPendingInteractions(session) && !store.pendingRequests[session.key] && store.bindingReady;
+      const status = submissionStatus(item, session, store, admitted);
+      const media = item.files.map((resourceId, index) => ({
+        resourceId, type: item.fileKinds?.[index] || 'file', availability: 'available',
+      }));
+      const previous = recovery.get(item);
+      const bubble = !media.length && previous?.status === status ? previous.bubble
+        : userBubble(item.text, mediaView.row(session, store, media, 'user'), status);
+      nodes.push(bubble);
+      if (admitted || (item.unsent && store.bindingReady)) {
+        const row = previous?.row || admissionActions(item, session.key);
+        next.set(item, { row, bubble, status });
+        nodes.push(row);
+      }
+    }
+    recovery = next;
+    syncChildren(outgoingHostEl, nodes);
   }
 
   function renderSegment(seg, session, store) {
@@ -1485,19 +1508,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       historyWindow.refresh(stickyBottom);
     }
     if (refresh && send) {
-      const admitted = send.acceptedScope && !session.running && !session.queue?.length &&
-        !hasPendingInteractions(session) && !store.pendingRequests[session.key] && store.bindingReady;
-      const status = submissionStatus(send, session, store, admitted);
-      const media = send.files.map((resourceId, index) => ({
-        resourceId, type: send.fileKinds?.[index] || 'file', availability: 'available',
-      }));
-      const preserve = admitted && !media.length && recovery?.send === send && recovery.status === status;
-      const bubble = preserve ? recovery.bubble : userBubble(send.text, mediaView.row(session, store, media, 'user'), status);
-      if (!admitted) recovery = null;
-      syncChildren(outgoingHostEl, admitted ? [bubble, admissionActions(send, session)] : [bubble]);
-      if (admitted) Object.assign(recovery, { bubble, status });
+      renderOutgoing(send, session, store);
     } else if (!send && outgoingHostEl.firstChild) {
-      recovery = null;
+      recovery.clear();
       outgoingHostEl.replaceChildren();
     }
     updateLive(live, JSON.stringify([accessKey, session.live?.epoch, session.activeAttemptId]));
