@@ -1197,7 +1197,6 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   font-size: var(--body-text);
   line-height: 1.65;
   white-space: pre-wrap;
-  text-wrap: pretty;
   overflow-wrap: anywhere;
 }
 
@@ -1653,10 +1652,9 @@ button.media-tile.is-video { cursor: pointer; }
 .md-body > *:first-child { margin-top: 0; }
 .md-body > *:last-child { margin-bottom: 0; }
 
-.md-p {
-  text-wrap: pretty;
-  margin: 0 0 10px;
-}
+.short-prose { text-wrap-style: pretty; }
+.md-p { margin: 0 0 10px; }
+.md-run { display: inline-block; width: 100%; vertical-align: top; }
 .md-body strong { font-weight: var(--weight-heading); }
 .md-h {
   margin: 16px 0 8px;

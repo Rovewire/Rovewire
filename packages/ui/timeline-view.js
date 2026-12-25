@@ -4,7 +4,7 @@
  */
 import { el, reducedMotion, reveal, syncChildren, toggleDisclosure } from './dom.js';
 import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, toolIcon } from './icons.js';
-import { createStreamingMarkdown, renderMarkdown } from './markdown.js';
+import { createStreamingMarkdown, renderMarkdown, shortProse } from './markdown.js';
 import {
   buildTimelineSegments, buildTurnIndex, extractLiveDrafts, findTimelineEvent, historyPages,
   isStepActiveOrAttention, stepStatus, toolKind,
@@ -1099,7 +1099,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     return el('div', { class: 'turn-user' },
       attachments,
       text || status || !attachments ? el('div', { class: 'user-bubble' },
-        text ? el('div', { class: 'user-bubble-text', text }) : null,
+        text ? el('div', { class: shortProse(text) ? 'user-bubble-text short-prose' : 'user-bubble-text', text }) : null,
         status ? el('div', { class: 'send-status', role: 'status', text: status }) : null
       ) : null
     );

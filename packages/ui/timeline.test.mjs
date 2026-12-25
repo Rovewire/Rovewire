@@ -202,6 +202,29 @@ test('adding Markdown in the current paragraph preserves existing emphasis, text
   assert.equal(paragraph.textContent, '工作区 说明 内容继续 测试 末尾');
 });
 
+test('long CJK prose keeps exact sentences and extends only the trailing run', t => {
+  const { root } = useFakeDom(t);
+  const render = createStreamingMarkdown(root);
+  const sentence = '“逐句核对𠮷字与表情🥭，确认复制后的内容没有变化。”';
+  const text = sentence.repeat(400);
+  render(text);
+  const run = root.querySelector('.md-run');
+  assert.ok(run);
+  assert.ok(run.textContent.endsWith('。”'));
+  assert.equal(root.textContent, text);
+  const more = sentence.repeat(180);
+  render(text + more);
+  assert.equal(root.querySelector('.md-run'), run);
+  assert.equal(root.textContent, text + more);
+  render(text + more + '尾部 **已完成**');
+  assert.equal(root.querySelector('strong').textContent, '已完成');
+  assert.equal(root.textContent, text + more + '尾部 已完成');
+  const unbroken = '𠮷'.repeat(5000);
+  render(unbroken);
+  assert.equal(root.querySelector('.md-run'), null);
+  assert.equal(root.textContent, unbroken);
+});
+
 test('unclosed delimiters and extremely nested quotes preserve their content', () => {
   const text = '没有标记。'.repeat(20000) + '['.repeat(12000);
   assert.deepEqual(parseInlineTokens(text), [{ type: 'text', value: text }]);

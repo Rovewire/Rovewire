@@ -95,6 +95,7 @@ export function parseInlineTokens(source) {
 
 const escapable = /[\\`*~_[\]()!#>+|.\-]/;
 const inlineStart = /[\\`*~[@]|https?:\/\/|\/(?:home|Users|mnt|workspace|opt|etc|var|tmp)\//gi;
+const richParagraph = new RegExp(inlineStart.source + '|\n', 'i');
 
 function closingMarker(text, delimiter, from) {
   let index = text.indexOf(delimiter, from);
@@ -527,9 +528,37 @@ function renderCodeBlock(block) {
   );
 }
 
+// Multi-pass line breaking is costly for long paragraphs in some WebViews.
+export const shortProse = text => text.length <= 160;
+
+// A single CJK run can contain an entire document. Appending to its last text
+// node can reshape every preceding glyph. Keep completed sentences in separate
+// inline formatting contexts, without inserting newlines into selection/copy.
+const runSize = 2048;
+function settleSentences(tail) {
+  const text = tail.textContent;
+  if (text.length <= runSize) return;
+  const boundary = /[。！？][」』”’]?(?=[\p{L}\p{N}「『“])/gu;
+  let start = 0;
+  const settled = [];
+  while (start + runSize < text.length) {
+    boundary.lastIndex = start + runSize - 1;
+    if (!boundary.test(text)) break;
+    settled.push(el('span', { class: 'md-run', text: text.slice(start, boundary.lastIndex) }));
+    start = boundary.lastIndex;
+  }
+  if (!start) return;
+  tail.before(...settled);
+  tail.deleteData(0, start);
+}
+
 function inlineElement(tag, text, className) {
   const node = el(tag, { class: className });
+  if (tag === 'p' && shortProse(text)) node.classList.add('short-prose');
   for (const part of renderInlineNodes(parseInlineTokens(text))) node.append(part);
+  if (tag === 'p' && text.length > runSize && node.childNodes.length === 1 && node.firstChild.nodeType === 3) {
+    settleSentences(node.firstChild);
+  }
   return node;
 }
 
@@ -624,9 +653,11 @@ function patchBlock(node, previous, block) {
   }
   if (block.type === 'paragraph') {
     if (previous.text === block.text) return true;
-    if (node.firstChild?.nodeType === 3 && block.text.startsWith(previous.text) &&
-        !/[\n\\`*~[@]|https?:\/\/|\/(?:home|Users|mnt|workspace|opt|etc|var|tmp)\//i.test(block.text)) {
-      node.firstChild.appendData(block.text.slice(previous.text.length));
+    if (shortProse(previous.text) !== shortProse(block.text)) node.classList.toggle('short-prose', shortProse(block.text));
+    const tail = node.childNodes[node.childNodes.length - 1];
+    if (tail?.nodeType === 3 && block.text.startsWith(previous.text) && !richParagraph.test(block.text)) {
+      tail.appendData(block.text.slice(previous.text.length));
+      settleSentences(tail);
     } else patchRichParagraph(node, block.text);
     return true;
   }
