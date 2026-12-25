@@ -316,8 +316,18 @@ function createTurnNavigation(scroller, history, onPick) {
   let pitch = 17;
 
   function dismiss() {
+    if (previewing === undefined) return;
     preview.hidden = true;
+    prompt.textContent = reply.textContent = '';
     previewing = undefined;
+  }
+
+  function clearMarks() {
+    dismiss();
+    picked = undefined;
+    current = -1;
+    marks.clear();
+    rail.replaceChildren();
   }
 
   function show(index) {
@@ -382,6 +392,9 @@ function createTurnNavigation(scroller, history, onPick) {
     const height = rail.parentElement.clientHeight;
     const bottom = scroller.scrollHeight - scroller.clientHeight;
     rail.hidden = !turns.length || (turns.length === 1 && bottom < 48);
+    // A corrected reply can temporarily fit on one screen. Recreate its
+    // accessible preview from the current text when the rail returns.
+    if (rail.hidden && marks.size) return clearMarks();
     if (rail.hidden || !height) return dismiss();
 
     if (picked && Math.abs(scroller.scrollTop - picked.top) > 1) picked = undefined;
@@ -477,12 +490,8 @@ function createTurnNavigation(scroller, history, onPick) {
   function update(key, next) {
     if (turns.length !== next.length) picked = undefined;
     if (sessionKey !== key || turns.some((turn, i) => turn.id !== next[i]?.id)) {
-      dismiss();
+      clearMarks();
       sessionKey = key;
-      picked = undefined;
-      current = -1;
-      marks.clear();
-      rail.replaceChildren();
     }
     turns = next;
     rail.style.setProperty('--mark-count', turns.length);
@@ -1162,6 +1171,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         tail.waiting ??= el('div', { class: 'live-waiting', role: 'status', text: '等待回复…' });
         nodes.push(tail.waiting);
       }
+    }
+    if (live.truncated) {
+      tail.partial ??= el('div', { class: 'live-waiting', role: 'status', text: '当前仅显示部分实时输出。' });
+      nodes.push(tail.partial);
     }
     syncChildren(tail.slot, nodes);
   }

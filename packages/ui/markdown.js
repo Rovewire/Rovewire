@@ -284,7 +284,8 @@ function parseBlocks(raw, depth, starts) {
       const body = headingMatch[2];
       let end = body.length;
       while (end && body[end - 1] === '#') end--;
-      blocks.push({ type: 'heading', level: headingMatch[1].length, text: body.slice(0, end).trimEnd() || body });
+      const text = end && /\s/.test(body[end - 1]) ? body.slice(0, end).trimEnd() : body;
+      blocks.push({ type: 'heading', level: headingMatch[1].length, text });
       idx += 1;
       continue;
     }

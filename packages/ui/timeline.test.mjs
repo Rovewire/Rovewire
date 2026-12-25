@@ -99,6 +99,39 @@ test('inline tool positions and flat-only calls are both honored without duplica
   assert.match(history.textContent, /部分输出/);
 });
 
+test('a tool split across history pages keeps its command and final result in either arrival order', () => {
+  const start = { kind: 'tool', cursor: '1', callId: 'run', name: 'bash', status: 'running',
+    argumentsState: 'available', arguments: '{"command":"pwd"}', output: undefined };
+  const result = { kind: 'tool', cursor: '2', callId: 'run', name: 'tool', status: 'completed',
+    argumentsState: 'not_recorded', arguments: undefined, availability: 'available', output: 'src' };
+  for (const rows of [[start, result], [result, start]]) {
+    const [group] = buildTimelineSegments(rows).segments;
+    assert.equal(group.steps.length, 1);
+    const [step] = group.steps;
+    assert.equal(step.status, 'completed');
+    assert.equal(step.name, 'bash');
+    assert.equal(step.commandLine, 'pwd');
+    assert.equal(step.output, 'src');
+  }
+  const restricted = { ...start, argumentsState: 'restricted', availability: 'restricted' };
+  const [group] = buildTimelineSegments([start, result, restricted]).segments;
+  assert.equal(group.steps[0].status, 'completed');
+  assert.equal(group.steps[0].hasDetail, false);
+  assert.equal(group.steps[0].output, '');
+  assert.doesNotMatch(group.steps[0].summary, /pwd/);
+  const [redacted] = buildTimelineSegments([
+    { ...start, restricted: true, argumentsState: undefined, output: 'restricted' },
+    { kind: 'tool', callId: 'run', status: 'completed', availability: 'available' },
+  ]).segments;
+  assert.equal(redacted.steps[0].hasDetail, false);
+  assert.doesNotMatch(redacted.steps[0].summary, /pwd/);
+});
+
+test('heading closing markers leave language names ending in a hash intact', () => {
+  const blocks = parseMarkdownBlocks('# 完成 C#\n## F# ##\n### 结论 ###\n#### 井号\\#');
+  assert.deepEqual(blocks.map(b => b.text), ['完成 C#', 'F#', '结论', '井号\\#']);
+});
+
 test('incremental Markdown matches full rendering across incomplete lines, escapes and corrections', t => {
   const { root } = useFakeDom(t);
   const render = createStreamingMarkdown(root);
@@ -239,6 +272,38 @@ test('streaming retains adjacent articles and live tools, and resets at access b
   assert.doesNotMatch(root.textContent, /继续检查/);
 });
 
+test('a fence spanning adjacent text blocks stays intact when the reply commits', t => {
+  const parts = ['```ts\nexport', ' ', 'const x = true;\n```\n\n完成'].map(text => ({ kind: 'text', text }));
+  const { root, session, render } = transcript(t, { rows: [], running: true, drafts: parts });
+  const code = 'export const x = true;';
+  assert.equal(root.querySelector('#live-slot pre').textContent, code);
+  session.drafts = [];
+  session.running = false;
+  session.rows = [{ kind: 'assistant', cursor: '1', blocks: parts }];
+  render();
+  const history = root.querySelector('#timeline-history');
+  assert.equal(history.querySelectorAll('article').length, 1);
+  assert.equal(history.querySelector('pre').textContent, code);
+  assert.equal(history.querySelector('.md-p').textContent, '完成');
+  assert.equal(parts[0].text, '```ts\nexport');
+});
+
+test('streaming reports an incomplete live window outside the copyable response', t => {
+  const draft = { kind: 'text', text: '```js\npart', truncated: true };
+  const { root, session, render } = transcript(t, { rows: [], running: true, drafts: [draft] });
+  const live = root.querySelector('#live-slot');
+  assert.match(live.textContent, /仅显示部分/);
+  assert.equal(live.querySelector('pre').textContent, 'part');
+  draft.truncated = false;
+  render(true);
+  assert.doesNotMatch(live.textContent, /仅显示部分/);
+  session.rows = [{ kind: 'gap', code: 'window_limit', cursor: '2' }];
+  session.drafts = [];
+  render();
+  assert.match(live.textContent, /仅显示部分/);
+  assert.doesNotMatch(live.textContent, /等待回复/);
+});
+
 test('a new permission preset invalidates exposed tool details and rich text even at the same cursor', t => {
   const tool = { kind: 'tool', cursor: '2', callId: 'check', name: 'read',
     argumentsState: 'available', arguments: { path: 'example.md' }, availability: 'available', output: '原文件内容' };
@@ -257,6 +322,25 @@ test('a new permission preset invalidates exposed tool details and rich text eve
   assert.ok(oldNodes.every(node => !node.isConnected));
   assert.doesNotMatch(root.textContent, /原文件内容|example\.md/);
   assert.match(root.textContent, /权限受限/);
+});
+
+test('a replaced reply leaves no stale turn preview or accessible description after reflow', t => {
+  const { root, view, session, render } = transcript(t);
+  const scroll = root.querySelector('#timeline-wrap');
+  view.element.clientHeight = scroll.clientHeight = 400;
+  scroll.scrollHeight = 900;
+  view.afterLayout(false);
+  root.querySelector('.turn-mark').dispatchEvent({ type: 'pointerenter' });
+  const preview = root.querySelector('.turn-preview');
+  assert.match(preview.textContent, /第一段/);
+  session.rows = [session.rows[0], { ...session.rows[1], text: '更新后的回复' }];
+  scroll.scrollHeight = scroll.clientHeight;
+  render();
+  assert.ok(preview.hidden);
+  assert.doesNotMatch(root.textContent, /第一段/);
+  scroll.scrollHeight = 900;
+  view.afterLayout(false);
+  assert.equal(root.querySelector('.turn-mark').getAttribute('aria-description'), '更新后的回复');
 });
 
 test('a cold history page mounts on demand and disclosing one tool preserves the adjacent answer', t => {

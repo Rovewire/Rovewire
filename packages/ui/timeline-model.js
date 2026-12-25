@@ -115,10 +115,13 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) 
   const textParts = [];
   const reasoningParts = [];
   const toolPlaceholders = [];
+  const last = rows.at(-1);
+  let truncated = Boolean(isRunning && last?.kind === 'gap' && last.code === 'window_limit');
 
   for (const d of list) {
     if (!d || typeof d !== 'object') continue;
     if (d.restricted || (d.availability && d.availability !== 'available')) continue;
+    if (d.truncated === true) truncated = true;
     const text = safeString(d.text);
     if (d.kind === 'agent' || d.kind === 'text') {
       if (text) textParts.push(text);
@@ -152,11 +155,12 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) 
 
   const text = textParts.join('');
   const reasoning = reasoningParts.join('\n').trim();
-  const hasVisibleContent = Boolean(text || reasoning || toolPlaceholders.length || normalizedLiveTools.length);
+  const hasVisibleContent = Boolean(text || reasoning || truncated || toolPlaceholders.length || normalizedLiveTools.length);
 
   return {
     visible: Boolean(isRunning || hasVisibleContent),
-    waitingForFirstChunk: Boolean(isRunning && !text && !reasoning && !toolPlaceholders.length && !normalizedLiveTools.length),
+    waitingForFirstChunk: Boolean(isRunning && !hasVisibleContent),
+    truncated,
     text,
     reasoning,
     toolPlaceholders,
@@ -479,6 +483,20 @@ function buildEventStep(row, index) {
   };
 }
 
+// The host combines calls and results within a history page. Across pages
+// a late proposal may supply arguments but cannot reopen a finished call.
+function mergeToolRows(prior, row) {
+  const result = terminal(prior) && !terminal(row) ? prior : row;
+  const input = row.arguments == null && row.argumentsState !== 'restricted' && !row.restricted ? prior : row;
+  return {
+    ...result,
+    name: prior.name && prior.name !== 'tool' ? prior.name : row.name || prior.name,
+    arguments: input.arguments,
+    argumentsState: input.argumentsState ?? (input.restricted ? 'restricted' : undefined),
+    ...(row.restricted || row.availability === 'restricted' ? { availability: 'restricted', restricted: true } : {}),
+  };
+}
+
 // A tool may arrive before or after its parent message.
 // Place each call at the parent's content block, keeping unlinked calls in place.
 function orderedRows(rows, liveByCallId) {
@@ -487,7 +505,7 @@ function orderedRows(rows, liveByCallId) {
   for (const row of rows) {
     if (row.kind === 'tool' && row.callId) {
       const prior = tools.get(row.callId);
-      tools.set(row.callId, prior ? { ...prior, ...row, name: prior.name || row.name } : row);
+      tools.set(row.callId, prior ? mergeToolRows(prior, row) : row);
     }
     if (row.kind === 'assistant') {
       for (const id of row.toolCalls || []) linked.add(id);
@@ -528,10 +546,16 @@ function orderedRows(rows, liveByCallId) {
         continue;
       }
       const prose = block.kind === 'text';
+      // Match the cumulative live draft. Fences and significant whitespace
+      // can span adjacent text blocks, but never cross a tool or a thought.
+      if (prose && row.blocks[index - 1]?.kind === 'text') {
+        result.at(-1).text += safeString(block.text);
+        continue;
+      }
       result.push({
         ...row,
         messageId: `${row.messageId || row.cursor}:${index}`,
-        text: prose ? block.text : '',
+        text: prose ? safeString(block.text) : '',
         reasoning: prose ? '' : block.text,
         reasoningState: prose ? 'not_recorded' : row.reasoningState,
         media: prose ? media : [],
