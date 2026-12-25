@@ -718,6 +718,35 @@ test('new turns appear on the rail while the focused earlier turn remains at the
   assert.equal(scroller.scrollTop, 0);
 });
 
+test('recycled rail controls follow the new target and retain the focused preview', t => {
+  const rows = Array.from({ length: 36 }, (_, i) => ({ kind: 'user', cursor: String(i + 1), text: '核对 ' + i }));
+  const { root, view } = transcript(t, { rows });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 400;
+  scroller.scrollHeight = rows.length * 200;
+  const rail = root.querySelector('.turn-index');
+  rail.clientHeight = 102;
+  root.querySelectorAll('.turn-user').forEach((node, index) => {
+    node.getBoundingClientRect = () => ({ top: index * 200 - scroller.scrollTop, height: 60 });
+  });
+  view.afterLayout(false);
+  const initial = new Set(rail.querySelectorAll('.turn-mark'));
+  const focused = rail.querySelector('[aria-current]');
+  focused.focus();
+  scroller.scrollTop = 200;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(document.activeElement, focused);
+  assert.ok(focused.isConnected);
+  const current = rail.querySelector('[aria-current]');
+  assert.equal(current.getAttribute('aria-label'), '第 2 轮，核对 1');
+  const recycled = rail.querySelectorAll('.turn-mark').find(mark => initial.has(mark) && mark !== focused);
+  assert.ok(recycled);
+  const number = Number(recycled.getAttribute('aria-label').match(/第 (\d+)/)[1]);
+  recycled.click();
+  assert.equal(scroller.scrollTop, (number - 1) * 200 - 16);
+  assert.equal(rail.querySelector('[aria-current]'), recycled);
+});
+
 test('a pending reading position survives a session switch before layout', t => {
   const { root, view, render, store, session } = transcript(t);
   const scroller = root.querySelector('#timeline-wrap');
@@ -767,6 +796,28 @@ test('the first pinned layout samples complete turns once and ignores a tall out
   view.afterLayout(false);
   assert.equal(pages[0].style.height, (12 * 320 - 20) + 'px');
   assert.equal(view.pinned, true);
+});
+
+test('a scrollbar jump fills visible history before the next intersection notification', t => {
+  const rows = Array.from({ length: 72 }, (_, i) => ({ kind: 'user', cursor: String(i + 1), text: '回合 ' + i }));
+  const { root } = transcript(t, { rows });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 480;
+  scroller.scrollHeight = 18000;
+  scroller.getBoundingClientRect = () => ({ top: 60, bottom: 540, height: 480 });
+  const pages = root.querySelectorAll('.history-page');
+  pages.forEach((page, index) => {
+    page.getBoundingClientRect = () => {
+      const top = 60 + index * 3000 - scroller.scrollTop;
+      return { top, bottom: top + 3000, height: 3000 };
+    };
+  });
+  assert.equal(pages[1].childElementCount, 0);
+  scroller.scrollTop = 5800;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.deepEqual(pages.map(page => page.childElementCount), [0, 12, 12, 0, 0, 12]);
+  assert.equal(pages[1].querySelector('.turn-user').textContent, '回合 12');
+  assert.equal(pages[2].querySelector('.turn-user').textContent, '回合 24');
 });
 
 test('mounting an earlier page keeps the visible turn aligned and keeps keyboard focus when it leaves', t => {

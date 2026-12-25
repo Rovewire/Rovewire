@@ -1115,7 +1115,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 @container stage (width < 500px) {
   .chat-stage { --gutter: 16px; }
   .timeline-region .turn-index:not([hidden]) { right: 0; width: 16px; }
-  .timeline-region .turn-mark[aria-current]::before { width: 12px; }
+  .timeline-region .turn-mark::before { width: 12px; }
 }
 .timeline-column {
   /* Keep the scrollport flush with sticky code headers. */
@@ -1574,6 +1574,7 @@ button.media-tile.is-video { cursor: pointer; }
 /* A compact index of the loaded conversation, separate from the scrollbar. */
 .turn-index:not([hidden]) {
   --mark-step: 17px;
+  contain: strict;
   position: absolute;
   z-index: 1;
   right: 8px;
@@ -1610,14 +1611,17 @@ button.media-tile.is-video { cursor: pointer; }
 .turn-mark::before {
   content: '';
   height: 2px;
-  width: 9px;
+  flex: none;
+  width: 18px;
   border-radius: var(--radius-full);
   background: currentColor;
   opacity: .48;
-  transition: width var(--dur-tier1-in) var(--ease-tier1), opacity var(--dur-tier1-in) var(--ease-tier1);
+  transform-origin: right;
+  transform: scaleX(.5);
+  transition: transform var(--dur-tier1-in) var(--ease-tier1), opacity var(--dur-tier1-in) var(--ease-tier1);
 }
-.turn-mark:is(:hover, :focus-visible)::before { width: 16px; opacity: 1; }
-.turn-mark[aria-current]::before { width: 18px; color: var(--text-primary); opacity: 1; }
+.turn-mark:is(:hover, :focus-visible)::before { transform: scaleX(.9); opacity: 1; }
+.turn-mark[aria-current]::before { transform: scaleX(1); color: var(--text-primary); opacity: 1; }
 .turn-preview {
   position: absolute;
   right: 42px;

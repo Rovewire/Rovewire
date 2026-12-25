@@ -191,7 +191,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
   let pages = [];
   let owners = [];
   let viewKey;
-  const initialHeight = 190, eagerTurns = 36;
+  const initialHeight = 190, eagerTurns = 36, overscan = 700;
   let turnHeight = initialHeight, pageGap = 0, sampleTail = false;
   const observed = new Map();
   const mounted = new Set();
@@ -259,6 +259,21 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     return pages[lo];
   }
 
+  // A scrollbar jump can cross the entire observer margin between frames.
+  // Materialize only visible placeholders before paint. Let the observer
+  // prefetch adjacent pages and evict the old ones as on ordinary scrolls.
+  function coverJump(distance) {
+    if (pages.length < 2 || distance <= overscan) return;
+    const { top, bottom } = scroller.getBoundingClientRect();
+    let page = atViewportTop(top);
+    const needed = [];
+    while (page && page.box.getBoundingClientRect().top < bottom) {
+      if (!page.targets) needed.push(page);
+      page = owners[page.first + page.count];
+    }
+    for (const item of needed) mount(item);
+  }
+
   // The reflow anchor already identifies the page under the reading line.
   // An unloaded page can be indexed proportionally without rendering it.
   function turnAt(line, block) {
@@ -324,7 +339,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
       if (Math.abs(delta) >= .5) scroller.scrollTop += delta;
     }
     onLayout();
-  }, { root: scroller, rootMargin: '700px 0px' });
+  }, { root: scroller, rootMargin: overscan + 'px 0px' });
 
   function capture() {
     const top = scroller.getBoundingClientRect().top;
@@ -404,7 +419,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     if (page) return mount(page).items[index - page.start]?.node;
   }
 
-  return { update, refresh, target, turnAt, segmentTarget, capture, restore, calibrate,
+  return { update, refresh, target, turnAt, segmentTarget, capture, restore, calibrate, coverJump,
     get paged() { return pages.length > 1; }, disconnect: () => observer.disconnect() };
 }
 
@@ -458,25 +473,28 @@ function createTurnNavigation(scroller, history, onPick) {
   function paint() {
     if (rail.hidden) return;
     paintedCount = turns.length;
-    const first = Math.max(0, Math.floor(rail.scrollTop / pitch) - 6);
-    const end = Math.min(turns.length, Math.ceil((rail.scrollTop + rail.clientHeight) / pitch) + 6);
+    const top = rail.scrollTop;
+    const first = Math.max(0, Math.floor(top / pitch) - 6);
+    const end = Math.min(turns.length, Math.ceil((top + rail.clientHeight) / pitch) + 6);
+    const reusable = [];
     for (const [i, mark] of marks) {
       if (i >= turns.length || ((i < first || i >= end) && i !== current && mark !== document.activeElement)) {
         if (previewing === i) dismiss();
-        mark.remove();
+        reusable.push(mark);
         marks.delete(i);
       }
     }
     function ensure(i) {
       if (marks.has(i)) return;
-      const mark = makeMark(i);
+      const mark = reusable.pop() || makeMark();
       describe(mark, i, turns[i]);
       marks.set(i, mark);
       mark.style.setProperty('--mark-index', i);
-      rail.append(mark);
+      if (!mark.parentElement) rail.append(mark);
     }
     for (let i = first; i < end; i++) ensure(i);
     if (current >= 0) ensure(current);
+    for (const mark of reusable) mark.remove();
   }
 
   function revealMark(index) {
@@ -562,18 +580,23 @@ function createTurnNavigation(scroller, history, onPick) {
     return turns[index].cursor;
   }
 
-  function makeMark(index) {
+  // Recycled buttons keep their listeners. Read their current logical index
+  // at activation so a jump can never select the old occupant of a button.
+  function makeMark() {
+    const indexOf = event => Number(event.currentTarget.style.getPropertyValue('--mark-index'));
     return el('button', {
       type: 'button', class: 'turn-mark', tabindex: '-1',
-      onpointerenter: event => { if (event.pointerType !== 'touch') show(index); },
+      onpointerenter: event => { if (event.pointerType !== 'touch') show(indexOf(event)); },
       onpointerleave: dismiss,
       onfocus: event => {
         if (!event.currentTarget.matches(':focus-visible')) return;
+        const index = indexOf(event);
         revealMark(index);
         show(index);
       },
       onblur: dismiss,
-      onclick: () => {
+      onclick: event => {
+        const index = indexOf(event);
         jump(index);
         onPick?.(turns[index].cursor);
       },
@@ -583,6 +606,7 @@ function createTurnNavigation(scroller, history, onPick) {
           dismiss();
           return;
         }
+        const index = indexOf(event);
         const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: turns.length - 1 }[event.key];
         if (next === undefined) return;
         event.preventDefault();
@@ -639,7 +663,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       onscroll: event => {
         // A queued scroll from pinning the last message can arrive after
         // the drawer rewraps the text but before the resize callback.
-        if (event.currentTarget.scrollTop !== lastScrollTop) updateBackToBottomVisibility();
+        const delta = event.currentTarget.scrollTop - lastScrollTop;
+        if (!delta) return;
+        historyWindow.coverJump(Math.abs(delta));
+        updateBackToBottomVisibility();
       },
     },
     column

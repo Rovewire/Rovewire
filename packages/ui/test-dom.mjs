@@ -50,7 +50,11 @@ function createFakeDom() {
       this.parentNode = null;
       this.attributes = new Map();
       this.listeners = new Map();
-      this.style = { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
+      this.style = {
+        setProperty(name, value) { this[name] = value; },
+        getPropertyValue(name) { return String(this[name] ?? ''); },
+        removeProperty(name) { delete this[name]; },
+      };
       this.dataset = {};
       this._className = '';
       this._text = '';
@@ -205,6 +209,7 @@ function createFakeDom() {
       if (name.startsWith('data-')) return this.dataset[dataKey(name)] ?? null;
       return this.attributes.get(name) ?? null;
     }
+    hasAttribute(name) { return this.attributes.has(name); }
     removeAttribute(name) {
       this.attributes.delete(name);
       if (['disabled', 'hidden', 'inert'].includes(name)) this[name] = false;
