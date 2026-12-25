@@ -998,6 +998,7 @@ mod tests {
             "reasoning.select",
             "session.rename",
             "message.submit",
+            "queue.update",
             "command.invoke",
             "context.compact",
         ] {

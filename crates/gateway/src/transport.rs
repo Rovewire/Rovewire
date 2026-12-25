@@ -575,6 +575,8 @@ pub(crate) fn loads_session(op: &str) -> bool {
             // A detached import may need fresh native history before
             // deciding whether a prompt still has the current head.
             | "message.submit"
+            // A queue edit may have to resume the native writer and recheck history.
+            | "queue.update"
             | "command.invoke"
             | "context.compact"
             | "history.page"
