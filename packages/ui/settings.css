@@ -206,6 +206,17 @@
   gap: 5px;
   max-width: 48%;
 }
+.agent-dialog.adapter-confirm {
+  width: min(420px, 92vw);
+  max-height: 92dvh;
+  padding: clamp(18px, 4vw, 24px);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.adapter-confirm h2 { margin: 0; font-size: var(--ui-heading); font-weight: var(--weight-heading); }
+.adapter-confirm p { margin: 4px 0; font-size: var(--ui-text); line-height: 1.65; }
+.adapter-confirm .agent-actions { justify-content: end; margin-top: 8px; }
+.adapter-confirm .agent-actions button { min-height: max(36px, var(--menu-row)); }
 .settings-agent-panel .sync-folders small {
   font-size: var(--ui-caption);
   white-space: normal;
@@ -219,7 +230,6 @@
   .settings-agent-panel .agent-actions { max-width: 100%; }
   .settings-agent-panel button { min-height: 36px; }
   .settings-agent-panel .agent-tools { justify-content: start; }
-  .settings-agent-panel .agent-row > button { align-self: end; }
 }
 .setting-feedback:empty { display: none; }
 .setting-feedback[role="alert"] { color: var(--danger); }

@@ -1,4 +1,5 @@
 import { el, reveal } from './dom.js';
+import { adapterKeywords } from './agent-connections.js';
 import {
   agentIcon, backIcon, chevronIcon, closeIcon, folderIcon, modelIcon, pulseIcon, refreshIcon,
   searchIcon, settingsIcon, terminalIcon,
@@ -221,8 +222,8 @@ function createAgentPage({ connectionView }, updates = false) {
     const description = !updates && managed
       ? '连接本机 Agent 后，可以同步工作区。已连接的 Agent 可读写导入的目录。' : summary;
     if (page.intro.textContent !== description) page.intro.textContent = description;
-    page.keywords = !managed ? '' : updates ? '检查 安装 下载 版本 重试'
-      : '连接管理 手动添加 扫描 忽略 恢复 离线导入 同步工作区';
+    const keywords = updates ? '检查 安装 下载 版本 重试' : '连接管理 手动添加 扫描 忽略 恢复 离线导入 同步工作区';
+    page.keywords = managed ? keywords + ' ' + adapterKeywords(store.status.connections, updates) : '';
   };
   page.show = store => {
     if (store.status?.connections && connectionView) {

@@ -271,6 +271,32 @@ test('returning from a closed workspace resets the menu without replacing pages'
   assert.equal(find('[data-page="general"]').getAttribute('aria-current'), 'page');
 });
 
+test('search follows the available actions on the selected installation', t => {
+  const { store, callbacks, view, search, find } = settings(t);
+  const current = { id: 'one', label: 'Kilo', agent: 'kilo', enabled: true, selected: true };
+  const adapter = { id: 'kilo', current: '2.0', rollback: '1.0' };
+  const update = (row, versions) => {
+    store.status.connections = { installations: [row], adapters: { configured: false, rows: [versions] } };
+    callbacks.connectionView.sync(store.status);
+    view.render(store);
+  };
+  update(current, adapter);
+  search('停用');
+  assert.equal(find('.settings-result').textContent, 'Agent 与连接');
+  search('启用');
+  assert.equal(find('.settings-result'), null);
+  update({ ...current, enabled: false }, adapter);
+  assert.equal(find('.settings-result').textContent, 'Agent 与连接');
+  search('回滚');
+  assert.equal(find('.settings-result').textContent, '适配器更新');
+  update(current, { ...adapter, rollback: undefined });
+  assert.equal(find('.settings-result'), null);
+  search('移除适配器');
+  assert.equal(find('.settings-result').textContent, '适配器更新');
+  update({ id: current.id, agent: current.agent }, adapter);
+  assert.equal(find('.settings-result'), null);
+});
+
 test('connection pages start on demand, stay offline-safe and detach while hidden', t => {
   const { doc, find, view, store, actions, callbacks, search } = settings(t);
   const { connectionView } = callbacks;

@@ -44,6 +44,8 @@ const remedies = {
   credentials_required:'请检查 Agent 的服务商配置后重试。',
   incompatible_store:'暂时无法安全读取已有会话，请检查版本和数据目录。',
   recovery_required:'连接需要恢复，请退出并重新打开 Rovewire。',
+  release_pending:'原连接尚未完全断开，请在状态刷新后再试。',
+  stale_generation:'安装选择已变化，请重新检查当前连接。',
   session_busy:'此 Agent 正在处理其他任务，请稍后重试。',
   wait_confirmation:'此 Agent 正在运行，结束后将继续同步工作区。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
@@ -63,13 +65,64 @@ const phaseLabel = {
   release:'正在断开原连接', start:'正在连接', commit:'正在保存连接', workspace:'请选择工作目录',
 };
 
+const adapterLabels = { enable: '启用', disable: '停用', rollback: '回滚', 'remove-adapter': '移除适配器' };
+
+// Older services list discovered installations and packages, but do not
+// report a selection. One agent may have several installations on disk.
+function adapterSelection(data, agent) {
+  if (typeof agent !== 'string' || !agent || !Array.isArray(data?.installations)) return;
+  const rows = data.installations.filter(row => row.agent === agent);
+  const selected = rows.filter(row => row.selected === true);
+  const row = selected[0];
+  if (selected.length !== 1 || typeof row.id !== 'string' || !row.id || typeof row.enabled !== 'boolean') return;
+  const adapters = data.adapters;
+  const adapter = Array.isArray(adapters?.rows) ? adapters.rows.find(item => item.id === agent) : undefined;
+  const actions = [];
+  if (row.enabled) actions.push('disable');
+  else if (!row.connected && !row.ignored && !row.missing) actions.push('enable');
+  if (adapter) {
+    if (adapter.current && typeof adapter.rollback === 'string' && adapter.rollback.trim() &&
+        adapter.rollback !== adapter.current) actions.push('rollback');
+    actions.push('remove-adapter');
+  }
+  const busy = Boolean(data.scanning || data.updating || adapters?.checking ||
+    adapter?.percent != null || rows.some(item => item.phase));
+  const identity = JSON.stringify([row.id, row.path, row.version, row.enabled, row.connected,
+    adapter?.current, adapter?.active, adapter?.rollback]);
+  return { row, adapter, actions, busy, identity };
+}
+
+export function adapterKeywords(data, updates) {
+  const actions = new Set();
+  if (!Array.isArray(data?.installations)) return '';
+  for (const row of data.installations) {
+    if (!row.selected) continue;
+    for (const action of adapterSelection(data, row.agent)?.actions || []) {
+      if (updates === (action === 'rollback' || action === 'remove-adapter')) actions.add(adapterLabels[action]);
+    }
+  }
+  return [...actions].join(' ');
+}
+
+function removalResult({ cache, removed }) {
+  if (cache === 'unsupported') return '已移除适配器。当前启动器不支持清理缓存。';
+  const count = Number.isSafeInteger(removed) && removed > 0 ? '，已清理 ' + removed + ' 个缓存包' : '';
+  return '已移除适配器' + count + '。' + (cache === 'retained' ? '部分缓存已保留。' : '');
+}
+
 export class AgentConnectionStore {
   constructor(transport, refresh) {
     this.transport = transport;
     this.refresh = refresh;
+    this.pendingAdapters = new Map();
+    this.selectionChange = 0;
   }
   update(data, instance = this.instance) {
-    if (instance !== this.instance) this.error = '';
+    if (instance !== this.instance) {
+      this.error = '';
+      this.removal = null;
+      this.pendingAdapters.clear();
+    }
     this.instance = instance;
     this.data = data;
     this.render?.();
@@ -78,19 +131,40 @@ export class AgentConnectionStore {
     // File pickers and scans can outlive the local service that started
     // them. Do not apply old paths or close a newer onboarding dialog.
     const instance = this.instance;
+    const lifecycle = Object.hasOwn(adapterLabels, action);
+    const discovery = action === 'scan' || action === 'check-updates';
+    const revision = this.selectionChange;
+    let target = id;
+    if (lifecycle) {
+      const selected = adapterSelection(this.data, id);
+      if (!selected?.actions.includes(action) || selected.busy || this.pendingAdapters.has(id)) return false;
+      // The service compares this installation ID against the active
+      // selection before changing it. An agent ID alone can be retargeted.
+      target = selected.row.id;
+      this.pendingAdapters.set(id, action);
+    }
     this.error = '';
+    this.removal = null;
+    if (lifecycle) this.render?.();
     try {
-      const {connections} = await this.transport.connections(action,id);
-      if (instance !== this.instance) return false;
-      this.update(connections);
-      if (['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
+      const result = await this.transport.connections(action, target);
+      if (instance !== this.instance || (discovery && revision !== this.selectionChange)) return false;
+      if (lifecycle) this.selectionChange++;
+      if (action === 'remove-adapter') this.removal = { id, text: removalResult(result) };
+      this.update(result.connections);
+      if (lifecycle || ['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
       return instance === this.instance;
     } catch (e) {
-      if (instance !== this.instance) return false;
+      if (instance !== this.instance || (discovery && revision !== this.selectionChange)) return false;
       if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
         this.error=remedy(e.code);
       this.render?.();
       return false;
+    } finally {
+      if (lifecycle && instance === this.instance) {
+        this.pendingAdapters.delete(id);
+        this.render?.();
+      }
     }
   }
 }
@@ -102,6 +176,7 @@ export class AgentConnectionsView {
       oncancel:event=>{event.preventDefault();this.close();}});
     document.body.append(this.dialog);
     model.render=()=>{
+      if (this.confirmation && !this.confirmation.valid()) this.confirmation.dismiss();
       if (this.dialog.open) this.render();
       if (this.panel) this.render(this.panel, this.panelUpdates);
     };
@@ -121,6 +196,7 @@ export class AgentConnectionsView {
   mountSettings(panel, updates, offline) {
     const entering=this.panel!==panel || this.panelUpdates!==updates;
     if (!entering && this.offline===offline) return;
+    if (entering || offline) this.confirmation?.dismiss();
     this.panel=panel;
     this.panelUpdates=updates;
     this.offline=offline;
@@ -135,7 +211,79 @@ export class AgentConnectionsView {
   }
 
   unmountSettings(panel) {
-    if (this.panel===panel) this.panel=null;
+    if (this.panel===panel) {
+      this.panel=null;
+      this.confirmation?.dismiss();
+    }
+  }
+
+  adapterButton(selection, action) {
+    if (!selection?.actions.includes(action)) return;
+    const { row, adapter } = selection;
+    const agent = row.agent;
+    const label = adapterLabels[action];
+    const name = row.label || agent;
+    const panel = this.panel;
+    const instance = this.model.instance;
+    const pending = () => this.model.pendingAdapters?.has(agent);
+    // A scan, another window or a service restart can change what this
+    // button would affect. Never carry a confirmation to the new selection.
+    const valid = () => {
+      const current = adapterSelection(this.model.data, agent);
+      return this.panel === panel && !this.offline && instance === this.model.instance &&
+        current?.actions.includes(action) && !current.busy && !pending() &&
+        current.identity === selection.identity;
+    };
+    const run = () => this.model.act(action, agent);
+    return el('button', {
+      type: 'button', class: action === 'enable' ? 'btn-secondary' : 'btn-ghost',
+      text: label, disabled: selection.busy || pending(), dataset: { focus: action + agent },
+      'aria-label': label + ' · ' + name, 'aria-haspopup': action === 'enable' ? null : 'dialog',
+      title: action === 'rollback' ? '回滚到 ' + adapter.rollback : null,
+      onclick: event => {
+        if (!panel?.contains(event.currentTarget) || this.confirmation || !valid()) return;
+        if (action === 'enable') return run();
+        const description = action === 'rollback'
+          ? '将适配器从 ' + adapter.current + ' 回滚到 ' + adapter.rollback + '。下次连接时生效，当前会话继续使用原版本。'
+          : action === 'disable'
+            ? '将断开此 Agent 并停止自动连接。保留适配器、工作区授权和会话，可随时重新启用。'
+            : '将断开此 Agent，移除适配器选择和回滚记录，并尝试清理已验证的缓存包。保留 Agent 程序、工作区授权和会话。';
+        this.confirmAdapter({ action, name, row, description, valid, run });
+      },
+    });
+  }
+
+  confirmAdapter({ action, name, row, description, valid, run }) {
+    const dismiss = () => {
+      if (this.confirmation?.dismiss !== dismiss) return;
+      this.confirmation = null;
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      const buttons = this.panel?.querySelectorAll('button') || [];
+      [...buttons].find(b => b.dataset.focus === action + row.agent)?.focus({ preventScroll: true });
+    };
+    const cancel = el('button', { type: 'button', class: 'btn-ghost', autofocus: true, text: '取消', onclick: dismiss });
+    const confirm = el('button', {
+      type: 'button', class: action === 'rollback' ? 'btn-primary' : 'btn-secondary is-danger-text',
+      text: '确认' + adapterLabels[action],
+      onclick: () => {
+        if (!dialog.open || !valid()) return dismiss();
+        dismiss();
+        void run();
+      },
+    });
+    const dialog = el('dialog', {
+      class: 'agent-dialog adapter-confirm', 'aria-labelledby': 'adapter-confirm-title',
+      'aria-describedby': 'adapter-confirm-note', onclose: dismiss,
+      oncancel: event => { event.preventDefault(); dismiss(); },
+    }, el('h2', { id: 'adapter-confirm-title', text: name + ' · ' + adapterLabels[action] }),
+    row.path && el('bdi', { class: 'agent-path', text: row.path }),
+    el('p', { id: 'adapter-confirm-note', text: description }),
+    el('div', { class: 'agent-actions' }, cancel, confirm));
+    this.confirmation = { valid, dismiss };
+    document.body.append(dialog);
+    dialog.showModal();
+    reveal(dialog, 'translateY(6px)');
   }
 
   open(welcome=false,settings=false) {
@@ -173,11 +321,14 @@ export class AgentConnectionsView {
     });
     const list=el('div',{class:'agent-list','aria-live':'polite'});
     const updates=Array.isArray(data.adapters?.rows) ? data.adapters : null;
-    const updating=updates?.rows.some(a=>a.percent!=null);
+    const updating=updates?.rows.some(a=>a.percent!=null) || Boolean(this.model.pendingAdapters?.size);
+    const pending = id => this.model.pendingAdapters?.get(id);
     const all=updates?.rows.some(a=>a.available) &&
       button('全部更新','update','all',updating||updates.checking,'btn-secondary');
-    const update=a=>a?.percent!=null?el('span',{class:'agent-state',text:'正在更新 '+a.percent+'%'})
-      :a?.available&&button(a.error?'重试':'有新版本 '+a.latest,'update',a.id,updates.checking,'btn-secondary');
+    const update=a=>a?.percent!=null?el('span',{class:'agent-state',
+      text:pending(a.id) === 'rollback' ? '正在验证版本…' : '正在更新 '+a.percent+'%'})
+      :a?.available&&button(a.error?'重试':'有新版本 '+a.latest,'update',a.id,
+        updates.checking || Boolean(pending(a.id)), 'btn-secondary');
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
       :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
     const message=el('span',{role:'status',class:'agent-error',text:error||''});
@@ -189,14 +340,23 @@ export class AgentConnectionsView {
         text:updates.checking?'正在检查更新…':'当前没有可用的适配器。'}));
       for (const a of updates.rows) {
         const name=a.label || names.get(a.id) || a.id;
-        const version=a.current?'已安装 '+a.current:'未安装';
-        list.append(el('div',{class:'agent-row'},
-          el('div',{class:'agent-choice'},agentIcon(name,28),
-            el('div',{class:'agent-copy'},el('strong',{text:name}),
-              el('span',{class:'agent-state',text:version+(a.active&&a.active!==a.current?' · 运行中 '+a.active:'')+
-                (a.available||!a.current&&a.latest?' · 可用 '+a.latest:'')}),
-              a.notes&&el('span',{class:'agent-path',text:a.notes}),result(a))),
-          update(a)));
+        const selection = standalone ? undefined : adapterSelection(data, a.id);
+        const action = pending(a.id);
+        const version = a.current ? '已安装 ' + a.current : '未安装';
+        const status = action ? '正在' + adapterLabels[action] + '…'
+          : selection && !selection.row.enabled ? '已停用' : '';
+        const removed = !selection && this.model.removal?.id === a.id && this.model.removal.text;
+        const actions = el('div', { class: 'agent-actions', role: 'group', 'aria-label': name },
+          update(a), this.adapterButton(selection, 'rollback'), this.adapterButton(selection, 'remove-adapter'));
+        list.append(el('div', { class: 'agent-row' },
+          el('div', { class: 'agent-choice' }, agentIcon(name, 28),
+            el('div', { class: 'agent-copy' }, el('strong', { text: name }),
+              el('span', { class: 'agent-state', text: [version, status,
+                a.active && a.active !== a.current && '运行中 ' + a.active,
+                (a.available || !a.current && a.latest) && '可用 ' + a.latest].filter(Boolean).join(' · ') }),
+              a.notes && el('span', { class: 'agent-path', text: a.notes }), result(a),
+              removed && el('span', { class: 'agent-state', role: 'status', text: removed }))),
+          actions));
       }
       tools=el('div',{class:'agent-tools'},
         updates.builtin&&el('span',{role:'status',class:'agent-state',
@@ -209,10 +369,14 @@ export class AgentConnectionsView {
       const adapters=new Map(updates?.rows.map(row=>[row.id,row]));
       if (!rows.length) list.append(el('p',{class:'agent-empty',text:data.scanning?'正在查找本机安装…':'未发现支持的安装。可手动选择程序或软件包入口。'}));
       for (const r of rows) {
-        const busy=busyAgents.has(r.agent);
+        const selection = !standalone && r.selected ? adapterSelection(data, r.agent) : undefined;
+        const action = pending(r.agent);
+        const busy = busyAgents.has(r.agent) || Boolean(action);
         const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
           :r.phase?(phaseLabel[r.phase]||'处理中')+(r.phase==='download'?' '+(r.percent||0)+'%':'')
-          :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':'';
+          :action && r.selected ? '正在' + adapterLabels[action] + '…'
+          :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':
+            selection && !r.enabled ? '已停用' : '';
         const actions=el('div',{class:'agent-actions',role:'group','aria-label':label(r)});
         const adapter=adapters.get(r.agent);
         if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
@@ -225,10 +389,11 @@ export class AgentConnectionsView {
         },busy));
         else {
           if (!r.missing) actions.append(
-            button('连接','connect',r.id,busy,'btn-secondary'),
+            this.adapterButton(selection, 'enable') || button('连接','connect',r.id,busy,'btn-secondary'),
             button('离线导入','offline',r.id,busy));
           actions.append(button('忽略','ignore',r.id,busy));
         }
+        if (!r.phase && selection?.actions.includes('disable')) actions.append(this.adapterButton(selection, 'disable'));
         const entry=el('div',{class:'agent-choice'},agentIcon(label(r),28),
           el('span',{class:'agent-copy'},el('strong',{text:label(r)+(r.version?'  '+r.version:'')}),
             el('span',{class:'agent-path',title:r.path,text:r.path}),
