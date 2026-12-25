@@ -27,7 +27,7 @@ export function mergeLive(base, page) {
 // resumable state; only external_locked blocks an ordinary send.
 export const occupancyLabels = {
   managed_active: '本机运行中',
-  managed_cooling: '等待交回桌面版',
+  managed_cooling: '空闲',
   detached_idle: '未接管 · 发送即续聊',
   external_locked: '外部占用 · 请回外部应用停止',
   external_unknown: '未接管 · 发送即续聊',
@@ -56,6 +56,12 @@ export function featureEnabled(session, feature) {
 export function canForkSession(session) {
   if (!session || session.mode === 'read') return false;
   return featureEnabled(session, 'session.fork_latest');
+}
+
+// A warm, idle runtime need not be a desktop session or offer handoff.
+export function canReleaseSession(session) {
+  return session?.mode === 'continue' && session.controls?.can_release === true &&
+    featureEnabled(session, 'session.release');
 }
 
 // The only actionable state for external occupancy. For external_unknown and

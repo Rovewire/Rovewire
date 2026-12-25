@@ -8,7 +8,7 @@ import { attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, 
 import { useFakeDom } from './test-dom.mjs';
 import { createConversationView } from './conversation-view.js';
 import {
-  canForkSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels,
+  canForkSession, canReleaseSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels,
   occupancyNotice, occupancyRetryNotice, reconcileHistory, sendMode, sendModes,
 } from './session-stream.js';
 import { agentKind, agentMark } from './icons.js';
@@ -1700,7 +1700,16 @@ test('directory actions refresh after service confirmation and never post a type
 
 test('occupancy labels describe resumable and occupied states without sounding broken', () => {
   assert.equal(occupancyLabels.managed_active, '本机运行中');
-  assert.equal(occupancyLabels.managed_cooling, '等待交回桌面版');
+  assert.equal(occupancyLabels.managed_cooling, '空闲');
+  const warm = { mode: 'continue', occupancy: 'managed_cooling', controls: { can_release: false } };
+  assert.equal(canReleaseSession(warm), false);
+  warm.features = ['session.release'];
+  assert.equal(canReleaseSession(warm), false);
+  warm.controls.can_release = true;
+  assert.equal(canReleaseSession(warm), true);
+  assert.equal(canReleaseSession({ ...warm, mode: 'read' }), false);
+  warm.capabilities = { operations: { 'session.release': { enabled: false } } };
+  assert.equal(canReleaseSession(warm), false);
   for (const key of ['detached_idle', 'external_unknown']) {
     assert.match(occupancyLabels[key], /未接管/);
     assert.match(occupancyLabels[key], /发送即续聊/);

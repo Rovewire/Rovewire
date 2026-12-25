@@ -1,4 +1,4 @@
-import { featureEnabled, sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
+import { canReleaseSession, featureEnabled, sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -470,6 +470,9 @@ export function createConversationView(rootEl, callbacks) {
       ['off', '关闭'], ['none', '关闭'], ['default', '默认'], ['auto', '自动'],
     ]).get(value) || value;
     const effortLabel = level ? '思考：' + effortName(level) : '';
+    const effortChip = level === 'off' || level === 'none'
+      ? current?.efforts?.length > 1 && '思考关闭'
+      : level && effortName(level);
     const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
       ? store.pendingModelConfirm
       : null;
@@ -616,7 +619,7 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'model-selector-btn',
-            'aria-label': `模型：${providerHint || label}`,
+            'aria-label': [`模型：${providerHint || label}`, effortLabel].filter(Boolean).join('，'),
             class: `btn-ghost compact model-capsule${store.modelPopoverOpen ? ' is-active' : ''}`,
             type: 'button',
             title: !canSwitch
@@ -632,7 +635,7 @@ export function createConversationView(rootEl, callbacks) {
           },
           providerMark(resolved?.provider) || modelIcon(15),
           el('span', { class: 'model-chip-text', text: label }),
-          level && el('span', { class: 'model-chip-effort', text: effortName(level), title: effortLabel }),
+          effortChip && el('span', { class: 'model-chip-effort', text: effortChip, title: effortLabel }),
           chevronIcon(16, store.modelPopoverOpen ? 'is-open' : '')
         ),
         popoverBody
@@ -972,12 +975,13 @@ export function createConversationView(rootEl, callbacks) {
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
     const pendingButton = interactions.update(session, store);
     const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
-      session.occupancy === 'detached_idle' ||
+      session.occupancy === 'detached_idle' || session.occupancy === 'managed_cooling' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
     const ownershipNode = el('div',{class:'session-ownership'},
         el('span',{role:'status',text:[ownership,session.notice].filter(Boolean).join(' · ')}),
-        session.controls?.can_release && session.features?.includes('session.release') &&
-          el('button',{class:'btn-secondary',type:'button',text:'立即交回桌面版',onclick:() => control('release')}),
+        canReleaseSession(session) &&
+          el('button',{class:'btn-secondary',type:'button',text:'释放会话',
+            title:'释放本机占用，便于在外部应用中继续',onclick:() => control('release')}),
         session.occupancy === 'external_unknown' && session.controls?.can_submit &&
           el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
         session.mode !== 'read' && session.occupancy === 'external_unknown' &&
