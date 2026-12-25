@@ -120,5 +120,11 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     return clients.run(controller.signal, handle);
   }
 
-  return {call, run, close, forClient, get busy() { return !!(active || waiting); }};
+  // Shared reads still use normal admission. Only their initiating HTTP
+  // request's cancellation signal is out of scope, including across awaits.
+  function runShared(handle) {
+    return clients.run(undefined, handle);
+  }
+
+  return {call, run, close, forClient, runShared, get busy() { return !!(active || waiting); }};
 }

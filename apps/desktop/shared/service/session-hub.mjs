@@ -6,6 +6,9 @@ const { mergeLive } = await uiModule('session-stream');
 const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
+// Raw opens expose the binding immediately. Workbench actions need the state
+// published together with history by the first successful refresh.
+const requireState = entry => entry.state ?? fail('session_busy');
 function unknownOutcome(requestId, cause) {
   const message = cause ? '已受理，请刷新核对' : '操作结果未知，请刷新核对';
   return Object.assign(Error(message, {cause}), {code:'outcome_unknown', effect:'unknown', requestId});
@@ -190,8 +193,8 @@ export class SessionHub {
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
-  constructor({call, attachments, refs = {}, state = {}, getTargets, labels = {}}) {
-    Object.assign(this, {call, attachments, refs, state, getTargets, labels});
+  constructor({call, runShared = handle => handle(), attachments, refs = {}, state = {}, getTargets, labels = {}}) {
+    Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels});
   }
 
   async describe() {
@@ -405,9 +408,14 @@ export class SessionHub {
 
   async syncSession(e) {
     if (e.flight) return e.flight;
-    e.flight = this.read(e).finally(() => {
-      e.flight = null;
-      if(!e.running)this.onIdle?.(e.host);
+    // Tabs and subscription watchers share the entire refresh, including
+    // any reads after the first response and cleanup after a failed read.
+    e.flight = this.runShared(async () => {
+      try { await this.read(e); }
+      finally {
+        e.flight = null;
+        if (!e.running) this.onIdle?.(e.host);
+      }
     });
     return e.flight;
   }
@@ -490,14 +498,14 @@ export class SessionHub {
 
   async historyOlder(key, {before, through}) {
     const e = this.requireSession(key);
-    const view_id = e.historyWindow.view_id;
+    const {view_id} = e.historyWindow ?? fail('session_busy');
     const page = await this.call('history.page', e.target, {before, through, view_id, limit:50});
     if (page.view_id !== view_id || view_id !== e.historyWindow.view_id) fail('stale_cursor');
     return {rows:renderHistoryRecords(page.records), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 
   snapshot(e) {
-    const s = e.state, m = s.capabilities, ops = m.operations, c = s.controls;
+    const s = requireState(e), m = s.capabilities, ops = m.operations, c = s.controls;
     const q = s.queue, candidateKinds = ops['input.candidates']?.enabled ? ops['input.candidates'].kinds : [];
     const h = e.historyWindow, blocks = e.live?.blocks ?? [];
     const rows = renderHistoryRecords(h.records);
@@ -528,9 +536,9 @@ export class SessionHub {
   }
 
   async write(e, op, body, id, match = {}) {
+    const {head, profile_epoch:epoch} = requireState(e);
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();
-    const {head, profile_epoch:epoch} = e.state;
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
     if (result.receipt?.effect === 'unknown') throw unknownOutcome(requestId);
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
@@ -563,7 +571,7 @@ export class SessionHub {
 
   async submitMessage(key, {requestId, text, mode, attemptId, acknowledgedQueueRevision, files = []}) {
     const e = this.requireSession(key);
-    const s = e.state;
+    const s = requireState(e);
     const submit = s.capabilities.operations['message.submit'];
     const lane = submit.placements.find(l => l.mode === mode);
     if (!requestId || typeof text !== 'string' || !text.trim() || (!lane && mode !== 'start')) fail('invalid_request');
@@ -613,15 +621,17 @@ export class SessionHub {
   }
   cancelTurn(key, {attemptId, requestId}) {
     const e = this.requireSession(key);
-    if (!e.state.controls.can_cancel) fail('unsupported_capability');
+    const {controls} = requireState(e);
+    if (!controls.can_cancel) fail('unsupported_capability');
     return this.write(e, 'attempt.cancel', {attempt_id:attemptId}, requestId,
-      {attempt_id:attemptId, turn_id:e.state.controls.turn_id});
+      {attempt_id:attemptId, turn_id:controls.turn_id});
   }
   updateQueue(key, {action, itemId, text, requestId, queueRevision}) {
     const e = this.requireSession(key);
+    const {controls} = requireState(e);
     return this.write(e, 'queue.update', {action, item_id:itemId,
       ...(action === 'edit' && {content:[{type:'text',id:'text',text}]})}, requestId, {queue_revision:queueRevision,
-        ...(action==='steer' && {turn_id:e.state.controls.turn_id,attempt_id:e.state.controls.active_attempt_id})});
+        ...(action==='steer' && {turn_id:controls.turn_id,attempt_id:controls.active_attempt_id})});
   }
   respondInteraction(key, {interactionId, revision, requestId, ...answer}) {
     const e = this.requireSession(key);
@@ -630,13 +640,13 @@ export class SessionHub {
   }
   async inputCandidates(key, {kind, query}) {
     const e = this.requireSession(key);
-    const f = e.state.capabilities.operations['input.candidates'];
+    const f = requireState(e).capabilities.operations['input.candidates'];
     if (!f.enabled || !f.kinds.includes(kind)) return {supported:false, candidates:[]};
     return {supported:true, candidates:(await this.call('input.candidates', e.target, {kind, query})).items};
   }
   invokeCommand(key, {commandId, arguments:args = '', requestId}) {
     const e = this.requireSession(key);
-    return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:e.state.head});
+    return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:requireState(e).head});
   }
 
   async permissionCatalog(e) {
@@ -654,7 +664,7 @@ export class SessionHub {
   }
 
   async reasoningCatalog(e) {
-    const active = e.state.model;
+    const active = requireState(e).model;
     const pending = e.intent?.settings;
     const model = pending?.model ?? active;
     if (!model?.model_id || !model.provider_id || !e.features.has('model.list')) fail('unsupported_capability');
@@ -676,7 +686,7 @@ export class SessionHub {
   }
 
   async directory(key, op, body = {}) {
-    const e = this.requireSession(key), s = e.state;
+    const e = this.requireSession(key), s = requireState(e);
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
         if (e.claiming) fail('session_busy');

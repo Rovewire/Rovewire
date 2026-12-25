@@ -2,6 +2,7 @@ import './test-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {createGatewayScheduler} from '../../apps/desktop/shared/service/gateway-scheduler.mjs';
 import {SessionHub, renderHistoryRecords} from '../../apps/desktop/shared/service/session-hub.mjs';
 import {grantAttachments} from '../../apps/desktop/shared/service/files.mjs';
 import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
@@ -495,6 +496,126 @@ function sessionState(sessionId, extra = {}) {
     capabilities: manifest(), truncated: false, ...extra,
   };
 }
+
+async function rawBinding(dispatch) {
+  const scheduler = createGatewayScheduler(dispatch);
+  const hub = new SessionHub({refs:{codex:'codex:host'},call:scheduler.call,runShared:scheduler.runShared});
+  const request = {op:'session.bind',request_id:'bind',target:{host_ref:'codex:host',workspace_id:'w'},
+    body:{native_handle:'native',mode:'continue'}};
+  const data = {result:{binding_id:'b',session_id:'s',manifest:manifest(),session:{native_handle:'native'},
+    mode:'continue',persisted:true}};
+  const opened = await hub.openExchange(request, () => scheduler.run(request.op, () => data));
+  assert.equal(opened.data,data);
+  assert.equal(hub.requireSession('b'),opened.entry);
+  return {hub,scheduler,entry:opened.entry};
+}
+
+test('closing the first snapshot request during state.read preserves history for another tab', async () => {
+  const state = Promise.withResolvers();
+  const calls = [];
+  const {hub,scheduler,entry} = await rawBinding(async (op,target) => {
+    calls.push(op);
+    assert.deepEqual(target,{binding_id:'b',session_id:'s'});
+    if (op === 'state.read') return state.promise;
+    assert.equal(op,'history.page');
+    return {view_id:'view',records:[],cut:'0'};
+  });
+  const snapshot = async () => {
+    const binding = hub.restore('b');
+    await hub.syncSession(binding);
+    return hub.snapshot(binding);
+  };
+  const first = new EventEmitter();
+  const opening = scheduler.forClient(first,snapshot);
+  const joined = scheduler.forClient(new EventEmitter(),snapshot);
+  assert.deepEqual(calls,['state.read']);
+  first.emit('close');
+  state.resolve(sessionState('s'));
+  const [original,other] = await Promise.all([opening,joined]);
+  assert.equal(other.viewId,'view');
+  assert.equal(other.generation,1);
+  assert.deepEqual(original,other);
+  assert.deepEqual(calls,['state.read','history.page']);
+  assert.equal(entry.flight,null);
+  assert.equal(scheduler.busy,false);
+});
+
+test('disconnect after dispatch preserves the refresh failure and recovery never resends the message', async () => {
+  const reply = Promise.withResolvers();
+  const failure = Error('history unavailable');
+  const calls = [];
+  let head = '0', offline = false;
+  const {hub,scheduler,entry} = await rawBinding(async op => {
+    calls.push(op);
+    if (op === 'message.submit') return reply.promise;
+    if (op === 'state.read') return sessionState('s',{head});
+    assert.equal(op,'history.page');
+    if (offline) throw failure;
+    return {view_id:'view',records:[],cut:'0'};
+  });
+  await hub.syncSession(entry);
+  const client = new EventEmitter();
+  const sending = scheduler.forClient(client, () =>
+    hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'}));
+  assert.equal(calls.at(-1),'message.submit');
+  client.emit('close');
+  head = '1';
+  offline = true;
+  reply.resolve({receipt:{state:'accepted'}});
+  await assert.rejects(sending,{code:'outcome_unknown',effect:'unknown',requestId:'send',cause:failure});
+  assert.equal(entry.flight,null);
+  assert.equal(hub.snapshot(entry).head,'0');
+  offline = false;
+  await scheduler.forClient(new EventEmitter(), () => hub.syncSession(entry));
+  assert.equal(hub.snapshot(entry).head,'1');
+  assert.deepEqual(calls,['state.read','history.page','message.submit','state.read','history.page',
+    'state.read','history.page']);
+});
+
+test('a raw binding stays available for refresh but actions wait for the first complete history', async () => {
+  const started = Promise.withResolvers(), history = Promise.withResolvers();
+  const calls = [];
+  let first = true;
+  const {hub,entry} = await rawBinding(async (op,target,body,id,match) => {
+    calls.push(op);
+    if (op === 'state.read') return sessionState('s');
+    if (op === 'history.page') {
+      if (first) {
+        first = false;
+        started.resolve();
+        return history.promise;
+      }
+      return {view_id:'view',records:[],cut:'0'};
+    }
+    assert.equal(op,'message.submit');
+    assert.equal(id,'send');
+    assert.deepEqual(match,{head:'0',profile_epoch:'epoch-1'});
+    return {receipt:{state:'accepted'}};
+  });
+  assert.deepEqual(calls,[]);
+  const opening = hub.syncSession(entry);
+  await started.promise;
+  const busy = {code:'session_busy'};
+  const submit = () => hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'});
+  await assert.rejects(submit(),busy);
+  await assert.rejects(hub.historyOlder('b',{before:'1',through:'1'}),busy);
+  await assert.rejects(hub.inputCandidates('b',{kind:'command',query:''}),busy);
+  await assert.rejects(hub.directory('b','pending'),busy);
+  await assert.rejects(hub.directory('b','resume',{requestId:'resume'}),busy);
+  await assert.rejects(hub.respondInteraction('b',{interactionId:'q',revision:'1',requestId:'reply'}),busy);
+  assert.throws(() => hub.cancelTurn('b',{attemptId:'a',requestId:'stop'}),busy);
+  assert.throws(() => hub.updateQueue('b',{action:'steer',itemId:'i',queueRevision:'1'}),busy);
+  assert.throws(() => hub.invokeCommand('b',{commandId:'cmd',requestId:'run'}),busy);
+  assert.throws(() => hub.snapshot(entry),busy);
+  history.reject(Error('history unavailable'));
+  await assert.rejects(opening,/history unavailable/);
+  await assert.rejects(submit(),busy);
+  assert.deepEqual(calls,['state.read','history.page']);
+  await hub.syncSession(hub.restore('b'));
+  const sent = await submit();
+  assert.equal(sent.snapshot.generation,2);
+  assert.deepEqual(calls.slice(2),['state.read','history.page','message.submit','state.read','history.page']);
+});
 
 const lineage = {title:'Parent session', native_id:'parent-native'};
 

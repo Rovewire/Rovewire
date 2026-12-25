@@ -81,6 +81,7 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
+  runShared: scheduler.runShared,
   attachments: (entry, ids) => grantAttachments(fileLink(transport), entry, ids),
   refs, labels,
   state,

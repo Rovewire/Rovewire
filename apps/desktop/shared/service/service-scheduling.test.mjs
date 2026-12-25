@@ -174,6 +174,27 @@ test('a disconnected client loses only its queued work, including across an asyn
   assert.equal(started.length, 8);
 });
 
+test('a queued shared read survives disconnect but its caller cannot dispatch a later write', async t => {
+  const {scheduler, started, fill, read, finish} = fixture(t);
+  const running = fill();
+  const client = new EventEmitter();
+  const write = t.mock.fn();
+  const request = scheduler.forClient(client, async () => {
+    await scheduler.runShared(read);
+    return scheduler.run('message.submit', write);
+  });
+  const aborted = assert.rejects(request, {code:'aborted'});
+  client.emit('close');
+  started[0].resolve();
+  await running[0];
+  assert.equal(started.length, 8);
+  assert.equal(started[7].op, 'state.read');
+  started[7].resolve();
+  await aborted;
+  assert.equal(write.mock.callCount(), 0);
+  await finish(running);
+});
+
 test('the last disconnected reader removes the queued catalog before another tab joins', async t => {
   const {scheduler, started, fill, finish} = fixture(t);
   const running = fill();
