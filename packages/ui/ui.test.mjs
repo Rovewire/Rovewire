@@ -2282,7 +2282,13 @@ test('connection and settings actions target the adapter, show progress and retr
   assert.equal(button('updatepi').textContent,'重试');
   Object.assign(adapters,{builtin:true,invalid:true,rows:[{id:'pi',current:'0.0.1'}]});
   view.render();
-  assert.match(view.dialog.textContent,/当前使用内置清单 · 索引校验失败/);
+  assert.match(view.dialog.textContent,/索引校验失败/);
+  assert.doesNotMatch(view.dialog.textContent,/当前使用内置清单/);
+  assert.equal(button('updateall'),undefined);
+  Object.assign(adapters,{invalid:false,offline:true});
+  view.render();
+  assert.match(view.dialog.textContent,/无法下载更新索引/);
+  assert.doesNotMatch(view.dialog.textContent,/当前使用内置清单|索引校验失败/);
   assert.equal(button('updateall'),undefined);
   button('check-updates').click();
   assert.equal(calls.at(-1)[0],'check-updates');
