@@ -4,7 +4,7 @@ import { createStreamingMarkdown, parseInlineTokens, parseMarkdownBlocks, render
 import { createStore } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createTimelineView } from './timeline-view.js';
-import { buildTimelineSegments, findTimelineEvent, historyPages, toolKind } from './timeline-model.js';
+import { buildTimelineSegments, buildTurnIndex, findTimelineEvent, historyPages, toolKind } from './timeline-model.js';
 
 test('operation summaries and inspector kinds use tool names without guessing from arguments', () => {
   assert.deepEqual(['Read', 'view_file', 'apply_patch', 'MultiEdit', 'Grep', 'exec_command', 'custom'].map(toolKind),
@@ -483,4 +483,167 @@ test('reflow keeps the active draft paragraph in place and preserves bottom foll
   column.clientWidth = 768;
   view.afterLayout(false);
   assert.equal(view.pinned, true);
+});
+
+test('turn previews preserve whitespace boundaries, split replies and Unicode in a long unbroken line', () => {
+  const rows = [
+    { kind: 'user', cursor: '1', text: '  归纳\n\n结果  ' },
+    { kind: 'assistant', cursor: '2', text: ' 第一部分  ' },
+    { kind: 'assistant', cursor: '3', text: '  第二部分\t末尾' },
+    { kind: 'user', cursor: '4', text: 'a'.repeat(179) + '𠮷'.repeat(50000) },
+    { kind: 'assistant', cursor: '5', text: '检验'.repeat(100000) },
+  ];
+  const turns = buildTurnIndex(buildTimelineSegments(rows).segments);
+  assert.equal(turns[0].prompt, '归纳 结果');
+  assert.equal(turns[0].reply, '第一部分 第二部分 末尾');
+  assert.equal(turns[1].prompt, 'a'.repeat(179) + '…');
+  assert.equal(turns[1].reply, '检验'.repeat(90) + '…');
+});
+
+test('projection updates do not measure the turn rail before the live tail and composer are ready', t => {
+  const { root, view, session, render } = transcript(t, {
+    running: true, drafts: [{ kind: 'text', text: '## 当前任务\n\n继续检查。\n\n'.repeat(80) }],
+  });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.scrollHeight = 12000;
+  let reads = 0;
+  for (const node of [scroller, view.element, root.querySelector('.turn-index')]) {
+    Object.defineProperty(node, 'clientHeight', { get() { reads++; return 400; } });
+  }
+  session.rows = [...session.rows, { kind: 'user', cursor: '3', text: '核对' }];
+  render();
+  assert.equal(reads, 0);
+  view.afterLayout(false);
+  assert.ok(reads > 0);
+  assert.equal(root.querySelector('.turn-mark[aria-current]').getAttribute('aria-label'), '第 2 轮，核对');
+});
+
+test('new turns appear on the rail while the focused earlier turn remains at the reading line', t => {
+  const rows = [1, 2].map(i => ({ kind: 'user', cursor: String(i), text: '核对 ' + i }));
+  const { root, view, session, render } = transcript(t, { rows });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 400;
+  scroller.scrollHeight = 2100;
+  const rail = root.querySelector('.turn-index');
+  rail.clientHeight = 300;
+  const position = () => root.querySelectorAll('.turn-user').forEach((node, i) => {
+    node.getBoundingClientRect = () => ({ top: i * 500 - scroller.scrollTop, height: 50 });
+  });
+  position();
+  view.afterLayout(false);
+  scroller.scrollTop = 0;
+  scroller.dispatchEvent({ type: 'scroll' });
+  const mark = rail.querySelector('.turn-mark[aria-current]');
+  mark.focus();
+  assert.equal(mark.getAttribute('aria-label'), '第 1 轮，核对 1');
+  session.rows = [...rows, { kind: 'user', cursor: '3', text: '核对 3' }];
+  render();
+  position();
+  view.afterLayout(false);
+  assert.equal(rail.querySelectorAll('.turn-mark').length, 3);
+  assert.equal(rail.querySelector('.turn-mark[aria-current]'), mark);
+  assert.equal(document.activeElement, mark);
+  assert.equal(scroller.scrollTop, 0);
+});
+
+test('a pending reading position survives a session switch before layout', t => {
+  const { root, view, render, store, session } = transcript(t);
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 480;
+  scroller.scrollHeight = 4000;
+  const position = () => {
+    root.querySelector('.turn-user').getBoundingClientRect = () => ({ top: 18 - scroller.scrollTop, height: 50 });
+  };
+  position();
+  scroller.scrollTop = 537;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, false);
+  store.sessions.set('other', { ...session, key: 'other' });
+  const switchTo = key => {
+    store.activeKey = key;
+    render();
+    position();
+  };
+  switchTo('other');
+  view.afterLayout(false);
+  assert.equal(view.pinned, true);
+  switchTo(session.key);
+  switchTo('other');
+  switchTo(session.key);
+  view.afterLayout(false);
+  assert.equal(scroller.scrollTop, 537);
+  assert.equal(view.pinned, false);
+});
+
+test('the first pinned layout samples complete turns once and ignores a tall outlier', t => {
+  const rows = Array.from({ length: 56 }, (_, i) => ({ kind: 'user', cursor: String(i + 1), text: '回合 ' + i }));
+  const { root, view } = transcript(t, { rows });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 480;
+  scroller.scrollHeight = 18000;
+  const pages = root.querySelectorAll('.history-page');
+  const tail = pages.at(-1);
+  const positions = [0, 320, 640, 2900, 3220, 3540, 3860, 4180];
+  tail.getBoundingClientRect = () => ({ top: 11000 });
+  pages.at(-2).getBoundingClientRect = () => ({ bottom: 10980 });
+  tail.querySelectorAll('.turn-user').forEach((node, i) => {
+    node.getBoundingClientRect = () => ({ top: positions[i] });
+  });
+  view.afterLayout(false);
+  assert.equal(pages[0].style.height, (12 * 320 - 20) + 'px');
+  positions.forEach((y, i) => { positions[i] = y * 2; });
+  view.afterLayout(false);
+  assert.equal(pages[0].style.height, (12 * 320 - 20) + 'px');
+  assert.equal(view.pinned, true);
+});
+
+test('mounting an earlier page keeps the visible turn aligned and keeps keyboard focus when it leaves', t => {
+  const rows = [];
+  for (let i = 0; i < 60; i++) {
+    rows.push({ kind: 'user', cursor: String(2 * i + 1), text: '回合 ' + i },
+      { kind: 'tool', cursor: String(2 * i + 2), name: 'read', callId: 'item' + i, output: '记录 ' + i });
+  }
+  let observe;
+  const { root, view } = transcript(t, { rows }, () => {
+    globalThis.IntersectionObserver = class {
+      constructor(callback) { observe = callback; }
+      observe() {}
+      disconnect() {}
+    };
+  });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 420;
+  scroller.scrollHeight = 16000;
+  const pages = root.querySelectorAll('.history-page');
+  const height = page => page.childElementCount ? 3000 : parseFloat(page.style.height);
+  pages.forEach((page, index) => {
+    page.getBoundingClientRect = () => {
+      const top = pages.slice(0, index).reduce((sum, p) => sum + height(p), 0) - scroller.scrollTop;
+      return { top, height: height(page), bottom: top + height(page) };
+    };
+  });
+  observe([{ target: pages[2], isIntersecting: true }]);
+  pages[2].querySelectorAll('.turn-user').forEach((node, i) => {
+    node.getBoundingClientRect = () => {
+      const top = pages[2].getBoundingClientRect().top + i * 250;
+      return { top, bottom: top + 50, height: 50 };
+    };
+  });
+  scroller.scrollTop = height(pages[0]) + height(pages[1]) + 480;
+  scroller.dispatchEvent({ type: 'scroll' });
+  const top = pages[2].getBoundingClientRect().top;
+  const mark = () => root.querySelector('.turn-mark[aria-current]').getAttribute('aria-label');
+  assert.equal(mark(), '第 27 轮，回合 26');
+  observe([{ target: pages[1], isIntersecting: true }]);
+  assert.equal(pages[2].getBoundingClientRect().top, top);
+  assert.equal(mark(), '第 27 轮，回合 26');
+  const button = pages[2].querySelector('.process-step');
+  button.focus();
+  observe([{ target: pages[2], isIntersecting: false }]);
+  assert.equal(button.isConnected, true);
+  assert.equal(document.activeElement, button);
+  button.blur();
+  observe([{ target: pages[1], isIntersecting: false }]);
+  assert.equal(button.isConnected, false);
+  assert.equal(view.pinned, false);
 });

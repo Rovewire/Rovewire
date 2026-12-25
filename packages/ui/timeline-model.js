@@ -27,9 +27,12 @@ export function safeString(value) {
 export function buildTurnIndex(segments) {
   const turns = [];
   const excerpt = text => {
-    // Stop after a preview's worth of text, even for a single huge answer.
+    // Short replies usually fit. Avoid an iterator and a match object per
+    // word. Bound even the first match in a huge, unbroken command line.
+    text = safeString(text);
+    if (text.length <= 180) return text.trim().replace(/\s+/g, ' ');
     let line = '';
-    for (const [word] of safeString(text).matchAll(/\S+/g)) {
+    for (const [word] of text.matchAll(/\S{1,181}/g)) {
       if (line) line += ' ';
       line += word.slice(0, 181 - line.length);
       if (line.length > 180) return line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '') + '…';
@@ -44,7 +47,7 @@ export function buildTurnIndex(segments) {
       turns.push(turn);
     } else if (turn && seg.type === 'assistant' && turn.reply.length < 180) {
       const text = excerpt(seg.text) || (seg.media?.length ? '附件回复' : '');
-      turn.reply = excerpt(turn.reply + ' ' + text);
+      if (text) turn.reply = turn.reply ? excerpt(turn.reply + ' ' + text) : text;
     } else if (turn && seg.type === 'turn-outcome' && !turn.reply) {
       turn.reply = excerpt(seg.text);
     }
@@ -336,8 +339,60 @@ function summarizeProcessGroup(steps) {
   return entries.map(([label, count]) => `${count} ${label}`).join(' · ');
 }
 
+class ProcessGroup {
+  #summary;
+
+  constructor(steps, settled) {
+    this.type = 'process-group';
+    this.id = `grp:${steps[0].id}`;
+    this.steps = steps;
+    this.hasAttention = steps.some(isStepActiveOrAttention);
+    this.hasError = steps.some(step => step.status === 'failed' || step.status === 'error');
+    this.isActive = steps.some(step => activeStatuses.has(step.status));
+    this.autoCollapsed = !this.hasAttention && settled;
+  }
+
+  get summary() { return this.#summary ??= summarizeProcessGroup(this.steps); }
+}
+
 function terminal(tool) {
   return tool?.phase === 'tool_execution_end' || ['completed','failed','error','cancelled'].includes(tool?.status);
+}
+
+// A long session can contain thousands of folded calls. Share the accessors
+// instead of allocating closures for every call. Only authorized arguments
+// are retained, and formatting remains deferred to the open disclosure.
+class ToolStep {
+  #args;
+  #parsed;
+
+  constructor(fields, args) {
+    Object.assign(this, fields);
+    this.#args = args;
+  }
+
+  #arguments() {
+    return this.#parsed ??= formatToolArguments(this.#args);
+  }
+
+  get summary() {
+    const { commandLine, targetPath } = this.#arguments();
+    if (commandLine) {
+      const short = commandLine.length > 56 ? commandLine.slice(0, 56) + '…' : commandLine;
+      return `${this.name} · ${short}`;
+    }
+    if (targetPath) return `${this.name} · ${targetPath.split(/[\\/]/).pop() || targetPath}`;
+    return this.isShell ? `运行命令 · ${this.name}` : `调用工具 · ${this.name}`;
+  }
+
+  get argsFormatted() { return this.#arguments().formatted; }
+  get commandLine() { return this.#arguments().commandLine; }
+  get commandOnly() {
+    if (!this.isShell) return false;
+    const { parsed, commandLine } = this.#arguments();
+    return Boolean(commandLine) && Object.keys(parsed).length === 1 &&
+      (parsed.command === commandLine || parsed.cmd === commandLine);
+  }
 }
 
 function buildToolStep(row, index, liveByCallId = new Map()) {
@@ -358,11 +413,6 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const mayShowArgs = row.argumentsState === 'available' || (!row.argumentsState && !row.restricted);
   const args = mayShowArgs ? row.arguments : undefined;
   const hasArgs = typeof args === 'string' ? Boolean(args.trim()) : args != null;
-  // A collapsed group needs only counts. Parse when its step is visible and
-  // format full arguments only when the user actually opens the detail.
-  let parsed;
-  const argumentInfo = () => parsed ??= formatToolArguments(args);
-
   // Determine exact three-state argumentsState & availability per R3 contract
   const argumentsState = ['available', 'restricted', 'not_recorded'].includes(row.argumentsState)
     ? row.argumentsState
@@ -385,7 +435,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
 
   const operation = toolKind(name);
   const isShell = operation === 'command';
-  return {
+  return new ToolStep({
     id: `tool:${callId || safeString(row.cursor) || index}`,
     cursor: safeString(row.cursor),
     callId,
@@ -394,24 +444,8 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
     name,
     status,
     statusLabel: stepStatus(status),
-    get summary() {
-      const { commandLine, targetPath } = argumentInfo();
-      if (commandLine) {
-        const short = commandLine.length > 56 ? commandLine.slice(0, 56) + '…' : commandLine;
-        return `${name} · ${short}`;
-      }
-      if (targetPath) return `${name} · ${targetPath.split(/[\\/]/).pop() || targetPath}`;
-      return isShell ? `运行命令 · ${name}` : `调用工具 · ${name}`;
-    },
     argumentsState,
     availability,
-    get argsFormatted() { return hasAvailableArgs ? argumentInfo().formatted : ''; },
-    get commandLine() { return hasAvailableArgs ? argumentInfo().commandLine : ''; },
-    get commandOnly() {
-      const { parsed, commandLine } = argumentInfo();
-      return isShell && Boolean(commandLine) && Object.keys(parsed).length === 1 &&
-        (parsed.command === commandLine || parsed.cmd === commandLine);
-    },
     output: availability === 'available' ? output : '',
     truncated: availability === 'available' && row.truncated === true,
     errorText: availability === 'available' ? errorText : '',
@@ -421,7 +455,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
     restricted: isRestricted,
     restrictedReason: stateNote,
     isShell,
-  };
+  }, hasAvailableArgs ? args : undefined);
 }
 
 function buildThinkingStep(row, baseId) {
@@ -731,26 +765,8 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
 
   const flushGroup = (followedByProse) => {
     if (!pendingSteps.length) return;
-    const steps = pendingSteps;
+    segments.push(new ProcessGroup(pendingSteps, followedByProse || !isRunning));
     pendingSteps = [];
-
-    const hasAttention = steps.some(isStepActiveOrAttention);
-    const hasError = steps.some((s) => s.status === 'failed' || s.status === 'error');
-    const isActive = steps.some((s) => activeStatuses.has(s.status));
-
-    const autoCollapsed = !hasAttention && (followedByProse || !isRunning);
-
-    let summary;
-    segments.push({
-      type: 'process-group',
-      id: `grp:${steps[0].id}`,
-      steps,
-      get summary() { return summary ??= summarizeProcessGroup(steps); },
-      autoCollapsed,
-      hasAttention,
-      hasError,
-      isActive,
-    });
   };
 
   for (const item of rawItems) {

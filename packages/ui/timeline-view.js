@@ -15,6 +15,13 @@ import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } 
 // Replacing a transcript with its own nodes would still interrupt text
 // selection, audio playback and keyboard focus. Move only changed elements.
 function syncChildren(host, nodes) {
+  if (!host.firstElementChild) {
+    // Materialize a cold page with one insertion into the live document.
+    const fragment = document.createDocumentFragment();
+    for (const node of nodes) fragment.append(node);
+    host.append(fragment);
+    return;
+  }
   const keep = new Set(nodes);
   let current = host.firstElementChild;
   while (current) {
@@ -104,9 +111,14 @@ function defaultCollapsed(group) {
 // A user-turn anchor alone is too coarse for a long reply or an active draft.
 // Descend only through vertical stacks and search siblings by position. No
 // per-paragraph observers, DOM queries or retained nodes from previous views.
-function readingBlock(scroller, column) {
+function readingBlock(scroller, column, previous) {
   const top = scroller.getBoundingClientRect().top;
   const line = top + Math.min(64, scroller.clientHeight * .2);
+  // Most wheel and touch deltas stay within the current paragraph.
+  if (previous?.isConnected && !previous.classList.contains('history-page')) {
+    const rect = previous.getBoundingClientRect();
+    if (rect.top <= line && rect.bottom > line) return blockOffset(previous, rect, top);
+  }
   let node;
   for (const host of column.children) {
     if (!host.childElementCount) continue;
@@ -124,7 +136,10 @@ function readingBlock(scroller, column) {
     }
     node = node.children[lo];
   }
-  const rect = node.getBoundingClientRect();
+  return blockOffset(node, node.getBoundingClientRect(), top);
+}
+
+function blockOffset(node, rect, top) {
   const offset = rect.top - top;
   // Inside a single large paragraph, preserve the fraction read as it reflows.
   const fraction = offset < -48 && rect.height ? Math.min(1, -offset / rect.height) : 0;
@@ -138,9 +153,32 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
   let pages = [];
   let owners = [];
   let viewKey;
+  const initialHeight = 190, eagerTurns = 36;
+  let turnHeight = initialHeight, pageGap = 0, sampleTail = false;
   const observed = new Map();
   const mounted = new Set();
   const retained = new Set();
+
+  function estimate(page) {
+    page.box.style.height = Math.max(1, page.count * turnHeight - pageGap) + 'px';
+  }
+
+  // Seed untouched pages once, while pinned at the end. The median distance
+  // between prompt tops excludes the unfinished reply and limits the impact
+  // of one very tall message. Never overwrite a measured offscreen page.
+  function calibrate(pinned) {
+    if (!sampleTail) return;
+    sampleTail = false;
+    const tail = pages.at(-1);
+    if (!pinned || pages.length < 2 || !tail?.targets || tail.targets.length < 4) return;
+    const tops = tail.targets.map(node => node.getBoundingClientRect().top);
+    const pitches = tops.slice(1).map((y, i) => y - tops[i]).sort((a, b) => a - b);
+    const median = pitches[Math.floor(pitches.length / 2)];
+    if (!(median > 0)) return;
+    turnHeight = median;
+    pageGap = Math.max(0, tail.box.getBoundingClientRect().top - pages.at(-2).box.getBoundingClientRect().bottom);
+    for (const page of pages) if (!page.targets && !page.measured) estimate(page);
+  }
 
   function paint(page) {
     const nodes = renderPage(page);
@@ -183,6 +221,28 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     return pages[lo];
   }
 
+  // The reflow anchor already identifies the page under the reading line.
+  // An unloaded page can be indexed proportionally without rendering it.
+  function turnAt(line, block) {
+    const hint = observed.get(block?.closest('.history-page'));
+    const rect = hint?.box.getBoundingClientRect();
+    const page = rect && rect.top <= line && rect.bottom > line ? hint : atViewportTop(line);
+    let lo = page.first;
+    let hi = lo + page.count - 1;
+    if (!page.targets) {
+      const box = page.box.getBoundingClientRect();
+      const i = Math.floor((line - box.top) * page.count / Math.max(1, box.height));
+      return Math.max(0, lo - 1, Math.min(hi, lo + i));
+    }
+    if (lo && position(lo) > line) return lo - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (position(mid) > line) hi = mid - 1;
+      else lo = mid;
+    }
+    return lo;
+  }
+
   // Resolve all heights before changing any page. Keep a focused disclosure
   // or selected text mounted while the rest of the window scrolls past it.
   const observer = new IntersectionObserver(entries => {
@@ -208,12 +268,12 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
       retained.delete(page);
     }
     if (!arriving.length && !leaving.length) return;
-    const top = scroller.getBoundingClientRect().top;
-    const anchor = atViewportTop(top);
+    const atEnd = arriving.length && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+    const anchor = arriving.length && !atEnd ? atViewportTop(scroller.getBoundingClientRect().top) : null;
     const before = anchor?.box.getBoundingClientRect().top;
-    const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
     for (const [page, height] of leaving) {
       page.box.style.height = height + 'px';
+      page.measured = true;
       page.box.replaceChildren();
       page.nodes = page.targets = page.items = page.older = null;
       mounted.delete(page);
@@ -221,7 +281,10 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     for (const page of arriving) mount(page);
     if (!arriving.length) return;
     if (atEnd) scroller.scrollTop = scroller.scrollHeight;
-    else if (anchor) scroller.scrollTop += anchor.box.getBoundingClientRect().top - before;
+    else if (anchor && arriving.some(page => page.first < anchor.first)) {
+      const delta = anchor.box.getBoundingClientRect().top - before;
+      if (Math.abs(delta) >= .5) scroller.scrollTop += delta;
+    }
     onLayout();
   }, { root: scroller, rootMargin: '700px 0px' });
 
@@ -260,9 +323,14 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     observed.clear();
     mounted.clear();
     retained.clear();
+    if (!same) {
+      turnHeight = initialHeight;
+      pageGap = 0;
+      sampleTail = pinned && next.length > eagerTurns;
+    }
     viewKey = key;
     turns = next;
-    if (turns.length <= 36) {
+    if (turns.length <= eagerTurns) {
       const page = previous.get(host) || { box: host, first: 0, start: 0 };
       page.count = turns.length;
       page.end = segments.length;
@@ -276,7 +344,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
         pages[i] = page;
         previous.delete(id);
         if (old?.targets || (pinned && i === pages.length - 1)) mount(page);
-        else if (!old) page.box.style.height = page.count * 190 + 'px';
+        else if (!old) estimate(page);
         observed.set(page.box, page);
         observer.observe(page.box);
       }
@@ -298,7 +366,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     if (page) return mount(page).items[index - page.start]?.node;
   }
 
-  return { update, refresh, target, position, segmentTarget, capture, restore,
+  return { update, refresh, target, turnAt, segmentTarget, capture, restore, calibrate,
     get paged() { return pages.length > 1; }, disconnect: () => observer.disconnect() };
 }
 
@@ -314,6 +382,7 @@ function createTurnNavigation(scroller, history, onPick) {
   let previewing;
   let sessionKey;
   let pitch = 17;
+  let paintedCount = 0;
 
   function dismiss() {
     if (previewing === undefined) return;
@@ -342,9 +411,15 @@ function createTurnNavigation(scroller, history, onPick) {
     preview.style.top = Math.max(6, Math.min(top, rail.parentElement.clientHeight - preview.offsetHeight - 6)) + 'px';
   }
 
+  function describe(mark, index, turn) {
+    mark.setAttribute('aria-label', '第 ' + (index + 1) + ' 轮，' + turn.prompt);
+    mark.setAttribute('aria-description', turn.reply || '暂无回复');
+  }
+
   // Keep the tab stop and the focused button mounted when the index scrolls.
-  function paint(refresh = false) {
+  function paint() {
     if (rail.hidden) return;
+    paintedCount = turns.length;
     const first = Math.max(0, Math.floor(rail.scrollTop / pitch) - 6);
     const end = Math.min(turns.length, Math.ceil((rail.scrollTop + rail.clientHeight) / pitch) + 6);
     for (const [i, mark] of marks) {
@@ -355,17 +430,12 @@ function createTurnNavigation(scroller, history, onPick) {
       }
     }
     function ensure(i) {
-      const existed = marks.has(i);
-      const mark = marks.get(i) || makeMark(i);
-      if (!existed || refresh) {
-        mark.setAttribute('aria-label', '第 ' + (i + 1) + ' 轮，' + turns[i].prompt);
-        mark.setAttribute('aria-description', turns[i].reply || '暂无回复');
-      }
-      if (!existed) {
-        marks.set(i, mark);
-        mark.style.setProperty('--mark-index', i);
-        rail.append(mark);
-      }
+      if (marks.has(i)) return;
+      const mark = makeMark(i);
+      describe(mark, i, turns[i]);
+      marks.set(i, mark);
+      mark.style.setProperty('--mark-index', i);
+      rail.append(mark);
     }
     for (let i = first; i < end; i++) ensure(i);
     if (current >= 0) ensure(current);
@@ -388,38 +458,36 @@ function createTurnNavigation(scroller, history, onPick) {
     }
   });
 
-  function sync() {
-    const height = rail.parentElement.clientHeight;
-    const bottom = scroller.scrollHeight - scroller.clientHeight;
-    rail.hidden = !turns.length || (turns.length === 1 && bottom < 48);
+  function sync(block) {
+    const height = scroller.clientHeight;
+    const bottom = scroller.scrollHeight - height;
+    const top = scroller.scrollTop;
+    const hidden = !turns.length || (turns.length === 1 && bottom < 48);
+    if (rail.hidden !== hidden) rail.hidden = hidden;
     // A corrected reply can temporarily fit on one screen. Recreate its
     // accessible preview from the current text when the rail returns.
-    if (rail.hidden && marks.size) return clearMarks();
-    if (rail.hidden || !height) return dismiss();
+    if (hidden && marks.size) return clearMarks();
+    if (hidden || !height) return dismiss();
 
-    if (picked && Math.abs(scroller.scrollTop - picked.top) > 1) picked = undefined;
+    if (picked && Math.abs(top - picked.top) > 1) picked = undefined;
     let index = turns.length - 1;
     if (picked) index = picked.index;
-    else if (bottom - scroller.scrollTop > 1) {
-      const anchor = scroller.getBoundingClientRect().top + Math.min(72, height / 5);
-      let lo = 0;
-      let hi = index;
-      while (lo < hi) {
-        const mid = Math.ceil((lo + hi) / 2);
-        if (history.position(mid) > anchor) hi = mid - 1;
-        else lo = mid;
-      }
-      index = lo;
+    else if (bottom - top > 1) {
+      const line = scroller.getBoundingClientRect().top + Math.min(64, height / 5);
+      index = history.turnAt(line, block);
     }
-    if (current === index && marks.has(index)) return;
+    if (current === index && marks.has(index)) {
+      if (paintedCount !== turns.length) paint();
+      return;
+    }
     const previous = marks.get(current);
+    current = index;
+    if (previewing === undefined && !rail.matches(':hover')) revealMark(index);
+    else paint();
     if (previous) {
       previous.removeAttribute('aria-current');
       previous.tabIndex = -1;
     }
-    current = index;
-    if (previewing === undefined && !rail.matches(':hover')) revealMark(index);
-    else paint();
     const mark = marks.get(index);
     mark.setAttribute('aria-current', 'location');
     mark.tabIndex = 0;
@@ -488,16 +556,23 @@ function createTurnNavigation(scroller, history, onPick) {
   }
 
   function update(key, next) {
-    if (turns.length !== next.length) picked = undefined;
+    if (turns.length !== next.length) {
+      picked = undefined;
+      rail.style.setProperty('--mark-count', next.length);
+    }
     if (sessionKey !== key || turns.some((turn, i) => turn.id !== next[i]?.id)) {
       clearMarks();
       sessionKey = key;
     }
+    // Refresh public text immediately, but wait until the dock and live
+    // reply have mounted before measuring the viewport or painting marks.
+    for (const [i, mark] of marks) {
+      if (turns[i].prompt === next[i].prompt && turns[i].reply === next[i].reply) continue;
+      if (previewing === i) dismiss();
+      describe(mark, i, next[i]);
+    }
     turns = next;
-    rail.style.setProperty('--mark-count', turns.length);
-    sync();
-    paint(true);
-    if (previewing !== undefined) show(previewing);
+    if (turns.length > 1 && rail.hidden) rail.hidden = false;
   }
 
   return { rail, preview, update, sync, dismiss, resize, locate };
@@ -578,10 +653,12 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     const distance = scrollEl.scrollHeight - lastScrollTop - scrollEl.clientHeight;
     stickyBottom = distance < 48;
     if (stickyBottom) reading = null;
-    else if ((moved && !resized) || !reading?.node.isConnected) reading = readingBlock(scrollEl, column);
-    backToBottomEl.inert = stickyBottom;
-    backToBottomEl.classList.toggle('is-visible', !stickyBottom);
-    turnNavigation.sync();
+    else if ((moved && !resized) || !reading?.node.isConnected) reading = readingBlock(scrollEl, column, reading?.node);
+    turnNavigation.sync(reading?.node);
+    if (backToBottomEl.inert !== stickyBottom) {
+      backToBottomEl.inert = stickyBottom;
+      backToBottomEl.classList.toggle('is-visible', !stickyBottom);
+    }
   }
 
   function scrollToBottom(smooth = false) {
@@ -998,6 +1075,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   // Keep state dependencies local to each visible node. A change to one file
   // or disclosure must not reparse the neighboring assistant messages.
+  const staticState = [];
   function segmentState(seg, session, store) {
     const key = session.key;
     if (seg.type === 'process-group') {
@@ -1023,7 +1101,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     }
     if (seg.type === 'turn-outcome') return [canSwitchSessionModel(session)];
     if (seg.media?.length) return [store.inbox, store.inbox?.length];
-    return [];
+    return staticState;
   }
 
   function canReuse(previous, seg, state) {
@@ -1090,8 +1168,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       const segment = segments[index];
       const state = segmentState(segment, session, store);
       const old = page.items?.[index - page.start];
-      const node = canReuse(old, segment, state) ? old.node : renderSegment(segment, session, store);
-      items.push({ segment, node, state });
+      const reuse = canReuse(old, segment, state);
+      const node = reuse ? old.node : renderSegment(segment, session, store);
+      items.push(reuse && old.segment === segment ? old : { segment, node, state });
       if (node) nodes.push(node);
     }
     page.items = items;
@@ -1203,7 +1282,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   }
 
   function rememberPosition() {
-    if (!projection || !scrollEl.clientHeight) return;
+    if (!projection || restorePosition || (!stickyBottom && !scrollEl.clientHeight)) return;
     const key = projection.viewKey;
     readingPositions.delete(key);
     if (!stickyBottom) readingPositions.set(key, historyWindow.capture());
@@ -1212,6 +1291,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   function applyScrollAfterTimelineUpdate() {
     if (!scrollEl.clientHeight) return;
+    historyWindow.calibrate(stickyBottom && !restorePosition);
     const restored = restorePosition && historyWindow.restore(restorePosition);
     restorePosition = null;
     if (!restored && stickyBottom) {
