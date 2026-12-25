@@ -146,8 +146,32 @@ export class AdapterUpdates {
     }
     return this.installed.get(id);
   }
+  // Called only after the service has released the generation and durably
+  // removed its selection. A cache failure must never reconnect the host.
+  async remove(id,version) {
+    const {desktop,live,connections}=this.manager;
+    if (!this.known.has(id) || live.has(id) || connections[id] || this.jobs.has(id))
+      throw failure('session_busy');
+    const targets=new Map();
+    const add=asset=>targets.set(asset?.sha256??'builtin',asset);
+    if (this.installed.has(id)) add(this.installed.get(id));
+    if (this.prior.has(id)) add(this.prior.get(id).asset);
+    if (version===builtinBaseline()) add(undefined);
+    const verified=[...targets.values()].some(a=>(a?.version??builtinBaseline())===version);
+    this.forget(id);
+    if (!desktop.supports?.('adapter.remove')) return {cache:'unsupported'};
+    let retained=!verified, removed=0;
+    for (const asset of targets.values()) {
+      try {
+        const reply=await this.runLimited(()=>desktop.invoke('adapter.remove',
+          {agent_id:id,...(asset&&{asset})}));
+        if (reply?.removed===true) removed++;
+        else if (reply?.removed!==false) retained=true;
+      } catch { retained=true; }
+    }
+    return {cache:retained?'retained':'clean',removed};
+  }
   forget(id) {
-    // The launcher owns the content-addressed files. Only forget our selection.
     this.manager.save('update-'+id,{current:null,previous:null});
     this.installed.delete(id);
     this.prior.delete(id);

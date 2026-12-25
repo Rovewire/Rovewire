@@ -55,6 +55,33 @@ Use each selector's own advertised scopes. Snapshot `scopeEffect` describes
 the first `model.select` scope only. Read the refreshed snapshot after a
 change. On `stale_revision`, refresh before asking for a new choice.
 
+### Models and reasoning
+
+Use the same POST convention for `models` and `reasoning`. An empty
+request to `models` returns one page in `result.models`. Pass the
+returned `next` as `page` for subsequent pages. To select a model, replace
+`id` in the selection example with `model` containing `provider_id` and
+`model_id`. Preserve the entire model name, including any slashes.
+
+An empty request to `reasoning` finds the active provider and model across
+the model pages. It returns `result.efforts` and `result.current`. Submit
+`effort` instead of `id` to select one of those values for that model.
+Re-read these choices after a model change. A model can return reasoning
+text without offering an effort selector.
+
+### Other session actions
+
+Use only operations advertised for the current binding. Each write needs
+a fresh `requestId`. Include `confirm: true` for rename, archive and compact.
+
+| POST suffix | Native operation | Additional fields |
+| --- | --- | --- |
+| `release` | `session.release` | None |
+| `resume` | `session.resume` | None |
+| `rename` | `session.rename` | Nonempty `title` |
+| `archive` | `session.archive` | Boolean `archived` |
+| `compact` | `context.compact` | Optional `instructions` |
+
 ## Approvals and connection loss
 
 On user action, POST to `/api/sessions/{key}/pending` to claim when required
@@ -69,3 +96,20 @@ the write or answer a question automatically. When an installation is
 disabled, replaced or disconnected, stop using its controls. Follow
 [managed host recovery](../../../../docs/managed-host-control.md#disable-and-recovery)
 and obtain a new binding after registration changes.
+
+## Adapter lifecycle
+
+Send a POST to `/api/connections` with `action` and `id`. For `connect`
+or `offline`, use the installation ID returned by discovery. On a first
+offline installation outside the bundled catalog, place the signed
+`index.json` beside the ZIP. The native picker retains the ZIP path.
+The service verifies the index with the desktop's release keys before the
+launcher verifies and installs the selected package.
+
+For an existing selection use its agent ID with `disable`, `enable`,
+`rollback` or `remove-adapter`. Disabling keeps the selection. Removing
+it releases that generation, forgets the selection and asks the launcher
+to clear the verified selected and rollback packages. The result reports
+`cache` as `clean`, `retained` or `unsupported` and can include the count
+`removed`. Changed files and packages without trusted receipts stay on disk.
+Project grants, session data and the user's agent installation remain intact.

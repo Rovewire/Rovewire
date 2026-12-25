@@ -74,6 +74,12 @@ On Windows the data root is `%LOCALAPPDATA%\Rovewire`. Keep the token
 under that root. Use distinct private paths per installation. Credential
 roots, state and authorized projects must remain separate. Never grant
 the user's home directory or an ancestor. Discovery reads metadata only.
+On Windows, a user can select an installed CLI or a project folder below
+a UNC share root, including a WSL distribution. The state directory and
+token file remain local. Never use a history entry to discover an unknown
+SMB share. A disconnected project can be dropped from the grant snapshot
+without reopening that directory.
+
 Qualification runs after selection. Revalidate resolved paths at launch
 and when changing grants. Use the actual user environment for native history.
 
@@ -145,7 +151,10 @@ The [desktop service](../apps/desktop/shared/service/README.md) distinguishes
 the saved selection, its `enabled` flag and a live connection. To disable a
 live selection, drain and unregister its exact generation before saving
 `enabled: false`. Busy work can prevent the change. Disabling retains the
-selection. Removing the adapter forgets it. Startup restores only committed,
+selection. Removing the adapter also clears the selection and requests
+removal of verified package files from the desktop cache. Native installs,
+session records and project files are outside that cache.
+Startup restores only committed,
 enabled selections with a matching installation that the user has not ignored.
 
 A timeout alone does not prove exit. If `host.status` confirms `stopped` or

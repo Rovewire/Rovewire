@@ -675,6 +675,7 @@ export class ManagedConnections {
       check();
       if (disable) {
         const next={...this.connections};
+        const beforeVersion=next[agent].adapter_version;
         if (remove) delete next[agent];
         else next[agent]={...next[agent],enabled:false};
         phase('commit');
@@ -684,7 +685,7 @@ export class ManagedConnections {
         this.retire(agent);
         this.restarted.delete(agent);
         this.counts.delete(id);
-        if (remove) this.updates.forget(agent);
+        if (remove) return await this.updates.remove(agent,beforeVersion);
         return;
       }
       phase('start');

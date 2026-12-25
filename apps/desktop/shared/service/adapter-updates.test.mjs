@@ -355,3 +355,38 @@ test('failed rotation of a paired selection keeps the prior release available fo
   assert.deepEqual(data.get('update-pi'),{current:JSON.parse(next),previous:pair.current});
   assert.equal(updates.snapshot().rows[0].rollback,current.version);
 });
+
+test('removal uses only verified receipts and does not restore a host on cache failure',async()=>{
+  const {updates,m,calls,data}=setup();
+  const previous={...asset,version:'0.0.9.26.1225.1',sha256:'b'.repeat(64)};
+  m.connections.pi.adapter_version=previous.version;
+  data.set('update-pi',{current:JSON.parse(index(asset)),previous:JSON.parse(index(previous))});
+  const recovered=new AdapterUpdates(m,known,keys);
+  m.desktop.supports=method=>method==='adapter.remove';
+  m.desktop.invoke=async(method,args)=>{
+    calls.push([method,args.agent_id,args.asset.sha256]);
+    if (args.asset.version===previous.version) throw Error('changed file');
+    return {removed:true};
+  };
+  await assert.rejects(recovered.remove('pi',previous.version),{code:'session_busy'});
+  delete m.connections.pi;
+  await assert.rejects(recovered.remove('pi',previous.version),{code:'session_busy'});
+  assert.deepEqual(calls,[]);
+  m.live.delete('pi');
+  assert.deepEqual(await recovered.remove('pi',previous.version),{cache:'retained',removed:1});
+  assert.deepEqual(calls,[['adapter.remove','pi',asset.sha256],['adapter.remove','pi',previous.sha256]]);
+  assert.deepEqual(data.get('update-pi'),{current:null,previous:null});
+  assert.equal(recovered.current('pi'),undefined);
+  assert.equal(updates.current('pi'),undefined);
+});
+
+test('older launchers and missing receipts leave package files untouched',async()=>{
+  const {updates,m,calls}=setup();
+  m.live.clear();
+  delete m.connections.pi;
+  assert.deepEqual(await updates.remove('pi',builtin),{cache:'unsupported'});
+  m.desktop.supports=()=>true;
+  delete m.connections.codex;
+  assert.deepEqual(await updates.remove('codex',asset.version),{cache:'retained',removed:0});
+  assert.deepEqual(calls,[]);
+});

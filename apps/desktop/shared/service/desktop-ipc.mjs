@@ -113,6 +113,7 @@ export async function connectDesktop(path) {
   }
   return {
     socket, invoke: capabilities.includes('discovery.scan') ? invoke : undefined,
+    supports:method=>capabilities.includes(method),
     async ready(url) {
       let response = await request('service.ready', {url});
       if (response.type === 'error' && response.code === 'browser_open_failed')

@@ -528,6 +528,14 @@ test('disable, re-enable and removal settle only the selected installation and p
   await act('connect','cline-1');
   const other=slots.get('cline');
   const initial=slots.get('kilo');
+  const removals=[];
+  manager.desktop.supports=op=>op==='adapter.remove';
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.remove') {
+      removals.push({params,active:slots.has('kilo'),selected:!!manager.read('connections').kilo});
+      return {removed:true};
+    }
+  };
   f.busy.add('kilo');
   await assert.rejects(act('disable','kilo'),{code:'session_busy'});
   assert.equal(slots.get('kilo'),initial);
@@ -556,7 +564,9 @@ test('disable, re-enable and removal settle only the selected installation and p
   assert.notEqual(slots.get('kilo').generation,initial.generation);
   assert.deepEqual(f.grants.get('kilo'),grants);
   const unchanged=slots.get('cline');
-  await act('remove-adapter','kilo');
+  assert.deepEqual(removals,[]);
+  assert.deepEqual(await act('remove-adapter','kilo'),{cache:'clean',removed:1});
+  assert.deepEqual(removals,[{params:{agent_id:'kilo'},active:false,selected:false}]);
   assert.equal(manager.read('connections').kilo,undefined);
   assert.equal(manager.snapshot().installations[0].selected,false);
   assert.equal(manager.updates.current('kilo'),undefined);
