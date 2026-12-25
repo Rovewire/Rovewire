@@ -3387,6 +3387,25 @@ button, input, select, textarea { accent-color: var(--accent); }
 }
 .agent-choice svg, .agent-heading svg { flex: none; }
 .agent-copy { display: grid; gap: 3px; min-width: 0; }
+.agent-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+.agent-version, .agent-connected {
+  font-size: var(--ui-caption);
+  color: var(--text-secondary);
+}
+.agent-connected, .sync-label { display: inline-flex; align-items: center; gap: 6px; }
+.agent-connected::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--good);
+}
 .agent-path { overflow-wrap: anywhere; }
 .agent-ok, .agent-error { font-size: 13px; }
 .agent-ok { color: var(--good); }

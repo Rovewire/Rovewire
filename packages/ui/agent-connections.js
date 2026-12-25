@@ -1,12 +1,12 @@
 import { el, reveal } from './dom.js';
-import { agentIcon, rovewireMark } from './icons.js';
+import { agentIcon, folderIcon, rovewireMark } from './icons.js';
 
 export function syncButton(row, run, disabled=false) {
   const c=row.counts;
   return el('button',{type:'button',class:'btn-ghost sync-folders',disabled,
     dataset:{focus:'sync'+row.id},onclick:()=>run('sync',row.id),
     title:'导入这些工作区，允许已连接的 Agent 读写。再次同步会保留已导入的目录。'},
-    el('span',{text:'同步工作区'}),
+    el('span',{class:'sync-label'},folderIcon(15),'同步工作区'),
     el('small',{text:c?c.workspaces+' 个工作区 · '+c.sessions+' 个会话':'暂时无法统计'}));
 }
 
@@ -333,7 +333,7 @@ export class AgentConnectionsView {
       button('全部更新','update','all',updating||updates.checking,'btn-secondary');
     const update=a=>a?.percent!=null?el('span',{class:'agent-state',
       text:pending(a.id) === 'rollback' ? '正在验证版本…' : '正在更新 '+a.percent+'%'})
-      :a?.available&&button(a.error?'重试':'有新版本 '+a.latest,'update',a.id,
+      :a?.available&&button(a.error?'重试':'更新至 '+a.latest,'update',a.id,
         updates.checking || Boolean(pending(a.id)), 'btn-secondary');
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
       :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
@@ -381,8 +381,8 @@ export class AgentConnectionsView {
         const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
           :r.phase?(phaseLabel[r.phase]||'处理中')+(r.phase==='download'?' '+(r.percent||0)+'%':'')
           :action && r.selected ? '正在' + adapterLabels[action] + '…'
-          :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':
-            selection && !r.enabled ? '已停用' : '';
+          :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':
+            selection && !r.enabled && !r.connected ? '已停用' : '';
         const actions=el('div',{class:'agent-actions',role:'group','aria-label':label(r)});
         const adapter=adapters.get(r.agent);
         if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
@@ -400,10 +400,14 @@ export class AgentConnectionsView {
           actions.append(button('忽略','ignore',r.id,busy));
         }
         if (!r.phase && selection?.actions.includes('disable')) actions.append(this.adapterButton(selection, 'disable'));
+        const identity = el('span', { class: 'agent-identity' },
+          el('strong', { text: label(r) }),
+          r.version && el('span', { class: 'agent-version', text: r.version }),
+          r.connected && !status && el('span', { class: 'agent-connected', text: '已连接' }));
         const entry=el('div',{class:'agent-choice'},agentIcon(label(r),28),
-          el('span',{class:'agent-copy'},el('strong',{text:label(r)+(r.version?'  '+r.version:'')}),
+          el('span',{class:'agent-copy'},identity,
             el('span',{class:'agent-path',title:r.path,text:r.path}),
-            status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
+            status && el('span',{class:'agent-state',text:status}),
             r.connected && result(adapter),
             r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)})));
         list.append(el('div',{class:'agent-row'},entry,actions));

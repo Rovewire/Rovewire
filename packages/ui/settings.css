@@ -187,7 +187,9 @@
 .settings-agent-panel .agent-choice {
   padding: 0;
   gap: 12px;
+  align-items: flex-start;
 }
+.settings-agent-panel .agent-choice > svg { margin-block-start: 6px; }
 .settings-agent-panel .agent-copy {
   overflow-wrap: anywhere;
   line-height: 1.45;
@@ -200,6 +202,10 @@
   font-size: calc(var(--ui-text) - 1px);
   min-height: max(32px, var(--menu-row));
   padding-inline: 10px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 6px;
 }
 .settings-agent-panel .agent-actions {
   justify-content: end;
@@ -217,6 +223,10 @@
 .adapter-confirm p { margin: 4px 0; font-size: var(--ui-text); line-height: 1.65; }
 .adapter-confirm .agent-actions { justify-content: end; margin-top: 8px; }
 .adapter-confirm .agent-actions button { min-height: max(36px, var(--menu-row)); }
+.settings-agent-panel .sync-folders {
+  align-items: start;
+  color: var(--text-primary);
+}
 .settings-agent-panel .sync-folders small {
   font-size: var(--ui-caption);
   white-space: normal;
@@ -227,7 +237,20 @@
     align-items: stretch;
     gap: 10px;
   }
-  .settings-agent-panel .agent-actions { max-width: 100%; }
+  .settings-agent-panel .agent-actions {
+    max-width: 100%;
+    justify-content: start;
+    padding-inline-start: 40px;
+  }
+  .settings-agent-panel .sync-folders {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+    flex: 1 1 auto;
+    background: var(--surface-l1);
+  }
   .settings-agent-panel button { min-height: 36px; }
   .settings-agent-panel .agent-tools { justify-content: start; }
 }
@@ -351,6 +374,9 @@
   border: 0;
   outline: none;
   background: transparent;
+}
+@container settings-detail (width < 360px) {
+  .settings-agent-panel .agent-actions { padding-inline-start: 0; }
 }
 
 /* The mark and type sample use the actual foreground, background and

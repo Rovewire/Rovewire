@@ -2138,7 +2138,9 @@ test('connection and settings actions target the adapter, show progress and retr
   const view=new AgentConnectionsView(model);
   const button=name=>view.dialog.querySelectorAll('button').find(b=>b.dataset.focus===name);
   view.render();
-  assert.match(button('updatepi').textContent,/有新版本/);
+  assert.equal(button('updatepi').textContent, '更新至 0.0.2');
+  assert.equal(view.dialog.querySelector('.agent-connected').textContent, '已连接');
+  assert.equal(button('syncinstallation-a').querySelector('.sync-label').textContent, '同步工作区');
   button('updatepi').click();
   button('updateall').click();
   assert.deepEqual(calls,[['update','pi'],['update','all']]);
