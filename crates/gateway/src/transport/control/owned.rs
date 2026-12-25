@@ -99,7 +99,7 @@ impl OwnedAdapter {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Slot;
+    use super::super::{Slot, read_reply};
     use super::*;
     use std::io::{Read, Write};
     use std::process::Stdio;
@@ -148,10 +148,22 @@ mod tests {
         let mut output = std::io::stdout().lock();
         output.write_all(&[0]).unwrap();
         output.flush().unwrap();
-        if role == "reject" || role == "accept" {
+        if matches!(role.as_str(), "reject" | "accept" | "exit-on-stop") {
             let mut frame = [0; 17];
             input.read_exact(&mut frame).unwrap();
             assert_eq!(&frame, b"\0\0\0\r{\"op\":\"stop\"}");
+            if role == "exit-on-stop" {
+                // Hold the output pipe on the leaf's silent stderr. Neither
+                // test harness may print a banner or footer into the reply.
+                let _leaf = fixture("leaf")
+                    .as_std_mut()
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::null())
+                    .stderr(std::io::stdout())
+                    .spawn()
+                    .unwrap();
+                std::process::exit(0);
+            }
             let reply: &[u8] = if role == "reject" {
                 br#"{"error":"wait_confirmation"}"#
             } else {
@@ -252,6 +264,75 @@ mod tests {
         let mut slot = draining_slot(ready("accept").await);
         timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
         // The fixture checks the exact stop frame and rejects trailing bytes.
+        assert!(slot.child.process.try_wait().unwrap().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn unregister_observes_exit_during_stop_with_inherited_stdout() {
+        let mut slot = draining_slot(ready("exit-on-stop").await);
+        // The root cannot exit until it receives stop. The leaf holds the
+        // output pipe until the owner closes stdin or releases the job.
+        timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
+        assert_eq!(slot.phase, "releasing");
+        assert!(slot.child.process.try_wait().unwrap().unwrap().success());
+        #[cfg(windows)]
+        assert!(slot.child.job.is_none());
+    }
+
+    #[tokio::test]
+    async fn final_read_is_bounded_while_the_leaf_still_has_input() {
+        let mut adapter = ready("exit-on-stop").await;
+        // Without a Windows job, the leaf cannot close stdout until this
+        // writer is dropped. The pending read must finish independently.
+        let mut writer = adapter.process.stdin.take().unwrap();
+        crate::wire::write_frame(&mut writer, br#"{"op":"stop"}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(LIMIT, read_reply(&mut adapter)).await.unwrap(),
+            Err("disconnected")
+        );
+        assert!(adapter.process.try_wait().unwrap().unwrap().success());
+        #[cfg(windows)]
+        assert!(adapter.job.is_none());
+        drop(writer);
+        let mut output = adapter.process.stdout.take().unwrap();
+        timeout(LIMIT, tokio::io::copy(&mut output, &mut tokio::io::sink()))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_buffered_rejection_survives_root_exit_before_the_read() {
+        let mut adapter = ready("reject").await;
+        let input = adapter.process.stdin.as_mut().unwrap();
+        crate::wire::write_frame(input, br#"{"op":"stop"}"#)
+            .await
+            .unwrap();
+        // Waiting here signals EOF and guarantees exit wins the reply race.
+        let status = timeout(LIMIT, adapter.process.wait()).await.unwrap().unwrap();
+        assert!(status.success());
+        assert_eq!(
+            timeout(LIMIT, read_reply(&mut adapter)).await.unwrap(),
+            Err("wait_confirmation")
+        );
+        #[cfg(windows)]
+        assert!(adapter.job.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pending_read_preserves_both_pipes_for_cleanup() {
+        let mut slot = draining_slot(ready("accept").await);
+        tokio::select! {
+            biased;
+            result = read_reply(&mut slot.child) => panic!("unexpected reply: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(slot.child.process.stdin.is_some());
+        assert!(slot.child.process.stdout.is_some());
+        assert!(!slot.child.exited().unwrap());
+        timeout(LIMIT, slot.stop()).await.unwrap().unwrap();
         assert!(slot.child.process.try_wait().unwrap().unwrap().success());
     }
 

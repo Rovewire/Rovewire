@@ -10,7 +10,7 @@ use crate::{
 use owned::OwnedAdapter;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, process::Stdio};
-use tokio::process::{Child, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::time::{Instant, timeout_at};
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -123,7 +123,7 @@ impl Slot {
         Ok(())
     }
     async fn inspect(&mut self, state: &State, request: &Value) -> Result<Value> {
-        match rpc(&mut self.child.process, request).await {
+        match rpc(&mut self.child, request).await {
             Err(code @ ("disconnected" | "bad_ready" | "timeout")) => {
                 self.withdraw(state, "recovery_required").await?;
                 Err(code)
@@ -154,7 +154,7 @@ impl Slot {
                 return Err("wait_confirmation");
             }
         }
-        let ack = match rpc(&mut self.child.process, &change).await {
+        let ack = match rpc(&mut self.child, &change).await {
             Ok(ack) => ack,
             Err("wait_confirmation") if addition => return Err("wait_confirmation"),
             Err(code) => {
@@ -299,7 +299,7 @@ impl Slot {
             return Err("wait_confirmation");
         }
         if self.phase != "releasing" && !self.child.exited().map_err(|_| "release_pending")? {
-            match rpc(&mut self.child.process, &json!({"op":"stop"})).await {
+            match rpc(&mut self.child, &json!({"op":"stop"})).await {
                 Ok(r) if r["stopped"] == true => {}
                 // A stop or rejected grant can close the control stream before
                 // exit. An ambiguous stop must never become resumable.
@@ -337,7 +337,7 @@ impl Slot {
         }
     }
 }
-async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
+async fn rpc(child: &mut OwnedAdapter, request: &Value) -> Result<Value> {
     // A cold DSH profile loads the full native plugin graph before ready.
     let cold_start = request["agent_id"] == "dsh" && request["schema_version"] == 1;
     let reply = timeout(
@@ -350,7 +350,7 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
         }),
         async {
             write_frame(
-                child.stdin.as_mut().ok_or("disconnected")?,
+                child.process.stdin.as_mut().ok_or("disconnected")?,
                 &request.to_string().into_bytes(),
             )
             .await
@@ -364,16 +364,47 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
         Err(_) => {
             // There are no correlation IDs on the adapter pipe. A late reply
             // must not be consumed as the result of a subsequent command.
-            drop(child.stdin.take());
+            drop(child.process.stdin.take());
             Err("timeout")
         }
     }
 }
 
-async fn read_reply(child: &mut Child) -> Result<Value> {
-    let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 1048576)
-        .await
-        .map_err(|_| "disconnected")?;
+// Child::wait closes stdin and borrows the whole child. Keep both pipes
+// separate while waiting and restore them even if the caller cancels the read.
+struct ReplyPipes<'a> {
+    child: &'a mut OwnedAdapter,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+}
+
+impl Drop for ReplyPipes<'_> {
+    fn drop(&mut self) {
+        self.child.process.stdin = self.stdin.take();
+        self.child.process.stdout = self.stdout.take();
+    }
+}
+
+async fn read_reply(child: &mut OwnedAdapter) -> Result<Value> {
+    let mut pipes = ReplyPipes {
+        stdin: child.process.stdin.take(),
+        stdout: child.process.stdout.take(),
+        child,
+    };
+    let frame = read_frame(pipes.stdout.as_mut().ok_or("disconnected")?, 1048576);
+    tokio::pin!(frame);
+    let bytes = tokio::select! {
+        biased;
+        Ok(_) = pipes.child.process.wait() => {
+            // Release the root's job now, even if a descendant holds stdout.
+            // Finish the same read: it may already own part of the final frame.
+            pipes.child.exited().map_err(|_| "disconnected")?;
+            drop(pipes.stdin.take());
+            timeout(Duration::from_secs(1), frame).await.map_err(|_| "disconnected")?
+        },
+        result = &mut frame => result,
+    }
+    .map_err(|_| "disconnected")?;
     if !rovewire_protocol::exchange::strict_json(&bytes) {
         return Err("bad_ready");
     }
@@ -617,7 +648,7 @@ impl HostControl {
                 .env_remove("NODE_PATH"),
         )
         .map_err(|_| "spawn_failed")?;
-        let ready = rpc(&mut child.process, &launch).await?;
+        let ready = rpc(&mut child, &launch).await?;
         let handle = self.handle.clone();
         let waiting = agent == "codex" && ready["waiting"] == "desktop_exit";
         let status = json!({"state":"waiting_for_desktop_exit","blockers":["external_locked"],
@@ -625,10 +656,10 @@ impl HostControl {
         let finish = async move {
             let ready = if waiting {
                 // Only desktop exit can be unbounded. Bound the subsequent preflight.
-                if read_reply(&mut child.process).await?["resuming"] != true {
+                if read_reply(&mut child).await?["resuming"] != true {
                     return Err("bad_ready");
                 }
-                timeout(Duration::from_secs(180), read_reply(&mut child.process))
+                timeout(Duration::from_secs(180), read_reply(&mut child))
                     .await
                     .map_err(|_| "timeout")??
             } else {
