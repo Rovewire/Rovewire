@@ -259,19 +259,32 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     return pages[lo];
   }
 
+  // A page estimated from long replies may shrink to a handful of lines.
+  // Keep the same place within that page, including any displacement from
+  // earlier pages mounting above it. The native scroll anchor is disabled.
+  function alignPage(page, before, top) {
+    const after = page.box.getBoundingClientRect();
+    const fraction = before.height > 0 ? Math.max(0, Math.min(1, (top - before.top) / before.height)) : 0;
+    const delta = after.top - before.top + fraction * (after.height - before.height);
+    if (Math.abs(delta) >= .5) scroller.scrollTop += delta;
+  }
+
   // A scrollbar jump can cross the entire observer margin between frames.
-  // Materialize only visible placeholders before paint. Let the observer
-  // prefetch adjacent pages and evict the old ones as on ordinary scrolls.
+  // Resolve the first page before deciding whether the next one is visible.
   function coverJump(distance) {
     if (pages.length < 2 || distance <= overscan) return;
     const { top, bottom } = scroller.getBoundingClientRect();
     let page = atViewportTop(top);
-    const needed = [];
-    while (page && page.box.getBoundingClientRect().top < bottom) {
-      if (!page.targets) needed.push(page);
+    const first = page;
+    while (page) {
+      const rect = page.box.getBoundingClientRect();
+      if (rect.top >= bottom || rect.bottom <= top) return;
+      if (!page.targets) {
+        mount(page);
+        if (page === first && rect.top < top) alignPage(page, rect, top);
+      }
       page = owners[page.first + page.count];
     }
-    for (const item of needed) mount(item);
   }
 
   // The reflow anchor already identifies the page under the reading line.
@@ -322,8 +335,9 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     }
     if (!arriving.length && !leaving.length) return;
     const atEnd = arriving.length && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
-    const anchor = arriving.length && !atEnd ? atViewportTop(scroller.getBoundingClientRect().top) : null;
-    const before = anchor?.box.getBoundingClientRect().top;
+    const top = arriving.length && !atEnd ? scroller.getBoundingClientRect().top : null;
+    const anchor = top === null ? null : atViewportTop(top);
+    const before = anchor?.box.getBoundingClientRect();
     for (const [page, height] of leaving) {
       page.box.style.height = height + 'px';
       page.measured = true;
@@ -334,10 +348,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     for (const page of arriving) mount(page);
     if (!arriving.length) return;
     if (atEnd) scroller.scrollTop = scroller.scrollHeight;
-    else if (anchor && arriving.some(page => page.first < anchor.first)) {
-      const delta = anchor.box.getBoundingClientRect().top - before;
-      if (Math.abs(delta) >= .5) scroller.scrollTop += delta;
-    }
+    else if (anchor && arriving.some(page => page.first <= anchor.first)) alignPage(anchor, before, top);
     onLayout();
   }, { root: scroller, rootMargin: overscan + 'px 0px' });
 

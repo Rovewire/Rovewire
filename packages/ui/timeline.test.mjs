@@ -820,6 +820,27 @@ test('a scrollbar jump fills visible history before the next intersection notifi
   assert.equal(pages[2].querySelector('.turn-user').textContent, '回合 24');
 });
 
+test('a shorter than estimated page preserves its relative offset and fills the rest of the viewport', t => {
+  const rows = Array.from({ length: 72 }, (_, i) => ({ kind: 'user', cursor: String(i + 1), text: '回合 ' + i }));
+  const { root } = transcript(t, { rows });
+  const scroller = root.querySelector('#timeline-wrap');
+  scroller.clientHeight = 480;
+  scroller.scrollHeight = 36000;
+  scroller.getBoundingClientRect = () => ({ top: 60, bottom: 540, height: 480 });
+  const pages = root.querySelectorAll('.history-page');
+  const height = page => page.childElementCount ? 1200 : 6000;
+  pages.forEach((page, index) => {
+    page.getBoundingClientRect = () => {
+      const top = 60 + pages.slice(0, index).reduce((sum, item) => sum + height(item), 0) - scroller.scrollTop;
+      return { top, bottom: top + height(page), height: height(page) };
+    };
+  });
+  scroller.scrollTop = 6000 + 4500;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(scroller.scrollTop, 6000 + 900);
+  assert.deepEqual(pages.map(page => page.childElementCount), [0, 12, 12, 0, 0, 12]);
+});
+
 test('mounting an earlier page keeps the visible turn aligned and keeps keyboard focus when it leaves', t => {
   const rows = [];
   for (let i = 0; i < 60; i++) {
