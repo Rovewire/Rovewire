@@ -27,8 +27,14 @@ export function safeString(value) {
 export function buildTurnIndex(segments) {
   const turns = [];
   const excerpt = text => {
-    const line = safeString(text).trim().replace(/\s+/g, ' ');
-    return line.length > 180 ? line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '') + '…' : line;
+    // Stop after a preview's worth of text, even for a single huge answer.
+    let line = '';
+    for (const [word] of safeString(text).matchAll(/\S+/g)) {
+      if (line) line += ' ';
+      line += word.slice(0, 181 - line.length);
+      if (line.length > 180) return line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '') + '…';
+    }
+    return line;
   };
   let turn;
   for (const seg of segments) {
@@ -65,6 +71,30 @@ export function historyPages(segments, pageSize = 12) {
   }
   pages.push({ first, count, start, end: segments.length });
   return pages;
+}
+
+// Several blocks can share a cursor. A direct call or change identifier
+// selects that item only. A cursor alone prefers the public message.
+export function findTimelineEvent(segments, { cursor, callId, seq }) {
+  if (!callId && seq == null && !cursor) return null;
+  let fallback = null;
+  for (const [index, segment] of segments.entries()) {
+    if (callId) {
+      const step = segment.steps?.find(s => s.callId === callId);
+      if (step) return { index, segment, step };
+    } else if (seq != null) {
+      if (segment.type === 'file-changes' && String(segment.seq) === String(seq)) {
+        // The most recent summary for this turn supersedes earlier events.
+        fallback = { index, segment };
+      }
+    } else if (segment.cursor === cursor) {
+      return { index, segment };
+    } else if (!fallback) {
+      const step = segment.steps?.find(s => s.cursor === cursor);
+      if (step) fallback = { index, segment, step };
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -166,7 +196,7 @@ export function formatToolArguments(rawArgs) {
     return { formatted: '', parsed: null, commandLine: '', targetPath: '' };
   }
   let parsed = null;
-  let formatted = '';
+  let formatted;
   if (typeof rawArgs === 'string') {
     const trimmed = rawArgs.trim();
     if (!trimmed) return { formatted: '', parsed: null, commandLine: '', targetPath: '' };
@@ -174,7 +204,6 @@ export function formatToolArguments(rawArgs) {
       const obj = JSON.parse(trimmed);
       if (obj && typeof obj === 'object') {
         parsed = obj;
-        formatted = JSON.stringify(obj, null, 2);
       } else {
         formatted = trimmed;
       }
@@ -183,11 +212,6 @@ export function formatToolArguments(rawArgs) {
     }
   } else if (typeof rawArgs === 'object') {
     parsed = rawArgs;
-    try {
-      formatted = JSON.stringify(rawArgs, null, 2);
-    } catch {
-      formatted = String(rawArgs);
-    }
   } else {
     formatted = String(rawArgs);
   }
@@ -205,7 +229,16 @@ export function formatToolArguments(rawArgs) {
         ? parsed.file.trim()
         : '';
 
-  return { formatted, parsed, commandLine, targetPath };
+  return {
+    parsed, commandLine, targetPath,
+    get formatted() {
+      if (formatted === undefined) {
+        try { formatted = JSON.stringify(parsed, null, 2); }
+        catch { formatted = String(rawArgs); }
+      }
+      return formatted;
+    },
+  };
 }
 
 export function formatToolError(rawErr) {
@@ -248,7 +281,7 @@ function extractPiDetails(details) {
   };
 }
 
-function isStepActiveOrAttention(step) {
+export function isStepActiveOrAttention(step) {
   if (step.kind === 'tool') {
     const st = String(step.status || '').toLowerCase();
     return st === 'running' || st === 'proposed' || st === 'pending' || st === 'failed' || st === 'error' || st === 'awaiting';
@@ -294,25 +327,30 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
     ? live.status
     : rawStatus;
 
-  const output = safeString(row.output).trim();
-  const errorText = formatToolError(row.error);
-  const piDetails = extractPiDetails(row.details);
-  const durationMs = Number.isFinite(Number(row.durationMs ?? live?.duration_ms))
-    ? Number(row.durationMs ?? live?.duration_ms)
-    : null;
-
-  const argInfo = formatToolArguments(row.arguments);
+  const mayShowResult = row.availability === 'available' || (!row.availability && !row.restricted);
+  const output = mayShowResult ? safeString(row.output).trim() : '';
+  const errorText = mayShowResult ? formatToolError(row.error) : '';
+  const piDetails = mayShowResult ? extractPiDetails(row.details) : null;
+  const duration = row.durationMs ?? live?.duration_ms ?? live?.durationMs;
+  const durationMs = duration != null && Number.isFinite(Number(duration)) ? Number(duration) : null;
+  const mayShowArgs = row.argumentsState === 'available' || (!row.argumentsState && !row.restricted);
+  const args = mayShowArgs ? row.arguments : undefined;
+  const hasArgs = typeof args === 'string' ? Boolean(args.trim()) : args != null;
+  // A collapsed group needs only counts. Parse when its step is visible and
+  // format full arguments only when the user actually opens the detail.
+  let parsed;
+  const argumentInfo = () => parsed ??= formatToolArguments(args);
 
   // Determine exact three-state argumentsState & availability per R3 contract
   const argumentsState = ['available', 'restricted', 'not_recorded'].includes(row.argumentsState)
     ? row.argumentsState
-    : (argInfo.formatted ? 'available' : (row.restricted ? 'restricted' : 'not_recorded'));
+    : (hasArgs ? 'available' : (row.restricted ? 'restricted' : 'not_recorded'));
 
   const availability = ['available', 'restricted', 'not_recorded'].includes(row.availability)
     ? row.availability
     : (row.restricted ? 'restricted' : ((output || errorText || piDetails) ? 'available' : 'not_recorded'));
 
-  const hasAvailableArgs = argumentsState === 'available' && Boolean(argInfo.formatted);
+  const hasAvailableArgs = argumentsState === 'available' && hasArgs;
   const hasAvailableResult = availability === 'available' && Boolean(output || errorText || piDetails);
   const hasDetail = hasAvailableArgs || hasAvailableResult;
 
@@ -328,29 +366,27 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   else if (status === 'running' || status === 'proposed' || status === 'pending') statusLabel = '运行中';
 
   const isShell = /^(bash|shell|exec|sh|terminal|run_command)$/i.test(name);
-  let summary = isShell ? `运行命令 · ${name}` : `调用工具 · ${name}`;
-  if (hasAvailableArgs && argInfo.commandLine) {
-    const shortCmd = argInfo.commandLine.length > 56
-      ? `${argInfo.commandLine.slice(0, 56)}…`
-      : argInfo.commandLine;
-    summary = `${name} · ${shortCmd}`;
-  } else if (hasAvailableArgs && argInfo.targetPath) {
-    const shortPath = argInfo.targetPath.split(/[\\/]/).pop() || argInfo.targetPath;
-    summary = `${name} · ${shortPath}`;
-  }
-
   return {
     id: `tool:${callId || safeString(row.cursor) || index}`,
+    cursor: safeString(row.cursor),
     callId,
     kind: 'tool',
     name,
     status,
     statusLabel,
-    summary,
+    get summary() {
+      const { commandLine, targetPath } = argumentInfo();
+      if (commandLine) {
+        const short = commandLine.length > 56 ? commandLine.slice(0, 56) + '…' : commandLine;
+        return `${name} · ${short}`;
+      }
+      if (targetPath) return `${name} · ${targetPath.split(/[\\/]/).pop() || targetPath}`;
+      return isShell ? `运行命令 · ${name}` : `调用工具 · ${name}`;
+    },
     argumentsState,
     availability,
-    argsFormatted: hasAvailableArgs ? argInfo.formatted : '',
-    commandLine: hasAvailableArgs ? argInfo.commandLine : '',
+    get argsFormatted() { return hasAvailableArgs ? argumentInfo().formatted : ''; },
+    get commandLine() { return hasAvailableArgs ? argumentInfo().commandLine : ''; },
     output: availability === 'available' ? output : '',
     errorText: availability === 'available' ? errorText : '',
     piDetails: availability === 'available' ? piDetails : null,
@@ -371,6 +407,7 @@ function buildThinkingStep(row, baseId) {
   if (state === 'restricted' || (!state && RESTRICTED_REASONING_MARKERS.has(trimmed))) {
     return {
       id: `think:${baseId}`,
+      cursor: safeString(row.cursor),
       kind: 'thinking',
       summary: '思考过程',
       detail: '',
@@ -386,6 +423,7 @@ function buildThinkingStep(row, baseId) {
   }
   return {
     id: `think:${baseId}`,
+    cursor: safeString(row.cursor),
     kind: 'thinking',
     summary: '思考过程',
     detail: trimmed,
@@ -405,14 +443,15 @@ function buildEventStep(row, index) {
   else if (key === 'command') summary = `已记录命令 · ${safeString(val.command_id || val.name) || 'command'}`;
   else if (key === 'interaction.history') summary = `交互记录 · ${safeString(val.decision || val.kind || '已处理')}`;
 
-  const detail = Object.keys(val).length ? JSON.stringify(val, null, 2) : '';
+  const hasDetail = Object.keys(val).length > 0;
   return {
     id: `event:${safeString(row.cursor) || index}`,
+    cursor: safeString(row.cursor),
     kind: 'process-event',
     eventKey: key,
     summary,
-    detail,
-    hasDetail: Boolean(detail),
+    get detail() { return hasDetail ? JSON.stringify(val, null, 2) : ''; },
+    hasDetail,
     status: 'completed',
     statusLabel: '已记录',
   };
@@ -644,7 +683,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
 
     segments.push({
       type: 'process-group',
-      id: `grp:${steps[0].id}:${steps.length}`,
+      id: `grp:${steps[0].id}`,
       steps,
       summary: summarizeProcessGroup(steps),
       autoCollapsed,
