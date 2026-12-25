@@ -1,7 +1,8 @@
 import { el, reveal } from './dom.js';
 import { agentIcon, backIcon, checkIcon, chevronIcon, closeIcon, folderIcon, historyIcon, modelIcon, plusIcon, searchIcon, sendIcon } from './icons.js';
 import {
-  environmentLabel, firstDraftKey, gatewayReady, getHostEntries, launchTarget, workbenchHint, workspaceChoices, workspaceParent,
+  environmentLabel, firstDraftKey, gatewayReady, getHostEntries, hostModelLabel, launchTarget,
+  workbenchHint, workspaceChoices, workspaceParent,
 } from './state.js';
 
 let listId = 0;
@@ -721,7 +722,7 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
     folder.update(options, store.newWorkspaceKey, disabled, allowAdd);
     const choices = hosts.map(host => {
       const { workspaceId, reason } = launchTarget(current, host);
-      const hint = reason || host.catalogModel || (host.credentials !== null && store.status?.model) || '';
+      const hint = reason || hostModelLabel(host, store.status);
       return { host: host.host, label: host.label, workspaceId, hint };
     });
     const version = JSON.stringify([disabled, choices]);

@@ -8,7 +8,7 @@ import { el, reveal } from './dom.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
 import { partitionTimelineRows } from './timeline-model.js';
-import { environmentLabel, getHostEntries, hostLabel, modelGrants } from './state.js';
+import { environmentLabel, getHostEntries, hostLabel, hostModelLabel, modelGrants } from './state.js';
 import { createContextView } from './context-view.js';
 import { present } from './workbench-layout.js';
 
@@ -20,6 +20,14 @@ const fileInbox = { title: '文件收发箱', layout: 'page', tabs: ['files'] };
 export function diagnosticsView({ settingsOpen, activeKey, diagnosticsTab }) {
   if (!settingsOpen && activeKey && sessionDetails.tabs.includes(diagnosticsTab)) return sessionDetails;
   return diagnosticsTab === 'files' ? fileInbox : connections;
+}
+
+function verificationLabel({ credentials, proof }) {
+  if (credentials === null) return '在会话中验证';
+  if (proof?.verified === true) return proof.marker ? `已验证 (${proof.marker})` : '已验证';
+  if (credentials === false) return '缺少本机凭据';
+  if (proof?.error) return `未通过 (${proof.error})`;
+  return credentials === true ? '尚未验证' : '未报告';
 }
 
 function createInspectionPanels() {
@@ -50,8 +58,8 @@ function createInspectionPanels() {
         { class: 'diag-kv' },
         el('dt', { text: '环境' }), el('dd', { text: environmentLabel(s.environment || store.catalog?.environment) || '本机' }),
         el('dt', { text: '实时通道' }), el('dd', { text: store.sseConnected ? 'SSE 已连接' : 'SSE 重连中' }),
-        ...(hostEntries.some(h => h.credentials !== null)
-          ? [el('dt', { text: '默认模型' }), el('dd', { text: s.model || '-' })] : []),
+        ...(s.model && hostEntries.some(h => typeof h.credentials === 'boolean')
+          ? [el('dt', { text: '默认模型' }), el('dd', { text: s.model })] : []),
         ...(nativeEntry
           ? [
               el('dt', { text: `${nativeEntry.label} 原首页` }),
@@ -76,14 +84,8 @@ function createInspectionPanels() {
       const label = h.label || hostLabel(key, s);
       const proof = h.proof;
       const managed = h.credentials === null;
-      const proofText = managed ? '在会话中验证' : proof?.verified
-        ? `已验证 (${proof.marker})`
-        : !h.credentials
-          ? '缺少本机凭据'
-          : proof?.error
-            ? `未通过 (${proof.error})`
-            : '尚未验证';
-
+      const credentialText = managed ? '由宿主管理' : h.credentials === undefined ? '未报告'
+        : h.credentials ? '已就绪' : '缺失';
       return el(
         'div',
         { class: 'diag-card' },
@@ -100,10 +102,10 @@ function createInspectionPanels() {
           'dl',
           { class: 'diag-kv' },
           el('dt', { text: 'Host Ref' }), el('dd', { text: h.hostRef || '-' }),
-          el('dt', { text: '目录模型' }), el('dd', { text: h.catalogModel || (managed ? '由宿主管理' : s.model || '-') }),
-          el('dt', { text: '凭据状态' }), el('dd', { text: managed ? '由宿主管理' : h.credentials ? '已就绪' : '缺失' }),
+          el('dt', { text: '目录模型' }), el('dd', { text: hostModelLabel(h, s) || (managed ? '由宿主管理' : '未报告') }),
+          el('dt', { text: '凭据状态' }), el('dd', { text: credentialText }),
           el('dt', { text: '实测模型' }), el('dd', { text: proof?.providerModel || '无' }),
-          el('dt', { text: '标记验证' }), el('dd', { text: proofText })
+          el('dt', { text: '标记验证' }), el('dd', { text: verificationLabel(h) })
         )
       );
     });

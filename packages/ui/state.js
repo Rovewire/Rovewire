@@ -21,6 +21,22 @@ const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 export function getHostEntries(status, catalog = null) {
   const statusHosts = status?.agents ?? status?.hosts;
   const catalogHosts = status?.agents ? null : catalog?.hosts;
+  // Local providers report booleans. A null value identifies host-managed
+  // credentials. Dynamic desktop installations omit the field entirely.
+  const installations = status?.connections?.installations;
+  let managed;
+  if (Array.isArray(installations) && installations.length) {
+    managed = new Set();
+    for (const row of installations) {
+      if (row?.connected === true || row?.selected === true) managed.add(row.agent);
+    }
+  }
+  function credentialState(info, hostKey) {
+    const value = info?.credentials;
+    if (typeof value === 'boolean' || value === null) return value;
+    if (value === undefined && managed?.has(info?.host || hostKey)) return null;
+    return undefined;
+  }
 
   const entries = [];
   const seen = new Set();
@@ -37,7 +53,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: info?.workspaceId ?? null,
         connected: Boolean(info?.connected),
         status: info?.status || 'starting',
-        credentials: info?.credentials === null ? null : Boolean(info?.credentials),
+        credentials: credentialState(info, hostKey),
         catalogModel: info?.catalogModel ?? null,
         proof: info?.proof ?? null,
         nativeUrl: info?.nativeUrl ?? null,
@@ -57,7 +73,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: null,
         connected: info?.state === 'ready',
         status: info?.state || 'offline',
-        credentials: false,
+        credentials: credentialState(info, hostKey),
         catalogModel: null,
         proof: null,
         nativeUrl: null,
@@ -66,6 +82,11 @@ export function getHostEntries(status, catalog = null) {
   }
 
   return entries;
+}
+
+export function hostModelLabel(host, status) {
+  const model = host.catalogModel || (typeof host.credentials === 'boolean' && status?.model);
+  return typeof model === 'string' ? model : '';
 }
 
 const platformLabels = new Map([
