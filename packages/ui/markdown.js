@@ -6,8 +6,8 @@
  * `node --test`. DOM rendering uses `createElement` + `textContent` only
  * (100% safe against XSS and never breaks on unclosed streaming code fences).
  */
-import { copySourceSelection, el } from './dom.js';
-import { copyIcon, checkIcon, closeIcon, fileTypeIcon } from './icons.js';
+import { copySourceSelection, el, reveal } from './dom.js';
+import { copyIcon, checkIcon, closeIcon, downloadIcon, fileTypeIcon } from './icons.js';
 import { attachmentDetails, attachmentKind } from './attachments.js';
 
 const FILE_EXT_KINDS = {
@@ -793,7 +793,7 @@ export function createMessageMedia(root, reader) {
     if (expanded && !expanded.trigger.isConnected) expanded.dialog.close();
   }).observe(root, { childList: true, subtree: true });
 
-  function surface(node, session, item, mode, onFailure) {
+  function surface(node, session, item, mode, onFailure, onVerified) {
     const poster = mode === 'thumb' && item.preview === 'video';
     let controller;
     let url;
@@ -823,6 +823,8 @@ export function createMessageMedia(root, reader) {
       };
       try {
         const blob = await reader.read(session, item, signal);
+        signal.throwIfAborted();
+        onVerified?.(blob);
         if (item.preview === 'image') {
           const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
           if (attachmentKind(header).kind !== 'image') throw Error('Unsupported image');
@@ -863,15 +865,39 @@ export function createMessageMedia(root, reader) {
     return { show, release };
   }
 
+  function saveOriginal(name, blob) {
+    const url = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
+    try {
+      el('a', { href: url, download: name }).click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
   function openPreview(trigger, session, item) {
+    // Keep the verified original only for the open lightbox. A canvas may
+    // be downscaled, and a text preview contains only the first 32 KiB.
+    let source;
     const content = el('div', { class: 'media-full', text: '正在读取…' });
+    const download = reader.canRead(session, item) && el('button', {
+      type: 'button', class: 'btn-ghost icon-only', 'aria-label': '下载原文件', title: '下载原文件', disabled: true,
+      onclick: () => {
+        if (source && dialog.open && trigger.isConnected && reader.canRead(session, item)) saveOriginal(item.name, source);
+      },
+    }, downloadIcon());
     const close = el('button', { type: 'button', class: 'btn-ghost icon-only', 'aria-label': '关闭预览',
       onclick: () => dialog.close() }, closeIcon(16));
     const dialog = el('dialog', { class: 'media-dialog', 'aria-label': item.name,
       onkeydown: e => e.stopPropagation(), onclick: e => { if (e.target === dialog) dialog.close(); } },
-    el('header', {}, el('bdi', { text: item.name }), close), content);
-    const view = surface(content, session, item, 'full', () => { content.textContent = '此附件暂时无法预览'; });
+    el('header', {}, el('bdi', { text: item.name, title: item.name }), download, close), content);
+    const view = surface(content, session, item, 'full', () => { content.textContent = '此附件暂时无法预览'; },
+      blob => {
+        if (!download || !dialog.open) return;
+        source = blob;
+        download.disabled = false;
+      });
     dialog.addEventListener('close', () => {
+      source = null;
       view.release();
       dialog.remove();
       if (expanded?.dialog === dialog) expanded = null;
@@ -879,6 +905,7 @@ export function createMessageMedia(root, reader) {
     document.body.append(dialog);
     expanded = { dialog, trigger };
     dialog.showModal();
+    reveal(dialog, 'translateY(5px)', true);
     view.show();
   }
 
@@ -912,11 +939,7 @@ export function createMessageMedia(root, reader) {
     if (!compact) {
       if (reader.canRead(session, item)) action('下载', async button => {
         const blob = await reader.read(session, item, new AbortController().signal);
-        if (!button.isConnected) return;
-        const url = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
-        const link = el('a', { href: url, download: item.name });
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (button.isConnected && reader.canRead(session, item)) saveOriginal(item.name, blob);
       });
       for (const { label, run } of reader.fileActions(session, item)) action(label, run);
     }

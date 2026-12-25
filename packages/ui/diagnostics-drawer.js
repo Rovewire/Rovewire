@@ -276,7 +276,7 @@ function createFileInbox(callbacks) {
       onchange: () => callbacks.onToggleFileAttachment?.(current.activeKey, id, select.checked),
     });
     const save = el('button', {
-      type: 'button', class: 'btn-ghost compact', text: '另存', title: '校验后将副本保存到本机下载目录',
+      type: 'button', class: 'btn-ghost compact', text: '另存', title: '校验后在本机另存一份副本',
       'aria-label': '另存 ' + info.name,
       onclick: async () => {
         save.disabled = true;

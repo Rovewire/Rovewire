@@ -239,6 +239,12 @@ export function arrowDownIcon(size = 14) {
   );
 }
 
+export function downloadIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M10 2.6v10m-4-4 4 4 4-4M3 13.5V15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1.5' })
+  );
+}
+
 export function backIcon(size = 16) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M12.5 5L7.5 10L12.5 15' })

@@ -1289,6 +1289,7 @@ button.media-tile.is-video { cursor: pointer; }
   object-fit: contain;
 }
 .is-thumb .media-content > * { object-fit: cover; pointer-events: none; }
+.media-tile.is-image:not(.is-thumb) canvas { object-fit: scale-down; }
 .media-file {
   display: flex;
   align-items: center;
@@ -1349,9 +1350,13 @@ button.media-tile.is-video { cursor: pointer; }
 .media-dialog header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  gap: 4px;
   padding: 8px 10px 8px 18px;
+}
+.media-dialog header bdi { flex: 1; margin-inline-end: 8px; }
+.media-dialog header button { flex: none; width: 36px; height: 36px; }
+@media (pointer: coarse) {
+  .media-dialog header button { width: 42px; height: 42px; }
 }
 .media-full {
   min-width: min(260px, 90vw);
