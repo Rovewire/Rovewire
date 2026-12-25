@@ -92,6 +92,21 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// A rendered Selection can omit offscreen chunks under content-visibility,
+// or drop a trailing newline. A Range reads the original text nodes. Only
+// handle a selection wholly within one preformatted source surface.
+export function copySourceSelection(event) {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+  const text = range.toString();
+  if (!text) return;
+  event.clipboardData.setData('text/plain', text);
+  event.preventDefault();
+}
+
 // Replacing a container with its own nodes would still interrupt text
 // selection, audio playback and keyboard focus. Move only changed elements.
 export function syncChildren(host, nodes) {

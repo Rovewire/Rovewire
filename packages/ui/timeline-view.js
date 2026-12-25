@@ -2,7 +2,7 @@
  * The transcript owns its scroll container, active render window and live tail.
  * Detaching it releases the active view. Only reading positions survive a switch.
  */
-import { el, reducedMotion, reveal, syncChildren, toggleDisclosure } from './dom.js';
+import { copySourceSelection, el, reducedMotion, reveal, syncChildren, toggleDisclosure } from './dom.js';
 import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, toolIcon } from './icons.js';
 import { createStreamingMarkdown, renderMarkdown, shortProse } from './markdown.js';
 import {
@@ -82,7 +82,7 @@ function colorDiffWindow(view, chunks) {
 function renderDiffBlock(diffText) {
   const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
   const content = el('div', { class: 'diff-code-lines' });
-  const view = el('div', { class: 'diff-code-view' }, content);
+  const view = el('div', { class: 'diff-code-view', oncopy: copySourceSelection }, content);
   const grouped = diffRuns(lines, true, maxStaticDiffRuns);
   for (const { tone, text, count } of grouped ?? diffRuns(lines, false)) {
     const chunk = el('div', { class: 'diff-line' + tone, text });

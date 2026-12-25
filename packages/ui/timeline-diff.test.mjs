@@ -63,6 +63,27 @@ test('highly fragmented diffs retain every line and bound active coloring as the
   }
 });
 
+test('copy a source range including offscreen chunks and the final newline, without taking over mixed selections', t => {
+  const text = '-old\n+new\n'.repeat(3000);
+  const { scroll, root } = openDiff(t, text);
+  const content = scroll.querySelector('.diff-code-lines');
+  const clipboard = new Map();
+  const range = { commonAncestorContainer: content, toString: () => content.textContent.slice(5) };
+  document.getSelection = () => ({
+    rangeCount: 1, isCollapsed: false, getRangeAt: () => range, toString: () => '+new',
+  });
+  let handled = 0;
+  const copy = () => scroll.dispatchEvent({
+    type: 'copy', clipboardData: { setData: (k, v) => clipboard.set(k, v) }, preventDefault() { handled++; },
+  });
+  copy();
+  assert.equal(clipboard.get('text/plain'), text.slice(5));
+  assert.equal(handled, 1);
+  range.commonAncestorContainer = root;
+  copy();
+  assert.equal(handled, 1);
+});
+
 test('coloring leaves active selection endpoints in place and stops when the file is closed', t => {
   const text = '-old\n+new\n'.repeat(3000);
   const { scroll, root, move, store, render } = openDiff(t, text);

@@ -6,7 +6,7 @@
  * `node --test`. DOM rendering uses `createElement` + `textContent` only
  * (100% safe against XSS and never breaks on unclosed streaming code fences).
  */
-import { el } from './dom.js';
+import { copySourceSelection, el } from './dom.js';
 import { copyIcon, checkIcon, closeIcon, fileTypeIcon } from './icons.js';
 import { attachmentDetails, attachmentKind } from './attachments.js';
 
@@ -534,7 +534,7 @@ function patchOpenCode(code, previous, block) {
 }
 
 function renderCodeBlock(block) {
-  const pre = el('pre', { class: 'md-code-pre' }, codeContent(block));
+  const pre = el('pre', { class: 'md-code-pre', oncopy: copySourceSelection }, codeContent(block));
   const copyBtn = el(
     'button',
     {

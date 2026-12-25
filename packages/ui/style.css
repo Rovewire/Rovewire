@@ -3003,19 +3003,19 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 0 12px;
   white-space: pre;
 }
-.diff-line.is-add {
+:is(.diff-line, .diff-ink).is-add {
   background: rgba(52, 211, 153, 0.14);
   color: var(--shell-add);
 }
-.diff-line.is-del {
+:is(.diff-line, .diff-ink).is-del {
   background: rgba(248, 113, 113, 0.14);
   color: var(--shell-del);
 }
-.diff-line.is-hunk {
+:is(.diff-line, .diff-ink).is-hunk {
   color: var(--shell-hunk);
   background: rgba(56, 189, 248, 0.08);
 }
-.diff-line.is-meta {
+:is(.diff-line, .diff-ink).is-meta {
   color: var(--shell-muted);
 }
 
