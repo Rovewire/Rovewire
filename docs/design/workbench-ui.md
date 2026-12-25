@@ -53,6 +53,13 @@ changing how large paragraphs or fenced blocks are split.
 
 ## Pending work and recovery
 
+An open can be acknowledged before its first history read completes. Keep
+one bind request ID in memory for the Retry button on that selection.
+Recheck the installation, workspace, catalog entry and mode before retrying.
+The service may recover the original receipt. A new selection gets a new ID.
+If the outcome of a create or fork is unknown, ask the user to check the
+catalog before trying again. Never replay either action automatically.
+
 Keep observed model, mode and permission values separate from the optional
 `pendingSettings` in a session snapshot. Only a provider and model ID together
 identify a reasoning target. When a host defers a model change, recheck the

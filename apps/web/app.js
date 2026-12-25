@@ -20,7 +20,7 @@ import { createComposerCandidates } from '../../packages/ui/composer-candidates.
 import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
-import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
+import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
 import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
@@ -500,12 +500,17 @@ async function selectSession(host, action, request, tab) {
     // The previously active session may have finished while its refresh was suspended.
     if (store.activeKey) liveRefresh.request();
     const timedOut = controller?.signal.aborted || err.code === 'timeout';
-    if (opening && (timedOut || err.code === 'outcome_unknown')) {
+    const unknown = timedOut || err.code === 'outcome_unknown' || err.effect === 'unknown';
+    if (opening && unknown) {
       store.notice = {
         kind: 'warn',
-        text: timedOut ? '读取会话超时，可以重试。' : '宿主尚未确认会话是否已打开。可以重试读取。',
-        retry: () => selectSession(host, action, request, tab),
+        text: timedOut ? '读取会话超时，可以重试。' : '尚未读到会话内容，可以重试。',
+        retry: () => {
+          if (gen === store.selectionGen) return selectSession(host, action, request, tab);
+        },
       };
+    } else if (unknown) {
+      store.notice = { kind: 'warn', text: '新建结果尚未确认。请先刷新会话列表，避免重复新建。' };
     } else {
       store.notice = { kind: 'error', text: action + '会话失败：' + err.message };
     }
@@ -693,19 +698,7 @@ function createSession(host, workspaceId) {
 }
 
 function openCatalogSession(item, tab) {
-  return selectSession(item.host, '打开', signal => {
-    if (item.boundKey && (store.sessions.has(item.boundKey) || !item.nativeHandle)) {
-      return transport.getSnapshot(item.boundKey,signal);
-    }
-    if (!item.nativeHandle) throw new Error('缺少会话信息');
-    return transport.bindSession({
-      signal,host: item.host,
-      workspaceId: item.workspaceId,
-      nativeHandle: item.nativeHandle,
-      title: item.title,
-      mode: item.mode,
-    });
-  }, tab);
+  return selectSession(item.host, '打开', createCatalogOpen(store, transport, item), tab);
 }
 
 async function syncActiveSession({ occupancyRetry = false, fromStream = false } = {}) {
@@ -806,8 +799,12 @@ async function handleForkSession() {
     });
     return forked;
   } catch (err) {
-    if (store.activeKey === sourceKey) {
-      setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
+    if (store.activeKey === sourceKey && store.selectionGen === generation) {
+      if (err?.code === 'outcome_unknown' || err?.effect === 'unknown' || err?.code === 'timeout') {
+        setNotice('warn', '分叉结果尚未确认。草稿仍在原会话，请先刷新会话列表。');
+      } else {
+        setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
+      }
     }
     return null;
   } finally {

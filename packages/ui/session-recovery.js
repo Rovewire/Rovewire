@@ -106,6 +106,37 @@ function matches(session, saved, mode) {
     (session.mode === 'read' || (mode === 'continue' && session.mode === 'continue'));
 }
 
+// A bind can succeed before the first history read fails. Keep the original
+// request ID for an explicit retry so the service can look up that receipt.
+// A new catalog selection always starts a separate request.
+export function createCatalogOpen(store, transport, item) {
+  const { host, hostRef, workspaceId, nativeHandle, title, mode, boundKey } = item;
+  const instance = store.status?.instance;
+  const snapshot = boundKey && (store.sessions.has(boundKey) || !nativeHandle);
+  const target = { host, hostRef, workspaceId, nativeHandle, mode };
+  const requestId = snapshot ? undefined : crypto.randomUUID();
+  let attempted = false;
+  return async signal => {
+    if (attempted) {
+      const sameWorkspace = row => row.host === host && row.hostRef === hostRef && row.workspaceId === workspaceId;
+      const workspace = store.catalog?.workspaces?.find(sameWorkspace);
+      const listed = store.catalog?.sessions?.some(row => sameWorkspace(row) && row.mode === mode &&
+        (snapshot ? row.boundKey === boundKey : row.nativeHandle === nativeHandle));
+      if (store.status?.instance !== instance || !retainsAccess(target, store.status) || store.catalogError ||
+          !listed || !workspace || workspace.canRead === false || (mode === 'continue' && workspace.canContinue === false)) {
+        throw Error('会话或工作区已变化，请从列表重新选择。');
+      }
+    }
+    attempted = true;
+    if (!snapshot && !nativeHandle) throw Error('缺少会话信息');
+    const result = snapshot ? await transport.getSnapshot(boundKey, signal) :
+      await transport.bindSession({ host, workspaceId, nativeHandle, title, mode, requestId, signal });
+    if (!matches(result?.session, target, mode) || (snapshot && result.session.key !== boundKey))
+      throw Error('无法确认会话身份，请刷新列表后重新选择。');
+    return result;
+  };
+}
+
 export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate, readLink,
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
@@ -131,6 +162,9 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
 
   function pause() {
     pendingCheck = false;
+    // A Retry button belongs to the interrupted selection, never to the
+    // binding restored when the event stream connects again.
+    if (store.notice?.retry) store.notice = null;
     epoch++;
     cancel(timer);
     checking = false;
@@ -333,6 +367,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
 
   function select() {
     resuming = false;
+    if (store.notice?.retry) store.notice = null;
     if (!store.bindingReady) store.activeKey = null;
     saved = null;
     store.bindingReady = true;

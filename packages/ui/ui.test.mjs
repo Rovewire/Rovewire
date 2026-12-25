@@ -14,7 +14,7 @@ import {
 import { agentKind, agentMark } from './icons.js';
 import { diagnosticsView } from './diagnostics-drawer.js';
 import { workspaceRequest } from './session-launcher.js';
-import { createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
+import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
 import { createHttpTransport } from './transport.js';
 import {
   formatFileReference,
@@ -101,6 +101,74 @@ function recoveryFixture(mode = 'continue', readLink) {
   });
   return { store, original, status, catalog, transport, timers, calls, recovery };
 }
+
+test('manual open retries keep their bind receipt, while fresh selections and recovery start new requests', async t => {
+  const { store, original, catalog } = recoveryFixture();
+  store.catalog = { ...catalog, workspaces: [{ ...original, canRead: true, canContinue: true }] };
+  const transport = createHttpTransport();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/api/sessions/bind');
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) return Response.json({ code: 'outcome_unknown', effect: 'unknown' }, { status: 409 });
+    return Response.json({ session: original });
+  });
+  const open = createCatalogOpen(store, transport, original);
+  await assert.rejects(open(), { code: 'outcome_unknown' });
+  assert.equal(requests.length, 1);
+  assert.deepEqual((await open()).session, original);
+  await createCatalogOpen(store, transport, original)();
+  await transport.bindSession(original);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.ok(requests.every(r => r.requestId));
+  assert.equal(new Set(requests.map(r => r.requestId)).size, 3);
+});
+
+test('an open retry cannot follow a changed grant, catalog entry or service instance', async () => {
+  for (const update of [
+    store => { store.catalog.workspaces[0].canContinue = false; },
+    store => { store.catalog.workspaces[0].canRead = false; },
+    store => { store.catalog.sessions[0].mode = 'read'; },
+    store => { store.catalog.sessions[0].hostRef = 'other'; },
+    store => { store.catalog.sessions.length = 0; },
+    store => { store.status.instance = 'other'; },
+    store => { store.status.connections = { directories: [] }; },
+  ]) {
+    const { store, original, catalog, transport } = recoveryFixture();
+    store.catalog = { ...catalog, workspaces: [{ ...original }] };
+    let calls = 0;
+    transport.bindSession = async () => { calls++; throw Error('timeout'); };
+    const open = createCatalogOpen(store, transport, catalog.sessions[0]);
+    await assert.rejects(open(), /timeout/);
+    update(store);
+    await assert.rejects(open(), /重新选择/);
+    assert.equal(calls, 1);
+  }
+});
+
+test('a catalog selection verifies the returned host, session identity and access ceiling', async () => {
+  const { store, original, transport } = recoveryFixture();
+  const bound = { ...original, boundKey: original.key };
+  transport.getSnapshot = async () => ({ session: { ...original, key: 'unrelated' } });
+  await assert.rejects(createCatalogOpen(store, transport, bound)(), /会话身份/);
+  transport.bindSession = async () => ({ session: original });
+  for (const patch of [{ hostRef: 'other' }, { nativeHandle: 'other' }, { mode: 'read' }]) {
+    await assert.rejects(createCatalogOpen(store, transport, { ...original, ...patch })(), /会话身份/);
+  }
+});
+
+test('recovery and another selection retire only the old open retry', () => {
+  for (const action of ['disconnect', 'select']) {
+    const { store, recovery } = recoveryFixture();
+    store.notice = { kind: 'warn', retry() {} };
+    recovery[action]();
+    assert.equal(store.notice, null);
+    const other = { kind: 'warn', text: 'unconfirmed submission' };
+    store.notice = other;
+    recovery[action]();
+    assert.equal(store.notice, other);
+  }
+});
 
 test('a restarted workbench waits for readiness and rebinds only the original native session', async () => {
   const { recovery, status, transport, store, calls, timers } = recoveryFixture();

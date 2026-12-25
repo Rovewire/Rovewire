@@ -121,8 +121,8 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post('/api/sessions/create', body);
     },
 
-    bindSession({ host, workspaceId, nativeHandle, title, mode, signal }) {
-      return requestJson('POST','/api/sessions/bind', { requestId:crypto.randomUUID(), host, workspaceId, nativeHandle, title, mode },signal);
+    bindSession({ host, workspaceId, nativeHandle, title, mode, signal, requestId = crypto.randomUUID() }) {
+      return requestJson('POST','/api/sessions/bind', { requestId, host, workspaceId, nativeHandle, title, mode },signal);
     },
 
     getSnapshot(sessionKey, signal) {
