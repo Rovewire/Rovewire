@@ -45,6 +45,18 @@ function setup(extra) {
   return { store, session };
 }
 
+test('a locked session uses a short state and never advertises an immediately available continuation', () => {
+  const { store, session } = setup({ mode: 'continue', workspaceId: 'ws', occupancy: 'external_locked',
+    rows: [{ kind: 'user', text: 'question', cursor: '1' }] });
+  store.catalog = { workspaces: [{ workspaceId: 'ws', host: 'test', label: 'project' }] };
+  const sections = contextSections(store);
+  assert.equal(sections.find(section => section.id === 'activity').meta, '外部占用');
+  const details = () => contextSections(store).find(section => section.id === 'details').items;
+  assert.ok(!details().some(item => item.meta === '可续聊'));
+  session.occupancy = 'detached_idle';
+  assert.ok(details().some(item => item.meta === '可续聊'));
+});
+
 function mountedContext(t, data) {
   const { root, doc } = useFakeDom(t);
   const { store, session } = setup(data);

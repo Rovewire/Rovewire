@@ -90,6 +90,13 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// One notice can move between the list, start screen and conversation.
+export function noticeButton(notice) {
+  const action = notice?.retry || notice?.refresh;
+  return action && el('button', { type: 'button', class: 'btn-secondary compact',
+    text: notice.retry ? '重试' : '刷新列表', onclick: action });
+}
+
 // A rendered Selection can omit offscreen chunks under content-visibility,
 // or drop a trailing newline. A Range reads the original text nodes. Only
 // handle a selection wholly within one preformatted source surface.

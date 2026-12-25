@@ -230,6 +230,11 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     store.saveActivePointer(active());
   }
 
+  function revealList() {
+    if (!layout.current.compact) layout.collapse(false);
+    else if (store.narrowView !== 'list') showList();
+  }
+
   function back() {
     if (dismissTransient()) return true;
     if (page) closeDiagnostics();
@@ -312,7 +317,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   return {
     sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics, showDetails,
-    onSelectTab, showList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
+    onSelectTab, showList, revealList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
     toggleSidebar: collapseSidebar,
     get compact() { return layout.current.compact; },
     get fromList() { return nav.entry?.screen.view === 'list'; },

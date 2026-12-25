@@ -195,6 +195,26 @@ function fetchCatalog() {
   return store.bindingReady ? catalogPages.refresh() : recovery.check();
 }
 
+// The service might already have created the session. The only follow-up
+// offered here is a catalog read, never a second create or fork.
+function uncertainSessionChange(host, text) {
+  const warning = { kind: 'warn', text, refresh: async () => {
+    if (store.notice !== warning) return;
+    const pending = { kind: 'info', text: '正在刷新会话列表…' };
+    store.notice = pending;
+    renderAll();
+    const before = store.catalog;
+    if (store.sseConnected) await fetchCatalog();
+    if (store.notice !== pending) return;
+    const ready = store.catalog !== before && !store.catalogError && store.catalog?.hosts?.[host]?.state === 'ready';
+    if (!ready) warning.text = text + ' 列表刷新失败。';
+    store.notice = ready ? null : warning;
+    renderAll();
+    if (ready && !store.settingsOpen) workbench.revealList();
+  } };
+  return warning;
+}
+
 async function loadSessionModels(sessionKey, force = false, page = null) {
   const existing = store.modelCatalog.get(sessionKey);
   if (existing && (existing.loading || (existing.loaded && !force))) return;
@@ -510,7 +530,7 @@ async function selectSession(host, action, request, tab) {
         },
       };
     } else if (unknown) {
-      store.notice = { kind: 'warn', text: '新建结果尚未确认。请先刷新会话列表，避免重复新建。' };
+      store.notice = uncertainSessionChange(host, '新建结果尚未确认，请先核对列表。');
     } else {
       store.notice = { kind: 'error', text: action + '会话失败：' + err.message };
     }
@@ -801,7 +821,7 @@ async function handleForkSession() {
   } catch (err) {
     if (store.activeKey === sourceKey && store.selectionGen === generation) {
       if (err?.code === 'outcome_unknown' || err?.effect === 'unknown' || err?.code === 'timeout') {
-        setNotice('warn', '分叉结果尚未确认。草稿仍在原会话，请先刷新会话列表。');
+        store.notice = uncertainSessionChange(source.host, '分叉结果尚未确认。草稿仍在原会话。');
       } else {
         setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
       }
@@ -893,7 +913,7 @@ async function handleSend(options) {
 async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read') return;
-  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend+'（external_locked）');
+  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend);
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];

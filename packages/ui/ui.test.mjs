@@ -1881,9 +1881,8 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   assert.match(notice.title, /这段对话正在外部应用里进行/);
   assert.match(notice.hint, /请回到外部应用手动停止该会话/);
   assert.match(notice.hint, /重试/);
-  assert.match(notice.independence, /分叉和停止外部旧对话互不影响/);
-  assert.match(notice.independence, /分叉不需要先停/);
-  assert.match(notice.independence, /停了也不影响分叉/);
+  assert.match(notice.independence, /可以直接分叉/);
+  assert.match(notice.independence, /停止原会话也不影响新对话/);
   assert.equal(notice.retryLabel, '重试');
   assert.equal(notice.forkLabel, '分叉');
   assert.equal(notice.canFork, true);
@@ -1903,6 +1902,8 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   assert.equal(readNotice.canFork, false);
   assert.equal(readNotice.independence, '');
   assert.match(readNotice.hint, /只读/);
+  assert.doesNotMatch(occupancyRetryNotice(readOnly).text, /分叉|继续发送/);
+  assert.doesNotMatch(externalLockedCopy.blockedSend, /分叉/);
   assert.deepEqual(occupancyRetryNotice(locked), { kind: 'warn', text: externalLockedCopy.stillLocked });
   assert.equal(occupancyRetryNotice({ ...locked, occupancy: 'detached_idle' }).kind, 'good');
   assert.equal(occupancyRetryNotice({ ...locked, mode: 'read', occupancy: 'detached_idle' }).kind, 'info');
@@ -2191,9 +2192,7 @@ test('conversation view renders the external-locked banner, keeps the draft, and
   const text = root.textContent;
   assert.match(text, /这段对话正在外部应用里进行/);
   assert.match(text, /请回到外部应用手动停止该会话/);
-  assert.match(text, /分叉和停止外部旧对话互不影响/);
-  assert.match(text, /分叉不需要先停/);
-  assert.match(text, /停了也不影响分叉/);
+  assert.ok(text.includes(externalLockedCopy.independence));
   assert.match(text, /Model One · p1/);
   const retry = root.querySelector('#occupancy-retry-btn');
   const fork = root.querySelector('#fork-session-btn');
@@ -2205,6 +2204,21 @@ test('conversation view renders the external-locked banner, keeps the draft, and
   retry.click();
   fork.click();
   assert.deepEqual(calls, ['retry', 'fork']);
+});
+
+test('an uncertain session change offers a catalog read, distinct from retrying an open', t => {
+  const { root } = useFakeDom(t);
+  const store = roomyStore(roomySession());
+  const view = createConversationView(root, {});
+  const calls = [];
+  for (const [key, label] of [['refresh', '刷新列表'], ['retry', '重试']]) {
+    store.notice = { kind: 'warn', text: '尚未确认', [key]: () => calls.push(key) };
+    view.render(store);
+    const action = root.querySelector('.composer-notice button');
+    assert.equal(action.textContent, label);
+    action.click();
+  }
+  assert.deepEqual(calls, ['refresh', 'retry']);
 });
 
 test('external_unknown renders as sendable, has no occupied banner, and shows the fork origin', async t => {

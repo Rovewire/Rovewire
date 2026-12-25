@@ -5,7 +5,7 @@ import {
   loadSidebarFolds, saveSidebarFolds, sessionRowKey, setSidebarGrouping,
 } from './sidebar-model.js';
 import { createSidebarList } from './sidebar-list.js';
-import { el, loadStorageJson, reveal, retirePanel, saveStorageJson } from './dom.js';
+import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
 import {
   agentIcon,
   alertIcon,
@@ -791,10 +791,7 @@ export function createSidebarView(rootEl, callbacks) {
     if (store.notice && store.narrowView === 'list') {
       items.push(el('div', {
         class: 'launch-message mobile-notice', role: store.notice.kind === 'error' ? 'alert' : 'status',
-        text: store.notice.text,
-      }, store.notice.retry && el('button', {
-        type: 'button', class: 'btn-secondary compact', text: '重试', onclick: store.notice.retry,
-      })));
+      }, el('span', { text: store.notice.text }), noticeButton(store.notice)));
     }
     const offline = [];
     const failed = [];

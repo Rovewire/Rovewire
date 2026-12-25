@@ -591,7 +591,7 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
 }
 .launch-heading > svg + h1 { font-size: calc(var(--ui-heading) + 10px); }
 .launch-panel:has(.launch-start[hidden]) h1 { font-size: calc(var(--ui-heading) + 4px); }
-.launch-message:not(.launch-notice) { text-align: center; }
+.launch-message:not(.launch-notice, .mobile-notice) { text-align: center; }
 .start-composer { --action-size: 36px; }
 .start-controls, .start-toolbar, .start-model {
   display: flex;
@@ -946,9 +946,14 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.launch-message button {
-  margin-left: 8px;
+.launch-notice, [data-layout="compact"] .mobile-notice {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
 }
+.launch-message button { flex: none; }
+.launch-notice > span, .mobile-notice > span, .composer-notice-text, .occupancy-notice-body { text-wrap: pretty; }
 .launch-guidance { line-height: 1.6; font-size: var(--ui-text); text-wrap: balance; }
 .launch-guidance-actions {
   display: flex;
@@ -2796,9 +2801,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   .composer-bar .btn-ghost.compact {
     min-height: 36px;
   }
-  .mobile-notice {
-    display: block;
-  }
+  .launch-message button { min-height: 36px; }
   .timeline-column {
     padding-block: 18px 20px;
   }

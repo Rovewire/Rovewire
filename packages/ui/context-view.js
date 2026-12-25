@@ -97,10 +97,20 @@ function planProgress({ session }) {
   };
 }
 
+// Instructions for leaving another application belong beside the composer.
+// A short state here keeps the request heading readable in a narrow pane.
+function turnState(session, index) {
+  if (session.running) return '运行中';
+  if (index.outcome) return index.outcome;
+  if (session.occupancy === 'external_locked') return '外部占用';
+  if (session.occupancy === 'external_unknown') return '未接管';
+  if (session.occupancy === 'detached_idle') return '空闲';
+  return occupancyLabels[session.occupancy];
+}
+
 function activity({ session, store, index }) {
   const status = getSessionStatus({}, session);
-  const waiting = store.cancelling.has(session.key) ? '正在停止' : status.awaiting ? '待处理' :
-    status.running ? '运行中' : index.outcome || (session.occupancy === 'detached_idle' ? '空闲' : occupancyLabels[session.occupancy]);
+  const waiting = store.cancelling.has(session.key) ? '正在停止' : status.awaiting ? '待处理' : turnState(session, index);
   const note = !store.sending.has(session.key) && store.pendingRequests[session.key] && '等待发送回执';
   const items = [];
   if (status.awaiting) items.push({ icon: alertIcon, label: '查看待处理请求', tone: 'warn',
@@ -203,11 +213,11 @@ function details({ store, session, index }) {
     { icon: size => agentIcon(label, size), label,
       meta: !store.sseConnected || !store.bindingReady ? '正在重连' : online ? '已连接' : '未连接',
       target: { tab: 'overview' } },
-    workspace && { icon: folderIcon, label: workspace, meta: session.mode === 'read' ? '只读' : '可续聊' },
+    workspace && { icon: folderIcon, label: workspace, meta: session.mode === 'read' ? '只读' :
+      session.occupancy === 'external_locked' ? '外部占用' : '可续聊' },
     session.model?.model_id && { icon: modelIcon, label: session.model.model_id },
     modeLabel(session) && { icon: modeIcon, label: modeLabel(session), meta: '执行模式' },
-    !index.prompt?.text && { icon: conversationIcon, label: '会话状态',
-      meta: session.running ? '运行中' : index.outcome || occupancyLabels[session.occupancy] || '未报告' },
+    !index.prompt?.text && { icon: conversationIcon, label: '会话状态', meta: turnState(session, index) || '未报告' },
     { icon: pulseIcon, label: '协议与时序', target: { tab: 'session' } },
   ].filter(Boolean);
   return { title: '会话信息', items };

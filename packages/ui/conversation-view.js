@@ -6,7 +6,7 @@ import { IMAGE_INPUT_DISABLED } from './attachments.js';
  * Strictly decoupled from `sidebar-view.js` so narrow/mobile viewports can drill
  * down from full-screen list <-> full-screen conversation via `onBackToList`.
  */
-import { el, retirePanel } from './dom.js';
+import { el, noticeButton, retirePanel } from './dom.js';
 import {
   agentIcon,
   agentKind,
@@ -127,10 +127,6 @@ export function createConversationView(rootEl, callbacks) {
     }
   }
 
-  function retryButton(notice) {
-    return notice?.retry && el('button', { type: 'button', class: 'btn-secondary compact', text: '重试', onclick: notice.retry });
-  }
-
   let launcher;
   function renderEmptyStage(store) {
     if (!launcher) {
@@ -150,8 +146,7 @@ export function createConversationView(rootEl, callbacks) {
     if (store.notice) panel.append(el('div', {
       class: 'launch-message launch-notice',
       role: store.notice.kind === 'error' ? 'alert' : 'status',
-      text: store.notice.text,
-    }, retryButton(store.notice)));
+    }, el('span', { text: store.notice.text }), noticeButton(store.notice)));
   }
 
   function renderQueueBar(session) {
@@ -705,7 +700,7 @@ export function createConversationView(rootEl, callbacks) {
           'div',
           { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
           el('span', { class: 'composer-notice-text', text: store.notice.text }),
-          retryButton(store.notice),
+          noticeButton(store.notice),
           el(
             'button',
             {
@@ -809,7 +804,7 @@ export function createConversationView(rootEl, callbacks) {
     } else if (!canCancel && !isCancelling) {
       const unmanaged = session.occupancy === 'external_unknown' || session.occupancy === 'detached_idle';
       const sendTitle = store.claimedCommand ? '执行命令'
-        : session.occupancy === 'external_locked' ? '外部占用中，请回外部应用停止或分叉'
+        : session.occupancy === 'external_locked' ? occupancyLabels.external_locked
         : unmanaged ? '未接管，发送即续聊'
         : '发送 (Enter)';
       rightActions.push(

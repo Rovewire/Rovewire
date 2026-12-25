@@ -36,12 +36,12 @@ export const occupancyLabels = {
 export const externalLockedCopy = {
   title: '这段对话正在外部应用里进行',
   hint: '请回到外部应用手动停止该会话，然后点「重试」继续。',
-  independence: '分叉和停止外部旧对话互不影响：分叉不需要先停；停了也不影响分叉。',
-  forkTitle: '从最后一条已完成回合分叉出新对话，不改动外部旧对话。',
-  stillLocked: '外部应用仍占用这段对话。请在外部应用停止该会话后重试，或分叉继续。',
+  independence: '可以直接分叉，之后停止原会话也不影响新对话。',
+  forkTitle: '从上一个已完成的回合创建独立对话。',
+  stillLocked: '外部应用仍在使用这段对话。',
   released: '外部占用已解除，可以继续发送。',
-  readOnlyHint: '请回到外部应用手动停止该会话；当前会话为只读。',
-  blockedSend: '外部应用正在使用这段对话。请回到外部应用停止该会话，然后点「重试」；也可以分叉继续。',
+  readOnlyHint: '当前会话为只读。请在外部应用停止该会话后重试。',
+  blockedSend: '请先在外部应用停止这段对话，再点「重试」。',
 };
 
 // A feature may be advertised by the snapshot features array and/or by
@@ -86,20 +86,11 @@ export function occupancyNotice(session) {
 // caller has already installed the fresh snapshot, so this only chooses words.
 export function occupancyRetryNotice(session) {
   if (session?.occupancy === 'external_locked') return { kind: 'warn', text: externalLockedCopy.stillLocked };
-  if (session?.mode === 'read') return { kind: 'info', text: '外部占用已解除；当前会话为只读。' };
+  if (session?.mode === 'read') return { kind: 'info', text: '外部占用已解除，当前会话为只读。' };
   return { kind: 'good', text: externalLockedCopy.released };
 }
 
 export function occupancyHint(session) {
-  switch (session?.occupancy) {
-    case 'external_locked': return '外部占用中，可先写草稿；请回到外部应用停止后点「重试」';
-    case 'external_unknown':
-    case 'detached_idle': return '未接管，发送即续聊';
-    default: return '';
-  }
-}
-
-export function occupancyCompactHint(session) {
   switch (session?.occupancy) {
     case 'external_locked': return '外部占用中，可先写草稿';
     case 'external_unknown':
