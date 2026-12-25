@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConversationView } from './conversation-view.js';
 import { createInteractionView, interactionKey } from './interaction-view.js';
+import { contextSections } from './context-view.js';
+import { focusDockTarget } from './workbench.js';
 import { createStore } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 
@@ -216,4 +218,50 @@ test('elicitation shows the host instructions and sends multi_enum ids as an arr
   select.dispatchEvent({ type: 'change' });
   view.element.querySelector('.btn-primary').click();
   assert.deepEqual(answers[0][2].fields.targets, ['a', 'b']);
+});
+
+test('pending navigation skips ownership and queue confirmations and never activates a claim', t => {
+  const { root, session, store, callbacks, controls } = scenario(t, [request('input', '确认路径')]);
+  const view = createConversationView(root, callbacks);
+  session.notice = '宿主通知';
+  view.render(store);
+  const unrelated = document.createElement('div');
+  unrelated.className = 'interaction-card queue-confirm-card';
+  root.querySelector('.composer-dock-cards').prepend(unrelated);
+  focusDockTarget(root, 'interaction');
+  assert.equal(document.activeElement, root.querySelector('.interactions-stack [data-interaction-id]'));
+  assert.notEqual(document.activeElement, root.querySelector('.interaction-input'));
+  session.pending = [];
+  session.summary.claimable = true;
+  view.render(store);
+  focusDockTarget(root, 'interaction');
+  assert.equal(document.activeElement, root.querySelector('#pending-interactions-btn'));
+  assert.notEqual(document.activeElement.tabIndex, -1);
+  assert.deepEqual(controls, []);
+  session.mode = 'read';
+  view.render(store);
+  focusDockTarget(root, 'interaction');
+  assert.equal(document.activeElement, root.querySelector('.session-ownership'));
+});
+
+test('receipt navigation only appears with the actual enabled lookup in both session modes', t => {
+  const { root, session, store, callbacks } = scenario(t, []);
+  const view = createConversationView(root, callbacks);
+  const receipt = () => contextSections(store).find(section => section.id === 'activity')?.items
+    .find(item => item.target.dock === 'receipt');
+  store.pendingRequests[session.key] = { requestId: 'waiting' };
+  store.sending.add(session.key);
+  view.render(store);
+  assert.equal(receipt(), undefined);
+  assert.equal(root.querySelector('#lookup-btn'), null);
+  store.sending.delete(session.key);
+  for (const mode of ['continue', 'read']) {
+    session.mode = mode;
+    view.render(store);
+    focusDockTarget(root, receipt().target.dock);
+    const lookup = root.querySelector('#lookup-btn');
+    assert.equal(lookup.textContent, '查回执');
+    assert.equal(document.activeElement, lookup);
+    assert.notEqual(lookup.tabIndex, -1);
+  }
 });

@@ -2,6 +2,22 @@ import { hasContext } from './context-view.js';
 import { createWorkbenchLayout, present } from './workbench-layout.js';
 import { bindBackGesture, createLayerHistory } from './workbench-navigation.js';
 
+// The queue confirmation and session controls share the same dock. Only
+// the pending stack contains requests, and focusing it must not start an IME.
+export function focusDockTarget(chat, target) {
+  let node;
+  if (target === 'interaction') {
+    node = [...chat.querySelectorAll('.interactions-stack [data-interaction-id]')].find(card => !card.inert)
+      ?? chat.querySelector('#pending-interactions-btn');
+    if (node?.disabled) node = node.closest('.session-ownership');
+  } else if (target === 'queue') node = chat.querySelector('#queue-panel');
+  else if (target === 'receipt') node = chat.querySelector('#lookup-btn');
+  if (!node) return;
+  if (node.tagName !== 'BUTTON') node.tabIndex = -1;
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block: 'nearest' });
+}
+
 // Layout decisions and browser navigation share the mounted views. The
 // session controller still owns binding, recovery and link authorization.
 export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics,
@@ -202,13 +218,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       if (store.mainTab !== 'chat') return;
     }
     if (target.dock) {
-      const selector = { interaction: '.interaction-card, .session-ownership', queue: '.queue-card', receipt: '#lookup-btn' };
-      const node = chat.querySelector(selector[target.dock]);
-      if (node) {
-        node.tabIndex = -1;
-        node.focus({ preventScroll: true });
-        node.scrollIntoView({ block: 'nearest' });
-      }
+      focusDockTarget(chat, target.dock);
     } else if (!conversation.locateEvent(target)) {
       conversation.scrollToBottom();
     }

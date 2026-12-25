@@ -725,7 +725,7 @@ export function createConversationView(rootEl, callbacks) {
           el('div', { class: 'composer-bar' },
             renderPermissionsControl(session, store),
             el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
-            pendingReq && el('button', { class: 'btn-ghost compact', type: 'button', text: '查回执',
+            pendingReq && el('button', { id: 'lookup-btn', class: 'btn-ghost compact', type: 'button', text: '查回执',
               onclick: () => callbacks.onLookupPending?.() }),
             el('button', { id: 'recheck-btn', class: 'btn-secondary composer-circle-btn', type: 'button',
               title: '重新检查', 'aria-label': '重新检查', disabled: store.selectingSession,

@@ -218,7 +218,7 @@ export function createInteractionView(callbacks) {
       (claim ? ops?.['interaction.claim']?.enabled !== false : Boolean(session.controls?.can_respond));
     const label = !canRead ? '只读待答' : claim ? '接手作答' : '查看待答';
     return el('button', {
-      class: 'btn-secondary', type: 'button', disabled: !canRead,
+      id: 'pending-interactions-btn', class: 'btn-secondary', type: 'button', disabled: !canRead,
       text: count == null ? label : label + ' · ' + count,
       onclick: () => callbacks.onControl?.(session.key, 'pending'),
     });

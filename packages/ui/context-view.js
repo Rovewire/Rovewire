@@ -85,7 +85,7 @@ function activity({ session, store, index }) {
   const status = getSessionStatus({}, session);
   const waiting = store.cancelling.has(session.key) ? '正在停止' : status.awaiting ? '待处理' :
     status.running ? '运行中' : index.outcome || (session.occupancy === 'detached_idle' ? '空闲' : occupancyLabels[session.occupancy]);
-  const note = store.pendingRequests[session.key] && '等待发送回执';
+  const note = !store.sending.has(session.key) && store.pendingRequests[session.key] && '等待发送回执';
   const items = [];
   if (status.awaiting) items.push({ icon: alertIcon, label: '查看待处理请求', tone: 'warn',
     meta: status.pendingCount || '', target: { dock: 'interaction' } });
