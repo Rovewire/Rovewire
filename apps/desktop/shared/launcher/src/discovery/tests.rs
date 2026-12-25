@@ -588,6 +588,10 @@ fn qoder_dispatcher_uses_the_active_copy_instead_of_retained_downloads() {
         let active = bin.join(format!("{command}.exe"));
         let shim = root.join("entry").join(format!("{alias}.cmd"));
         put(&shim, "not executed");
+        let other = if command == "qodercli" { "qoderclicn.exe" } else { "qodercli.exe" };
+        let wrong = bin.join(other);
+        cli(&wrong);
+        assert!(scan(&f, Some(&wrong)).is_empty());
         cli(&retained);
         put(&bin.join("version.txt"), "1.2.10");
         assert!(f.find("qoder", &[], Some(&shim)).is_empty());
@@ -793,6 +797,24 @@ fn selected_installations(f: &Fixture) {
         let version = f.path("profile/.kimi-code/bin/kimi-2.10.2.exe");
         cli(&version);
         expect(&version, "kimi-code", "native", &version);
+
+        let repo = f.path("checkout");
+        let hermes = repo.join(".hermes/bin/hermes.exe");
+        cli(&hermes);
+        put(&repo.join("hermes_cli/main.py"), "# launcher");
+        put(
+            &repo.join("pyproject.toml"),
+            "[project]\nname='hermes-agent'\nversion='1.0.6'\n[project.scripts]\nhermes='hermes_cli.main:main'\n",
+        );
+        expect(&hermes, "hermes", "native", &hermes);
+
+        let edition = f.path("profile/.qoder-cn");
+        let shim = edition.join("entry/qodercn.cmd");
+        let active = edition.join("bin/qoderclicn/qoderclicn.exe");
+        put(&shim, "not executed");
+        cli(&active);
+        cli(&edition.join("bin/qoderclicn/qoderclicn-1.2.9.exe"));
+        expect(&shim, "qoder", "native", &active);
 
         let prefix = f.path("npm/node_modules");
         let wrapper = prefix.join("cline");

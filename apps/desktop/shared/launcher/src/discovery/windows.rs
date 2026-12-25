@@ -216,7 +216,10 @@ fn release_number(file: &Path, command: &str) -> Option<[u32; 3]> {
 fn qoder_entry<'a>(scope: Scope<'_>, picked: &'a Path, actual: &'a Path) -> Option<&'a Path> {
     let dir = picked.parent()?;
     let name = picked.file_name()?.to_str()?;
-    let home = dir.parent().filter(|bin| same(bin, "bin")).and_then(Path::parent);
+    let home = dir
+        .parent()
+        .filter(|bin| same(bin, "bin"))
+        .and_then(Path::parent);
     let command = match home {
         Some(home) if same(home, ".qoder") => "qodercli",
         Some(home) if same(home, ".qoder-cn") => "qoderclicn",
@@ -289,7 +292,11 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             };
             selected
         } else {
-            if !path.file_name().and_then(|n| n.to_str()).is_some_and(|name| same(&entry, name)) {
+            if !path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| same(&entry, name))
+            {
                 return;
             }
             entry.as_path()
