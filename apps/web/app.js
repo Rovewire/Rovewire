@@ -1777,6 +1777,7 @@ function dismissTransient() {
     else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
     return true;
   }
+  if (conversationView.backFromLauncher()) return true;
   if (store.trigger.open || candidates.pending) closeTriggerMenu();
   else if (store.pendingModelConfirm) cancelModelConfirmation();
   else if (store.modelPopoverOpen && store.effortModel) showEfforts(null);

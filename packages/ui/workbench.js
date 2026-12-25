@@ -271,7 +271,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (store.settingsOpen) return settings.page ? settingsRoot.querySelector('.settings-detail-pane') : settingsRoot;
     if (overlay) return inspector;
     if (store.mainTab !== 'chat') return root.querySelector('#conversation-inspection');
-    if (store.narrowView === 'conversation') return root.querySelector('.workbench-stage');
+    if (store.narrowView === 'conversation') {
+      const subpage = chat.querySelector('.empty-stage:has(.launch-start[hidden])');
+      return subpage || root.querySelector('.workbench-stage');
+    }
   }
   bindBackGesture(root, gesturePage, back);
 

@@ -1059,5 +1059,10 @@ export function createConversationView(rootEl, callbacks) {
     return transcript?.locateEvent(target) ?? false;
   }
 
-  return { render, renderLive, renderTrigger, beginSelection, refreshSessionHint, refreshModel, focusComposer, getTextarea, scrollToBottom, locateMessage, locateEvent };
+  function backFromLauncher() {
+    return Boolean(launcher && !launcher.root.closest('[inert], [hidden]') && launcher.goBack());
+  }
+
+  return { render, renderLive, renderTrigger, beginSelection, refreshSessionHint, refreshModel, focusComposer,
+    getTextarea, scrollToBottom, locateMessage, locateEvent, backFromLauncher };
 }
