@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutFor } from './workbench-layout.js';
-import { contextSections, hasContext, indexContext } from './context-view.js';
+import { contextSections, createContextView, hasContext, indexContext } from './context-view.js';
 import { createStore } from './state.js';
+import { useFakeDom } from './test-dom.mjs';
 
 const context = { session: true, useful: true };
 
@@ -42,6 +43,87 @@ function setup(extra) {
   store.sessions.set('key', session);
   return { store, session };
 }
+
+function mountedContext(t, data) {
+  const { root, doc } = useFakeDom(t);
+  const { store, session } = setup(data);
+  const locations = [];
+  const view = createContextView({ onLocate: target => locations.push(target) });
+  const panel = view.render({ sessions: new Map() });
+  panel.insertBefore = (node, next) => next ? next.before(node) : panel.append(node);
+  root.setAttribute('role', 'tabpanel');
+  root.tabIndex = 0;
+  root.append(panel);
+  const render = () => view.render(store);
+  return { root, doc, store, session, render, locations };
+}
+
+test('a new live tool does not redirect keyboard activation of an earlier call', t => {
+  const call = { callId: 'a', name: 'read', status: 'running' };
+  const { doc, root, session, render, locations } = mountedContext(t, { liveTools: [call] });
+  render().querySelector('#context-items-tools button').focus();
+  session.liveTools = [{ ...call, callId: 'b' }];
+  session.rows = [{ ...call, kind: 'tool', status: 'completed', cursor: '7' }];
+  render();
+  doc.activeElement.click();
+  assert.deepEqual(locations, [{ callId: 'a', cursor: '7' }]);
+  session.rows = [];
+  render();
+  assert.equal(doc.activeElement.getAttribute('aria-controls'), 'context-items-tools');
+  session.liveTools = [];
+  render();
+  assert.equal(doc.activeElement, root);
+});
+
+test('a refreshed summary preserves focus on the same file, never the previous file index', t => {
+  const { doc, store, render, locations } = mountedContext(t, {
+    features: ['changes.summary'], rows: [{ kind: 'event', eventKey: 'workspace.changes', cursor: '8' }],
+  });
+  const files = [{ file_id: 'a', path: '/one/index.js' }, { file_id: 'b', path: '/two/index.js' }];
+  store.changesCache.set('key:8', { availability: 'available', data: { files } });
+  render().querySelector('#context-items-changes button').focus();
+  files.reverse();
+  render();
+  doc.activeElement.click();
+  assert.equal(locations[0].fileIndex, 1);
+  files[1] = { file_id: 'c', path: '/one/index.js' };
+  render();
+  assert.equal(doc.activeElement.getAttribute('aria-controls'), 'context-items-changes');
+});
+
+test('tools grouping control keeps focus when a new call inserts a pagination button', t => {
+  const rows = ['read', 'read', 'edit', 'build', 'check', 'list'].map((name, i) => ({
+    kind: 'tool', name, callId: 'call' + i, cursor: String(i), status: 'completed',
+  }));
+  const { doc, session, render } = mountedContext(t, { rows });
+  render().querySelector('#context-items-tools .context-more').focus();
+  session.liveTools = [{ callId: 'new', name: 'search', status: 'running' }];
+  render();
+  assert.equal(doc.activeElement.textContent, '按执行顺序查看');
+  doc.activeElement.click();
+  assert.equal(doc.activeElement.textContent, '按工具归纳');
+});
+
+test('outputs from one message have distinct keyboard targets even with the same cursor', t => {
+  const media = ['draft.md', 'report.md'].map(name => ({
+    type: 'file', availability: 'available', resourceId: name, name,
+  }));
+  const { doc, render, session } = mountedContext(t, { rows: [{ kind: 'assistant', cursor: '9', media }] });
+  render().querySelector('#context-items-outputs button').focus();
+  session.rows = [{ kind: 'assistant', cursor: '9', media: [...media].reverse() }];
+  render();
+  assert.match(doc.activeElement.textContent, /draft\.md/);
+});
+
+test('plan pagination gives keyboard and assistive technology a focusable first new step', t => {
+  const items = Array.from({ length: 8 }, (_, i) => ({ text: 'Step ' + i, state: 'pending' }));
+  const { doc, render } = mountedContext(t, { plan: { items } });
+  const more = render().querySelector('#context-items-plan .context-more');
+  more.focus();
+  more.click();
+  assert.match(doc.activeElement.textContent, /Step 6/);
+  assert.equal(doc.activeElement.tabIndex, -1);
+});
 
 test('show only a complete host plan and keep the next step visible in long plans', () => {
   const { store, session } = setup({});

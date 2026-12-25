@@ -110,7 +110,8 @@ function changedFiles({ store, session, index }) {
       const path = neat(f.display) || neat(f.path);
       if (!path) continue;
       items.push({ icon: diffIcon, label: path.split(/[\\/]/).pop() || path, title: path,
-        added: f.added, deleted: f.deleted, target: { seq, fileIndex, cursor } });
+        added: f.added, deleted: f.deleted, target: { seq, fileIndex, cursor },
+        focusKey: [seq, f.file_id, neat(f.path) || path] });
     }
     // A file may be edited in several turns. Never sum unrelated snapshots.
     total = { added: data.added, deleted: data.deleted, partial: data.has_more === true };
@@ -169,11 +170,11 @@ function resources({ store, index }, output) {
     if (output !== generated) continue;
     const info = attachmentDetails(item, store.inbox);
     if (!info.unavailable) items.push({ icon: size => fileTypeIcon(info.type, size),
-      label: info.name, meta: info.size, target: { cursor } });
+      label: info.name, meta: info.size, target: { cursor }, focusKey: ['resource', item.resourceId] });
   }
   if (!output) for (const { file, cursor } of index.references.values()) {
     items.push({ icon: size => fileTypeIcon(file.fileKind, size), label: file.shortName,
-      title: file.fullPath, meta: file.lineLabel, target: { cursor } });
+      title: file.fullPath, meta: file.lineLabel, target: { cursor }, focusKey: ['reference', file.fullPath] });
   }
   if (items.length) return { title: output ? '输出内容' : '附件与引用', meta: items.length, items };
 }
@@ -228,16 +229,21 @@ export function createContextView({ onLocate }) {
   const detailed = new Set();
   let key;
   const rendered = new Map();
+  // A live call can gain a cursor and a file can move to a new index.
+  // Keep stable identities in memory, never in DOM attributes.
+  const focusKeys = new WeakMap();
 
   function row(item) {
     const action = item.target && (event => onLocate(item.target, event.currentTarget));
-    return el(action ? 'button' : 'div', {
+    const node = el(action ? 'button' : 'div', {
       class: 'context-row' + (item.description ? ' is-description' : ''),
       type: action ? 'button' : undefined, title: item.title || item.label, onclick: action,
       dataset: { tone: item.tone },
     }, item.kind ? toolIcon(item.kind) : item.icon?.(16), item.status && el('span', { class: 'sr-only', text: item.status }),
       el('bdi', { class: 'context-label' }, item.label,
       item.operation && el('span', { class: 'context-operation', text: item.operation })), counts(item));
+    if (action) focusKeys.set(node, JSON.stringify(item.focusKey ?? item.target.callId ?? item.target));
+    return node;
   }
 
   function sectionView(section) {
@@ -255,16 +261,21 @@ export function createContextView({ onLocate }) {
       const first = body.querySelectorAll('.context-row').length;
       limits.set(id, first + 20);
       display();
-      body.children[first]?.focus({ preventScroll: true });
+      const added = body.children[first];
+      if (!added) return toggle.focus();
+      if (added.tagName !== 'BUTTON') added.tabIndex = -1;
+      added.focus();
     } });
     const mode = grouped && el('button', { class: 'context-more', type: 'button', onclick: () => {
       if (detailed.has(id)) detailed.delete(id);
       else detailed.add(id);
       limits.delete(id);
       display();
-      mode.focus({ preventScroll: true });
+      mode.focus();
       reveal(body, 'translateY(-3px)', true);
     } });
+    focusKeys.set(more, 'more');
+    if (mode) focusKeys.set(mode, 'mode');
     function display() {
       body.hidden = folded.has(id);
       toggle.setAttribute('aria-expanded', String(!body.hidden));
@@ -295,6 +306,9 @@ export function createContextView({ onLocate }) {
     const sections = contextSections(store);
     const ids = new Set(sections.map(s => s.id));
     for (const [id, record] of rendered) if (!ids.has(id)) {
+      if (record.node.contains(document.activeElement)) {
+        panel.closest('[role="tabpanel"]')?.focus({ preventScroll: true });
+      }
       record.node.remove();
       rendered.delete(id);
     }
@@ -304,11 +318,17 @@ export function createContextView({ onLocate }) {
       const signature = id === 'tools' ? section.items : JSON.stringify(section);
       if (previous?.signature === signature) continue;
       const node = sectionView(section);
-      const focus = previous?.node.contains(document.activeElement) &&
-        [...previous.node.querySelectorAll('button')].indexOf(document.activeElement);
+      const focused = previous?.node.contains(document.activeElement) && document.activeElement;
+      const visible = focused && focused.matches(':focus-visible');
       if (previous) previous.node.replaceWith(node);
       else panel.insertBefore(node, panel.children[i] || null);
-      if (Number.isInteger(focus)) node.querySelectorAll('button')[focus]?.focus({ preventScroll: true });
+      if (focused) {
+        const focusKey = focusKeys.get(focused);
+        const matches = focusKey
+          ? [...node.querySelectorAll('button')].filter(button => focusKeys.get(button) === focusKey) : [];
+        const target = matches.length === 1 ? matches[0] : node.querySelector('.context-toggle');
+        target.focus({ preventScroll: !visible });
+      }
       if (!previous && panel.isConnected) reveal(node, 'translateY(5px)', true);
       rendered.set(id, { signature, node });
     }
