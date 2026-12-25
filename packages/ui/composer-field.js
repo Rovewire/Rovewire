@@ -12,6 +12,45 @@ function fileChip(session, file, media, callbacks) {
     }, closeIcon(11)));
 }
 
+// Menus may be rebuilt after a catalog response or a session update. Recover
+// the actual choice, never the button at the same position in a changed list.
+export function restoreToolbarFocus(previous, host, menu) {
+  if (!previous || previous.isConnected) return;
+  const byId = id => id && document.getElementById(id);
+  const { modelId, provider, effort, permId, sendMode } = previous.dataset;
+  const target = byId(previous.id) || [...(menu?.querySelectorAll('button') || [])].find(button => {
+    const item = button.dataset;
+    if (permId != null) return item.permId === permId;
+    if (sendMode != null) return item.sendMode === sendMode;
+    if (effort != null) return item.effort === effort;
+    return modelId != null && item.modelId === modelId && item.provider === provider;
+  });
+  const fallback = permId != null ? 'permissions-selector-btn'
+    : sendMode != null ? 'send-options-btn'
+    : previous.closest('.model-thinking-group, .model-popover') ? 'model-selector-btn' : null;
+  const next = target && !target.disabled ? target : byId(fallback);
+  if (next && host.contains(next) && !next.closest('[hidden], [inert]')) next.focus({ preventScroll: true });
+}
+
+export function navigatePicker(event) {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+      !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const panel = event.currentTarget.querySelector('.popover-panel');
+  if (!panel || (event.target !== panel.previousElementSibling && !panel.contains(event.target))) return;
+  const list = event.target.closest('.model-picker, .model-levels')
+    || panel.querySelector('.model-levels') || panel;
+  const options = [...list.querySelectorAll('button:not(:disabled)')];
+  if (!options.length) return;
+  const current = options.indexOf(event.target);
+  const last = options.length - 1;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
+    : event.key === 'ArrowUp' ? (current <= 0 ? last : current - 1)
+    : (current >= last ? 0 : current + 1);
+  event.preventDefault();
+  options[next].focus({ preventScroll: true });
+  options[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 // Keep one native editor per active session. In particular, never reparent it
 // to make room for a notice, attachment, permission change or streaming turn.
 // A detached textarea loses its composition, selection direction and undo stack.

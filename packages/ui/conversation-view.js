@@ -25,7 +25,7 @@ import {
   stopIcon,
 } from './icons.js';
 import { createMessageMedia } from './markdown.js';
-import { createComposerField } from './composer-field.js';
+import { createComposerField, navigatePicker, restoreToolbarFocus } from './composer-field.js';
 import { composerText } from './session-actions.js';
 import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
@@ -430,6 +430,7 @@ export function createConversationView(rootEl, callbacks) {
         'button',
         {
           id: 'permissions-selector-btn',
+          'aria-haspopup': 'menu', 'aria-controls': popover ? 'permissions-popover' : null,
           'aria-label': `权限预设：${currentLabel}`,
           class: `btn-ghost compact model-capsule${store.permissionsPopoverOpen ? ' is-active' : ''}`,
           type: 'button',
@@ -529,7 +530,7 @@ export function createConversationView(rootEl, callbacks) {
             },
           },
           el('button', {
-            class: 'popover-option model-back', type: 'button', title: '返回模型列表',
+            id: 'model-back-btn', class: 'popover-option model-back', type: 'button', title: '返回模型列表',
             onclick: () => callbacks.onShowEfforts?.(null),
           }, backIcon(16), el('span', { class: 'popover-option-title', text: detail.name || detail.model_id })),
           el('div', { class: 'popover-label', text: '思考等级' }),
@@ -541,7 +542,7 @@ export function createConversationView(rootEl, callbacks) {
           value === detail.default_effort && el('span', { class: 'model-level-label', text: '默认' }),
           value === selected && checkIcon(15))),
           detail !== current && el('button', {
-            class: 'popover-option model-only', type: 'button', text: '仅切换模型', onclick: () => choose(),
+            id: 'model-only-btn', class: 'popover-option model-only', type: 'button', text: '仅切换模型', onclick: () => choose(),
           }));
         }
         const canLoadMore = Boolean(modelState?.hasMore && modelState.next);
@@ -595,7 +596,7 @@ export function createConversationView(rootEl, callbacks) {
               !disabled && levels && chevronIcon(13));
             }),
             canLoadMore && el('button', {
-              class: 'popover-option', type: 'button', text: modelState.error ? '重试加载更多' : '加载更多模型',
+              id: 'more-models-btn', class: 'popover-option', type: 'button', text: modelState.error ? '重试加载更多' : '加载更多模型',
               onclick: () => callbacks.onMoreModels?.(session.key, modelState.next),
             })),
           modelState?.failures?.length > 0 &&
@@ -771,9 +772,10 @@ export function createConversationView(rootEl, callbacks) {
           onclick: e => { e.stopPropagation(); callbacks.onToggleSendPopover?.(); },
         }, chevronIcon(15, 'is-open')),
         mode && hasChoice && store.sendPopoverOpen && el('div', {
-          class: 'popover-panel send-options', 'aria-label': '发送方式', role: 'group',
+          id: 'send-popover', class: 'popover-panel send-options', 'aria-label': '发送方式', role: 'group',
         }, ...[[title, 'Enter'], [labelFor(alternate), 'Ctrl + Enter']].map(([text, shortcut], index) =>
           el('button', { class: 'popover-option', type: 'button', disabled,
+            dataset: { sendMode: index ? alternate : mode },
             onclick: () => callbacks.onSend?.(index === 1) }, text, el('kbd', { text: shortcut })))),
         el('button', {
           id: 'queue-send-btn', class: 'btn-primary composer-circle-btn', type: 'button', disabled,
@@ -808,7 +810,7 @@ export function createConversationView(rootEl, callbacks) {
 
     const bottomBar = el(
       'div',
-      { class: 'composer-bar' },
+      { class: 'composer-bar', onkeydown: navigatePicker },
       el(
         'div',
         { class: 'composer-bar-left' },
@@ -990,17 +992,19 @@ export function createConversationView(rootEl, callbacks) {
     ].filter(Boolean));
     dockCardsHostEl.hidden = !dockStatus.childElementCount && interactions.element.hidden;
 
-    if (!switchingSession && !store.modelPopoverOpen && !store.permissionsPopoverOpen && !store.sendPopoverOpen) {
-      retirePanel(composerHostEl.querySelector('.composer-bar .popover-panel'), document.body);
+    const focused = document.activeElement;
+    const focus = !switchingSession && focused?.tagName === 'BUTTON' &&
+      composerHostEl.contains(focused) && focused.closest('.composer-bar') && focused;
+    const priorMenu = !switchingSession && composerHostEl.querySelector('.composer-bar .popover-panel');
+    if (priorMenu && !store.modelPopoverOpen && !store.permissionsPopoverOpen && !store.sendPopoverOpen) {
+      retirePanel(priorMenu, document.body);
     }
     composerObserver?.disconnect();
     // The scope confirmation replaces both panels temporarily. Keep the two
     // scroll positions separate and discard them on close or session change.
-    const previous = composerHostEl.querySelector('#model-popover');
+    const previous = priorMenu?.id === 'model-popover' ? priorMenu : null;
+    const menuScroll = !previous && priorMenu ? priorMenu.scrollTop : 0;
     const preserve = store.modelPopoverOpen && !switchingSession;
-    const focused = document.activeElement;
-    const focus = !switchingSession && focused?.tagName === 'BUTTON' &&
-      composerHostEl.contains(focused) && focused.closest('.model-thinking-group') && focused;
     modelScroll = preserve ? previous?.querySelector('.model-picker')?.scrollTop ?? modelScroll : 0;
     effortScroll = preserve && store.effortModel === effortOwner
       ? previous?.querySelector('.model-levels')?.scrollTop ?? effortScroll : 0;
@@ -1008,19 +1012,17 @@ export function createConversationView(rootEl, callbacks) {
     const hadLevels = previous?.querySelector('.model-levels') || previous?.role === 'alertdialog';
     const composer = renderComposer(session, store);
     // Replacing the composer is not a new entrance for an already visible menu.
-    if (preserve && previous) {
-      const menu = composer.querySelector('#model-popover');
-      menu?.classList.add('is-retained');
-      if (hadLevels) {
-        menu?.querySelector('.model-levels')?.classList.add('is-retained');
-      }
-    }
     if (composerHostEl.firstElementChild !== composer) composerHostEl.replaceChildren(composer);
 
     if (textareaEl) {
       renderTrigger(store);
       const menu = composerHostEl.querySelector('.composer-bar .popover-panel');
       if (menu) {
+        if (menu.id === priorMenu?.id) {
+          menu.classList.add('is-retained');
+          if (hadLevels) menu.querySelector('.model-levels')?.classList.add('is-retained');
+          if (menuScroll) menu.scrollTop = menuScroll;
+        }
         placePicker();
         composerObserver ??= new ResizeObserver(placePicker);
         composerObserver.observe(menu);
@@ -1031,13 +1033,7 @@ export function createConversationView(rootEl, callbacks) {
       const levels = menu?.querySelector('.model-levels');
       if (picker) picker.scrollTop = modelScroll;
       if (levels) levels.scrollTop = effortScroll;
-      if (focus) {
-        const target = focus.id ? document.getElementById(focus.id)
-          : [...(menu?.querySelectorAll('.model-option, .effort-option') || [])].find(button =>
-              button.dataset.modelId === focus.dataset.modelId && button.dataset.provider === focus.dataset.provider &&
-              button.dataset.effort === focus.dataset.effort);
-        (target || composerHostEl.querySelector('#model-selector-btn'))?.focus({ preventScroll: true });
-      }
+      restoreToolbarFocus(focus, composerHostEl, menu);
     }
 
     transcript.afterLayout(switchingSession);

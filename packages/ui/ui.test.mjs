@@ -2208,6 +2208,44 @@ test('a list-only permission catalog works without snapshot presets and respects
   assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：宿主管理');
 });
 
+test('composer focus follows the permission and send mode through catalog and session changes', t => {
+  const { root, doc } = useFakeDom(t);
+  const view = createConversationView(root, {});
+  const permissions = { current: 'read', live: true,
+    items: ['read', 'edit', 'auto'].map(id => ({ id, label: id, selectable: true })) };
+  const session = roomySession({ occupancy: 'detached_idle', permissions, running: false });
+  const store = roomyStore(session);
+  view.render(store);
+  root.querySelector('#permissions-selector-btn').focus();
+  store.permissionsPopoverOpen = true;
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelector('#permissions-selector-btn'));
+  root.querySelectorAll('.perm-option')[1].focus();
+  root.querySelector('#permissions-popover').scrollTop = 85;
+  permissions.items.reverse();
+  permissions.items.shift();
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelectorAll('.perm-option')[0]);
+  assert.equal(root.querySelector('#permissions-popover').scrollTop, 85);
+  permissions.items.shift();
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelector('#permissions-selector-btn'));
+  store.permissionsPopoverOpen = false;
+  Object.assign(session, { running: true, occupancy: 'managed_active',
+    controls: { can_steer: true, can_cancel: true }, submitModes: ['start', 'queue', 'steer'] });
+  store.drafts[session.key] = '稿';
+  store.sendPopoverOpen = true;
+  view.render(store);
+  root.querySelectorAll('.send-options button')[1].focus();
+  session.runningEnterMode = 'steer';
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelectorAll('.send-options button')[0]);
+  assert.equal(doc.activeElement.dataset.sendMode, 'steer');
+  view.getTextarea().focus();
+  view.render(store);
+  assert.equal(doc.activeElement, view.getTextarea());
+});
+
 test('shield explains unsupported permissions without offering a switch', t => {
   const {root} = useFakeDom(t);
   const view = createConversationView(root,{});

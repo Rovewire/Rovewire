@@ -2878,7 +2878,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .composer-bar .model-levels:not(.is-retained) {
   animation: rw-tier1-in var(--dur-tier1-in) var(--ease-tier1);
 }
-.model-popover.is-retained { animation: none; }
+.composer-bar .popover-panel.is-retained { animation: none; }
 .model-picker .popover-option:focus-visible, .model-levels .popover-option:focus-visible { outline-offset: -2px; }
 .model-levels .model-only { margin-top: 4px; color: var(--text-secondary); }
 .model-popover.is-stacked .model-picker:has(+ .model-levels) { display: none; }
