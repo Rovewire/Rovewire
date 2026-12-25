@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicJson as json } from './layout.mjs';
-import {directoryRetries,inventoryDirectories,migrateDirectoryPins,pickedDirectory,restoredDirectory,sameDirectoryPath,
+import {directoryRetries,inventoryDirectories,migrateDirectoryPins,pickedDirectory,restoredDirectory,sameDirectoryPath,validDirectoryPin,workspacePath,
   settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
 import { development, common, gatewayDir, here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
@@ -212,6 +212,11 @@ function sameInstallation(saved,fresh) {
     saved.entry_path.replaceAll('/','\\')===fresh.entry_path.replaceAll('/','\\');
 }
 
+function pickerRecords(prefs) {
+  const rows=prefs.directories??Object.values(prefs.grants??{}).filter(Array.isArray).flat();
+  return Array.isArray(rows)?rows:[];
+}
+
 // Connections are the commit record. After a process loss the old owner pipes
 // are gone. Recreate only committed selections, never replay an unfinished B.
 export class ManagedConnections {
@@ -239,20 +244,35 @@ export class ManagedConnections {
     desktop.socket?.once('close',()=>clearTimeout(this.monitor));
     const prefs=settings();
     // Migrate explicit legacy picker grants only, never development roots.
-    const saved=prefs.directories??Object.values(prefs.grants??{}).flat();
-    const identities=new Set();
+    const identities=new Set(),ids=new Set(),reservedPaths=[],saved=[];
     this.retriedDirectories=new WeakSet();
     this.legacyPins=new WeakSet();
-    for(const item of saved){
-      if(!item?.workspace_id||typeof item.path!=='string')continue;
-      // POSIX mounts can be remote too. Restore the saved binding without I/O
-      // and keep it out of every launch until asynchronous validation succeeds.
-      const entry=restoredDirectory(item);
-      if(entry.identity&&identities.has(entry.identity))continue;
-      if(entry.identity!==item.identity)this.legacyPins.add(entry);
-      identities.add(entry.identity);
-      this.directories.push(entry);
+    for(const item of pickerRecords(prefs)){
+      if(typeof item?.workspace_id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,255}$/.test(item.workspace_id)||
+         typeof item.path!=='string'||!item.path)continue;
+      // Validate syntax before reserving IDs. A malformed path must not
+      // shadow a valid record. Parsing a saved UNC name never contacts it.
+      const win=process.platform==='win32'||/^(?:[\\/]{2}|[a-z]:[\\/])/i.test(item.path);
+      try { workspacePath(item.path,win); } catch { continue; }
+      const entry=restoredDirectory(item,win);
+      if(entry.identity!==undefined){
+        if(!validDirectoryPin(entry)||identities.has(entry.identity)||ids.has(entry.workspace_id))continue;
+        if(entry.identity!==item.identity)this.legacyPins.add(entry);
+        identities.add(entry.identity);
+        ids.add(entry.workspace_id);
+        reservedPaths.push(entry.path);
+      }
+      saved.push(entry);
     }
+    // An older per-agent copy must never claim an existing ID or adopt a
+    // replacement at a pinned path, even when the pinned volume is offline.
+    this.directories=saved.filter(entry=>{
+      if(entry.identity)return true;
+      if(ids.has(entry.workspace_id)||reservedPaths.some(path=>sameDirectoryPath(path,entry.path)))return false;
+      ids.add(entry.workspace_id);
+      reservedPaths.push(entry.path);
+      return true;
+    });
     this.rows = this.read('installations',[]);
     this.connections = this.read('connections',{});
     this.updates=new AdapterUpdates(this,agentNames);
@@ -584,7 +604,7 @@ export class ManagedConnections {
     }
   }
   grants(items=this.directories) {
-    return items.filter(d=>!d.offline).map(({workspace_id,path})=>({
+    return items.filter(d=>d.identity&&!d.offline).map(({workspace_id,path})=>({
       workspace_id,path,read:[this.identity],write:[this.identity],create:[this.identity],
     }));
   }
@@ -946,21 +966,54 @@ export class ManagedConnections {
   }
   // Offline is a live observation, never a change to the durable permission.
   // Key observations by object so an older check cannot revive a removed pin.
-  async availability(removeId,skipOffline=false,picked) {
+  async availability(removeId,skipOffline=false,picked,targets=this.directories) {
     const changes=new Map();
-    await Promise.all(this.directories.map(async d=>{
+    await Promise.all(targets.map(async d=>{
       if((removeId&&d.workspace_id===removeId)||(skipOffline&&d.offline))return;
-      let available=false;
+      let pin;
       try{
-        const pin=picked?.path===d.path?picked:await pickedDirectory(d.path);
-        available=pin.identity===d.identity&&sameDirectoryPath(d.path,pin.path);
+        // Only the native picker can confirm a previously unpinned share.
+        // The history resolver also checks local junctions before following them.
+        const selected=picked&&(picked.path===d.path||(!d.identity&&sameDirectoryPath(d.path,picked.path)));
+        pin=selected?picked:await pickedDirectory(d.path,d.identity?undefined:{inventory:[]});
       }catch{ /* Keep the saved identity until this exact directory returns. */ }
+      if(!d.identity){
+        if(pin)changes.set(d,{...pin,workspace_id:d.workspace_id});
+        return;
+      }
+      const available=pin?.identity===d.identity&&sameDirectoryPath(d.path,pin.path);
       if(available&&d.offline){
         const {workspace_id,path,identity}=d;
         changes.set(d,{workspace_id,path,identity});
       }else if(!available&&!d.offline)changes.set(d,{...d,offline:true});
     }));
     return changes;
+  }
+  observedDirectories(changes) {
+    // Rebase after I/O. Reserve all pinned identities before considering
+    // legacy aliases, including pins committed by a concurrent picker.
+    if(!changes.size)return [...this.directories];
+    const owners=new Map();
+    for(const d of this.directories)if(d.identity)owners.set(d.identity,d);
+    for(const d of this.directories){
+      const pin=changes.get(d);
+      if(!d.identity&&pin&&!owners.has(pin.identity)&&sameDirectoryPath(d.path,pin.path))
+        owners.set(pin.identity,d);
+    }
+    const items=[];
+    for(const d of this.directories){
+      const pin=changes.get(d);
+      if(!d.identity&&pin){
+        const owner=owners.get(pin.identity);
+        if(owner&&owner!==d)continue;
+        if(!owner){
+          items.push(d); // A redirected legacy path stays offline.
+          continue;
+        }
+      }
+      items.push(pin??d);
+    }
+    return items;
   }
   async refreshDirectories(agent,skipOffline=false,retry) {
     const current=this.directoryRefresh;
@@ -972,35 +1025,31 @@ export class ManagedConnections {
       return this.refreshDirectories(agent,skipOffline);
     }
     const refresh=async()=>{
-      const targets=retry??this.directories.filter(d=>!d.identity);
-      const pins=Promise.all(targets.map(d=>pickedDirectory(d.path).catch(()=>undefined)));
-      const changes=retry?new Map():await this.availability(undefined,skipOffline);
-      const results=await pins;
+      const changes=await this.availability(undefined,skipOffline,undefined,retry);
       if(retry&&(this.desktop.socket?.destroyed||this.revoking||this.updating||this.recovering||this.jobs.size))return;
-      const identities=!retry&&targets.length?new Set(this.directories.map(d=>d.identity)):undefined;
-      for(const [i,d] of targets.entries()){
-        if(!this.directories.includes(d))continue;
-        const pin=results[i];
-        if(retry){
-          this.retriedDirectories.add(d);
-          if(pin?.identity===d.identity&&sameDirectoryPath(d.path,pin.path))
-            changes.set(d,{workspace_id:d.workspace_id,path:d.path,identity:d.identity});
-        }else{
-          // Legacy picker records have no pin. Migrate each identity once.
-          if(!pin||identities.has(pin.identity))changes.set(d,null);
-          else{
-            identities.add(pin.identity);
-            changes.set(d,{...pin,workspace_id:d.workspace_id});
-          }
-        }
+      if(retry)for(const d of retry)this.retriedDirectories.add(d);
+      if(!changes.size)return;
+      const previous=this.directories,items=this.observedDirectories(changes);
+      if(items.length===previous.length&&items.every((d,i)=>d===previous[i]))return;
+      const accepted=new Set(items);
+      const pins=new Map();
+      for(const [d,pin] of changes){
+        if((!d.identity||this.legacyPins.has(d))&&accepted.has(pin))pins.set(d.workspace_id,pin);
       }
-      if(!this.directories.some(d=>changes.has(d)))return;
-      const migrated=this.directories.filter(d=>this.legacyPins.has(d)&&changes.get(d)).map(d=>changes.get(d));
-      if(migrated.length){
+      if(pins.size){
+        // Persist the first verified local identity even if no settings edit
+        // follows. Leave missing records and unrelated preferences untouched.
         const prefs=settings();
-        if(migrateDirectoryPins(prefs,migrated))saveSettings(prefs);
+        let dirty=migrateDirectoryPins(prefs,[...pins.values()]);
+        for(const item of pickerRecords(prefs)){
+          const pin=pins.get(item?.workspace_id);
+          if(!pin||item.identity!==undefined||!sameDirectoryPath(restoredDirectory(item).path,pin.path))continue;
+          item.identity=pin.identity;
+          dirty=true;
+        }
+        if(dirty)saveSettings(prefs);
       }
-      this.directories=this.directories.map(d=>changes.has(d)?changes.get(d):d).filter(Boolean);
+      this.directories=items;
       this.changed(true);
       await this.publishGrants(agent,true);
     };
@@ -1056,10 +1105,10 @@ export class ManagedConnections {
       // Rebase after the potentially slow inventory/picker and volume checks.
       // No await between reading and persisting concurrent imports.
       const previous=this.directories;
-      let items=previous.map(d=>changes.get(d)??d),workspaceId;
+      let items=this.observedDirectories(changes),workspaceId;
       if(removeId){
+        if(!items.some(d=>d.workspace_id===removeId))throw problem('invalid_request');
         items=items.filter(d=>d.workspace_id!==removeId);
-        if(items.length===previous.length)throw problem('invalid_request');
       }
       for(const pin of roots){
         let entry=items.find(d=>d.identity===pin.identity);

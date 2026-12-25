@@ -615,8 +615,12 @@ test('sync cannot silently repin a replacement and an explicit pick gives it a n
   renameSync(project,original);
   mkdirSync(project);
   f.roots=[{path:project,count:3},{path:local,count:2}];
+  const start=f.commands.length;
   await act('sync','kilo-1');
   await Promise.all(manager.grantTasks.values());
+  const sync=f.commands.slice(start);
+  assert.deepEqual(sync.filter(([,op])=>op==='host.inventory'),[['kilo','host.inventory']]);
+  assert.deepEqual(sync.filter(([,op])=>op==='host.update_grants').map(([id])=>id).sort(),['cline','kilo']);
   assert.deepEqual(manager.directories[0],{...saved,offline:true});
   assert.deepEqual(settings().directories[0],saved);
   for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id).map(g=>g.path),[local]);
@@ -876,18 +880,148 @@ test('a removal during an automatic volume check wins over the returning directo
   assert.deepEqual(f.grants.get('hermes'),[]);
 });
 
+function reloadManager({dir,manager:{identity,desktop,command,busy}}){
+  return fixtureManager({dir,identity,desktop,command,busy,changed(){}});
+}
+
 test('legacy picker records are pinned asynchronously, deduplicated and kept separate from development roots',async t=>{
   const f=managedFixture(t,['kilo']);
   const project=join(f.dir,'legacy');
   mkdirSync(project);
   atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[f.dir],scopes:{},
     grants:{kilo:[{workspace_id:'saved',path:project}],cline:[{workspace_id:'duplicate',path:project}]}});
-  const manager=fixtureManager({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
-    command:f.manager.command,busy:f.manager.busy,changed(){}});
+  const manager=reloadManager(f);
   assert.deepEqual(manager.grants(),[]);
   await manager.recover();
   assert.deepEqual(manager.grants().map(d=>[d.workspace_id,d.path]),[['saved',project]]);
   assert.ok(manager.directories[0].identity);
+  assert.equal(settings().grants.kilo[0].identity,manager.directories[0].identity);
+  renameSync(project,project+'-original');
+  mkdirSync(project);
+  const restarted=reloadManager(f);
+  await restarted.recover();
+  assert.deepEqual(restarted.grants(),[]);
+  assert.deepEqual(restarted.directories,[{...manager.directories[0],offline:true}]);
+});
+
+test('an unavailable legacy project survives unrelated edits, adapter removal and restart under its original ID',async t=>{
+  const f=managedFixture(t,['kilo']);
+  const local={workspace_id:'local',path:join(f.dir,'local')};
+  const away={workspace_id:'away',path:join(f.dir,'portable')};
+  mkdirSync(local.path);
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[f.dir],scopes:{kilo:'all'},
+    grants:{kilo:[local,away],cline:[{...away,workspace_id:'duplicate'}]}});
+  const manager=reloadManager(f);
+  await manager.scan();
+  await manager.recover();
+  await manager.action({action:'connect',id:'kilo-1'});
+  assert.deepEqual(f.grants.get('kilo').map(d=>d.workspace_id),['local']);
+  assert.deepEqual(manager.snapshot().directories.filter(d=>d.offline),[{id:'away',path:away.path,offline:true}]);
+  await manager.action({action:'disable',id:'kilo'});
+  f.project=join(f.dir,'another');
+  mkdirSync(f.project);
+  const {workspaceId}=await manager.action({action:'workspace'});
+  const saved=settings();
+  assert.deepEqual(saved.directories.filter(d=>!d.identity),[away]);
+  assert.deepEqual(saved.roots,[f.dir]);
+  assert.deepEqual(saved.scopes,{kilo:'all'});
+  await manager.action({action:'enable',id:'kilo'});
+  assert.deepEqual(f.grants.get('kilo').map(d=>d.workspace_id),['local',workspaceId]);
+  await manager.action({action:'remove-adapter',id:'kilo'});
+  assert.deepEqual(settings(),saved);
+
+  mkdirSync(away.path);
+  const restarted=reloadManager(f);
+  await restarted.recover();
+  await restarted.action({action:'connect',id:'kilo-1'});
+  const recovered=settings().directories.find(d=>d.workspace_id==='away');
+  assert.ok(recovered.identity);
+  assert.equal(recovered.path,away.path);
+  assert.deepEqual(f.grants.get('kilo'),restarted.grants());
+  assert.deepEqual(restarted.grants().map(d=>d.workspace_id),['local','away',workspaceId]);
+});
+
+test('an unpinned WSL path remains offline until the picker confirms it, including during sync',async t=>{
+  const {pickedDirectory}=await import('./workspaces.mjs');
+  const f=managedFixture(t,['cline']);
+  const remote={workspace_id:'saved',path:'\\\\wsl.localhost\\Ubuntu\\home\\owner\\Project'};
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[],scopes:{},
+    grants:{cline:[remote],kilo:[{...remote,workspace_id:'duplicate'}]}});
+  const manager=reloadManager(f);
+  // A simultaneous explicit observation must not be shared with automatic
+  // recovery. Supply the Windows result without contacting a real share.
+  const pick=pickedDirectory(remote.path,{win:true,home:'C:\\Users\\owner',env:{},
+    resolvePath:p=>p,statPath:()=>({isDirectory:()=>true,dev:12n,ino:34n,birthtimeNs:56n})});
+  const [pin]=await Promise.all([pick,manager.recover()]);
+  assert.deepEqual(manager.snapshot().directories,[{id:'saved',path:remote.path,offline:true}]);
+  await manager.scan();
+  await manager.action({action:'connect',id:'cline-1'});
+  assert.deepEqual(f.launches[0].launch.workspaces,[]);
+  const local=join(f.dir,'local');
+  mkdirSync(local);
+  f.roots=[{path:remote.path,count:1},{path:local,count:2}];
+  const start=f.commands.length;
+  await manager.action({action:'sync',id:'cline-1'});
+  assert.deepEqual(f.commands.slice(start),[['cline','host.inventory'],['cline','host.update_grants']]);
+  assert.deepEqual(f.grants.get('cline').map(d=>d.path),[local]);
+  assert.deepEqual(settings().directories.filter(d=>!d.identity),[remote]);
+  const changes=await manager.availability(undefined,false,pin);
+  const confirmed=manager.observedDirectories(changes);
+  assert.deepEqual(confirmed.find(d=>d.workspace_id==='saved'),{...pin,workspace_id:'saved'});
+});
+
+test('a stale legacy record cannot take a pinned ID, adopt a replacement or grant a redirected path',async t=>{
+  const {pickedDirectory}=await import('./workspaces.mjs');
+  const f=managedFixture(t,['cursor']);
+  const original=join(f.dir,'original'),other=join(f.dir,'other'),alias=join(f.dir,'alias');
+  const local=join(f.dir,'local'),duplicate=join(f.dir,'duplicate'),profile=join(f.dir,'.codex');
+  for(const path of [original,other,local,profile])mkdirSync(path);
+  const pinned={...await pickedDirectory(original),workspace_id:'pinned'};
+  renameSync(original,original+'-away');
+  mkdirSync(original);
+  symlinkSync(other,alias,'junction');
+  symlinkSync(local,duplicate,'junction');
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[],scopes:{},grants:{
+    kilo:[{...pinned,path:'relative'},{workspace_id:'pinned',path:other},{workspace_id:'replacement',path:original},
+      {workspace_id:'malformed',path:other,identity:''},{workspace_id:'bad id',path:other},
+      {workspace_id:'redirect',path:alias},{workspace_id:'private',path:profile},
+      {workspace_id:'alias',path:duplicate}],
+    cursor:[pinned,{workspace_id:'healthy',path:local}],
+  }});
+  const manager=reloadManager(f);
+  await manager.scan();
+  await assert.rejects(manager.action({action:'remove',id:'unknown'}),{code:'invalid_request'});
+  await manager.recover();
+  await manager.action({action:'connect',id:'cursor-1'});
+  assert.deepEqual(f.launches[0].launch.workspaces.map(d=>[d.workspace_id,d.path]),[['healthy',local]]);
+  assert.deepEqual(manager.directories.find(d=>d.workspace_id==='pinned'),{...pinned,offline:true});
+  assert.equal(manager.directories.some(d=>d.workspace_id==='alias'),false);
+  assert.equal(manager.directories.some(d=>d.workspace_id==='replacement'),false);
+  assert.equal(manager.directories.find(d=>d.workspace_id==='redirect').offline,true);
+});
+
+test('removing an unpinned legacy record wins over an in-flight first verification',async t=>{
+  const f=managedFixture(t,['kilo']);
+  const row={workspace_id:'returning',path:join(f.dir,'returning')};
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[],scopes:{},grants:{kilo:[row]}});
+  const manager=reloadManager(f);
+  await manager.recover();
+  mkdirSync(row.path);
+  const observed=Promise.withResolvers(),resume=Promise.withResolvers();
+  const availability=manager.availability.bind(manager);
+  t.mock.method(manager,'availability',async(...args)=>{
+    const result=await availability(...args);
+    if(!args[0]){observed.resolve();await resume.promise;}
+    return result;
+  });
+  const refresh=manager.refreshDirectories();
+  await observed.promise;
+  await manager.action({action:'remove',id:row.workspace_id});
+  resume.resolve();
+  await refresh;
+  assert.deepEqual(manager.directories,[]);
+  assert.deepEqual(settings().directories,[]);
+  assert.ok(existsSync(row.path));
 });
 
 test('a WSL write keeps the original workspace grant, while replacing its directory withdraws it',async t=>{

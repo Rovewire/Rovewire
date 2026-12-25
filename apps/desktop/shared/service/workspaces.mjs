@@ -188,6 +188,22 @@ function wslIdentity(path,share,dev,ino) {
   return JSON.stringify([share[1].toLowerCase(),String(dev),String(ino),tail]);
 }
 
+// A malformed pin is neither a legacy picker record nor permission to probe
+// a share. Verify its shape and volume before any asynchronous filesystem work.
+export function validDirectoryPin({path,identity}) {
+  if (typeof identity!=='string') return false;
+  let tuple;
+  try { tuple=JSON.parse(identity); } catch { return false; }
+  if (!Array.isArray(tuple)||tuple.length!==4) return false;
+  const [volume,dev,ino,stamp]=tuple;
+  const integer=n=>typeof n==='string' && /^(?:0|-?[1-9]\d*)$/.test(n);
+  if (!integer(dev)||!integer(ino)||ino==='0') return false;
+  const wsl=path.match(wslShare);
+  if(wsl)return identity===wslIdentity(path,wsl,dev,ino);
+  const share=path.startsWith('\\\\')?win32.parse(path).root.toLowerCase():'';
+  return volume===share && integer(stamp);
+}
+
 function pin(path,st) {
   if(!st.isDirectory()||!st.ino)throw invalid();
   const share=path.match(wslShare);
