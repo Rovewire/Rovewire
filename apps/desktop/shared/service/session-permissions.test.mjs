@@ -164,3 +164,92 @@ test('session management forwards only the advertised operation with the native 
   await assert.rejects(hub.directory('w','archive',{...opts,archived:true}),/unsupported_capability/);
   assert.equal(received.length,4);
 });
+
+function pendingFixture({explicit = false} = {}) {
+  const operations = {'message.submit':{},'model.select':{scopes:[]},'interaction.claim':{enabled:explicit},
+    'interaction.respond':{enabled:true},'interaction.read':{enabled:true}};
+  const fixture = {cards:[], claims:0, answers:0, reads:0, attempt:'one'};
+  const entry = {key:'session',host:'kimi-code',target:{binding_id:'session'},generation:0};
+  const hub = new SessionHub({call:async (op,target,body,requestId,match) => {
+    if (op === 'state.read') return {profile_epoch:'p',revision:'constant',state:'busy',
+      controls:{active_attempt_id:fixture.attempt,turn_id:'turn',can_respond:!!fixture.cards.length},
+      capabilities:{profile_epoch:'p',operations,claim_mode:explicit?'explicit':'none'},
+      pending_interactions_summary:{count:fixture.cards.length,kinds:['approval'],claimable:explicit}};
+    if (op === 'history.page') return {records:[]};
+    if (op === 'interaction.claim') {
+      fixture.claims++;
+      return {claim_id:'c',receipt:{state:'completed'}};
+    }
+    assert.equal(body.claim_id,explicit?'c':undefined);
+    if (op === 'interaction.read') {
+      fixture.reads++;
+      if (fixture.read) return fixture.read();
+      return {pending:fixture.cards.slice()};
+    }
+    assert.equal(op,'interaction.respond');
+    assert.equal(match.interaction_revision,body.revision);
+    assert.deepEqual(body.answer,{decision:'allow_once'});
+    fixture.answers++;
+    fixture.cards = fixture.cards.filter(card => card.interaction_id !== body.interaction_id);
+    return {receipt:{state:'accepted'}};
+  }});
+  hub.sessions.set(entry.key,entry);
+  return Object.assign(fixture,{hub,entry});
+}
+
+const card = id => ({interaction_id:id,revision:'r-'+id,kind:'approval'});
+const answer = {interactionId:'a',revision:'r-a',requestId:'resp',decision:'allow_once'};
+
+test('answered and replaced native questions disappear without repeating a claim or response', async () => {
+  const f = pendingFixture({explicit:true});
+  f.cards = [card('a'),card('b')];
+  await f.hub.read(f.entry);
+  assert.equal(f.reads,0);
+  assert.deepEqual((await f.hub.directory('session','pending')).snapshot.pending,f.cards);
+  const reply = await f.hub.respondInteraction('session',answer);
+  assert.deepEqual(reply.snapshot.pending,[card('b')]);
+  f.cards = [card('c')];
+  await f.hub.read(f.entry);
+  assert.deepEqual(f.entry.pending,f.cards);
+  f.attempt = 'two';
+  await f.hub.read(f.entry);
+  assert.deepEqual(f.entry.pending,[]);
+  assert.equal(f.entry.claim,null);
+  assert.equal(f.claims,1);
+  assert.equal(f.answers,1);
+});
+
+test('a late interaction read cannot reopen a hidden or superseded request', async () => {
+  const f = pendingFixture();
+  f.cards = [card('a')];
+  await f.hub.read(f.entry);
+  for (const hide of [false,true]) {
+    const late = Promise.withResolvers();
+    f.read = () => late.promise;
+    const opening = f.hub.directory('session','pending');
+    if (hide) f.hub.unwatch('session');
+    else {
+      f.cards = [card('b')];
+      f.read = undefined;
+      await f.hub.directory('session','pending');
+    }
+    late.resolve({pending:[card('a')]});
+    await assert.rejects(opening,/stale_revision/);
+    assert.deepEqual(f.entry.pending,hide?[]:[card('b')]);
+  }
+});
+
+test('an unavailable card refresh does not retry a delivered answer or keep the old question', async () => {
+  const f = pendingFixture();
+  f.cards = [card('a'),card('b')];
+  await f.hub.read(f.entry);
+  await f.hub.directory('session','pending');
+  f.read = () => { throw Error('unavailable'); };
+  const reply = await f.hub.respondInteraction('session',answer);
+  assert.equal(reply.result.receipt.state,'accepted');
+  assert.deepEqual(reply.snapshot.pending,[]);
+  f.read = undefined;
+  await f.hub.read(f.entry);
+  assert.deepEqual(f.entry.pending,[card('b')]);
+  assert.equal(f.answers,1);
+});

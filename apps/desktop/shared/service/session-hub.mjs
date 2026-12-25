@@ -347,6 +347,27 @@ export class SessionHub {
     });
     return e.flight;
   }
+  #forgetPending(e) {
+    e.pending = [];
+    e.claim = null;
+    e.followPending = false;
+    e.pendingRequest = null;
+  }
+
+  async #readPending(e) {
+    // Native questions can be withdrawn or replaced without changing their
+    // count or kind. Never reuse a previous card after a failed refresh.
+    const request = e.pendingRequest = {};
+    try {
+      const data = await this.call('interaction.read', e.target, e.claim ? {claim_id:e.claim} : {});
+      if (e.pendingRequest !== request || this.sessions.get(e.key) !== e) fail('stale_revision');
+      e.pending = data.pending;
+    } catch (error) {
+      if (e.pendingRequest === request) e.pending = [];
+      throw error;
+    }
+  }
+
   async read(e) {
     const state = await this.call('state.read', e.target);
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
@@ -381,9 +402,11 @@ export class SessionHub {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
     }
-    if (!state.pending_interactions_summary.count || !state.controls.can_respond) {
-      e.pending = [];
-      e.claim = null;
+    if ((!e.claiming && (!state.pending_interactions_summary.count || !state.controls.can_respond)) ||
+        state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
+        state.controls.turn_id !== e.state?.controls?.turn_id ||
+        state.profile_epoch !== e.state?.profile_epoch) {
+      this.#forgetPending(e);
     }
     // A host may support images while its generated provider profile only accepts text.
     const profile = this.labels[e.host]?.localModel;
@@ -393,6 +416,10 @@ export class SessionHub {
     Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    if (e.followPending) {
+      // Follow only an already-open list. Refreshes never claim or answer.
+      await this.#readPending(e).catch(() => {});
+    }
   }
 
   async historyOlder(key, {before, through}) {
@@ -439,6 +466,11 @@ export class SessionHub {
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:e.state.profile_epoch, ...match});
     if (result.receipt?.effect === 'unknown') fail('outcome_unknown');
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
+    if (op === 'attempt.cancel') this.#forgetPending(e);
+    if (op === 'interaction.respond') {
+      e.pendingRequest = null;
+      e.pending = [];
+    }
     if (result.receipt?.state === 'accepted' && op.endsWith('.select')) {
       e.intent = {head:e.state.head, epoch:e.state.profile_epoch};
     }
@@ -555,11 +587,20 @@ export class SessionHub {
     const e = this.requireSession(key), s = e.state;
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
-        const r = await this.write(e, 'interaction.claim', {}, body.requestId);
-        e.claim = r.result.claim_id;
+        if (e.claiming) fail('session_busy');
+        const request = e.pendingRequest = {};
+        e.claiming = true;
+        e.claim = null;
+        e.pending = [];
+        e.followPending = false;
+        try {
+          const r = await this.write(e, 'interaction.claim', {}, body.requestId);
+          if (e.pendingRequest !== request || this.sessions.get(key) !== e) fail('stale_revision');
+          e.claim = r.result.claim_id;
+        } finally { e.claiming = false; }
       }
-      const data = await this.call('interaction.read', e.target, e.claim ? {claim_id:e.claim} : {});
-      e.pending = data.pending;
+      await this.#readPending(e);
+      e.followPending = true;
       return {snapshot:this.snapshot(e)};
     }
     if (op === 'release' || op === 'resume') return this.write(e, 'session.'+op, {}, body.requestId);
@@ -686,12 +727,13 @@ export class SessionHub {
     if ([...this.clients.values()].some(c => c.key === key)) return;
     const e = this.sessions.get(key);
     e?.controller?.abort();
-    if (e) { e.controller = null; e.pending = []; e.claim = null; }
+    if (e) { e.controller = null; this.#forgetPending(e); }
   }
   async watch(e, signal) {
     let backoff = 150;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
-      e.state?.pending_interactions_summary,e.historyWindow?.view_id,e.historyWindow?.cut,e.live?.epoch,e.live?.after]);
+      e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
+      e.historyWindow?.view_id,e.historyWindow?.cut,e.live?.epoch,e.live?.after]);
     while (!signal.aborted) {
       const before = signature();
       const start = Date.now();
