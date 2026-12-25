@@ -3394,6 +3394,19 @@ button, input, select, textarea { accent-color: var(--accent); }
 .agent-ok { color: var(--good); }
 .agent-error { color: var(--danger); }
 .agent-footer { justify-content: space-between; padding-top: 16px; }
+/* In a shallow window, scroll the whole setup flow. A flexing list between
+   the heading and footer can otherwise collapse to a zero-height strip. */
+@media (max-height: 520px), (max-width: 540px) {
+  .agent-dialog[open]:not(.adapter-confirm) {
+    display: block;
+    padding: clamp(12px, 4vmin, 20px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .agent-dialog .agent-tools { margin: 12px 0 8px; }
+  .agent-dialog .agent-footer { padding-top: 10px; }
+}
 @media (max-width: 540px) {
   .agent-row { flex-direction: column; align-items: stretch; gap: 0; }
   .agent-actions { justify-content: flex-end; }
