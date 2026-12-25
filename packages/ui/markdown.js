@@ -192,29 +192,32 @@ function inline(text, depth) {
 }
 
 function splitTableRow(line) {
-  let value = line.trim();
-  if (value.startsWith('|')) value = value.slice(1);
-  if (value.endsWith('|') && !value.endsWith('\\|')) value = value.slice(0, -1);
-  if (!/[\\`]/.test(value)) return value.split('|').map(cell => cell.trim());
+  const value = line.trim();
   const cells = [];
-  let start = 0, code = false;
-  for (let i = 0; i < value.length; i++) {
+  let start = value.startsWith('|') ? 1 : 0;
+  for (let i = start; i < value.length; i++) {
     if (value[i] === '\\') i++;
-    else if (value[i] === '`') code = !code;
-    else if (!code && value[i] === '|') {
+    else if (value[i] === '`') {
+      const end = value.indexOf('`', i + 1);
+      if (end > i + 1) i = end;
+    } else if (value[i] === '|') {
       cells.push(value.slice(start, i).trim());
       start = i + 1;
     }
   }
-  cells.push(value.slice(start).trim());
+  if (start < value.length || !cells.length) cells.push(value.slice(start).trim());
   return cells;
 }
 
-function isTableSeparator(line) {
-  const trimmed = line.trim();
-  if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
-  const cells = splitTableRow(trimmed);
-  return cells.length >= 1 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+const maxTableCells = 12000;
+
+function tableHeader(line, divider) {
+  if (!line.includes('|') || !divider?.includes('-')) return;
+  const separators = splitTableRow(divider);
+  if (!separators.every(cell => /^:?-{3,}:?$/.test(cell))) return;
+  const headers = splitTableRow(line);
+  // An escaped pipe or a shell pipeline in inline code is not a column.
+  if (headers.length === separators.length && headers[0] !== line.trim()) return headers;
 }
 
 /**
@@ -310,18 +313,23 @@ function parseBlocks(raw, depth, starts) {
     }
 
     // GFM Table (header row + separator row)
-    if (line.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) {
+    const headers = tableHeader(line, lines[idx + 1]);
+    if (headers) {
       const start = idx;
-      const headers = splitTableRow(line);
       idx += 2;
       const rows = [];
+      // Preserve the source if the table would drop extra cells or expand
+      // many short rows into thousands of implied empty cells.
+      let sourceOnly = headers.length > maxTableCells;
       while (idx < lines.length && lines[idx].trim() && lines[idx].includes('|')) {
-        rows.push(splitTableRow(lines[idx]));
+        if (!sourceOnly) {
+          const row = splitTableRow(lines[idx]);
+          rows.push(row);
+          sourceOnly = row.length > headers.length || headers.length * (rows.length + 1) > maxTableCells;
+        }
         idx += 1;
       }
-      // A very wide header over many short rows can multiply a small input
-      // into millions of implied cells. Keep the exact source in that case.
-      if (headers.length * (rows.length + 1) > 12000) {
+      if (sourceOnly) {
         blocks.push({ type: 'code', lang: 'markdown', code: lines.slice(start, idx).join('\n'), closed: true });
       } else {
         blocks.push({ type: 'table', headers, rows });
@@ -366,7 +374,7 @@ function parseBlocks(raw, depth, starts) {
         /^(?:---+|\*\*\*+|___+)$/.test(nextTrim) ||
         /^\s*[-*+]\s+/.test(next) ||
         /^\s*\d+\.\s+/.test(next) ||
-        (next.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]))
+        tableHeader(next, lines[idx + 1])
       ) {
         break;
       }
