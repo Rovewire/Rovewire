@@ -199,8 +199,7 @@ function createFakeDom() {
       if (name === 'class') this.className = text;
       if (name === 'value') this.value = text;
       if (name === 'placeholder') this.placeholder = text;
-      if (name === 'disabled') this.disabled = true;
-      if (name === 'hidden') this.hidden = true;
+      if (['disabled', 'hidden', 'inert'].includes(name)) this[name] = true;
     }
     getAttribute(name) {
       if (name.startsWith('data-')) return this.dataset[dataKey(name)] ?? null;
@@ -208,7 +207,13 @@ function createFakeDom() {
     }
     removeAttribute(name) {
       this.attributes.delete(name);
+      if (['disabled', 'hidden', 'inert'].includes(name)) this[name] = false;
       if (name.startsWith('data-')) delete this.dataset[dataKey(name)];
+    }
+    toggleAttribute(name, force = !this.attributes.has(name)) {
+      if (force) this.setAttribute(name, '');
+      else this.removeAttribute(name);
+      return Boolean(force);
     }
     addEventListener(type, listener, options = {}) {
       if (options.signal?.aborted) return;
