@@ -42,13 +42,27 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     };
   }
 
+  // The sidebar renders after layout and may replace or unmount the selected
+  // row. Restore focus only if navigation left it in the outgoing pane.
+  function focusList() {
+    const list = root.querySelector('#sidebar-root');
+    if (!layout.current.compact || list.inert) return;
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !focused.closest('[inert], [hidden]')) return;
+    const target = list.querySelector('.session-row[aria-current="true"]:not([disabled])')
+      || list.querySelector('#new-session-btn:not([disabled])') || list.querySelector('#search-btn');
+    target?.focus({ preventScroll: true });
+  }
+
   function sync() {
+    const returningToList = root.dataset.view === 'conversation' && store.narrowView === 'list';
     const session = active();
     if (!session) overlay = false;
     const { compact, context } = layout.update({
       session: Boolean(session), view: store.narrowView, settings: store.settingsOpen, page,
       useful: hasContext(session), overlay,
     });
+    if (compact && returningToList) queueMicrotask(focusList);
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
     store.diagnosticsOpen = Boolean(page || hasRail);
     store.diagnosticsTab = page || contextTab;
@@ -80,7 +94,9 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     const wasSettings = store.settingsOpen;
     const wasInspector = Boolean(page || overlay);
     const wasInspection = store.mainTab !== 'chat';
-    if (screen.view === 'list') leaveSelection();
+    // A same-URL traversal (e.g. inspection to chat) supersedes a pending
+    // session selection just like navigating to a different session link.
+    leaveSelection();
     closeMenus();
     store.narrowView = screen.view;
     store.mainTab = screen.tab;

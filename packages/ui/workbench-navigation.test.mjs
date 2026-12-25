@@ -1,6 +1,103 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bindBackGesture } from './workbench-navigation.js';
+import { createWorkbench } from './workbench.js';
+import { useFakeDom } from './test-dom.mjs';
+
+function compactWorkbench(t, dismissTransient = () => false) {
+  const { root, doc } = useFakeDom(t);
+  root.clientWidth = 390;
+  function add(selector, parent = root) {
+    const node = doc.createElement(selector.endsWith('-btn') ? 'button' : 'div');
+    if (selector.startsWith('.')) node.className = selector.slice(1);
+    else node.id = selector;
+    parent.append(node);
+    return node;
+  }
+  for (const id of ['settings-root', 'diagnostics-root', 'context-scrim', 'sidebar-divider', 'context-divider']) add(id);
+  const sidebar = add('sidebar-root');
+  const newSession = add('new-session-btn', sidebar);
+  const chat = add('conversation-root', add('.workbench-stage'));
+  const more = add('chat-more-btn', chat);
+  const entries = [];
+  let cursor = 0;
+  const history = {
+    replaceState(state) { entries[cursor] = state; },
+    pushState(state) { entries[++cursor] = state; },
+    go(delta) {
+      cursor += delta;
+      doc.dispatchEvent({ type: 'popstate', state: entries[cursor] });
+    },
+  };
+  for (const [name, value] of Object.entries({ history, location: { href: 'https://example.test/' } })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+  window.addEventListener = doc.addEventListener.bind(doc);
+  const store = {
+    narrowView: 'conversation', mainTab: 'chat', activeKey: 'a', sessions: new Map([['a', { key: 'a', rows: [] }]]),
+    saveActivePointer() {},
+  };
+  const workbench = createWorkbench({
+    root, store, settings: {}, diagnostics: { render() {} }, render: () => workbench.sync(),
+    closeMenus() {}, visibility() {}, dismissTransient,
+    leaveSelection() { store.selectingSession = false; },
+  });
+  workbench.sync();
+  return { doc, workbench, store, sidebar, more, newSession, history };
+}
+
+test('Back within a session cancels a pending search selection before restoring the conversation', t => {
+  let menu = true;
+  const { doc, workbench, store, more, history } = compactWorkbench(t, () => menu);
+  workbench.selectMainTab('session');
+  store.selectingSession = true;
+  workbench.resetPanels();
+  workbench.sync();
+  history.go(-1);
+  assert.equal(store.mainTab, 'session');
+  assert.equal(store.selectingSession, true);
+  menu = false;
+  history.go(-1);
+  assert.equal(store.mainTab, 'chat');
+  assert.equal(store.selectingSession, false);
+  assert.equal(doc.activeElement, more);
+});
+
+test('compact return focuses the active row after rendering or the new session control if absent', async t => {
+  const { doc, workbench, store, sidebar, more, newSession } = compactWorkbench(t);
+  more.focus();
+  workbench.showList();
+  const row = doc.createElement('button');
+  row.className = 'session-row';
+  row.setAttribute('aria-current', 'true');
+  sidebar.append(row);
+  await Promise.resolve();
+  assert.equal(doc.activeElement, row);
+  store.narrowView = 'conversation';
+  workbench.sync();
+  more.focus();
+  row.remove();
+  store.narrowView = 'list';
+  workbench.sync();
+  await Promise.resolve();
+  assert.equal(doc.activeElement, newSession);
+});
+
+test('compact focus restoration respects a newer choice of keyboard target', async t => {
+  const { doc, workbench, sidebar, more } = compactWorkbench(t);
+  const filter = doc.createElement('button');
+  sidebar.append(filter);
+  more.focus();
+  workbench.showList();
+  filter.focus();
+  await Promise.resolve();
+  assert.equal(doc.activeElement, filter);
+});
 
 function gesture() {
   const listeners = new Map();
