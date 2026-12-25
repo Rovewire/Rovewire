@@ -29,10 +29,7 @@
   --radius-full: 9999px;
   --reading-width: 768px;
 
-  /* 3-Tier Non-Linear Motion Curves */
-  --ease-tier1: cubic-bezier(0.2, 0, 0, 1);
-  --ease-tier2: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-tier3: cubic-bezier(0.22, 0.8, 0.3, 1);
+  /* Motion curves and final durations are resolved with the active theme. */
   --dur-tier1-in: 145ms;
   --dur-tier1-out: 115ms;
   --dur-tier2: 230ms;

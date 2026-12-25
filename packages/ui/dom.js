@@ -2,22 +2,25 @@
  * Safe DOM helpers, restrained micro-ripple feedback, and system/manual theme control.
  */
 
-import { applyAppearance } from './theme.js';
+import { applyAppearance, motionTiming } from './theme.js';
 
 export function reducedMotion() {
   return typeof window !== 'undefined' && (document.documentElement?.dataset.reducedMotion === 'true' ||
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
-// Animate the arriving surface only. No layout interpolation or timeouts.
+// Resolve shared timing at the root. Let the browser interpolate to the
+// underlying transform instead of flushing layout for every arriving child.
+const entrances = new WeakMap();
 export function reveal(node, from, quick = false, opacity = 0.55) {
   if (!node?.animate || reducedMotion()) return;
-  const timing = getComputedStyle(node);
-  const duration = parseFloat(timing.getPropertyValue(quick ? '--dur-tier1-in' : '--dur-tier2'));
-  const easing = timing.getPropertyValue(quick ? '--ease-tier1' : '--ease-tier2').trim();
-  node.getAnimations().find(a => a.id === 'rw-reveal')?.cancel();
-  return node.animate([{ transform: from, opacity },
-    { transform: timing.transform, opacity: 1 }], { id: 'rw-reveal', duration, easing });
+  entrances.get(node)?.cancel();
+  const animation = node.animate([{ transform: from, opacity }, {}], {
+    id: 'rw-reveal', ...motionTiming(quick ? 'tier1-in' : 'tier2'),
+  });
+  entrances.set(node, animation);
+  animation.onfinish = () => entrances.delete(node);
+  return animation;
 }
 
 // Keep the trigger in place when rendering a new list, even if the detail
@@ -49,9 +52,6 @@ export function retirePanel(panel, host) {
   if (!panel || !panel.animate || reducedMotion()) return;
   const rect = panel.getBoundingClientRect();
   if (!rect.width) return;
-  const css = getComputedStyle(panel);
-  const duration = parseFloat(css.getPropertyValue('--dur-tier1-out'));
-  const easing = css.getPropertyValue('--ease-tier1').trim();
   panel.inert = true;
   panel.removeAttribute('id');
   panel.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
@@ -61,7 +61,7 @@ export function retirePanel(panel, host) {
     width: rect.width + 'px', height: rect.height + 'px', margin: '0', pointerEvents: 'none',
   });
   host.append(panel);
-  const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], { duration, easing });
+  const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], motionTiming('tier1-out'));
   exit.finished.then(() => panel.remove(), () => panel.remove());
 }
 

@@ -206,6 +206,9 @@ export function resolveAppearance(mode, prefs, system = {}) {
     'ui-caption': px(Math.max(11, prefs.size - 3)), 'ui-heading': px(prefs.size + 1),
     'reading-width': px(prefs.width), 'density-step': px(density),
     'menu-row': px(32 + density + Math.max(0, prefs.size - 15)),
+    'ease-tier1': 'cubic-bezier(0.2, 0, 0, 1)',
+    'ease-tier2': 'cubic-bezier(0.16, 1, 0.3, 1)',
+    'ease-tier3': 'cubic-bezier(0.22, 0.8, 0.3, 1)',
     'dur-tier1-in': duration(145), 'dur-tier1-out': duration(115),
     'dur-tier2': duration(230), 'dur-tier3-press': duration(90),
     'dur-tier3-release': duration(190), 'dur-ripple': duration(330),
@@ -239,6 +242,16 @@ export function resolveAppearance(mode, prefs, system = {}) {
 let current, media;
 
 export function currentAppearance() { return current; }
+
+// WAAPI shares the exact resolved CSS tokens without forcing style resolution
+// while a new transcript or context section is being inserted.
+export function motionTiming(name) {
+  const variables = current?.variables;
+  return {
+    duration: parseFloat(variables?.['dur-' + name]) || 0,
+    easing: variables?.[name.startsWith('tier1') ? 'ease-tier1' : 'ease-tier2'] || 'linear',
+  };
+}
 
 // Keep the original three-way preference in the app store. Only subscribe
 // once, including across repeated visits to the settings workspace.
