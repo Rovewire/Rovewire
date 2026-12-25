@@ -2,11 +2,12 @@ import { el, reveal } from './dom.js';
 import { attachmentDetails } from './attachments.js';
 import { stepStatus, toolKind } from './timeline-model.js';
 import { formatFileReference } from './markdown.js';
+import { modeLabel } from './execution-mode.js';
 import { featureEnabled, occupancyLabels } from './session-stream.js';
 import { getSessionStatus, hostLabel, resolveWorkspaceName } from './state.js';
 import {
   agentIcon, alertIcon, chevronIcon, conversationIcon, diffIcon, fileTypeIcon, folderIcon,
-  historyIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
+  historyIcon, modeIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
 } from './icons.js';
 
 const records = new WeakMap();
@@ -187,6 +188,7 @@ function details({ store, session, index }) {
       target: { tab: 'overview' } },
     workspace && { icon: folderIcon, label: workspace, meta: session.mode === 'read' ? '只读' : '可续聊' },
     session.model?.model_id && { icon: modelIcon, label: session.model.model_id },
+    modeLabel(session) && { icon: modeIcon, label: modeLabel(session), meta: '执行模式' },
     !index.prompt?.text && { icon: conversationIcon, label: '会话状态',
       meta: session.running ? '运行中' : index.outcome || occupancyLabels[session.occupancy] || '未报告' },
     { icon: pulseIcon, label: '协议与时序', target: { tab: 'session' } },

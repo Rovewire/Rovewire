@@ -244,6 +244,12 @@ export function pulseIcon(size = 15) {
   );
 }
 
+export function modeIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M4 4.8v6.4A3.8 3.8 0 0 0 7.8 15h8M12.7 11.7 16 15l-3.3 3.3M4 9.5 8.6 5H16M12.7 1.7 16 5l-3.3 3.3' })
+  );
+}
+
 export function modelIcon(size = 13) {
   return icon('0 0 20 20', size, '',
     svgEl('rect', { x: '4.5', y: '4.5', width: '11', height: '11', rx: '2.5' }),

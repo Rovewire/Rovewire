@@ -12,6 +12,7 @@ import {
 import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
+import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
@@ -44,6 +45,14 @@ const connections = new AgentConnectionStore(transport, async () => {
   await fetchCatalog();
 });
 const connectionView = new AgentConnectionsView(connections);
+const modePicker = createModePicker({
+  store, control: (key, body) => transport.control(key, 'modes', body),
+  install(snapshot) {
+    installSnapshot(snapshot);
+    renderSidebarAndDrawer();
+  },
+  notify: setNotice, sync: () => void syncActiveSession(),
+});
 
 const shellRoot = document.querySelector('#app-shell');
 const sidebarRoot = document.querySelector('#sidebar-root');
@@ -84,6 +93,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => store.flushDrafts());
 
 function renderAll({ opening = false } = {}) {
+  modePicker.validate();
   connectionView.sync(store.status);
   workbench.sync();
   visibility();
@@ -1643,6 +1653,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
 });
 
 const conversationView = createConversationView(conversationRoot, {
+  onOpenModes: modePicker.open,
   onConnections: settingsActions.onConnections,
   onBackToList: () => workbench.showList(),
   onOpenSettings: () => workbench.openSettings(),

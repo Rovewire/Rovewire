@@ -2244,6 +2244,43 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: max(12px, calc(var(--ui-text) - 1px));
 }
 .composer-bar-left > .model-capsule-wrap { flex: none; max-width: 35%; }
+#mode-selector-btn { min-width: 34px; max-width: 22%; }
+@container editor (width < 576px) {
+  #mode-selector-btn .model-chip-text { display: none; }
+}
+.mode-picker {
+  background: var(--surface-l2);
+  color: var(--text-primary);
+  width: min(376px, 100% - 28px);
+  max-height: min(90dvh, var(--window-height, 100dvh) - 16px);
+  padding: 14px 16px 16px;
+  border: 1px solid var(--border-l2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-l3);
+  font-size: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+.mode-picker[open] { display: flex; flex-direction: column; }
+.mode-picker::backdrop { background: var(--scrim); }
+.mode-picker header, .mode-picker footer { display: flex; flex: none; align-items: center; gap: 8px; }
+.mode-picker h2 { margin: 0 auto 0 4px; font-size: var(--ui-heading); font-weight: var(--weight-heading); }
+.mode-picker footer { justify-content: flex-end; }
+.mode-picker p, .mode-note { margin: 4px 4px 12px; color: var(--text-secondary); }
+.mode-note { margin-block-start: 12px; font-size: max(13px, var(--ui-caption)); }
+.mode-picker p { max-height: 3em; overflow: auto; }
+.mode-list { min-height: 48px; overflow-y: auto; overscroll-behavior: contain; }
+.mode-list .popover-option { min-height: 40px; height: auto; padding: 8px; white-space: normal; }
+.mode-list .popover-option > span { flex: 1; min-width: 0; }
+.mode-list small { display: block; color: var(--text-secondary); font-size: var(--ui-caption); }
+.mode-list [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-bright); }
+.mode-list [aria-pressed="false"] svg { visibility: hidden; }
+.mode-list .popover-option:disabled { color: var(--text-muted); opacity: 1; }
+@media (max-height: 420px) {
+  .mode-picker { padding: 4px 10px 8px; max-height: calc(100dvh - 10px); }
+  .mode-picker p, .mode-picker .mode-note { margin-block: 2px 4px; font-size: var(--ui-caption); }
+  .mode-picker p { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: none; }
+  .mode-picker footer .btn-ghost, .mode-picker footer .btn-primary { min-height: 32px; }
+}
 #lookup-btn { flex: none; }
 .model-chip-effort {
   color: var(--text-muted);

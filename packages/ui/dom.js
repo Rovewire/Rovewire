@@ -9,7 +9,7 @@ export function reducedMotion() {
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
-// Resolve shared timing at the root. Let the browser interpolate to the
+// Resolve shared timing from the theme. Let the browser interpolate to the
 // underlying transform instead of flushing layout for every arriving child.
 const entrances = new WeakMap();
 export function reveal(node, from, quick = false, opacity = 0.55) {

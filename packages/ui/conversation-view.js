@@ -31,6 +31,7 @@ import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { createInteractionView } from './interaction-view.js';
 import { createConversationHeader } from './conversation-header.js';
+import { modeControl } from './execution-mode.js';
 import { createConversationTabs } from './diagnostics-drawer.js';
 import {
   canListSessionModels, hostLabel, modelPickerState, resolveModelDisplay,
@@ -866,6 +867,7 @@ export function createConversationView(rootEl, callbacks) {
           uploadingHere ? refreshIcon(19) : attachmentIcon(19)
         ),
         renderPermissionsControl(session, store),
+        modeControl(session, callbacks.onOpenModes),
         el('span', { class: 'composer-space', 'aria-hidden': 'true' }),
         renderModelControl(session, store),
         pendingReq

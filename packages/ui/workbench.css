@@ -12,7 +12,8 @@
 }
 .app-shell[data-sidebar="collapsed"] { --left-space: 0px; }
 .app-shell[data-context="docked"] { --right-space: var(--context-width); }
-.app-shell [hidden] { display: none !important; }
+/* Menus and native dialogs may be direct children of body. */
+body [hidden]:not([hidden="until-found"]) { display: none !important; }
 .app-shell[data-resizing] { cursor: col-resize; user-select: none; }
 .app-shell[data-resizing] * { transition: none !important; }
 .sidebar, .workbench-stage, .diagnostics-drawer-host, .settings-page {
