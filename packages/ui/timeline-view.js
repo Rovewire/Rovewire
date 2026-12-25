@@ -3,10 +3,11 @@
  * Detaching it releases the active view. Only reading positions survive a switch.
  */
 import { el, reducedMotion, reveal, toggleDisclosure } from './dom.js';
-import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, terminalIcon } from './icons.js';
+import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, toolIcon } from './icons.js';
 import { createStreamingMarkdown, renderMarkdown } from './markdown.js';
 import {
-  buildTimelineSegments, buildTurnIndex, extractLiveDrafts, findTimelineEvent, historyPages, isStepActiveOrAttention, stepStatus,
+  buildTimelineSegments, buildTurnIndex, extractLiveDrafts, findTimelineEvent, historyPages,
+  isStepActiveOrAttention, stepStatus, toolKind,
 } from './timeline-model.js';
 import { featureEnabled } from './session-stream.js';
 import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } from './state.js';
@@ -139,6 +140,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
   let viewKey;
   const observed = new Map();
   const mounted = new Set();
+  const retained = new Set();
 
   function paint(page) {
     const nodes = renderPage(page);
@@ -171,6 +173,16 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     return rect.top + rect.height * i / page.count;
   }
 
+  function atViewportTop(top) {
+    let lo = 0, hi = pages.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (pages[mid].box.getBoundingClientRect().bottom <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    return pages[lo];
+  }
+
   // Resolve all heights before changing any page. Keep a focused disclosure
   // or selected text mounted while the rest of the window scrolls past it.
   const observer = new IntersectionObserver(entries => {
@@ -180,15 +192,24 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     for (const entry of entries) {
       const page = observed.get(entry.target);
       if (!page) continue;
-      if (entry.isIntersecting && !page.targets) arriving.push(page);
-      if (!entry.isIntersecting && page.targets && !page.box.contains(document.activeElement) &&
-          (!selection || selection.isCollapsed || !selection.containsNode(page.box, true))) {
-        leaving.push([page, page.box.getBoundingClientRect().height]);
+      if (entry.isIntersecting) {
+        retained.delete(page);
+        if (!page.targets) arriving.push(page);
+      } else if (page.targets) {
+        retained.add(page);
       }
+    }
+    // An offscreen page that previously held a selection will not get another
+    // intersection event until it re-enters. Recheck it as the window moves.
+    for (const page of retained) {
+      if (page.box.contains(document.activeElement) ||
+          (selection && !selection.isCollapsed && selection.containsNode(page.box, true))) continue;
+      leaving.push([page, page.box.getBoundingClientRect().height]);
+      retained.delete(page);
     }
     if (!arriving.length && !leaving.length) return;
     const top = scroller.getBoundingClientRect().top;
-    const anchor = pages.find(p => p.box.getBoundingClientRect().bottom > top);
+    const anchor = atViewportTop(top);
     const before = anchor?.box.getBoundingClientRect().top;
     const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
     for (const [page, height] of leaving) {
@@ -206,8 +227,8 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
 
   function capture() {
     const top = scroller.getBoundingClientRect().top;
-    const page = pages.find(p => p.targets && p.count && p.box.getBoundingClientRect().bottom >= top);
-    if (!page) return { top: scroller.scrollTop };
+    const page = atViewportTop(top);
+    if (!page?.targets || !page.count) return { top: scroller.scrollTop };
     let index = page.first;
     while (index + 1 < page.first + page.count && position(index + 1) <= top) index++;
     return { id: turns[index].id, cursor: turns[index].cursor, offset: position(index) - top };
@@ -238,6 +259,7 @@ function createHistoryWindow(scroller, host, onLayout, renderPage) {
     observer.disconnect();
     observed.clear();
     mounted.clear();
+    retained.clear();
     viewKey = key;
     turns = next;
     if (turns.length <= 36) {
@@ -580,20 +602,18 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     const stepKey = `${sessionKey}:${step.id}`;
     const isExpanded = Boolean(store.expandedSteps.get(stepKey));
 
-    const stepIcon = step.kind === 'thinking'
-      ? sparkIcon(13)
-      : terminalIcon(13);
+    const stepIcon = step.kind === 'thinking' ? sparkIcon(13) : toolIcon(step.toolKind, 13);
 
     const statusCls = step.status === 'failed' || step.status === 'error'
       ? 'is-error'
       : isStepActiveOrAttention(step) && step.status !== 'unknown'
         ? 'is-running'
-        : 'is-done';
+        : step.status === 'completed' ? 'is-done' : 'is-neutral';
     const note = step.status !== 'completed' &&
       el('span', { class: 'process-step-status ' + statusCls, text: step.statusLabel });
 
     const durationBadge = step.durationMs != null
-      ? el('span', { class: 'process-step-duration', text: `${step.durationMs}ms` })
+      ? el('span', { class: 'process-step-duration', text: `${step.durationMs} ms` })
       : null;
 
     // Three-state honest expandability: ONLY clickable when real available detail exists!
@@ -688,6 +708,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         detailSections.push(
           el('div', { class: 'step-detail-note', text: step.piDetails.metaNotes.join(' · ') })
         );
+      } else if (step.truncated) {
+        detailSections.push(el('div', { class: 'step-detail-note', text: '宿主仅返回了部分输出。' }));
       }
 
       if (step.errorText) {
@@ -804,7 +826,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         onclick: e => disclose(e.currentTarget, () => callbacks.onToggleGroupSteps?.(groupKey, collapsed)),
       },
       chevronIcon(12, collapsed ? '' : 'is-open'),
-      group.steps.every(step => step.kind === 'thinking') ? sparkIcon(13) : terminalIcon(13),
+      group.steps.every(step => step.kind === 'thinking') ? sparkIcon(13) :
+        toolIcon(group.steps.find(step => step.toolKind)?.toolKind, 13),
       el('span', { class: 'process-group-text', text: group.summary }),
       group.isActive ? el('span', { class: 'status-dot is-running inline' }) : null,
       group.hasError ? el('span', { class: 'process-step-status is-error', text: '含失败步骤' }) : null
@@ -1085,7 +1108,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       const status = stepStatus(tool.status);
       return el('div', { class: 'process-layer', 'data-live-call-id': tool.callId },
         el('div', { class: 'process-step is-static ' + (failed ? 'is-error' : done ? 'is-done' : 'is-running') },
-          el('span', { class: 'process-step-icon' }, terminalIcon(13)),
+          el('span', { class: 'process-step-icon' }, toolIcon(toolKind(tool.name), 13)),
           el('span', { class: 'process-step-label', text: status + ' · ' + tool.name }),
           tool.durationMs != null && el('span', { class: 'process-step-duration', text: tool.durationMs + ' ms' }),
           !done && el('span', { class: 'status-dot is-running inline' })));

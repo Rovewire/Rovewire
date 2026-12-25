@@ -340,8 +340,8 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const live = callId ? liveByCallId.get(callId) : null;
   const name = safeString(row.name) || safeString(live?.name) || 'Tool';
   const rawStatus = safeString(row.status) || safeString(live?.status) || 'completed';
-  const status = (activeStatuses.has(rawStatus) && terminal(live) && live.status)
-    ? live.status
+  const status = activeStatuses.has(rawStatus) && terminal(live)
+    ? live.status || 'completed'
     : rawStatus;
 
   const mayShowResult = row.availability === 'available' || (!row.availability && !row.restricted);
@@ -408,6 +408,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
         (parsed.command === commandLine || parsed.cmd === commandLine);
     },
     output: availability === 'available' ? output : '',
+    truncated: availability === 'available' && row.truncated === true,
     errorText: availability === 'available' ? errorText : '',
     piDetails: availability === 'available' ? piDetails : null,
     durationMs,

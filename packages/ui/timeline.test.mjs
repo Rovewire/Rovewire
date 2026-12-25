@@ -4,7 +4,17 @@ import { createStreamingMarkdown, parseInlineTokens, parseMarkdownBlocks, render
 import { createStore } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createTimelineView } from './timeline-view.js';
-import { buildTimelineSegments, findTimelineEvent, historyPages } from './timeline-model.js';
+import { buildTimelineSegments, findTimelineEvent, historyPages, toolKind } from './timeline-model.js';
+
+test('operation summaries and inspector kinds use tool names without guessing from arguments', () => {
+  assert.deepEqual(['Read', 'view_file', 'apply_patch', 'MultiEdit', 'Grep', 'exec_command', 'custom'].map(toolKind),
+    ['read', 'read', 'edit', 'edit', 'search', 'command', 'tool']);
+  const rows = ['edit', 'write_file', 'bash', 'inspect'].map(name => ({ kind: 'tool', name,
+    arguments: { command: 'cat file' }, argumentsState: 'restricted' }));
+  const [group] = buildTimelineSegments(rows).segments;
+  assert.equal(group.summary, '2 次编辑 · 1 条命令 · 1 次工具调用');
+  assert.deepEqual(group.steps.map(s => s.toolKind), rows.map(row => toolKind(row.name)));
+});
 
 test('event navigation targets a loaded page, a specific tool or the latest change summary', () => {
   const rows = [];
@@ -58,7 +68,8 @@ test('inline tool positions and flat-only calls are both honored without duplica
       { kind: 'assistant', cursor: '2', blocks: [
         { kind: 'text', text: '起始' }, { kind: 'tool', callId: 'early' }, { kind: 'text', text: '后续' },
       ], toolCalls: ['late'] },
-      { kind: 'tool', callId: 'late', name: 'bash', arguments: { command: 'echo', cwd: 'src' } },
+      { kind: 'tool', callId: 'late', name: 'bash', arguments: { command: 'echo', cwd: 'src' },
+        output: '首行', truncated: true },
     ],
   });
   const history = root.querySelector('#timeline-history');
@@ -69,6 +80,7 @@ test('inline tool positions and flat-only calls are both honored without duplica
   assert.equal(history.querySelector('.step-detail-pre'), null);
   assert.equal(view.locateEvent({ callId: 'late' }), true);
   assert.match(history.querySelector('.step-detail-pre').textContent, /"cwd": "src"/);
+  assert.match(history.textContent, /部分输出/);
 });
 
 test('incremental Markdown matches full rendering across incomplete lines, escapes and corrections', t => {
@@ -115,6 +127,30 @@ test('large code keeps its prefix and exact text while the last block grows', t 
   render(prefix + code + 'return text;\n```\n\n后文');
   assert.equal(root.querySelector('pre'), frame);
   assert.equal(frame.textContent, code + 'return text;');
+  assert.equal(root.querySelector('.md-code-lines'), firstChunk);
+});
+
+test('adding Markdown in the current paragraph preserves existing emphasis, text, links and list items', t => {
+  const { root } = useFakeDom(t);
+  const render = createStreamingMarkdown(root);
+  let text = '**工作区** [说明](https://example.test) 内容';
+  render(text);
+  const paragraph = root.querySelector('.md-p');
+  const emphasis = paragraph.querySelector('strong');
+  const link = paragraph.querySelector('a');
+  const suffix = paragraph.childNodes.at(-1);
+  for (const delta of ['继续', ' **测', '试**', ' 末尾', '\n\n- 第一项']) {
+    text += delta;
+    render(text);
+    assert.equal(root.querySelector('.md-p'), paragraph);
+    assert.equal(paragraph.querySelector('strong'), emphasis);
+    assert.equal(paragraph.querySelector('a'), link);
+    assert.equal(suffix.parentNode, paragraph);
+  }
+  const first = root.querySelector('li');
+  render(text + '\n- 第二项');
+  assert.equal(root.querySelector('li'), first);
+  assert.equal(paragraph.textContent, '工作区 说明 内容继续 测试 末尾');
 });
 
 test('unclosed delimiters and extremely nested quotes preserve their content', () => {
@@ -125,8 +161,9 @@ test('unclosed delimiters and extremely nested quotes preserve their content', (
   assert.match(JSON.stringify(quote), /原文/);
 });
 
-function transcript(t, overrides = {}) {
+function transcript(t, overrides = {}, setup) {
   const { root } = useFakeDom(t);
+  setup?.();
   const store = createStore();
   const session = {
     key: 'bound', viewId: 'one', epoch: 'e', mode: 'continue', host: 'agent', features: [],
@@ -223,6 +260,30 @@ test('a cold history page mounts on demand and disclosing one tool preserves the
   assert.equal(root.querySelector('article'), first);
   assert.match(root.querySelector('.step-detail-box').textContent, /文件内容 0/);
   assert.equal(view.locateEvent({ callId: 'missing' }), false);
+});
+
+test('offscreen history with a selection stays mounted only while the selection is active', t => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ kind: 'user', cursor: String(i + 1), text: '第 ' + i + ' 轮' }));
+  let observe;
+  const { root } = transcript(t, { rows }, () => {
+    globalThis.IntersectionObserver = class {
+      constructor(callback) { observe = callback; }
+      observe() {}
+      disconnect() {}
+    };
+  });
+  const scroll = root.querySelector('#timeline-wrap');
+  scroll.clientHeight = 600;
+  scroll.scrollHeight = 16000;
+  const pages = root.querySelectorAll('.history-page');
+  const tail = pages.at(-1);
+  document.getSelection = () => ({ isCollapsed: false, containsNode: node => node === tail });
+  observe([{ target: tail, isIntersecting: false }, { target: pages[0], isIntersecting: true }]);
+  assert.equal(tail.querySelectorAll('.turn-user').length, 2);
+  document.getSelection = () => ({ isCollapsed: true });
+  observe([{ target: pages[1], isIntersecting: true }]);
+  assert.equal(tail.childElementCount, 0);
+  assert.equal(pages[1].querySelectorAll('.turn-user').length, 12);
 });
 
 test('summary-only files never open a spinner, and absent or truncated data is not invented', t => {

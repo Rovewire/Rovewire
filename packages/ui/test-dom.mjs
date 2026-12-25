@@ -107,6 +107,15 @@ function createFakeDom() {
       return node === doc.body;
     }
     get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+    get childNodes() { return this.children; }
+    isEqualNode(node) {
+      return node.nodeType === this.nodeType && node.tagName === this.tagName &&
+        node.className === this.className && node.textContent === this.textContent &&
+        node.attributes.size === this.attributes.size &&
+        [...this.attributes].every(([key, value]) => node.getAttribute(key) === value) &&
+        this.children.length === node.children.length &&
+        this.children.every((child, i) => child.isEqualNode(node.children[i]));
+    }
     get firstChild() { return this.children[0] || null; }
     get firstElementChild() { return this.children.find((child) => child.nodeType === 1) || null; }
     get childElementCount() { return this.children.filter(child => child.nodeType === 1).length; }
@@ -275,7 +284,12 @@ function createFakeDom() {
     createDocumentFragment: () => Object.assign(new FakeNode('#document-fragment'), { nodeType: 11 }),
     createTextNode: (text) => ({
       nodeType: 3, textContent: String(text), parentNode: null,
+      isEqualNode(node) { return node.nodeType === 3 && this.textContent === node.textContent; },
+      before: FakeNode.prototype.before,
+      replaceWith: FakeNode.prototype.replaceWith,
+      remove: FakeNode.prototype.remove,
       appendData(extra) { this.textContent += extra; },
+      deleteData(start, length) { this.textContent = this.textContent.slice(0, start) + this.textContent.slice(start + length); },
     }),
     body: new FakeNode('body'),
     getElementById(id) { return this.body.querySelector('#' + id); },

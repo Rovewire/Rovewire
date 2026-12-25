@@ -573,6 +573,26 @@ export function renderMarkdown(source) {
   return frag;
 }
 
+// A trailing marker can change the meaning of earlier text in the same
+// paragraph. Parse that paragraph, retaining equivalent nodes (including
+// focused links and text ranges) and appending to growing text in place.
+function patchRichParagraph(node, text) {
+  const parts = renderInlineNodes(parseInlineTokens(text));
+  const children = node.childNodes;
+  for (const [i, part] of parts.entries()) {
+    const old = children[i];
+    if (!old) node.append(part);
+    else if (old.isEqualNode(part)) continue;
+    else if (old.nodeType === 3 && part.nodeType === 3) {
+      const before = old.textContent, after = part.textContent;
+      if (after.startsWith(before)) old.appendData(after.slice(before.length));
+      else if (before.startsWith(after)) old.deleteData(after.length, before.length - after.length);
+      else old.replaceWith(part);
+    } else old.replaceWith(part);
+  }
+  while (children.length > parts.length) children[children.length - 1].remove();
+}
+
 // Preserve scroll positions, selection and the copy affordance while the
 // final fenced block, table, list or plain paragraph is still growing.
 function patchBlock(node, previous, block) {
@@ -581,12 +601,20 @@ function patchBlock(node, previous, block) {
     if (previous.code === block.code && previous.closed === block.closed) return true;
     const pre = node.querySelector('pre');
     const code = pre.firstElementChild;
-    const growing = !previous.closed && !block.closed && block.code.startsWith(previous.code);
+    const growing = !previous.closed && block.code.startsWith(previous.code);
     if (growing && code.classList.contains('md-code-source')) {
       const last = code.children[code.children.length - 1];
-      const text = last.textContent + block.code.slice(previous.code.length);
-      last.remove();
-      appendCodeChunks(code, text.split('\n'));
+      const delta = block.code.slice(previous.code.length);
+      if (delta) {
+        const lines = (last.textContent + delta).split('\n');
+        if (lines.length <= linesPerChunk && last.firstChild?.nodeType === 3) {
+          last.firstChild.appendData(delta);
+          last.style.setProperty('--line-count', lines.length);
+        } else {
+          last.remove();
+          appendCodeChunks(code, lines);
+        }
+      }
     } else {
       pre.replaceChildren(codeContent(block));
     }
@@ -598,8 +626,8 @@ function patchBlock(node, previous, block) {
     if (node.firstChild?.nodeType === 3 && block.text.startsWith(previous.text) &&
         !/[\n\\`*~[@]|https?:\/\/|\/(?:home|Users|mnt|workspace|opt|etc|var|tmp)\//i.test(block.text)) {
       node.firstChild.appendData(block.text.slice(previous.text.length));
-      return true;
-    }
+    } else patchRichParagraph(node, block.text);
+    return true;
   }
   const table = block.type === 'table';
   const list = block.type === 'list' && block.ordered === previous.ordered;
@@ -609,9 +637,13 @@ function patchBlock(node, previous, block) {
     const newRows = table ? block.rows : block.items;
     // Only the final row can change on an append. A corrected or replaced
     // prefix goes through the full reparse path below.
-    const keep = Math.max(0, oldRows.length - 1);
+    let keep = Math.max(0, oldRows.length - 1);
     if (keep > newRows.length) return false;
-    if (oldRows.length) body.children[keep].remove();
+    if (oldRows.length) {
+      const same = table ? JSON.stringify(oldRows[keep]) === JSON.stringify(newRows[keep]) : oldRows[keep] === newRows[keep];
+      if (same) keep++;
+      else body.children[keep].remove();
+    }
     for (let i = keep; i < newRows.length; i++) {
       body.append(table ? tableRow(newRows[i], block.headers) : inlineElement('li', newRows[i]));
     }
