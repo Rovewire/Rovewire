@@ -1,6 +1,6 @@
 import { AgentConnectionStore, AgentConnectionsView, hostProblem } from '../../packages/ui/agent-connections.js';
 import {
-  canForkSession, externalLockedCopy, featureEnabled, occupancyRetryNotice, reconcileHistory, sendMode,
+  canForkSession, externalLockedCopy, occupancyRetryNotice, reconcileHistory, sendMode,
 } from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
@@ -10,6 +10,7 @@ import {
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
+import { createChangeReader } from '../../packages/ui/change-reader.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createModePicker } from '../../packages/ui/execution-mode.js';
@@ -65,6 +66,7 @@ const candidates = createComposerCandidates({
   store, transport, localCommands: getLocalCommands, render: () => conversationView.renderTrigger(store),
 });
 const { update: updateTriggerMenu, close: closeTriggerMenu } = candidates;
+const changes = createChangeReader({ store, transport, render: renderConversationAndDrawer });
 const catalogPages = createCatalogPages({ store, transport, commit: applyCatalog, render: renderCatalog });
 
 applyTheme(store.theme);
@@ -262,100 +264,6 @@ async function loadSessionPermissions(sessionKey, force = false) {
       loading: false,
       data: ses.permissions,
       error: err.message || err.code || 'unknown_error',
-    });
-  }
-  if (store.activeKey === sessionKey) conversationView.render(store);
-}
-
-async function fetchChangesSummary(sessionKey, seq) {
-  const changeKey = `${sessionKey}:${seq}`;
-  const session = store.sessions.get(sessionKey);
-  if (sessionKey !== store.activeKey || !store.bindingReady || !featureEnabled(session, 'changes.summary')) return;
-  const existing = store.changesCache.get(changeKey);
-  if (existing && (existing.loading || existing.availability)) return;
-  const loading = {
-    loading: true,
-    availability: null,
-    lifetime: 'session',
-    data: null,
-    error: '',
-    diffs: new Map(),
-  };
-  store.changesCache.set(changeKey, loading);
-  try {
-    const res = await transport.getChangesSummary(sessionKey, { seq });
-    if (store.changesCache.get(changeKey) !== loading) return;
-    const val = res.result?.value || {};
-    store.changesCache.set(changeKey, {
-      loading: false,
-      availability: val.availability || 'unavailable',
-      lifetime: val.lifetime || 'session',
-      data: val.data ?? null,
-      error: '',
-      diffs: new Map(),
-    });
-  } catch (err) {
-    if (store.changesCache.get(changeKey) !== loading) return;
-    store.changesCache.set(changeKey, {
-      loading: false,
-      availability: err.code === 'unsupported_capability' ? 'unavailable' : 'error',
-      lifetime: 'session',
-      data: null,
-      error: err.message || err.code || 'failed',
-      diffs: new Map(),
-    });
-  }
-  if (store.activeKey === sessionKey) renderConversationAndDrawer();
-}
-
-async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
-  const changeKey = `${sessionKey}:${seq}`;
-  const fileKey = `${changeKey}:${index}`;
-  store.expandedChangeFiles.set(fileKey, shouldOpen);
-  conversationView.render(store);
-  if (!shouldOpen) return;
-
-  const entry = store.changesCache.get(changeKey);
-  if (!entry || entry.availability !== 'available' || !store.bindingReady ||
-      !featureEnabled(store.sessions.get(sessionKey), 'changes.diff')) return;
-  const existingDiff = entry.diffs.get(index);
-  if (existingDiff && (existingDiff.loading || existingDiff.availability)) return;
-
-  entry.diffs.set(index, { loading: true, availability: null, data: null, error: '' });
-  conversationView.render(store);
-  try {
-    const read = () => transport.getChangesDiff(sessionKey, { seq, index });
-    let res;
-    try {
-      res = await read();
-    } catch (error) {
-      // The service retains a short list of summaries. Refresh a retired
-      // entry once, but never use an index across different file identities.
-      const fileId = entry.data?.files?.[index]?.file_id;
-      if (error.code !== 'invalid_request' || !fileId || store.changesCache.get(changeKey) !== entry) throw error;
-      const refreshed = (await transport.getChangesSummary(sessionKey, { seq })).result?.value?.data;
-      if (store.changesCache.get(changeKey) !== entry) return;
-      if (refreshed?.change_id !== entry.data.change_id || refreshed?.files?.[index]?.file_id !== fileId) {
-        throw Error('文件列表已发生变化，请同步会话后重新查看。');
-      }
-      res = await read();
-    }
-    const val = res.result?.value || {};
-    entry.diffs.set(index, {
-      loading: false,
-      availability: val.availability || 'unavailable',
-      data: val.data ?? null,
-      error: '',
-    });
-  } catch (err) {
-    const msg = err.code === 'payload_too_large'
-      ? '单文件 diff 超出 256 KiB 上限，无法展开完整差异'
-      : (err.message || err.code || '读取 diff 失败');
-    entry.diffs.set(index, {
-      loading: false,
-      availability: 'error',
-      data: null,
-      error: msg,
     });
   }
   if (store.activeKey === sessionKey) conversationView.render(store);
@@ -1683,11 +1591,11 @@ const conversationView = createConversationView(conversationRoot, {
   onToggleStep: (stepKey, shouldExpand) => {
     store.expandedSteps.set(stepKey, shouldExpand);
   },
-  onFetchChangesSummary: (sessionKey, seq) => void fetchChangesSummary(sessionKey, seq),
+  onFetchChangesSummary: (sessionKey, seq) => void changes.loadSummary(sessionKey, seq),
   onToggleChangesCard: (changeKey, shouldOpen) => {
     store.expandedChanges.set(changeKey, shouldOpen);
   },
-  onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void toggleChangeFileDiff(sessionKey, seq, index, shouldOpen),
+  onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void changes.toggleDiff(sessionKey, seq, index, shouldOpen),
   onQueueAction: (key, action, itemId) => void handleQueueAction(key, action, itemId),
   onConfirmQueueSend: () => {
     const qc = store.queueConfirm;

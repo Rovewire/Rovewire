@@ -1,3 +1,4 @@
+import { sameScope } from './session-refresh.js';
 import { hasContext } from './context-view.js';
 import { createWorkbenchLayout, present } from './workbench-layout.js';
 import { bindBackGesture, createLayerHistory } from './workbench-navigation.js';
@@ -16,6 +17,20 @@ export function focusDockTarget(chat, target) {
   if (node.tagName !== 'BUTTON') node.tabIndex = -1;
   node.focus({ preventScroll: true });
   node.scrollIntoView({ block: 'nearest' });
+}
+
+// Closing a context overlay or inspection tab can wait for popstate. A
+// replacement summary must never receive a click on the old file index.
+export function deferContextLocation(store, target, locate) {
+  const session = store.sessions.get(store.activeKey);
+  const key = target.fileIndex != null ? store.activeKey + ':' + target.seq : null;
+  const summary = key && store.changesCache.get(key);
+  return () => {
+    const current = store.sessions.get(store.activeKey);
+    if (!current || !sameScope(session, current)) return;
+    if (key && (!summary || summary !== store.changesCache.get(key))) return;
+    locate(target);
+  };
 }
 
 // Layout decisions and browser navigation share the mounted views. The
@@ -223,13 +238,13 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function locate(target) {
     if (overlay) {
-      afterBack = () => locate(target);
+      afterBack = deferContextLocation(store, target, locate);
       closeDiagnostics();
       return;
     }
     if (target.tab) return selectMainTab(target.tab);
     if (store.mainTab !== 'chat') {
-      if (nav.entry?.layer === 'inspection') afterBack = () => locate(target);
+      if (nav.entry?.layer === 'inspection') afterBack = deferContextLocation(store, target, locate);
       selectMainTab('chat');
       if (store.mainTab !== 'chat') return;
     }

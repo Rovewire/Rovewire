@@ -21,7 +21,7 @@ for (const name of ['settings', 'sidebar', 'style', 'workbench']) {
 }
 
 for (const name of [
-  'agent-connections', 'attachments', 'catalog-pages', 'composer-candidates', 'composer-field',
+  'agent-connections', 'attachments', 'catalog-pages', 'change-reader', 'composer-candidates', 'composer-field',
   'context-view', 'conversation-header', 'conversation-view',
   'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-view', 'markdown',
   'session-actions', 'session-launcher', 'session-recovery', 'session-refresh', 'session-stream',
