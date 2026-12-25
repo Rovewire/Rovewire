@@ -32,6 +32,20 @@ const NEW_AGENTS: [&str; 10] = [
     "cursor",
 ];
 
+const CONTROL_KEYS: [&str; 4] = [
+    "session.permissions",
+    "session.model",
+    "session.interactions",
+    "session.mode",
+];
+
+fn assert_state_kinds(profile: &Value, expected: &[&str]) {
+    for op in ["state.read", "state.wait"] {
+        assert!(enabled(profile, op), "{op}");
+        assert_eq!(profile["operations"][op]["kinds"], json!(expected), "{op}");
+    }
+}
+
 struct Harness {
     owner: Child,
     client: Gateway,
@@ -171,6 +185,7 @@ impl Harness {
         let host = &described["hosts"][0];
         assert!(!enabled(host, "permission.list"));
         assert!(!enabled(host, "mode.list"));
+        assert_state_kinds(host, &[]);
         let opened = self
             .exchange(
                 id + 1,
@@ -570,6 +585,96 @@ async fn managed_writer_routes_native_controls_and_image_by_binding() {
 }
 
 #[tokio::test]
+async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
+    let mut h = Harness::start().await;
+    let agent = "opencode";
+    let writable = h.grant(true);
+    let slot = h.register(agent, "normal", json!([writable])).await;
+    assert_eq!(slot["chat_ready"], true);
+    let (writer, full) = h.bind(1, "continue").await;
+    let (reader, limited) = h.bind(3, "read").await;
+    assert_state_kinds(&full, &CONTROL_KEYS);
+    assert_state_kinds(&limited, &[]);
+    assert_ne!(full["profile_epoch"], limited["profile_epoch"]);
+
+    // Both bindings target the same native session, even while write access exists.
+    let read = h.read(5, "state.read", &reader, json!({})).await;
+    assert_state_kinds(&read["capabilities"], &[]);
+    assert_eq!(read["profile_epoch"], limited["profile_epoch"]);
+    let denied = h
+        .exchange(
+            6,
+            "state.wait",
+            &reader,
+            json!({"after":"0","timeout_ms":1,"keys":["session.permissions"]}),
+            Value::Null,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(denied["code"], "grant_denied");
+
+    let downgrade = update(agent, &slot, json!([h.grant(false)]));
+    let narrowed = h.command(downgrade).await;
+    assert_eq!(narrowed["chat_ready"], false);
+    for (id, op, mut body) in [
+        (10, "state.read", json!({})),
+        (20, "state.wait", json!({"after":"0","timeout_ms":1})),
+    ] {
+        let state = h.read(id, op, &writer, body.clone()).await;
+        assert_state_kinds(&state["capabilities"], &[]);
+        assert_eq!(state["profile_epoch"], limited["profile_epoch"]);
+        assert_eq!(
+            state["profile_epoch"],
+            state["capabilities"]["profile_epoch"]
+        );
+        assert_eq!(
+            state["pending_interactions_summary"]["kinds"],
+            json!(["approval"])
+        );
+        for field in ["permissions", "model", "pending", "mode"] {
+            assert!(state.get(field).is_none(), "{op} {field}");
+        }
+        for (index, key) in CONTROL_KEYS.iter().enumerate() {
+            body["keys"] = json!([key]);
+            let denied = h
+                .exchange(
+                    id + 1 + index as u32,
+                    op,
+                    &writer,
+                    body.clone(),
+                    Value::Null,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(denied["code"], "grant_denied", "{op} {key}");
+        }
+    }
+
+    let restored = h.command(update(agent, &narrowed, json!([writable]))).await;
+    assert_eq!(restored["chat_ready"], true);
+    let state = h
+        .read(
+            30,
+            "state.wait",
+            &writer,
+            json!({"after":"0","timeout_ms":1,"keys":CONTROL_KEYS}),
+        )
+        .await;
+    assert_state_kinds(&state["capabilities"], &CONTROL_KEYS);
+    assert_eq!(state["profile_epoch"], full["profile_epoch"]);
+    assert_eq!(state["permissions"]["preset_id"], "ask");
+    assert_eq!(state["mode"]["mode_id"], "plan");
+    assert_eq!(state["model"]["model_id"], "small");
+    assert_eq!(
+        state["pending"][0]["available_decisions"],
+        json!(["allow_once", "decline"])
+    );
+    let read = h.read(31, "state.read", &reader, json!({})).await;
+    assert_state_kinds(&read["capabilities"], &[]);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
     let mut h = Harness::start().await;
     let writer = h.grant(true);
@@ -592,8 +697,27 @@ async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
     ).await.unwrap();
     assert_eq!(global["scope_effect"], "session_and_host_default");
     let state = h.read(3, "state.read", &target, json!({})).await;
+    assert_state_kinds(
+        &state["capabilities"],
+        &[
+            "session.permissions",
+            "session.model",
+            "session.interactions",
+        ],
+    );
     assert!(state.get("mode").is_none());
     assert_eq!(state["permissions"]["preset_id"], "ask");
+    let unsupported = h
+        .exchange(
+            6,
+            "state.read",
+            &target,
+            json!({"keys":["session.mode"]}),
+            Value::Null,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unsupported["code"], "unsupported_capability");
     let denied = h
         .exchange(4, "mode.list", &target, json!({}), Value::Null)
         .await

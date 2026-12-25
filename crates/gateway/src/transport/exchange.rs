@@ -157,13 +157,28 @@ fn selection_scope(conn: &LocalConnection, op: &str, scope: &Value) -> bool {
                 if host.desktop_agent.as_deref() == Some("dsh")))
 }
 
-// Gate both explicit state keys and unsolicited fields in a full state reply.
+// The same grant governs advertised keys, explicit reads and unsolicited fields.
 const PRIVATE_STATE: [(&str, &str, &str); 4] = [
     ("session.interactions", "pending", "interaction.read"),
     ("session.permissions", "permissions", "permission.list"),
     ("session.mode", "mode", "mode.list"),
     ("session.model", "model", "model.list"),
 ];
+
+fn restrict_state_kinds(manifest: &mut Value, request_profile: Option<&Value>) {
+    for (key, _, grant) in PRIVATE_STATE {
+        // A state reply can include a newer manifest. Its keys must be readable
+        // under both snapshots, just like the fields returned with it.
+        if enabled(manifest, grant) && request_profile.is_none_or(|p| enabled(p, grant)) {
+            continue;
+        }
+        for op in ["state.read", "state.wait"] {
+            if let Some(kinds) = manifest["operations"][op]["kinds"].as_array_mut() {
+                kinds.retain(|kind| kind != key);
+            }
+        }
+    }
+}
 
 impl Runtime {
     pub(super) fn open(path: &Path, registry: Registry) -> Result<Self, GatewayError> {
@@ -309,7 +324,15 @@ impl Route<'_> {
                 && g.operations.iter().any(|s| s == op)
         })
     }
-    fn project(&self, conn: &LocalConnection, m: &mut Value, h: &str, w: &str, write: bool) {
+    fn project(
+        &self,
+        conn: &LocalConnection,
+        m: &mut Value,
+        h: &str,
+        w: &str,
+        write: bool,
+        request_profile: Option<&Value>,
+    ) {
         let before = Journal::fingerprint(m);
         let write =
             write && (w.is_empty() || conn.permits(self.link.conn.remote_id(), w, true, false));
@@ -343,6 +366,7 @@ impl Route<'_> {
                             | "request.lookup"
                     ))
         });
+        restrict_state_kinds(m, request_profile);
         let after = Journal::fingerprint(m);
         if after != before {
             m["profile_epoch"] = json!(after)
@@ -614,7 +638,7 @@ impl Route<'_> {
                         if self.current(h, &conn).is_err() {
                             continue;
                         }
-                        self.project(&conn, &mut profile, h, "", true);
+                        self.project(&conn, &mut profile, h, "", true, None);
                         hosts.push(profile)
                     }
                     Err(e) => failures.push(json!({"host_ref":h,"error":x.reply(Err(e))["error"]})),
@@ -662,7 +686,10 @@ impl Route<'_> {
         {
             return Err("grant_denied");
         }
-        if conn.managed() && SELECTIONS.contains(&op) && !selection_scope(&conn, op, &x.body["scope"]) {
+        if conn.managed()
+            && SELECTIONS.contains(&op)
+            && !selection_scope(&conn, op, &x.body["scope"])
+        {
             return Err("grant_denied");
         }
         let mut profile = self.describe(&conn, h, x).await?;
@@ -671,6 +698,10 @@ impl Route<'_> {
             return Err("stale_binding");
         }
         let native_epoch = profile["profile_epoch"].clone();
+        // Only explicit reads need to distinguish hidden keys from unsupported ones.
+        let state_keys = x.body["keys"]
+            .as_array()
+            .map(|keys| (keys, profile["operations"][op]["kinds"].clone()));
         // An open matches the discovery epoch, which has no workspace writer.
         // Publish the binding from the original capabilities so that a writer
         // can immediately use the same controls as a subsequent state.read.
@@ -681,6 +712,7 @@ impl Route<'_> {
             h,
             if bound.is_some() { w } else { "" },
             bound.as_ref().is_none_or(|b| b.mode == "continue"),
+            None,
         );
         if !enabled(&profile, op) || x.requires.iter().any(|k| !enabled(&profile, k)) {
             return Err("unsupported_capability");
@@ -742,15 +774,15 @@ impl Route<'_> {
         {
             return Err("unsupported_capability");
         }
-        if let Some(keys) = x.body["keys"].as_array() {
+        if let Some((keys, advertised)) = state_keys {
             for key in keys {
-                if !includes(&feature["kinds"], key.as_str().unwrap_or("")) {
-                    return Err("unsupported_capability");
-                }
-                if PRIVATE_STATE.iter().any(|(name, _, grant)| {
-                    key.as_str() == Some(*name) && !enabled(&profile, grant)
-                }) {
-                    return Err("grant_denied");
+                let key = key.as_str().unwrap_or("");
+                if !includes(&feature["kinds"], key) {
+                    return Err(if includes(&advertised, key) {
+                        "grant_denied"
+                    } else {
+                        "unsupported_capability"
+                    });
                 }
             }
         }
@@ -986,10 +1018,12 @@ impl Route<'_> {
                                 h,
                                 w,
                                 bound.as_ref().unwrap().mode == "continue",
+                                Some(&profile),
                             );
                             r["profile_epoch"] = r["capabilities"]["profile_epoch"].clone();
                             for (_, k, grant) in PRIVATE_STATE {
-                                if !enabled(&profile, grant) || !enabled(&r["capabilities"], grant) {
+                                if !enabled(&profile, grant) || !enabled(&r["capabilities"], grant)
+                                {
                                     r.as_object_mut().unwrap().remove(k);
                                 }
                             }
@@ -1062,7 +1096,14 @@ impl Route<'_> {
             return Err("grant_denied");
         }
         b.generation = s(&m, "profile_id");
-        self.project(conn, &mut m, &b.host, &b.workspace, b.mode == "continue");
+        self.project(
+            conn,
+            &mut m,
+            &b.host,
+            &b.workspace,
+            b.mode == "continue",
+            None,
+        );
         b.profile_epoch = s(&m, "profile_epoch");
         b.policy = Journal::fingerprint(&m["operations"]);
         let host = b.host.clone();
@@ -1165,5 +1206,41 @@ impl Route<'_> {
             .db(move |j| j.page(&b, &op, &body))
             .await
             .map(|p| x.reply(Ok(p)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restrict_state_kinds;
+    use serde_json::json;
+
+    #[test]
+    fn state_kinds_preserve_public_keys_and_controls_readable_in_both_profiles() {
+        let request = json!({"operations":{
+            "permission.list":{"enabled":false},
+            "model.list":{"enabled":true},
+            "mode.list":{"enabled":true}
+        }});
+        let mut reply = json!({"operations":{
+            "permission.list":{"enabled":true},
+            "model.list":{"enabled":true},
+            "mode.list":{"enabled":false},
+            "state.read":{"kinds":[
+                "session.state","session.permissions","session.model","session.mode"
+            ]},
+            "state.wait":{"kinds":[
+                "session.mode","session.model","session.pending_kinds","session.permissions"
+            ]}
+        }});
+
+        restrict_state_kinds(&mut reply, Some(&request));
+        assert_eq!(
+            reply["operations"]["state.read"]["kinds"],
+            json!(["session.state", "session.model"])
+        );
+        assert_eq!(
+            reply["operations"]["state.wait"]["kinds"],
+            json!(["session.model", "session.pending_kinds"])
+        );
     }
 }
