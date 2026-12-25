@@ -1,8 +1,8 @@
 import { el, reveal } from './dom.js';
 import { adapterKeywords } from './agent-connections.js';
 import {
-  agentIcon, backIcon, chevronIcon, closeIcon, folderIcon, modelIcon, pulseIcon, refreshIcon,
-  searchIcon, settingsIcon, terminalIcon,
+  agentIcon, backIcon, chevronIcon, closeIcon, connectionsIcon, folderIcon, keyboardIcon,
+  pulseIcon, refreshIcon, searchIcon, settingsIcon,
 } from './icons.js';
 import { gatewayReady, getHostEntries } from './state.js';
 import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sidebar-model.js';
@@ -129,7 +129,7 @@ function createGeneralPage(callbacks) {
 
 function createShortcutPage() {
   const page = createSettingsPage({
-    id: 'shortcuts', title: '快捷键', category: '应用', icon: () => terminalIcon(18),
+    id: 'shortcuts', title: '快捷键', category: '应用', icon: () => keyboardIcon(18),
     description: '使用键盘浏览工作台和编辑消息',
   });
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -207,7 +207,7 @@ function createAgentPage({ connectionView }, updates = false) {
     id: 'adapters', title: '适配器更新', category: '工作台', icon: () => refreshIcon(18),
     description: '更新将在下次连接时生效，当前会话可继续使用。',
   } : {
-    id: 'agents', title: 'Agent 与连接', category: '工作台', icon: () => modelIcon(18),
+    id: 'agents', title: 'Agent 与连接', category: '工作台', icon: () => connectionsIcon(18),
     description: '查看工作台当前可用的 Agent 和连接状态。',
   });
   const summary = page.intro.textContent;

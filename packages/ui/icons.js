@@ -109,6 +109,20 @@ export function settingsIcon(size = 18) {
   );
 }
 
+export function keyboardIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('rect', { x: 2, y: 4, width: 16, height: 12, rx: 2.5 }),
+    svgEl('path', { d: 'M5.5 8h.1m2.9 0h.1m2.8 0h.1m2.9 0h.1M7 12h6' })
+  );
+}
+
+export function connectionsIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M6.5 10h.7c3.7 0 1.9-5 5.6-5h.7M7.2 10c3.7 0 1.9 5 5.6 5h.7' }),
+    ...[[4.3, 10], [15.7, 5], [15.7, 15]].map(([cx, cy]) => svgEl('circle', { cx, cy, r: 2.2 }))
+  );
+}
+
 export function searchIcon(size = 15) {
   return icon('0 0 20 20', size, '',
     svgEl('circle', { cx: '9', cy: '9', r: '5.5' }),
