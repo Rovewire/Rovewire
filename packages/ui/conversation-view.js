@@ -1,4 +1,4 @@
-import { sendMode, occupancyLabels, occupancyNotice, occupancyHint, occupancyCompactHint } from './session-stream.js';
+import { sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -6,7 +6,7 @@ import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
  * Strictly decoupled from `sidebar-view.js` so narrow/mobile viewports can drill
  * down from full-screen list <-> full-screen conversation via `onBackToList`.
  */
-import { el, reveal, retirePanel } from './dom.js';
+import { el, retirePanel } from './dom.js';
 import {
   agentIcon,
   agentKind,
@@ -26,6 +26,7 @@ import {
   stopIcon,
 } from './icons.js';
 import { createMessageMedia } from './markdown.js';
+import { createComposerField } from './composer-field.js';
 import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { createConversationTabs, diagnosticsView } from './diagnostics-drawer.js';
@@ -46,6 +47,7 @@ export function createConversationView(rootEl, callbacks) {
   let composerHostEl = null;
   let textareaEl = null;
   let composerObserver;
+  let draftField;
   let modelScroll = 0;
   let effortScroll = 0;
   let effortOwner;
@@ -79,29 +81,8 @@ export function createConversationView(rootEl, callbacks) {
     }
   }
 
-  // The empty flex slot measures the real space between the tools. It stays
-  // mounted in both layouts so wrapping never feeds back into the threshold.
-  function sizeComposer(animate = false) {
-    const ta = textareaEl;
-    if (!ta?.isConnected) return;
-    const box = ta.parentElement;
-    const slot = box.querySelector('.composer-space');
-    const width = slot.clientWidth;
-    const top = box.getBoundingClientRect().top;
-    const previousScroll = ta.scrollTop;
-    const probe = slot.firstChild;
-    const singleLine = !ta.value.includes('\n') && ta.value.length < 1024;
-    probe.textContent = singleLine ? ta.value : '';
-    const compact = singleLine && width >= 84 && probe.scrollWidth + 10 <= width &&
-      !box.querySelector('.composer-chips');
-    box.classList.toggle('is-compact', compact);
-    ta.placeholder = compact ? (ta.dataset.shortHint || '输入消息') : ta.dataset.hint;
-    ta.style.left = compact ? `${slot.getBoundingClientRect().left - box.getBoundingClientRect().left}px` : '';
-    ta.style.width = compact ? `${width}px` : '';
-    ta.style.height = 'auto';
-    if (!compact) ta.style.height = `${ta.scrollHeight}px`;
-    ta.scrollTop = previousScroll;
-    const panel = box.querySelector('.composer-bar .popover-panel');
+  function placePicker() {
+    const panel = composerHostEl?.querySelector('.composer-bar .popover-panel');
     if (panel) {
       // Menus share the bar as their offset parent. Follow the actual button
       // after a wrap, viewport change or a change in the model name.
@@ -119,13 +100,6 @@ export function createConversationView(rootEl, callbacks) {
         panel.style.bottom = (bar.clientHeight - trigger.offsetTop + 14) + 'px';
       }
     }
-    if (animate) {
-      const dy = top - box.getBoundingClientRect().top;
-      if (dy) {
-        reveal(ta, `translateY(${Math.sign(dy) * Math.min(8, Math.abs(dy))}px)`, true);
-      }
-    }
-    if (transcript?.pinned) scrollToBottom();
   }
 
   function retryButton(notice) {
@@ -676,7 +650,8 @@ export function createConversationView(rootEl, callbacks) {
             callbacks.onTogglePermissionsPopover?.(session.key, Boolean(supported));
           },
         },
-        shieldIcon(17)
+        shieldIcon(17),
+        supported && el('span', { class: 'model-chip-text', text: currentLabel })
       ),
       popover
     );
@@ -866,6 +841,7 @@ export function createConversationView(rootEl, callbacks) {
           },
           providerMark(resolved?.provider) || modelIcon(15),
           el('span', { class: 'model-chip-text', text: label }),
+          level && el('span', { class: 'model-chip-effort', text: effortName(level), title: effortLabel }),
           chevronIcon(16, store.modelPopoverOpen ? 'is-open' : '')
         ),
         popoverBody
@@ -990,10 +966,12 @@ export function createConversationView(rootEl, callbacks) {
     const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
 
     if (isReadOnly) {
+      draftField?.disconnect();
+      draftField = null;
       textareaEl = null;
       const label = session.occupancy === 'external_locked' ? '外部占用 · 只读' : '只读会话';
       return el('div', { class: 'composer-shell' }, noticeBar,
-        el('div', { class: 'composer-box is-compact is-readonly' },
+        el('div', { class: 'composer-box is-readonly' },
           el('div', { class: 'composer-bar' },
             renderPermissionsControl(session, store),
             el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
@@ -1010,36 +988,10 @@ export function createConversationView(rootEl, callbacks) {
     const hasChoice = alternate && alternate !== mode;
     const labelFor = action => action === 'steer' ? '引导插话' : action === 'queue' ? '排到下一轮' : '发送后续消息';
     let queueActions;
-    textareaEl = el('textarea', {
-      id: 'composer-input',
-      class: 'composer-textarea',
-      'aria-label': '输入消息',
-      rows: 1,
-      disabled: store.selectingSession,
-      dataset: (() => {
-        const statusHint = session.occupancy !== 'detached_idle' && occupancyHint(session);
-        const compactHint = session.occupancy !== 'detached_idle' && occupancyCompactHint(session);
-        return {
-          hint: statusHint || (store.claimedCommand
-            ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
-            : hints.join('，')),
-          ...(compactHint ? { shortHint: compactHint } : {}),
-        };
-      })(),
-      oninput: (e) => {
-        if (queueActions) queueActions.hidden = !e.target.value.trim();
-        sizeComposer(true);
-        callbacks.onInputDraft?.(e.target.value, e.target.selectionStart);
-      },
-      // Textareas match :focus-visible even when clicked.
-      onpointerdown: e => {
-        if (e.button === 0) e.currentTarget.classList.add('pointer-focused');
-      },
-      onblur: e => e.currentTarget.classList.remove('pointer-focused'),
-      onclick: (e) => callbacks.onCursorMove?.(e.target.selectionStart),
-      onkeydown: (e) => callbacks.onComposerKeyDown?.(e),
-    });
-    textareaEl.value = draftValue;
+    const statusHint = session.occupancy !== 'detached_idle' && occupancyHint(session);
+    const hint = statusHint || (store.claimedCommand
+      ? `输入 /${store.claimedCommand.id} 的参数（可选），按 Enter 执行…`
+      : hints.join('，'));
 
     const rightActions = [];
     if (canCancel || isCancelling) {
@@ -1127,7 +1079,7 @@ export function createConversationView(rootEl, callbacks) {
           plusIcon(16)
         ),
         renderPermissionsControl(session, store),
-        el('span', { class: 'composer-space', 'aria-hidden': 'true' }, el('span')),
+        el('span', { class: 'composer-space', 'aria-hidden': 'true' }),
         renderModelControl(session, store),
         pendingReq
           ? el('button', {
@@ -1142,19 +1094,13 @@ export function createConversationView(rootEl, callbacks) {
       el('div', { class: 'composer-bar-right' }, ...rightActions)
     );
 
-    return el(
-      'div',
-      { class: 'composer-shell' },
-      noticeBar,
-      renderTriggerMenu(store),
-      el(
-        'div',
-        { inert: store.selectingSession, class: 'composer-box' },
-        chipRow,
-        textareaEl,
-        bottomBar
-      )
-    );
+    draftField ??= createComposerField(callbacks);
+    textareaEl = draftField.input;
+    draftField.update({
+      value: draftValue, hint, disabled: Boolean(store.selectingSession),
+      noticeBar, chipRow, bottomBar, queueActions,
+    });
+    return draftField.shell;
   }
 
   function renderHeader(session, store) {
@@ -1270,6 +1216,8 @@ export function createConversationView(rootEl, callbacks) {
     if (!session || !store.bindingReady || store.settingsOpen || lastRenderedSessionKey !== session.key) mediaView.close();
     if (!session) {
       composerObserver?.disconnect();
+      draftField?.disconnect();
+      draftField = null;
       transcript?.disconnect();
       transcript = null;
       stageMounted = false;
@@ -1290,11 +1238,10 @@ export function createConversationView(rootEl, callbacks) {
     const switchingSession = lastRenderedSessionKey !== session.key;
     lastRenderedSessionKey = session.key;
 
-    const wasInputFocused = Boolean(textareaEl && document.activeElement === textareaEl);
-    const pointerFocused = wasInputFocused && textareaEl.classList.contains('pointer-focused');
-    const selStart = wasInputFocused ? textareaEl.selectionStart : null;
-    const selEnd = wasInputFocused ? textareaEl.selectionEnd : null;
-
+    if (switchingSession) {
+      draftField?.disconnect();
+      draftField = null;
+    }
     ensureStageMounted();
 
     const gapCount = transcript.update(session, store);
@@ -1336,31 +1283,35 @@ export function createConversationView(rootEl, callbacks) {
     // scroll positions separate and discard them on close or session change.
     const previous = composerHostEl.querySelector('#model-popover');
     const preserve = store.modelPopoverOpen && !switchingSession;
-    const focus = !switchingSession && composerHostEl.querySelector('.model-thinking-group button:focus');
+    const focused = document.activeElement;
+    const focus = !switchingSession && focused?.tagName === 'BUTTON' &&
+      composerHostEl.contains(focused) && focused.closest('.model-thinking-group') && focused;
     modelScroll = preserve ? previous?.querySelector('.model-picker')?.scrollTop ?? modelScroll : 0;
     effortScroll = preserve && store.effortModel === effortOwner
       ? previous?.querySelector('.model-levels')?.scrollTop ?? effortScroll : 0;
     effortOwner = store.effortModel;
+    const hadLevels = previous?.querySelector('.model-levels') || previous?.role === 'alertdialog';
     const composer = renderComposer(session, store);
     // Replacing the composer is not a new entrance for an already visible menu.
     if (preserve && previous) {
       const menu = composer.querySelector('#model-popover');
       menu?.classList.add('is-retained');
-      if (previous.querySelector('.model-levels') || previous.role === 'alertdialog') {
+      if (hadLevels) {
         menu?.querySelector('.model-levels')?.classList.add('is-retained');
       }
     }
-    composerHostEl.replaceChildren(composer);
+    if (composerHostEl.firstElementChild !== composer) composerHostEl.replaceChildren(composer);
 
     if (textareaEl) {
-      sizeComposer();
-      composerObserver = new ResizeObserver(() => sizeComposer());
-      composerObserver.observe(composerHostEl.querySelector('.composer-space'));
-      composerObserver.observe(composerHostEl.querySelector('.composer-bar-right'));
+      renderTrigger(store);
       const menu = composerHostEl.querySelector('.composer-bar .popover-panel');
-      if (menu) composerObserver.observe(menu);
-      // A centered composer can stay the same size while its viewport margins change.
-      if (menu?.classList.contains('model-popover')) composerObserver.observe(rootEl);
+      if (menu) {
+        placePicker();
+        composerObserver ??= new ResizeObserver(placePicker);
+        composerObserver.observe(menu);
+        composerObserver.observe(menu.previousElementSibling);
+        composerObserver.observe(rootEl);
+      }
       const picker = menu?.querySelector('.model-picker');
       const levels = menu?.querySelector('.model-levels');
       if (picker) picker.scrollTop = modelScroll;
@@ -1371,13 +1322,6 @@ export function createConversationView(rootEl, callbacks) {
               button.dataset.modelId === focus.dataset.modelId && button.dataset.provider === focus.dataset.provider &&
               button.dataset.effort === focus.dataset.effort);
         (target || composerHostEl.querySelector('#model-selector-btn'))?.focus({ preventScroll: true });
-      }
-      if (wasInputFocused && !switchingSession) {
-        if (pointerFocused) textareaEl.classList.add('pointer-focused');
-        textareaEl.focus({ preventScroll: true });
-        if (selStart !== null && selEnd !== null) {
-          try { textareaEl.setSelectionRange(selStart, selEnd); } catch {}
-        }
       }
     }
 

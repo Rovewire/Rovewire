@@ -70,9 +70,11 @@ function visibility() {
   void transport.subscribe(active ? store.activeKey || null : null);
 }
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) store.flushDrafts();
   visibility();
   if (!document.hidden && store.activeKey) liveRefresh.request();
 });
+window.addEventListener('pagehide', () => store.flushDrafts());
 
 function renderAll() {
   connectionView.sync(store.status);
@@ -1485,7 +1487,7 @@ async function updateTriggerMenu(text, cursorPos) {
     } else {
       try {
         const calls = [transport.getCandidates(session.key, { kind: 'file', query })];
-        if (session.capabilities.candidateKinds.includes('session')) {
+        if (session.capabilities?.candidateKinds?.includes('session')) {
           calls.push(transport.getCandidates(session.key, { kind: 'session', query }));
         }
         const [fileRes, sesRes] = await Promise.all(calls);
@@ -1808,7 +1810,7 @@ const conversationView = createConversationView(conversationRoot, {
   onInputDraft: (val, cursorPos) => {
     if (!store.activeKey) return;
     const hadDraft = Boolean(store.drafts[store.activeKey]?.trim());
-    store.saveDraft(store.activeKey, val);
+    store.saveDraft(store.activeKey, val, { typing: true });
     void updateTriggerMenu(val, cursorPos);
     if (hadDraft !== Boolean(val.trim())) sidebarView.render(store);
   },

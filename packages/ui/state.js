@@ -664,6 +664,9 @@ export function catalogSession(catalog, saved) {
 }
 
 export function createStore() {
+  let draftFrame = null;
+  let dirtyDrafts = false;
+
   return {
     status: null,
     sseConnected: false,
@@ -729,9 +732,24 @@ export function createStore() {
     effortModel: null,
     permissionsPopoverOpen: false,
 
-    saveDraft(key, text) {
+    saveDraft(key, text, { typing = false } = {}) {
       if (!key) return;
       this.drafts[key] = text;
+      dirtyDrafts = true;
+      // The in-memory draft is authoritative immediately, including for
+      // send/retry. Coalesce repeated edits before serializing other drafts.
+      if (typing && globalThis.requestAnimationFrame) {
+        draftFrame ??= requestAnimationFrame(() => this.flushDrafts());
+        return;
+      }
+      this.flushDrafts();
+    },
+
+    flushDrafts() {
+      if (!dirtyDrafts) return;
+      if (draftFrame != null) cancelAnimationFrame(draftFrame);
+      draftFrame = null;
+      dirtyDrafts = false;
       saveStorageJson(STORAGE_KEYS.DRAFTS, this.drafts);
     },
 

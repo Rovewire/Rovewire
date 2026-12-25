@@ -1875,6 +1875,55 @@ function roomyStore(session, overrides = {}) {
   return Object.assign(store, overrides);
 }
 
+test('typing survives a control refresh without splitting IME edits or moving focus', t => {
+  const { root, doc } = useFakeDom(t);
+  const edits = [];
+  const session = roomySession();
+  const store = roomyStore(session);
+  const view = createConversationView(root, {
+    onInputDraft(text) {
+      edits.push(text);
+      store.drafts[store.activeKey] = text;
+    },
+    onComposerKeyDown: event => edits.push(event.key),
+  });
+  view.render(store);
+  const input = view.getTextarea();
+  input.focus();
+  input.dispatchEvent({ type: 'compositionstart' });
+  input.value = 'pin';
+  input.dispatchEvent({ type: 'input', isComposing: true });
+  input.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  store.notice = { kind: 'info', text: '正在重连' };
+  view.render(store);
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.value, 'pin');
+  input.value = '拼';
+  input.dispatchEvent({ type: 'compositionend' });
+  input.dispatchEvent({ type: 'input' });
+  input.dispatchEvent({ type: 'keydown', key: 'Enter', keyCode: 229 });
+  input.setSelectionRange(0, 1);
+  store.notice = null;
+  store.selectedFiles[session.key] = ['expired'];
+  view.render(store);
+  assert.equal(view.getTextarea(), input);
+  assert.equal(input.isConnected, true);
+  assert.equal(input.selectionEnd, 1);
+  assert.ok(root.querySelector('.remove-attachment'));
+  assert.deepEqual(edits, ['拼']);
+
+  const next = roomySession({ key: 'next-session' });
+  store.sessions.set(next.key, next);
+  store.activeKey = next.key;
+  view.render(store);
+  assert.notEqual(view.getTextarea(), input);
+  assert.equal(view.getTextarea().value, '');
+  input.value = 'stale';
+  input.dispatchEvent({ type: 'input' });
+  assert.deepEqual(edits, ['拼']);
+  assert.equal(store.drafts[session.key], '拼');
+});
+
 test('conversation view renders the external-locked banner, keeps the draft, and wires retry/fork', async t => {
   const { root } = useFakeDom(t);
   const calls = [];
