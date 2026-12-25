@@ -154,7 +154,7 @@ export function createSidebarView(rootEl, callbacks) {
   }, sidePanelIcon(20));
   const filterButton = el('button', {
     id: 'sidebar-filter-btn', type: 'button', class: 'btn-ghost icon-only compact',
-    title: '筛选与分组', 'aria-label': '筛选与分组', 'aria-controls': 'sidebar-filter',
+    title: '筛选与分组', 'aria-label': '筛选与分组',
     onclick: event => { event.stopPropagation(); callbacks.onToggleFilterPopover?.(); },
   }, filterIcon(18));
   const filterWrap = el('div', { class: 'sidebar-filter-wrap' }, filterButton);
@@ -325,6 +325,7 @@ export function createSidebarView(rootEl, callbacks) {
     const previous = filterWrap.querySelector('.filter-popover');
     if (!store.filterPopoverOpen) {
       if (previous) {
+        filterButton.removeAttribute('aria-controls');
         if (!store.settingsOpen && !store.newSessionDialogOpen) retirePanel(previous, document.body);
         if (previous.parentElement === filterWrap) previous.remove();
       }
@@ -358,6 +359,7 @@ export function createSidebarView(rootEl, callbacks) {
         onclick: () => { callbacks.onClosePopovers?.(); callbacks.onRefresh?.(); } }, refreshIcon(16), '刷新会话目录'));
     if (!previous) {
       filterWrap.append(panel);
+      filterButton.setAttribute('aria-controls', panel.id);
       return;
     }
     const focus = [...previous.querySelectorAll('button')].indexOf(document.activeElement);

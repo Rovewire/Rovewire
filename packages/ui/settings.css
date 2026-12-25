@@ -368,6 +368,8 @@
 }
 .setting-color input[type="text"] {
   width: 8ch;
+  align-self: stretch;
+  min-height: 28px;
   padding: 0;
   font-size: var(--ui-caption);
   font-family: var(--font-mono);

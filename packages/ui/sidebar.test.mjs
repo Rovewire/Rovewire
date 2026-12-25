@@ -266,6 +266,20 @@ test('labels adjacent to Pi 2 icons need no repeated ordinal and unknown hosts r
   }
 });
 
+test('the filter only references a panel while its controls exist', t => {
+  const { root } = useFakeDom(t);
+  const store = catalogStore();
+  const sidebar = createSidebarView(root, {});
+  for (const open of [false, true, true, false]) {
+    store.filterPopoverOpen = open;
+    sidebar.render(store);
+    const button = root.querySelector('#sidebar-filter-btn');
+    assert.equal(button.getAttribute('aria-expanded'), String(open));
+    assert.equal(button.getAttribute('aria-controls'), open ? 'sidebar-filter' : null);
+    assert.equal(root.querySelectorAll('#sidebar-filter').length, Number(open));
+  }
+});
+
 test('the footer formats known platforms while preserving environment data and custom names', t => {
   const { root } = useFakeDom(t);
   const store = catalogStore();
