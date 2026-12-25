@@ -27,7 +27,7 @@ import {
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
-import { interactionKey } from '../../packages/ui/interaction-view.js';
+import { canRespondInteraction, interactionKey } from '../../packages/ui/interaction-view.js';
 import { createWorkbench } from '../../packages/ui/workbench.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
@@ -235,7 +235,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
 
 async function loadSessionPermissions(sessionKey, force = false) {
   const ses = store.sessions.get(sessionKey);
-  if (!ses?.permissions) return;
+  if (!ses || !store.bindingReady) return;
   const existing = store.permissionsCatalog.get(sessionKey);
   if (existing && (existing.loading || (existing.loaded && !force))) return;
   store.permissionsCatalog.set(sessionKey, {
@@ -250,13 +250,21 @@ async function loadSessionPermissions(sessionKey, force = false) {
     const res = await transport.listPermissions(sessionKey);
     if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     const val = res.result?.value ?? ses.permissions;
-    store.permissionsCatalog.set(sessionKey, {
-      loaded: true,
-      loading: false,
-      data: val,
-      error: '',
-    });
-    if (val && ses) ses.permissions = val;
+    const previous = ses.permissions?.current ?? existing?.data?.current;
+    const changed = previous != null && val?.current != null && previous !== val.current;
+    let data = val;
+    if (changed) {
+      // A list is not a new transcript. Mutating the old snapshot here would
+      // conceal a scope change and retain earlier pages and file details.
+      const { session } = await transport.getSnapshot(sessionKey);
+      if (store.permissionsCatalog.get(sessionKey) !== loading) return;
+      installSnapshot(session, { resetAccess: true });
+      if (store.sessions.get(sessionKey) !== session) throw Error('会话已变化，请重新同步。');
+      // Some hosts only expose the current preset in permission.list.
+      if (session.permissions?.current != null) data = session.permissions;
+    }
+    store.permissionsCatalog.set(sessionKey, { loaded: true, loading: false, data, error: '' });
+    if (changed && store.activeKey === sessionKey) return renderAll();
   } catch (err) {
     if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     store.permissionsCatalog.set(sessionKey, {
@@ -292,12 +300,13 @@ function retireSession(key) {
   }
 }
 
-function installSnapshot(session) {
+function installSnapshot(session, { resetAccess = false } = {}) {
   if (!retainsAccess(session, store.status)) return;
   const current = store.sessions.get(session.key);
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
-  if (!sameScope(current, session)) {
+  const accessChanged = resetAccess || !sameScope(current, session);
+  if (accessChanged) {
     retireSession(session.key);
   } else if (current.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
     for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
@@ -313,7 +322,7 @@ function installSnapshot(session) {
   store.sessions.delete(session.key);
   store.sessions.set(session.key, session);
   if (store.queueConfirm?.sessionKey === session.key && !queueConfirmationValid(store)) store.queueConfirm = null;
-  if (current && session.key === store.activeKey && !sameScope(current, session)) closeTriggerMenu();
+  if (current && session.key === store.activeKey && accessChanged) closeTriggerMenu();
   if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
     void promoteSessionLink(session);
   }
@@ -1131,11 +1140,10 @@ async function handleQueueAction(key, action, itemId) {
 
 async function handleRespondInteraction(key, item, payload, triggerBtn) {
   const session = store.sessions.get(key);
-  if (!session || !store.bindingReady || store.activeKey !== key || store.selectingSession ||
-      session.mode === 'read' || session.controls?.can_respond === false) return;
+  if (!item || !store.bindingReady || store.activeKey !== key || store.selectingSession ||
+      !canRespondInteraction(session, item)) return;
   const identity = interactionKey(session, item);
   if (store.respondingInteractions.has(identity) || store.answeredInteractions.has(identity)) return;
-  if (!session.pending?.some(row => interactionKey(session, row) === identity)) return;
   const instance = store.status?.instance;
   const remember = () => {
     store.answeredInteractions.add(identity);
@@ -1144,7 +1152,7 @@ async function handleRespondInteraction(key, item, payload, triggerBtn) {
     }
   };
   const card = triggerBtn?.closest?.('.interaction-card');
-  if (!card || card.inert) return;
+  if (!card?.isConnected || card.inert) return;
   store.respondingInteractions.add(identity);
   card.inert = true;
   card.setAttribute('aria-busy', 'true');

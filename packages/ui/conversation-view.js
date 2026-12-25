@@ -1,4 +1,4 @@
-import { sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
+import { featureEnabled, sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -348,10 +348,10 @@ export function createConversationView(rootEl, callbacks) {
 
   function renderPermissionsControl(session, store) {
     const ops = session.capabilities?.operations;
-    const supported = session.permissions && ops?.['permission.list']?.enabled !== false;
-    const basePerm = supported ? session.permissions : {};
-    const catState = store.permissionsCatalog.get(session.key);
-    const perm = catState?.data || basePerm;
+    const supported = (session.permissions || featureEnabled(session, 'permission.list')) &&
+      ops?.['permission.list']?.enabled !== false;
+    const catState = supported && store.permissionsCatalog.get(session.key);
+    const perm = catState?.data || (supported && session.permissions) || {};
     const items = Array.isArray(perm.items) ? perm.items : [];
     const currentItem = items.find((i) => i.id === perm.current);
     const currentLabel = currentItem?.label || perm.current || '宿主管理';

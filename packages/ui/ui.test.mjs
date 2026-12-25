@@ -1991,7 +1991,8 @@ test('interaction controls survive unrelated refreshes and reset on scope or req
     kind: 'permissions', interaction_id: 'same', revision: 1, permissions: [{ id: 'read', display: '读取' }],
     available_decisions: ['allow_once', 'decline'],
   };
-  const session = roomySession({ mode: 'continue', controls: { can_respond: true }, pending: [request] });
+  const session = roomySession({ mode: 'continue', controls: { can_respond: true }, pending: [request],
+    summary: { count: 1, kinds: ['permissions'] } });
   const store = roomyStore(session);
   const answers = [];
   const view = createConversationView(root, { onRespondInteraction: (key, item, data) => answers.push(data) });
@@ -2000,11 +2001,13 @@ test('interaction controls survive unrelated refreshes and reset on scope or req
   input.checked = true;
   input.dispatchEvent({ type: 'change' });
   session.pending = [{ ...request }, { kind: 'confirm', interaction_id: 'other', revision: 1 }];
+  session.summary = { count: 2, kinds: ['permissions', 'confirm'] };
   view.render(store);
   assert.equal(root.querySelector('.interaction-card input'), input);
   root.querySelector('.interaction-card .btn-primary').click();
   assert.deepEqual(answers, [{ decision: 'allow_once', grant_ids: ['read'] }]);
   session.pending = [{ ...request, revision: 2 }];
+  session.summary = { count: 1, kinds: ['permissions'] };
   view.render(store);
   const revised = root.querySelector('.interaction-card input');
   assert.notEqual(revised, input);
@@ -2177,6 +2180,30 @@ test('approval replay and committed reasoning leave only one live call per id', 
   assert.equal(extractLiveDrafts([draft],true,[],[...rows,{kind:'user'}]).reasoning,'checking');
   const projected = buildTimelineSegments([...rows,{kind:'tool',...end}],[],{liveTools:[live,live]});
   assert.equal(projected.unmatchedLiveTools.length,0);
+});
+
+test('a list-only permission catalog works without snapshot presets and respects a revoked operation', t => {
+  const { root } = useFakeDom(t);
+  const opened = [];
+  const view = createConversationView(root, { onTogglePermissionsPopover: (...args) => opened.push(args) });
+  const session = roomySession({ occupancy: 'detached_idle', permissions: undefined });
+  const operations = session.capabilities.operations;
+  operations['permission.list'] = { enabled: true };
+  const store = roomyStore(session);
+  view.render(store);
+  root.querySelector('#permissions-selector-btn').click();
+  assert.deepEqual(opened, [[session.key, true]]);
+  store.permissionsPopoverOpen = true;
+  store.permissionsCatalog.set(session.key, { data: { current: 'read', live: true,
+    items: [{ id: 'read', label: '只读', selectable: true }, { id: 'edit', label: '编辑', selectable: true }] } });
+  view.render(store);
+  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：只读');
+  assert.equal(root.querySelectorAll('.perm-option').length, 2);
+  assert.equal(session.permissions, undefined);
+  operations['permission.list'].enabled = false;
+  view.render(store);
+  assert.equal(root.querySelector('.perm-option'), null);
+  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：宿主管理');
 });
 
 test('shield explains unsupported permissions without offering a switch', t => {

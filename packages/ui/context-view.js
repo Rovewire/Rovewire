@@ -4,7 +4,7 @@ import { stepStatus, toolKind } from './timeline-model.js';
 import { formatFileReference } from './markdown.js';
 import { modeLabel } from './execution-mode.js';
 import { featureEnabled, occupancyLabels } from './session-stream.js';
-import { getSessionStatus, hostLabel, resolveWorkspaceName } from './state.js';
+import { getSessionStatus, hasPendingInteractions, hostLabel, resolveWorkspaceName } from './state.js';
 import {
   agentIcon, alertIcon, chevronIcon, conversationIcon, diffIcon, fileTypeIcon, folderIcon,
   historyIcon, modeIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
@@ -54,7 +54,7 @@ export function indexContext(rows) {
 export function hasContext(session) {
   if (!session) return false;
   const { changes, media, references, tools } = indexContext(session.rows || []);
-  return Boolean(validPlan(session.plan) || session.summary?.count || session.pending?.length || session.queue?.length ||
+  return Boolean(validPlan(session.plan) || hasPendingInteractions(session) || session.queue?.length ||
     session.liveTools?.length || tools.size || media.size || references.size ||
     (changes.size && featureEnabled(session, 'changes.summary')));
 }

@@ -323,12 +323,19 @@ export function activeSessionHint(session, store) {
     (session.nativeHandle && item.workspaceId === session.workspaceId && item.nativeHandle === session.nativeHandle))?.displayHint || '';
 }
 
+// A host can be claimable while idle. A known count outranks the cached
+// interaction.read result, which may finish after another client answers.
+export function hasPendingInteractions(session) {
+  const summary = session?.summary;
+  if (summary?.count != null) return summary.count > 0;
+  const kinds = summary?.kinds ?? session?.pendingKinds;
+  return Boolean(session?.pending?.length || kinds?.length || summary?.claimable || summary?.unclaimed || summary?.blocking);
+}
+
 export function getSessionStatus(item, boundSession) {
   const running = boundSession ? Boolean(boundSession.running) : Boolean(item.running);
   const pendingCount = boundSession ? (boundSession.summary?.count ?? boundSession.pending?.length ?? 0) : (item.pendingCount || 0);
-  const awaiting = pendingCount > 0 || (boundSession
-    ? Boolean(boundSession.pending?.length || boundSession.pendingKinds?.length)
-    : Boolean(item.awaiting));
+  const awaiting = boundSession ? hasPendingInteractions(boundSession) : pendingCount > 0 || Boolean(item.awaiting);
   const queueCount = boundSession ? (boundSession.queue?.length || 0) : (item.queueCount || 0);
   const mode = boundSession?.mode || item.mode || 'continue';
   const isReadOnly = mode === 'read';

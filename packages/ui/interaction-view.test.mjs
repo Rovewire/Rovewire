@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConversationView } from './conversation-view.js';
-import { createInteractionView, interactionKey } from './interaction-view.js';
-import { contextSections } from './context-view.js';
+import { canRespondInteraction, createInteractionView, interactionKey } from './interaction-view.js';
+import { contextSections, hasContext } from './context-view.js';
 import { focusDockTarget } from './workbench.js';
-import { createStore } from './state.js';
+import { createStore, getSessionStatus } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 
 function request(kind, prompt, item = {}) {
@@ -264,4 +264,50 @@ test('receipt navigation only appears with the actual enabled lookup in both ses
     assert.equal(document.activeElement, lookup);
     assert.notEqual(lookup.tabIndex, -1);
   }
+});
+
+test('a zero summary retires stale approval cards even when the host can still accept a claim', t => {
+  const item = request('approval', '允许执行？', { available_decisions: ['allow_once'] });
+  const { root, session, store, callbacks } = scenario(t, [item]);
+  const view = createConversationView(root, callbacks);
+  view.render(store);
+  const button = root.querySelector('.interaction-card button');
+  assert.equal(canRespondInteraction(session, item), true);
+  session.summary = { count: 0, kinds: [], claimable: true, blocking: false };
+  view.render(store);
+  assert.equal(button.isConnected, false);
+  assert.equal(canRespondInteraction(session, item), false);
+  assert.equal(root.querySelector('#pending-interactions-btn'), null);
+  assert.equal(hasContext(session), false);
+  assert.equal(getSessionStatus({}, session).awaiting, false);
+  assert.equal(contextSections(store).some(s => s.id === 'activity'), false);
+});
+
+test('unknown totals use host hints consistently in the sidebar, context and interaction dock', t => {
+  const { session, store, callbacks } = scenario(t, []);
+  const view = createInteractionView(callbacks);
+  for (const hint of [{ blocking: true }, { claimable: true }, { unclaimed: true }, { kinds: ['confirm'] }]) {
+    session.summary = { count: null, ...hint };
+    assert.equal(hasContext(session), true);
+    assert.equal(getSessionStatus({}, session).awaiting, true);
+    assert.equal(contextSections(store)[0].items[0].target.dock, 'interaction');
+    assert.equal(view.update(session, store).id, 'pending-interactions-btn');
+  }
+  session.summary = { count: null, kinds: [], claimable: false, blocking: null };
+  assert.equal(hasContext(session), false);
+  assert.equal(view.update(session, store), null);
+});
+
+test('legacy requests without a summary remain answerable only for the current revision and operation', t => {
+  const item = request('input', '填入目录');
+  const { session, store, operations, callbacks } = scenario(t, [item]);
+  delete session.summary;
+  delete session.pendingKinds;
+  const view = createInteractionView(callbacks);
+  view.update(session, store);
+  assert.ok(view.element.querySelector('.interaction-input'));
+  assert.equal(canRespondInteraction(session, item), true);
+  assert.equal(canRespondInteraction(session, { ...item, revision: 'old' }), false);
+  operations['interaction.respond'].enabled = false;
+  assert.equal(canRespondInteraction(session, item), false);
 });

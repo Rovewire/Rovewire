@@ -1,9 +1,17 @@
 import { el, reveal } from './dom.js';
+import { hasPendingInteractions } from './state.js';
 
 // Host-provided interaction IDs may recur across sessions and revisions.
 export function interactionKey(session, item) {
   return JSON.stringify([session.key, session.sessionId, session.hostRef, session.viewId, session.epoch,
     session.mode, session.permissions?.current, item.interaction_id, item.revision]);
+}
+
+export function canRespondInteraction(session, item) {
+  if (!hasPendingInteractions(session) || session.mode === 'read' || session.controls?.can_respond === false ||
+      session.capabilities?.operations?.['interaction.respond']?.enabled === false) return false;
+  return !item || Boolean(session.pending?.some(row =>
+    row.interaction_id === item.interaction_id && row.revision === item.revision && row.kind === item.kind));
 }
 
 export function createInteractionView(callbacks) {
@@ -228,7 +236,8 @@ export function createInteractionView(callbacks) {
   // retiring another card must not blur the current field or end composition.
   function update(session, store) {
     const pending = new Map();
-    for (const item of session.pending || []) {
+    const requests = hasPendingInteractions(session) ? session.pending : [];
+    for (const item of requests || []) {
       const key = interactionKey(session, item);
       if (!store.answeredInteractions.has(key)) pending.set(key, item);
     }
@@ -237,8 +246,7 @@ export function createInteractionView(callbacks) {
       mounted.delete(key);
     }
     let index = 0;
-    const writable = session.mode !== 'read' && session.controls?.can_respond !== false &&
-      session.capabilities?.operations?.['interaction.respond']?.enabled !== false;
+    const writable = canRespondInteraction(session);
     for (const [key, item] of pending) {
       const version = JSON.stringify([writable, item]);
       let record = mounted.get(key);
