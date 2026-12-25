@@ -20,8 +20,16 @@ use tokio::{
 mod media;
 
 const NEW_AGENTS: [&str; 10] = [
-    "zcode", "kimi-code", "opencode", "copilot", "hermes",
-    "minimax-code", "cline", "kilo", "qoder", "cursor",
+    "zcode",
+    "kimi-code",
+    "opencode",
+    "copilot",
+    "hermes",
+    "minimax-code",
+    "cline",
+    "kilo",
+    "qoder",
+    "cursor",
 ];
 
 struct Harness {
@@ -54,10 +62,15 @@ impl Harness {
         fs::write(dir.join("state/access"), "a".repeat(64)).unwrap();
         fs::write(dir.join("managed-fixture"), []).unwrap();
         let config = dir.join("gateway.json");
-        fs::write(&config, json!({
-            "allowed_peers":[key.public()], "bind_addr":"127.0.0.1:0", "relay":false,
-            "database":dir.join("core.db")
-        }).to_string()).unwrap();
+        fs::write(
+            &config,
+            json!({
+                "allowed_peers":[key.public()], "bind_addr":"127.0.0.1:0", "relay":false,
+                "database":dir.join("core.db")
+            })
+            .to_string(),
+        )
+        .unwrap();
         // Isolate both the journal and inherited static grants, including on
         // machines where a development Gateway already has its own data root.
         let mut owner = Command::new(env!("CARGO_BIN_EXE_rovewire-gateway"))
@@ -82,7 +95,12 @@ impl Harness {
         .await
         .unwrap();
         let peer = client.attach().dial(addr).await.unwrap();
-        Self { owner, client, peer, root }
+        Self {
+            owner,
+            client,
+            peer,
+            root,
+        }
     }
 
     fn grant(&self, write: bool) -> Value {
@@ -118,9 +136,14 @@ impl Harness {
         self.command(request).await
     }
 
-    async fn exchange(&self, id: u32, op: &str, target: &Value, body: Value, pre: Value)
-        -> Result<Value, Value>
-    {
+    async fn exchange(
+        &self,
+        id: u32,
+        op: &str,
+        target: &Value,
+        body: Value,
+        pre: Value,
+    ) -> Result<Value, Value> {
         let request = Exchange {
             revision: 3,
             request_id: format!("16727ac3-1e59-4e99-844b-{id:012}"),
@@ -130,11 +153,17 @@ impl Harness {
             requires: vec![],
             if_match: pre,
         };
-        self.peer.exchange(request).await.unwrap().map(|mut reply| reply["result"].take())
+        self.peer
+            .exchange(request)
+            .await
+            .unwrap()
+            .map(|mut reply| reply["result"].take())
     }
 
     async fn read(&self, id: u32, op: &str, target: &Value, body: Value) -> Value {
-        self.exchange(id, op, target, body, Value::Null).await.unwrap()
+        self.exchange(id, op, target, body, Value::Null)
+            .await
+            .unwrap()
     }
 
     async fn bind(&self, id: u32, mode: &str) -> (Value, Value) {
@@ -142,11 +171,16 @@ impl Harness {
         let host = &described["hosts"][0];
         assert!(!enabled(host, "permission.list"));
         assert!(!enabled(host, "mode.list"));
-        let opened = self.exchange(
-            id + 1, "session.bind", &json!({"host_ref":host["host_ref"],"workspace_id":"w"}),
-            json!({"mode":mode,"native_handle":"opaque"}),
-            json!({"profile_epoch":host["profile_epoch"]}),
-        ).await.unwrap();
+        let opened = self
+            .exchange(
+                id + 1,
+                "session.bind",
+                &json!({"host_ref":host["host_ref"],"workspace_id":"w"}),
+                json!({"mode":mode,"native_handle":"opaque"}),
+                json!({"profile_epoch":host["profile_epoch"]}),
+            )
+            .await
+            .unwrap();
         let target = json!({"session_id":opened["session_id"],"binding_id":opened["binding_id"]});
         (target, opened["manifest"].clone())
     }
@@ -195,7 +229,9 @@ async fn owner_routes_each_registered_agent_and_rejects_aliases_and_stale_comman
     assert_eq!(managed.as_slice(), expected);
     let mut h = Harness::start().await;
     for agent in ["qoder-cn", "Qoder", "kimi", "unknown", "cursor:managed"] {
-        let reply = h.command(json!({"op":"host.status","agent_id":agent})).await;
+        let reply = h
+            .command(json!({"op":"host.status","agent_id":agent}))
+            .await;
         assert_eq!(reply["error"], "invalid_request");
     }
     let mut previous = Value::Null;
@@ -204,13 +240,22 @@ async fn owner_routes_each_registered_agent_and_rejects_aliases_and_stale_comman
         let slot = h.register(agent, "normal", json!([])).await;
         assert_eq!(slot["state"], "connected", "{agent}: {slot}");
         assert_eq!(slot["chat_ready"], false);
-        assert!(slot["host_ref"].as_str().unwrap().starts_with(&format!("{agent}:managed-")));
-        let status = h.command(json!({
-            "agent_id":agent,"op":"host.status","control_id":index+1
-        })).await;
+        assert!(
+            slot["host_ref"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{agent}:managed-"))
+        );
+        let status = h
+            .command(json!({
+                "agent_id":agent,"op":"host.status","control_id":index+1
+            }))
+            .await;
         assert_eq!(status["control_id"], index + 1);
         assert_eq!(status["host_ref"], slot["host_ref"]);
-        let stale = h.command(command(agent, "host.unregister", &previous)).await;
+        let stale = h
+            .command(command(agent, "host.unregister", &previous))
+            .await;
         assert_eq!(stale["error"], "stale_generation");
         let inventory = h.command(command(agent, "host.inventory", &slot)).await;
         assert_eq!(inventory["roots"], json!([]));
@@ -239,37 +284,72 @@ async fn managed_writer_routes_native_controls_and_image_by_binding() {
 
     let (target, manifest) = h.bind(1, "continue").await;
     for op in [
-        "model.list", "model.select", "permission.list", "permission.select",
-        "mode.list", "mode.select", "interaction.read", "interaction.respond",
-        "changes.summary", "changes.diff", "input.candidates", "command.invoke", "session.resume",
-        "session.rename", "session.archive", "context.compact",
+        "model.list",
+        "model.select",
+        "permission.list",
+        "permission.select",
+        "mode.list",
+        "mode.select",
+        "interaction.read",
+        "interaction.respond",
+        "changes.summary",
+        "changes.diff",
+        "input.candidates",
+        "command.invoke",
+        "session.resume",
+        "session.rename",
+        "session.archive",
+        "context.compact",
     ] {
         assert!(enabled(&manifest, op), "{op}");
     }
     assert!(!enabled(&manifest, "workspace.restore"));
-    assert_eq!(manifest["operations"]["permission.select"]["scopes"], json!(["session"]));
+    assert_eq!(
+        manifest["operations"]["permission.select"]["scopes"],
+        json!(["session"])
+    );
     assert!(!enabled(&manifest, "reasoning.select"));
-    let state = h.read(3, "state.read", &target, json!({"keys":["session.mode"]})).await;
+    let state = h
+        .read(3, "state.read", &target, json!({"keys":["session.mode"]}))
+        .await;
     assert_eq!(state["profile_epoch"], manifest["profile_epoch"]);
     assert_eq!(state["controls"]["can_respond"], true);
     assert_eq!(state["controls"]["can_cancel"], false);
     assert_eq!(state["model"]["model_id"], "small");
     assert_eq!(state["mode"]["mode_id"], "plan");
     let epoch = &state["profile_epoch"];
-    let renamed = h.exchange(
-        29, "session.rename", &target, json!({"title":"Project"}),
-        json!({"profile_epoch":epoch}),
-    ).await.unwrap();
+    let renamed = h
+        .exchange(
+            29,
+            "session.rename",
+            &target,
+            json!({"title":"Project"}),
+            json!({"profile_epoch":epoch}),
+        )
+        .await
+        .unwrap();
     assert_eq!(renamed["title"], "Project");
-    let archive = h.exchange(
-        30, "session.archive", &target, json!({"archived":false}),
-        json!({"profile_epoch":epoch}),
-    ).await.unwrap();
+    let archive = h
+        .exchange(
+            30,
+            "session.archive",
+            &target,
+            json!({"archived":false}),
+            json!({"profile_epoch":epoch}),
+        )
+        .await
+        .unwrap();
     assert_eq!(archive["archived"], false);
-    let compact = h.exchange(
-        31, "context.compact", &target, json!({}),
-        json!({"profile_epoch":epoch,"head":"0"}),
-    ).await.unwrap();
+    let compact = h
+        .exchange(
+            31,
+            "context.compact",
+            &target,
+            json!({}),
+            json!({"profile_epoch":epoch,"head":"0"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(compact["receipt"]["state"], "completed");
     let models = h.read(27, "model.list", &target, json!({})).await;
     let choice = &models["models"][0];
@@ -283,92 +363,158 @@ async fn managed_writer_routes_native_controls_and_image_by_binding() {
     assert_eq!(modes["current"], state["mode"]);
     let pre = json!({"profile_epoch":epoch,"entity_revision":modes["current"]["revision"]});
     let select = json!({"scope":"session","mode_id":"build"});
-    let result = h.exchange(5, "mode.select", &target, select.clone(), pre.clone()).await.unwrap();
+    let result = h
+        .exchange(5, "mode.select", &target, select.clone(), pre.clone())
+        .await
+        .unwrap();
     assert_eq!(result["current"]["mode_id"], "build");
     // The fake accepts only the first revision. Replaying must use the ledger.
-    let replay = h.exchange(5, "mode.select", &target, select, pre).await.unwrap();
+    let replay = h
+        .exchange(5, "mode.select", &target, select, pre)
+        .await
+        .unwrap();
     assert_eq!(replay, result);
-    let lookup = h.read(
-        26, "request.lookup", &json!({}),
-        json!({"original_request_id":result["receipt"]["receipt_id"]}),
-    ).await;
+    let lookup = h
+        .read(
+            26,
+            "request.lookup",
+            &json!({}),
+            json!({"original_request_id":result["receipt"]["receipt_id"]}),
+        )
+        .await;
     assert_eq!(lookup["result"], result);
-    let changed = h.read(6, "state.wait", &target, json!({"after":"0","timeout_ms":1})).await;
+    let changed = h
+        .read(
+            6,
+            "state.wait",
+            &target,
+            json!({"after":"0","timeout_ms":1}),
+        )
+        .await;
     assert_eq!(changed["mode"], result["current"]);
     assert_eq!(changed["permissions"], state["permissions"]);
     assert_eq!(changed["model"], selected["current"]);
 
     let policy = h.read(7, "permission.list", &target, json!({})).await;
-    assert_eq!(policy["items"], json!([
-        {"id":"ask","label":"Ask","description":"Prompt","selectable":true},
-        {"id":"native-full","label":"Full access","description":"Host preset","selectable":true},
-        {"id":"admin","label":"Managed","description":"Host locked","selectable":false}
-    ]));
-    let policy_match = json!({"profile_epoch":epoch,"entity_revision":policy["current"]["revision"]});
-    let global = h.exchange(
-        8, "permission.select", &target,
-        json!({"scope":"session_and_host_default","selection":{"preset_id":"native-full"}}),
-        policy_match.clone(),
-    ).await.unwrap_err();
+    assert_eq!(
+        policy["items"],
+        json!([
+            {"id":"ask","label":"Ask","description":"Prompt","selectable":true},
+            {"id":"native-full","label":"Full access","description":"Host preset","selectable":true},
+            {"id":"admin","label":"Managed","description":"Host locked","selectable":false}
+        ])
+    );
+    let policy_match =
+        json!({"profile_epoch":epoch,"entity_revision":policy["current"]["revision"]});
+    let global = h
+        .exchange(
+            8,
+            "permission.select",
+            &target,
+            json!({"scope":"session_and_host_default","selection":{"preset_id":"native-full"}}),
+            policy_match.clone(),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(global["code"], "grant_denied");
-    let selected = h.exchange(
-        9, "permission.select", &target,
-        json!({"scope":"session","selection":{"preset_id":"native-full"}}), policy_match,
-    ).await.unwrap();
+    let selected = h
+        .exchange(
+            9,
+            "permission.select",
+            &target,
+            json!({"scope":"session","selection":{"preset_id":"native-full"}}),
+            policy_match,
+        )
+        .await
+        .unwrap();
     assert_eq!(selected["current"]["preset_id"], "native-full");
     let pending = h.read(10, "interaction.read", &target, json!({})).await;
     assert_eq!(pending["pending"], state["pending"]);
     let item = &pending["pending"][0];
     assert_eq!(item["prompt"], "Apply the proposed edit?");
-    assert_eq!(item["available_decisions"], json!(["allow_once","decline"]));
-    let answer = h.exchange(
-        11, "interaction.respond", &target,
-        json!({"interaction_id":item["interaction_id"],"revision":item["revision"],
+    assert_eq!(
+        item["available_decisions"],
+        json!(["allow_once", "decline"])
+    );
+    let answer = h
+        .exchange(
+            11,
+            "interaction.respond",
+            &target,
+            json!({"interaction_id":item["interaction_id"],"revision":item["revision"],
             "answer":{"decision":"allow_once"}}),
-        json!({"profile_epoch":epoch,"interaction_revision":item["revision"]}),
-    ).await.unwrap();
+            json!({"profile_epoch":epoch,"interaction_revision":item["revision"]}),
+        )
+        .await
+        .unwrap();
     assert_eq!(answer["receipt"]["state"], "completed");
     let settled = h.read(29, "state.read", &target, json!({})).await;
     assert_eq!(settled["pending"], json!([]));
     assert_eq!(settled["permissions"], selected["current"]);
     assert_eq!(settled["mode"], changed["mode"]);
-    let summary = h.read(12, "changes.summary", &target, json!({"turn_id":"t"})).await;
+    let summary = h
+        .read(12, "changes.summary", &target, json!({"turn_id":"t"}))
+        .await;
     let diff = h.read(13, "changes.diff", &target, json!({
         "turn_id":"t","change_id":summary["change_id"],"file_id":summary["files"][0]["file_id"]
     })).await;
     assert_eq!(diff["diff"], "+example");
-    let candidates = h.read(
-        21, "input.candidates", &target, json!({"kind":"command","query":"ex"}),
-    ).await;
-    let command_result = h.exchange(
-        22, "command.invoke", &target,
-        json!({"command_id":candidates["items"][0]["id"],"arguments":"a"}),
-        json!({"profile_epoch":epoch,"head":"0"}),
-    ).await.unwrap();
+    let candidates = h
+        .read(
+            21,
+            "input.candidates",
+            &target,
+            json!({"kind":"command","query":"ex"}),
+        )
+        .await;
+    let command_result = h
+        .exchange(
+            22,
+            "command.invoke",
+            &target,
+            json!({"command_id":candidates["items"][0]["id"],"arguments":"a"}),
+            json!({"profile_epoch":epoch,"head":"0"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(command_result["text"], "native result");
 
     let resource = {
         let mut journal = Journal::open(&h.root.path().join("sessions-r3.db")).unwrap();
         let requester = h.client.attach().addr().id.to_string();
-        let binding = journal.binding(&requester, target["session_id"].as_str().unwrap()).unwrap();
+        let binding = journal
+            .binding(&requester, target["session_id"].as_str().unwrap())
+            .unwrap();
         media::stage(&mut journal, &requester, &binding, &media::png(1024))
     };
-    let message = h.exchange(
-        14, "message.submit", &target,
-        json!({"mode":"start","client_message_id":"image","content":[
-            {"id":"prompt","type":"text","text":"Describe"},
-            {"id":"shot","type":"image","resource_id":resource}
-        ]}),
-        json!({"profile_epoch":epoch,"head":"0"}),
-    ).await.unwrap();
+    let message = h
+        .exchange(
+            14,
+            "message.submit",
+            &target,
+            json!({"mode":"start","client_message_id":"image","content":[
+                {"id":"prompt","type":"text","text":"Describe"},
+                {"id":"shot","type":"image","resource_id":resource}
+            ]}),
+            json!({"profile_epoch":epoch,"head":"0"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(message["receipt"]["state"], "accepted");
 
     let (reader, read_profile) = h.bind(15, "read").await;
-    for op in ["mode.list", "session.rename", "session.archive", "context.compact"] {
+    for op in [
+        "mode.list",
+        "session.rename",
+        "session.archive",
+        "context.compact",
+    ] {
         assert!(!enabled(&read_profile, op), "{op}");
     }
-    let readonly = h.exchange(23, "interaction.read", &reader, json!({}), Value::Null)
-        .await.unwrap_err();
+    let readonly = h
+        .exchange(23, "interaction.read", &reader, json!({}), Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(readonly["code"], "grant_denied");
     let downgrade = update(agent, &granted, json!([h.grant(false)]));
     let narrowed = h.command(downgrade).await;
@@ -395,10 +541,16 @@ async fn managed_writer_routes_native_controls_and_image_by_binding() {
             assert_eq!(denied["code"], "grant_denied", "{op}");
         }
     }
-    let lookup = h.exchange(
-        19, "request.lookup", &json!({}),
-        json!({"original_request_id":result["receipt"]["receipt_id"]}), Value::Null,
-    ).await.unwrap_err();
+    let lookup = h
+        .exchange(
+            19,
+            "request.lookup",
+            &json!({}),
+            json!({"original_request_id":result["receipt"]["receipt_id"]}),
+            Value::Null,
+        )
+        .await
+        .unwrap_err();
     assert_eq!(lookup["code"], "grant_denied");
     let revoked = h.command(update(agent, &narrowed, json!([]))).await;
     assert_eq!(revoked["grants_revision"], 3);
@@ -409,7 +561,10 @@ async fn managed_writer_routes_native_controls_and_image_by_binding() {
     moved["path"] = json!(h.root.path().join("different"));
     let rejected = h.command(update(agent, &revoked, json!([moved]))).await;
     assert_eq!(rejected["error"], "invalid_request");
-    let denied = h.exchange(20, "state.read", &target, json!({}), Value::Null).await.unwrap_err();
+    let denied = h
+        .exchange(20, "state.read", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(denied["code"], "grant_denied");
     h.close().await;
 }
@@ -426,7 +581,10 @@ async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
     assert!(enabled(&profile, "permission.list"));
     assert!(enabled(&profile, "model.list"));
     assert!(enabled(&profile, "model.select"));
-    assert_eq!(profile["operations"]["model.select"]["scopes"], json!(["session_and_host_default"]));
+    assert_eq!(
+        profile["operations"]["model.select"]["scopes"],
+        json!(["session_and_host_default"])
+    );
     let global = h.exchange(
         5, "model.select", &target,
         json!({"scope":"session_and_host_default","provider_id":"fake","model_id":"group/large"}),
@@ -436,7 +594,10 @@ async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
     let state = h.read(3, "state.read", &target, json!({})).await;
     assert!(state.get("mode").is_none());
     assert_eq!(state["permissions"]["preset_id"], "ask");
-    let denied = h.exchange(4, "mode.list", &target, json!({}), Value::Null).await.unwrap_err();
+    let denied = h
+        .exchange(4, "mode.list", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(denied["code"], "unsupported_capability");
     h.close().await;
 }
@@ -447,7 +608,10 @@ async fn failed_grant_handshakes_stay_unpublished_and_cannot_resume() {
     let agent = "cline";
     let wrong = h.register(agent, "wrong-reply", json!([])).await;
     assert_eq!(wrong["error"], "bad_ready");
-    for (scenario, error, revision) in [("bad-ack", "stale_revision", 0), ("bad-probe", "bad_ready", 1)] {
+    for (scenario, error, revision) in [
+        ("bad-ack", "stale_revision", 0),
+        ("bad-probe", "bad_ready", 1),
+    ] {
         let slot = h.register(agent, scenario, json!([])).await;
         let grant = h.grant(true);
         let result = h.command(update(agent, &slot, json!([grant]))).await;
@@ -476,7 +640,10 @@ async fn deferred_revocation_fences_the_old_route_until_an_acknowledged_retry() 
     let duplicate = update(agent, &slot, json!([writer, writer]));
     assert_eq!(h.command(duplicate).await["error"], "invalid_request");
     let revoke = update(agent, &slot, json!([]));
-    assert_eq!(h.command(revoke.clone()).await["error"], "wait_confirmation");
+    assert_eq!(
+        h.command(revoke.clone()).await["error"],
+        "wait_confirmation"
+    );
     let status = h.command(command(agent, "host.status", &slot)).await;
     assert_eq!(status["state"], "recovery_required");
     assert_eq!(status["grants_revision"], 0);
@@ -488,7 +655,10 @@ async fn deferred_revocation_fences_the_old_route_until_an_acknowledged_retry() 
     assert_eq!(revoked["state"], "connected");
     assert_eq!(revoked["grants_revision"], 1);
     assert_eq!(revoked["chat_ready"], false);
-    let denied = h.exchange(4, "state.read", &target, json!({}), Value::Null).await.unwrap_err();
+    let denied = h
+        .exchange(4, "state.read", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(denied["code"], "grant_denied");
     h.close().await;
 }
