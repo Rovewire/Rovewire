@@ -51,6 +51,26 @@ test('collapsed tool and event details defer serialization and respect restricte
   assert.equal(formatted, 2);
 });
 
+test('inline tool positions and flat-only calls are both honored without duplicating a shell argument', t => {
+  const { root, view } = transcript(t, {
+    rows: [
+      { kind: 'tool', callId: 'early', name: 'bash', arguments: '{"command":"pwd"}' },
+      { kind: 'assistant', cursor: '2', blocks: [
+        { kind: 'text', text: '起始' }, { kind: 'tool', callId: 'early' }, { kind: 'text', text: '后续' },
+      ], toolCalls: ['late'] },
+      { kind: 'tool', callId: 'late', name: 'bash', arguments: { command: 'echo', cwd: 'src' } },
+    ],
+  });
+  const history = root.querySelector('#timeline-history');
+  assert.deepEqual(history.children.map(node => node.className),
+    ['turn-assistant', 'process-layer', 'turn-assistant', 'process-layer']);
+  assert.equal(view.locateEvent({ callId: 'early' }), true);
+  assert.equal(history.querySelector('.step-detail-cmd').textContent, '$ pwd');
+  assert.equal(history.querySelector('.step-detail-pre'), null);
+  assert.equal(view.locateEvent({ callId: 'late' }), true);
+  assert.match(history.querySelector('.step-detail-pre').textContent, /"cwd": "src"/);
+});
+
 test('incremental Markdown matches full rendering across incomplete lines, escapes and corrections', t => {
   const { root } = useFakeDom(t);
   const render = createStreamingMarkdown(root);
@@ -117,12 +137,19 @@ function transcript(t, overrides = {}) {
   store.activeKey = session.key;
   store.sessions.set(session.key, session);
   const render = (liveOnly = false) => view.update(store.sessions.get(store.activeKey), store, liveOnly);
-  const toggle = map => (key, value) => { map.set(key, value); render(); };
+  const toggle = map => (key, value) => map.set(key, value);
   const callbacks = {
     onToggleGroupSteps: toggle(store.expandedGroups),
     onToggleStep: toggle(store.expandedSteps),
     onToggleChangesCard: toggle(store.expandedChanges),
-    onToggleChangeFileDiff: (key, seq, index, open) => toggle(store.expandedChangeFiles)(`${key}:${seq}:${index}`, open),
+    onToggleChangeFileDiff: (key, seq, index, open) => {
+      store.expandedChangeFiles.set(`${key}:${seq}:${index}`, open);
+      if (open) {
+        const { diffs } = store.changesCache.get(`${key}:${seq}`);
+        if (!diffs.has(index)) diffs.set(index, { loading: true });
+      }
+      render();
+    },
   };
   const view = createTimelineView(callbacks, { close() {}, row() {} }, new Map());
   root.append(view.element);
@@ -190,16 +217,89 @@ test('summary-only files never open a spinner, and absent or truncated data is n
   assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 0 }), true);
   assert.ok(root.querySelector('.file-changes-item-btn').disabled);
   assert.match(root.textContent, /仅提供摘要/);
-  assert.doesNotMatch(root.textContent, /加载单文件|\+0/);
+  assert.doesNotMatch(root.textContent, /正在加载|\+0/);
   session.features.push('changes.diff');
   render();
   assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 0 }), true);
+  assert.match(root.textContent, /正在加载文件差异/);
   entry.diffs.set(0, { availability: 'available', data: { diff: '+line\n'.repeat(1000), truncated: true } });
   render();
   assert.ok(root.querySelectorAll('.diff-line').length < 20);
   assert.match(root.textContent, /仅返回了部分差异/);
+  const fresh = { availability: 'available', data: { files: [{ path: 'src/next.js' }, { path: 'a.bin', binary: true },
+    { path: 'big.txt', oversized: true }] }, diffs: new Map() };
+  store.changesCache.set('bound:ch', fresh);
+  render();
+  assert.doesNotMatch(root.textContent, /正在加载|仅返回了部分差异/);
+  assert.equal(root.querySelector('.file-changes-item-btn').getAttribute('aria-expanded'), 'false');
+  assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 1 }), true);
+  assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 2 }), true);
+  assert.equal(fresh.diffs.size, 0);
+  assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 0 }), true);
+  assert.match(root.textContent, /正在加载文件差异/);
+  assert.equal(fresh.diffs.size, 1);
   session.capabilities = { operations: { 'changes.diff': { enabled: false } } };
   render();
   assert.equal(root.querySelector('.diff-code-view'), null);
-  assert.doesNotMatch(root.textContent, /加载单文件/);
+  assert.doesNotMatch(root.textContent, /正在加载/);
+});
+
+test('long process groups preserve chronology, attention rows, focus and direct navigation across pages', t => {
+  const rows = Array.from({ length: 1000 }, (_, i) => ({
+    kind: 'tool', callId: 't' + i, name: i < 2 ? 'edit' : 'bash', cursor: String(i + 1),
+    status: i === 75 ? 'awaiting_approval' : 'completed',
+    arguments: { command: 'check ' + i }, output: '结果 ' + i,
+  }));
+  const { root, view, store } = transcript(t, { rows });
+  const label = () => root.querySelector('.process-group-summary');
+  const steps = () => root.querySelectorAll('.process-step');
+  assert.match(label().textContent, /2 次编辑 · 998 条命令/);
+  assert.equal(steps().length, 1);
+  assert.match(steps()[0].textContent, /等待确认/);
+  label().focus();
+  label().click();
+  assert.equal(document.activeElement, label());
+  assert.equal(steps().length, 32);
+  assert.equal(steps()[0].dataset.callId, 't0');
+  const next = root.querySelectorAll('.process-pager button')[1];
+  next.focus();
+  next.click();
+  assert.equal(document.activeElement, root.querySelectorAll('.process-pager button')[1]);
+  assert.equal(steps()[0].dataset.callId, 't32');
+  steps()[0].click();
+  assert.match(root.querySelector('.step-detail-box').textContent, /结果 32/);
+  assert.equal(view.locateEvent({ callId: 't999' }), true);
+  assert.equal(steps().length, 8);
+  assert.match(root.querySelector('.step-detail-box').textContent, /结果 999/);
+  assert.equal(view.locateEvent({ cursor: '33' }), true);
+  assert.equal(steps()[0].dataset.callId, 't32');
+  assert.match(root.querySelector('.step-detail-box').textContent, /结果 32/);
+  assert.ok([...store.expandedSteps.keys()].every(key => key.startsWith('bound:')));
+  label().click();
+  assert.equal(steps().length, 0);
+});
+
+test('reflow keeps the active draft paragraph in place and preserves bottom following', t => {
+  const { root, view } = transcript(t, { running: true, drafts: [{ kind: 'text', text: '长段落\n\n正在阅读' }] });
+  const scroller = root.querySelector('#timeline-wrap');
+  const column = root.querySelector('#timeline');
+  const line = root.querySelectorAll('#timeline-live .md-p')[1];
+  let lineOffset = 1200;
+  line.getBoundingClientRect = () => ({ top: lineOffset - scroller.scrollTop, height: 40 });
+  scroller.clientHeight = 600;
+  scroller.scrollHeight = 3600;
+  column.clientWidth = 768;
+  scroller.scrollTop = lineOffset - 34;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, false);
+  lineOffset = 2200;
+  column.clientWidth = 340;
+  view.afterLayout(false);
+  assert.equal(line.getBoundingClientRect().top, 34);
+  scroller.scrollTop = 3000;
+  scroller.dispatchEvent({ type: 'scroll' });
+  assert.equal(view.pinned, true);
+  column.clientWidth = 768;
+  view.afterLayout(false);
+  assert.equal(view.pinned, true);
 });

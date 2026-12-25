@@ -298,25 +298,31 @@ export function isStepActiveOrAttention(step) {
   return activeStatuses.has(step.status) || ['failed', 'error', 'unknown'].includes(step.status);
 }
 
-function summarizeProcessGroup(steps) {
-  const toolSteps = steps.filter((s) => s.kind === 'tool');
-  const thinkingSteps = steps.filter((s) => s.kind === 'thinking');
-  const cmdSteps = steps.filter((s) => s.kind === 'command');
-  const eventSteps = steps.filter((s) => s.kind === 'process-event');
+// Count the operations the host reported, without inferring file counts,
+// success or targets from shell commands and potentially restricted arguments.
+function actionLabel(step) {
+  if (step.kind === 'thinking') return '段思考';
+  if (step.isShell || step.kind === 'command' || step.eventKey === 'command') return '条命令';
+  if (step.kind !== 'tool') return '条记录';
+  if (/^(?:read|read_file|view_file)$/i.test(step.name)) return '次读取';
+  if (/^(?:edit|write|write_file|edit_file|apply_patch|multiedit)$/i.test(step.name)) return '次编辑';
+  if (/^(?:search|grep|glob|search_files)$/i.test(step.name)) return '次搜索';
+  return '次工具调用';
+}
 
-  const shellLike = toolSteps.length > 0 && toolSteps.every((s) => /^(bash|shell|exec|terminal|run_command|sh)$/i.test(s.name));
-  if (toolSteps.length > 0 && !thinkingSteps.length && !cmdSteps.length && !eventSteps.length) {
-    if (shellLike) return `执行了 ${toolSteps.length} 条命令`;
-    if (toolSteps.length === 1) return toolSteps[0].summary;
-    return `执行了 ${toolSteps.length} 个工具步骤`;
+function summarizeProcessGroup(steps) {
+  if (steps.length === 1) return steps[0].summary;
+  const counts = new Map();
+  for (const step of steps) {
+    const label = actionLabel(step);
+    counts.set(label, (counts.get(label) || 0) + 1);
   }
-  if (thinkingSteps.length > 0 && !toolSteps.length && !cmdSteps.length && !eventSteps.length) {
-    return thinkingSteps.length === 1 ? '思考过程' : `完成了 ${thinkingSteps.length} 段思考`;
+  const entries = [...counts];
+  if (entries.length > 3) {
+    const other = steps.length - entries[0][1] - entries[1][1];
+    entries.splice(2, entries.length, ['项其他操作', other]);
   }
-  if (cmdSteps.length > 0 && !toolSteps.length && !thinkingSteps.length && !eventSteps.length) {
-    return cmdSteps.length === 1 ? `执行命令 /${cmdSteps[0].commandId}` : `执行了 ${cmdSteps.length} 条宿主命令`;
-  }
-  return `执行了 ${steps.length} 个步骤`;
+  return entries.map(([label, count]) => `${count} ${label}`).join(' · ');
 }
 
 function terminal(tool) {
@@ -366,7 +372,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   if (isRestricted) stateNote = '权限受限';
   else if (isNotRecorded) stateNote = '未记录详情';
 
-  const isShell = /^(bash|shell|exec|sh|terminal|run_command)$/i.test(name);
+  const isShell = /^(?:bash|shell|exec|sh|terminal|run_command|exec_command|shell_command)$/i.test(name);
   return {
     id: `tool:${callId || safeString(row.cursor) || index}`,
     cursor: safeString(row.cursor),
@@ -388,6 +394,11 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
     availability,
     get argsFormatted() { return hasAvailableArgs ? argumentInfo().formatted : ''; },
     get commandLine() { return hasAvailableArgs ? argumentInfo().commandLine : ''; },
+    get commandOnly() {
+      const { parsed, commandLine } = argumentInfo();
+      return isShell && Boolean(commandLine) && Object.keys(parsed).length === 1 &&
+        (parsed.command === commandLine || parsed.cmd === commandLine);
+    },
     output: availability === 'available' ? output : '',
     errorText: availability === 'available' ? errorText : '',
     piDetails: availability === 'available' ? piDetails : null,
@@ -470,6 +481,7 @@ function orderedRows(rows, liveByCallId) {
     }
     if (row.kind === 'assistant') {
       for (const id of row.toolCalls || []) linked.add(id);
+      for (const block of row.blocks || []) if (block.kind === 'tool' && block.callId) linked.add(block.callId);
     }
   }
   const result = [];
@@ -517,6 +529,8 @@ function orderedRows(rows, liveByCallId) {
       if (prose) media = [];
     }
     if (media?.length) result.push({ ...row, text: '', reasoningState: 'not_recorded' });
+    // Some hosts include additional calls in the flat list only.
+    for (const id of row.toolCalls || []) emitTool(id);
   }
   return result;
 }
@@ -624,7 +638,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
     if (row.kind === 'event') {
       if (row.eventKey === 'workspace.changes') {
         const val = row.value && typeof row.value === 'object' ? row.value : {};
-        const seq = val.seq ?? Number(row.cursor);
+        const seq = val.seq ?? row.cursor;
         if (seq !== undefined && seq !== null && String(seq).length > 0) {
           rawItems.push({
             type: 'file-changes',
@@ -682,11 +696,12 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
 
     const autoCollapsed = !hasAttention && (followedByProse || !isRunning);
 
+    let summary;
     segments.push({
       type: 'process-group',
       id: `grp:${steps[0].id}`,
       steps,
-      summary: summarizeProcessGroup(steps),
+      get summary() { return summary ??= summarizeProcessGroup(steps); },
       autoCollapsed,
       hasAttention,
       hasError,

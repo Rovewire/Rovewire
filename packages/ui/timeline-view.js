@@ -94,8 +94,40 @@ function changeCounts({ added, deleted }) {
     known(deleted) && el('span', { class: 'diff-del', text: '−' + deleted }));
 }
 
+const stepsPerPage = 32;
 function defaultCollapsed(group) {
-  return group.autoCollapsed || group.steps.length > 5;
+  return group.autoCollapsed || (group.steps.length > 5 && !group.steps.every(isStepActiveOrAttention));
+}
+
+// Remember the block near the top of the reading area while the user scrolls.
+// A user-turn anchor alone is too coarse for a long reply or an active draft.
+// Descend only through vertical stacks and search siblings by position. No
+// per-paragraph observers, DOM queries or retained nodes from previous views.
+function readingBlock(scroller, column) {
+  const top = scroller.getBoundingClientRect().top;
+  const line = top + Math.min(64, scroller.clientHeight * .2);
+  let node;
+  for (const host of column.children) {
+    if (!host.childElementCount) continue;
+    if (!node || host.getBoundingClientRect().top <= line) node = host;
+  }
+  if (!node) return null;
+  const stacks = '.timeline-history,.history-page,.timeline-live,.turn-assistant,.assistant-prose,' +
+    '.md-list,.md-quote,.process-layer,.process-group-steps,.file-changes-list';
+  while (node.childElementCount && node.matches(stacks)) {
+    let lo = 0, hi = node.childElementCount - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (node.children[mid].getBoundingClientRect().top <= line) lo = mid;
+      else hi = mid - 1;
+    }
+    node = node.children[lo];
+  }
+  const rect = node.getBoundingClientRect();
+  const offset = rect.top - top;
+  // Inside a single large paragraph, preserve the fraction read as it reflows.
+  const fraction = offset < -48 && rect.height ? Math.min(1, -offset / rect.height) : 0;
+  return { node, offset, height: rect.height, fraction };
 }
 
 // The gateway already pages records. Group long, loaded histories into
@@ -446,12 +478,16 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   let stickyBottom = true;
   let restorePosition;
   let lastScrollTop = 0;
+  let reading, columnWidth;
+  const stepPages = new Map();
   let timelineObserver;
 
   const historyHostEl = el('div', { id: 'timeline-history', class: 'timeline-history' });
   const outgoingHostEl = el('div', { class: 'timeline-outgoing' });
   const liveHostEl = el('div', { id: 'timeline-live', class: 'timeline-live' });
   const steeringHostEl = el('div', { class: 'timeline-steering' });
+  const column = el('div', { id: 'timeline', class: 'timeline-column' },
+    historyHostEl, outgoingHostEl, liveHostEl, steeringHostEl);
   const scrollEl = el(
     'div',
     {
@@ -463,7 +499,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         if (event.currentTarget.scrollTop !== lastScrollTop) updateBackToBottomVisibility();
       },
     },
-    el('div', { id: 'timeline', class: 'timeline-column' }, historyHostEl, outgoingHostEl, liveHostEl, steeringHostEl)
+    column
   );
   const historyWindow = createHistoryWindow(scrollEl, historyHostEl, updateBackToBottomVisibility, renderHistoryPage);
   const turnNavigation = createTurnNavigation(scrollEl, historyWindow, callbacks.onPickMessage);
@@ -488,6 +524,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   function observeDock(dock) {
     timelineObserver = new ResizeObserver(entries => {
+      if (entries.every(entry => entry.target === column) && column.clientWidth === columnWidth) return;
       const dockSize = entries.find(entry => entry.target === dock);
       if (dockSize) {
         timeline.style.setProperty('--dock-height', dockSize.borderBoxSize[0].blockSize + 'px');
@@ -497,14 +534,26 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       turnNavigation.resize();
     });
     timelineObserver.observe(timeline);
+    timelineObserver.observe(column);
     timelineObserver.observe(dock, { box: 'border-box' });
   }
 
   function updateBackToBottomVisibility() {
     if (!scrollEl.clientHeight) return;
+    const resized = column.clientWidth !== columnWidth;
+    columnWidth = column.clientWidth;
+    if (resized && reading?.node.isConnected) {
+      const rect = reading.node.getBoundingClientRect();
+      const delta = rect.top - scrollEl.getBoundingClientRect().top - reading.offset +
+        (rect.height - reading.height) * reading.fraction;
+      if (Math.abs(delta) >= .5) scrollEl.scrollTop += delta;
+    }
+    const moved = scrollEl.scrollTop !== lastScrollTop;
     lastScrollTop = scrollEl.scrollTop;
     const distance = scrollEl.scrollHeight - lastScrollTop - scrollEl.clientHeight;
     stickyBottom = distance < 48;
+    if (stickyBottom) reading = null;
+    else if ((moved && !resized) || !reading?.node.isConnected) reading = readingBlock(scrollEl, column);
     backToBottomEl.inert = stickyBottom;
     backToBottomEl.classList.toggle('is-visible', !stickyBottom);
     turnNavigation.sync();
@@ -521,6 +570,16 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       behavior: smooth && !reducedMotion() ? 'smooth' : 'instant',
     });
     if (!smooth) updateBackToBottomVisibility();
+  }
+
+  // These disclosures affect only mounted transcript rows. Avoid disturbing
+  // the composer, header, focus or any in-progress picker interaction.
+  function disclose(button, commit) {
+    toggleDisclosure(button, scrollEl, () => {
+      commit();
+      historyWindow.refresh(false);
+    });
+    updateBackToBottomVisibility();
   }
 
   function renderStepRow(step, store, sessionKey) {
@@ -550,6 +609,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         {
           class: `process-step is-static ${statusCls}`,
           'data-step-kind': step.kind,
+          'data-step-id': step.id,
           'data-tool-name': step.name || '',
           'data-call-id': step.callId || '',
         },
@@ -570,9 +630,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         type: 'button',
         'aria-expanded': String(isExpanded),
         'data-step-kind': step.kind,
+        'data-step-id': step.id,
         'data-tool-name': step.name || '',
         'data-call-id': step.callId || '',
-        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleStep?.(stepKey, !isExpanded)),
+        onclick: e => disclose(e.currentTarget, () => callbacks.onToggleStep?.(stepKey, !isExpanded)),
       },
       chevronIcon(12, isExpanded ? 'is-open' : ''),
       el('span', { class: 'process-step-icon' }, stepIcon),
@@ -586,17 +647,17 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     const detailSections = [];
 
     if (step.kind === 'tool') {
-      if (step.commandLine) {
+      if (step.commandLine && step.isShell) {
         detailSections.push(
           el('div', { class: 'step-detail-cmd', text: `$ ${step.commandLine}` })
         );
       }
-      if (step.argsFormatted) {
+      if (!step.commandOnly && step.argsFormatted) {
         detailSections.push(
           el(
             'div',
             { class: 'step-detail-section' },
-            el('div', { class: 'step-detail-sublabel', text: '参数 (Arguments)' }),
+            el('div', { class: 'step-detail-sublabel', text: '参数' }),
             el('pre', { class: 'step-detail-pre', text: step.argsFormatted })
           )
         );
@@ -612,7 +673,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           el(
             'div',
             { class: 'step-detail-section' },
-            el('div', { class: 'step-detail-sublabel', text: `变更差异 Diff${lineNote}` }),
+            el('div', { class: 'step-detail-sublabel', text: `文件差异${lineNote}` }),
             renderDiffBlock(step.piDetails.diff)
           )
         );
@@ -623,7 +684,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           el(
             'div',
             { class: 'step-detail-section' },
-            el('div', { class: 'step-detail-sublabel', text: '输出 (Output)' }),
+            el('div', { class: 'step-detail-sublabel', text: '输出' }),
             el('pre', { class: 'step-detail-pre', text: step.output })
           )
         );
@@ -640,7 +701,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           el(
             'div',
             { class: 'step-detail-section is-error-block' },
-            el('div', { class: 'step-detail-sublabel is-error', text: '错误 (Error)' }),
+            el('div', { class: 'step-detail-sublabel is-error', text: '错误' }),
             el('pre', { class: 'step-detail-pre is-error', text: step.errorText })
           )
         );
@@ -686,6 +747,48 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     );
   }
 
+  function stepWindow(group, store, sessionKey) {
+    const manual = store.expandedGroups.get(`${sessionKey}:${group.id}`);
+    const collapsed = group.steps.length > 1 && !(manual ?? !defaultCollapsed(group));
+    const steps = !collapsed ? group.steps
+      : manual == null && group.hasAttention ? group.steps.filter(isStepActiveOrAttention) : [];
+    const total = steps.length;
+    const start = Math.min(stepPages.get(group.id) || 0, Math.max(0, Math.floor((total - 1) / stepsPerPage) * stepsPerPage));
+    const visible = total > stepsPerPage ? steps.slice(start, start + stepsPerPage) : steps;
+    return { visible, start, total, collapsed };
+  }
+
+  function setStepPage(group, start) {
+    if ((stepPages.get(group.id) || 0) === start) return false;
+    stepPages.delete(group.id);
+    if (start) stepPages.set(group.id, start);
+    if (stepPages.size > 64) stepPages.delete(stepPages.keys().next().value);
+    return true;
+  }
+
+  function stepPager(group, start, total) {
+    const end = Math.min(total, start + stepsPerPage);
+    function go(button, direction) {
+      const top = button.getBoundingClientRect().top;
+      const focused = document.activeElement === button;
+      setStepPage(group, start + direction * stepsPerPage);
+      historyWindow.refresh(false);
+      const segment = historyWindow.segmentTarget(projection.segments.indexOf(group));
+      const buttons = segment?.querySelectorAll('.process-pager button');
+      if (!buttons?.length) return;
+      const next = buttons[direction > 0 ? 1 : 0];
+      scrollEl.scrollTop += next.getBoundingClientRect().top - top;
+      if (focused) (next.disabled ? buttons[direction > 0 ? 0 : 1] : next).focus({ preventScroll: true });
+      updateBackToBottomVisibility();
+    }
+    return el('div', { class: 'process-pager' },
+      el('button', { class: 'btn-ghost compact', type: 'button', text: '上一页', disabled: !start,
+        onclick: e => go(e.currentTarget, -1) }),
+      el('span', { role: 'status', text: `${start + 1}–${end} / ${total}` }),
+      el('button', { class: 'btn-ghost compact', type: 'button', text: '下一页', disabled: end === total,
+        onclick: e => go(e.currentTarget, 1) }));
+  }
+
   function renderProcessGroup(group, store, sessionKey) {
     if (group.steps.length === 1) {
       return el(
@@ -696,8 +799,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     }
 
     const groupKey = `${sessionKey}:${group.id}`;
-    const manual = store.expandedGroups.get(groupKey);
-    const collapsed = manual !== undefined ? !manual : defaultCollapsed(group);
+    const { visible, start, total, collapsed } = stepWindow(group, store, sessionKey);
 
     const summaryBtn = el(
       'button',
@@ -705,18 +807,17 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         class: `process-group-summary${collapsed ? '' : ' is-open'}${group.hasError ? ' is-error' : ''}${group.isActive ? ' is-active' : ''}`,
         type: 'button',
         'aria-expanded': String(!collapsed),
-        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleGroupSteps?.(groupKey, collapsed)),
+        onclick: e => disclose(e.currentTarget, () => callbacks.onToggleGroupSteps?.(groupKey, collapsed)),
       },
       chevronIcon(12, collapsed ? '' : 'is-open'),
+      group.steps.every(step => step.kind === 'thinking') ? sparkIcon(13) : terminalIcon(13),
       el('span', { class: 'process-group-text', text: group.summary }),
       group.isActive ? el('span', { class: 'status-dot is-running inline' }) : null,
       group.hasError ? el('span', { class: 'process-step-status is-error', text: '含失败步骤' }) : null
     );
 
-    const visible = collapsed
-      ? manual == null && group.hasAttention ? group.steps.filter(isStepActiveOrAttention) : []
-      : group.steps;
     const children = visible.length ? el('div', { class: 'process-group-steps' }) : null;
+    if (total > stepsPerPage) children.append(stepPager(group, start, total));
     for (const step of visible) children.append(renderStepRow(step, store, sessionKey));
 
     return el('div', { class: 'process-layer' }, summaryBtn, children);
@@ -730,8 +831,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     if (!entry) {
       queueMicrotask(() => {
         const current = store.sessions.get(session.key);
-        if (store.bindingReady && store.activeKey === session.key && current?.viewId === session.viewId &&
-            current?.epoch === session.epoch && featureEnabled(current, 'changes.summary')) {
+        if (store.bindingReady && store.activeKey === session.key && !store.changesCache.has(changeKey) &&
+            current?.viewId === session.viewId && current?.epoch === session.epoch &&
+            current?.rows === session.rows && featureEnabled(current, 'changes.summary')) {
           callbacks.onFetchChangesSummary?.(session.key, seg.seq);
         }
       });
@@ -745,12 +847,12 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           'div',
           { class: 'file-changes-head-row' },
           diffIcon(13),
-          el('span', { text: '正在加载本轮文件变更摘要…' })
+          el('span', { text: '正在加载文件变更…' })
         )
       );
     }
 
-    if (entry.availability === 'unavailable') {
+    if (!entry.error && entry.availability !== 'available') {
       return el(
         'div',
         { class: 'file-changes-card is-unavailable', 'data-changes-seq': String(seg.seq) },
@@ -758,7 +860,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           'div',
           { class: 'file-changes-head-row' },
           diffIcon(13),
-          el('span', { text: '临时变更摘要已随会话释放不可用' })
+          el('span', { text: '文件变更摘要不可用' })
         )
       );
     }
@@ -789,7 +891,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         type: 'button',
         'aria-expanded': String(isOpen),
         'data-changes-seq': String(seg.seq),
-        onclick: e => toggleDisclosure(e.currentTarget, scrollEl, () => callbacks.onToggleChangesCard?.(changeKey, !isOpen)),
+        onclick: e => disclose(e.currentTarget, () => callbacks.onToggleChangesCard?.(changeKey, !isOpen)),
       },
       el(
         'span',
@@ -809,26 +911,28 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       const fileKey = `${changeKey}:${idx}`;
       const reason = f.binary ? '二进制文件' : f.oversized ? '文件过大'
         : !featureEnabled(session, 'changes.diff') ? '仅提供摘要' : '';
-      const diffOpen = !reason && Boolean(store.expandedChangeFiles.get(fileKey));
       const diffEntry = entry.diffs?.get(idx);
+      // A refreshed summary can reuse an index for a different file. An
+      // expansion preference alone must never start or imply a new request.
+      const diffOpen = !reason && !!diffEntry && !!store.expandedChangeFiles.get(fileKey);
       const displayPath = f.display || f.path || '未提供路径';
       const shortName = displayPath.split(/[\\/]/).pop() || displayPath;
       const showSubPath = displayPath !== shortName;
 
       let diffPanel = null;
       if (diffOpen) {
-        if (!diffEntry || diffEntry.loading) {
-          diffPanel = el('div', { class: 'file-diff-note', text: '正在加载单文件 diff…' });
-        } else if (diffEntry.availability === 'unavailable') {
-          diffPanel = el('div', { class: 'file-diff-note', text: '临时变更 diff 已随会话释放不可用' });
+        if (diffEntry.loading) {
+          diffPanel = el('div', { class: 'file-diff-note', text: '正在加载文件差异…' });
         } else if (diffEntry.error) {
           diffPanel = el('div', { class: 'file-diff-note is-error', text: diffEntry.error });
+        } else if (diffEntry.availability !== 'available') {
+          diffPanel = el('div', { class: 'file-diff-note', text: '文件差异不可用' });
         } else {
           const unified = diffEntry.data?.diff || formatHunksAsUnifiedDiff(diffEntry.data);
           diffPanel = unified
             ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified),
               diffEntry.data?.truncated && el('div', { class: 'file-diff-note', text: '宿主仅返回了部分差异。' }))
-            : el('div', { class: 'file-diff-note', text: '该文件无可展示的文本 diff（可能为空变更或二进制文件）' });
+            : el('div', { class: 'file-diff-note', text: '没有可显示的文本差异' });
         }
       }
 
@@ -871,13 +975,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   function segmentState(seg, session, store) {
     const key = session.key;
     if (seg.type === 'process-group') {
-      const manual = store.expandedGroups.get(`${key}:${seg.id}`);
-      const state = [manual];
-      const collapsed = seg.steps.length > 1 && (manual == null ? defaultCollapsed(seg) : !manual);
-      if (!collapsed || (manual == null && seg.hasAttention)) {
-        for (const step of seg.steps) {
-          if (store.expandedSteps.get(`${key}:${step.id}`)) state.push(step.id);
-        }
+      const { visible, start, collapsed } = stepWindow(seg, store, key);
+      const state = [start, collapsed, visible.length];
+      for (const step of visible) {
+        if (store.expandedSteps.get(`${key}:${step.id}`)) state.push(step.id);
       }
       return state;
     }
@@ -1091,10 +1192,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   function updateTimeline(session, store, liveOnly = false) {
     const viewKey = JSON.stringify([store.status?.instance, session.key, session.sessionId, session.viewId,
-      session.epoch, session.hostRef, session.workspaceId, session.mode]);
-    const accessKey = JSON.stringify([viewKey, store.bindingReady, session.permissions?.current, session.features,
-      session.capabilities?.changes, session.capabilities?.operations?.['resource.read'],
-      featureEnabled(session, 'changes.summary'), featureEnabled(session, 'changes.diff')]);
+      session.epoch, session.bindingId, session.host, session.hostRef, session.workspaceId, session.mode]);
+    const accessKey = JSON.stringify([viewKey, store.bindingReady, session.permissions, session.features,
+      session.capabilities?.changes, session.capabilities?.operations]);
     const changedAccess = accessKey !== projection?.accessKey;
     if (viewKey !== projection?.viewKey) {
       rememberPosition();
@@ -1103,7 +1203,11 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     } else if (changedAccess && !stickyBottom && scrollEl.clientHeight) {
       restorePosition = historyWindow.capture();
     }
-    if (changedAccess) mediaView.close();
+    if (changedAccess) {
+      reading = null;
+      stepPages.clear();
+      mediaView.close();
+    }
 
     const liveTools = session.liveTools ?? [];
     // A snapshot can contain new arrays and large tool payloads even when
@@ -1168,25 +1272,33 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       const { segment, step, index } = match;
       if (step) {
         const groupKey = `${session.key}:${segment.id}`;
-        if (segment.steps.length > 1 && !(store.expandedGroups.get(groupKey) ?? !defaultCollapsed(segment))) {
-          callbacks.onToggleGroupSteps?.(groupKey, true);
-        }
+        const pageChanged = segment.steps.length > stepsPerPage &&
+          setStepPage(segment, Math.floor(segment.steps.indexOf(step) / stepsPerPage) * stepsPerPage);
+        const openGroup = segment.steps.length > 1 && !(store.expandedGroups.get(groupKey) ?? !defaultCollapsed(segment));
+        if (openGroup) callbacks.onToggleGroupSteps?.(groupKey, true);
         const stepKey = `${session.key}:${step.id}`;
-        if (step.hasDetail && !store.expandedSteps.get(stepKey)) callbacks.onToggleStep?.(stepKey, true);
+        const openStep = step.hasDetail && !store.expandedSteps.get(stepKey);
+        if (openStep) callbacks.onToggleStep?.(stepKey, true);
+        if (pageChanged || openGroup || openStep) historyWindow.refresh(false);
       } else if (segment.type === 'file-changes') {
+        if (!featureEnabled(session, 'changes.summary')) return false;
         const key = `${session.key}:${segment.seq}`;
-        if (!store.expandedChanges.get(key)) callbacks.onToggleChangesCard?.(key, true);
+        const entry = store.changesCache.get(key);
+        if (fileIndex != null && (entry?.availability !== 'available' || !entry.data?.files?.[fileIndex])) return false;
+        if (!store.expandedChanges.get(key)) {
+          callbacks.onToggleChangesCard?.(key, true);
+          historyWindow.refresh(false);
+        }
         if (fileIndex != null) {
-          const file = store.changesCache.get(key)?.data?.files?.[fileIndex];
-          if (!file) return false;
+          const file = entry.data.files[fileIndex];
           if (!file.binary && !file.oversized && featureEnabled(session, 'changes.diff') &&
-              !store.expandedChangeFiles.get(`${key}:${fileIndex}`)) {
+              (!store.expandedChangeFiles.get(`${key}:${fileIndex}`) || !entry.diffs?.has(fileIndex))) {
             callbacks.onToggleChangeFileDiff?.(session.key, segment.seq, fileIndex, true);
           }
         }
       }
       node = historyWindow.segmentTarget(index);
-      if (node && callId) node = [...node.querySelectorAll('[data-call-id]')].find(row => row.dataset.callId === callId);
+      if (node && step) node = [...node.querySelectorAll('[data-step-id]')].find(row => row.dataset.stepId === step.id);
       if (node && fileIndex != null) node = node.querySelector(`[data-change-index="${fileIndex}"]`);
     } else if (callId) {
       node = [...liveHostEl.querySelectorAll('[data-live-call-id]')].find(row => row.dataset.liveCallId === callId);
