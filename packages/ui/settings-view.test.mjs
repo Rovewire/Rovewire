@@ -348,3 +348,38 @@ test('read-only gateways show host status without offering unsupported connectio
   assert.equal(find('.settings-result'), null);
   assert.deepEqual(actions, []);
 });
+
+test('palette samples follow effective mode and reset only the color scheme being edited', t => {
+  const { view, root, find, callbacks } = settings(t, 'wide');
+  view.navigate('appearance');
+  const swatches = root.querySelectorAll('.theme-palette');
+  assert.equal(swatches.length, 6);
+  const selected = () => swatches.find(item => item.querySelector('input').checked);
+  const canvas = () => selected().querySelector('.theme-sample').style.backgroundColor;
+  const choose = (name, value) => {
+    const field = find('#setting-appearance-' + name + ' input[type="text"]');
+    field.value = value;
+    field.dispatchEvent({ type: 'change' });
+  };
+  const revert = find('.setting-palette-colors h2 button');
+  assert.equal(revert.disabled, true);
+  assert.equal(canvas(), '#ffffff');
+  choose('background', '#f3f2f1');
+  assert.equal(canvas(), '#f3f2f1');
+  assert.equal(find('#setting-appearance-background .setting-swatch').style.backgroundColor, '#f3f2f1');
+  assert.equal(revert.disabled, false);
+  callbacks.onThemeChange('dark');
+  assert.equal(canvas(), '#0d0d0e');
+  choose('accent', '#9090ff');
+  revert.click();
+  assert.deepEqual(currentAppearance().prefs.dark, {});
+  assert.equal(currentAppearance().prefs.light.background, '#f3f2f1');
+  view.navigate('general');
+  callbacks.onThemeChange('light');
+  assert.equal(canvas(), '#0d0d0e');
+  view.navigate('appearance');
+  assert.equal(canvas(), '#f3f2f1');
+  find('.theme-palette input[value="neutral"]').dispatchEvent({ type: 'change' });
+  assert.equal(canvas(), '#fcfcfc');
+  assert.deepEqual(currentAppearance().prefs.light, {});
+});

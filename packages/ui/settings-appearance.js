@@ -1,43 +1,59 @@
 import { el } from './dom.js';
-import { themeIcon } from './icons.js';
+import { rovewireMark, themeIcon } from './icons.js';
 import { createSettingsPage, settingsButton, settingsSelect } from './settings-page.js';
 import {
   changeAppearance, currentAppearance, decodeTheme, defaultAppearance, encodeTheme, maxThemeBytes,
   modes, resolveAppearance, savedTheme, saveTheme, themeOptions, validColor,
 } from './theme.js';
 
-function modePreviews(choose) {
-  function scene(scheme) {
-    return el('span', { class: 'theme-scene', dataset: { scheme }, 'aria-hidden': 'true' },
-      el('span', { class: 'theme-scene-side' }),
-      el('span', { class: 'theme-scene-prompt' }),
-      el('span', { class: 'theme-scene-reply' }),
-      el('span', { class: 'theme-scene-input' }));
-  }
-  const previews = el('fieldset', { class: 'theme-previews' },
+export function colorModeControl(name, choose) {
+  return el('fieldset', { class: name },
     el('legend', { class: 'sr-only', text: '颜色模式' }),
     ...modes.map(([value, label]) =>
-      el('label', { class: 'theme-preview', title: label },
-        el('input', { type: 'radio', class: 'sr-only', name: 'theme', value, 'aria-label': label,
-          onchange: () => choose(value) }),
-        ...(value === 'system' ? [scene('light'), scene('dark')] : [scene(value)]))));
-  function sync(theme) {
-    for (const radio of previews.elements) radio.checked = radio.value === theme.mode;
-    for (const scheme of ['light', 'dark']) {
-      const { variables } = resolveAppearance(scheme, theme.prefs, { contrast: theme.high });
-      for (const key of ['surface-l0', 'text-primary', 'accent-bright']) {
-        previews.style.setProperty('--' + scheme + '-' + key, variables[key]);
-      }
-    }
+      el('label', { class: name + '-option', title: label },
+        el('input', { class: 'sr-only', type: 'radio', name, value, onchange: () => choose(value) }),
+        themeIcon(value, 16), label)));
+}
+
+function paletteControl(choose) {
+  const samples = new Map();
+  const field = el('fieldset', { class: 'theme-palettes' },
+    el('legend', { class: 'sr-only', text: '主题预设' }));
+  for (const [value, label] of themeOptions.preset) {
+    const radio = el('input', { type: 'radio', class: 'sr-only', name: 'preset', value, onchange: () => choose(value) });
+    const sample = el('span', { class: 'theme-sample', 'aria-hidden': 'true' },
+      rovewireMark(22), el('span', { text: 'Aa' }));
+    field.append(el('label', { class: 'theme-palette', title: label }, radio, sample, label));
+    samples.set(value, { radio, sample });
   }
-  return { previews, sync };
+  // Recompute inactive samples only when the mode or contrast changes.
+  // A color picker drag only needs to paint the active scheme.
+  let previous;
+  function sync(theme) {
+    for (const [preset, { radio, sample }] of samples) {
+      radio.checked = theme.prefs.preset === preset;
+      if (!radio.checked && previous?.scheme === theme.scheme && previous.high === theme.high &&
+          previous.prefs.preset !== preset) continue;
+      const { variables } = radio.checked ? theme : resolveAppearance(theme.scheme,
+        { ...theme.prefs, preset, light: {}, dark: {} }, { contrast: theme.high });
+      sample.style.backgroundColor = variables['surface-l0'];
+      sample.style.color = variables['text-primary'];
+      sample.style.setProperty('--palette-accent', variables.accent);
+    }
+    previous = theme;
+  }
+  return { field, sync };
 }
 
 function colorField(key, title, change) {
   const picker = el('input', { type: 'color', 'aria-label': '选择' + title });
   const hex = el('input', { type: 'text', 'aria-label': title + '色值', maxlength: '7',
     autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
-  const field = el('div', { class: 'setting-color' }, picker, hex);
+  // Some embedded WebKit builds turn type=color into an ordinary text
+  // field. Keep a single editable value there, with the same color sample.
+  const native = picker.type === 'color';
+  const swatch = el('span', { class: 'setting-swatch' }, native && picker);
+  const field = el(native ? 'div' : 'label', { class: 'setting-color' }, swatch, hex);
   const old = () => currentAppearance().wanted[key];
   function choose(value) {
     if (!validColor(value) || value.toLowerCase() === old().toLowerCase()) return;
@@ -75,7 +91,8 @@ function colorField(key, title, change) {
   function sync(theme) {
     const value = theme.wanted[key];
     if (document.activeElement !== hex) hex.value = value;
-    if (picker.value !== value.toLowerCase()) picker.value = value;
+    swatch.style.backgroundColor = value;
+    if (native && picker.value !== value.toLowerCase()) picker.value = value;
   }
   return { field, sync };
 }
@@ -92,9 +109,9 @@ function downloadTheme() {
 export function createAppearancePage({ onThemeChange }) {
   const page = createSettingsPage({
     id: 'appearance', title: '外观', category: '应用', icon: () => themeIcon('light', 18),
-    description: '选择应用中的颜色、字体和布局',
+    description: '调整这台设备上的配色和阅读体验。',
   });
-  const { previews, sync: syncPreviews } = modePreviews(onThemeChange);
+  const mode = colorModeControl('theme-mode', onThemeChange);
   const selects = new Map();
   const colors = new Map();
   const notice = el('p', { class: 'setting-feedback', role: 'status' });
@@ -104,33 +121,33 @@ export function createAppearancePage({ onThemeChange }) {
     notice.textContent = saved ? message : '更改已应用，但此浏览器无法保存偏好。';
   }
   function option(group, key, label, note, keywords = '') {
-    const control = settingsSelect(label, themeOptions[key], value => {
-      const values = { ...prefs(), [key]: value };
-      if (key === 'preset') {
-        values.light = {};
-        values.dark = {};
-      }
-      change(values);
-    });
+    const control = settingsSelect(label, themeOptions[key], value => change({ ...prefs(), [key]: value }));
     selects.set(key, control.querySelector('select'));
     group.row(key, label, note, control, keywords);
   }
 
-  const visual = page.section('视觉风格');
-  visual.row('mode', '颜色模式', '使用浅色或深色模式，或跟随系统设置。', previews, '亮色 暗色 夜间');
+  const visual = page.section('主题');
+  visual.row('mode', '颜色模式', '', mode, '亮色 暗色 夜间 跟随系统 浅色 深色');
+  const palettes = paletteControl(preset => change({ ...prefs(), preset, light: {}, dark: {} }));
+  visual.row('preset', '主题预设', '切换预设将重置浅色和深色配色。', palettes.field,
+    themeOptions.preset.map(([, name]) => name).join(' ') + ' 黄色');
   option(visual, 'contrast', '高对比度模式', '让文字、图标和控件更易辨别。', '无障碍');
-  option(visual, 'preset', '主题', '切换预设会重设浅色和深色配色。', '预设 青碧 暖灰 冷灰 钛灰 黄色');
-  for (const [key, name, note] of [
-    ['accent', '强调色', '用于选中项、按钮和链接。'],
-    ['background', '背景', '设置当前模式下的背景色。'],
-    ['foreground', '前景', '设置主要文字的颜色。'],
-  ]) {
+
+  const custom = page.section('自定义配色');
+  custom.group.classList.add('setting-palette-colors');
+  const currentMode = el('span');
+  const revertColors = settingsButton('还原配色', () => {
+    const { scheme } = currentAppearance();
+    change({ ...prefs(), [scheme]: {} });
+  }, 'btn-ghost compact');
+  custom.group.querySelector('h2').append(currentMode, revertColors);
+  for (const [key, name] of [['accent', '强调色'], ['background', '背景'], ['foreground', '前景']]) {
     const color = colorField(key, name, change);
     colors.set(key, color);
-    visual.row(key, name, note, color.field, '自定义颜色 色值');
+    custom.row(key, name, '', color.field, '自定义颜色 色值 ' + (key === 'accent' ? '主题色' : name + '色'));
   }
-  const adjusted = el('p', { class: 'setting-feedback' });
-  visual.group.append(adjusted);
+  const adjusted = el('p', { class: 'setting-feedback', role: 'status' });
+  custom.group.append(adjusted);
   const type = page.section('文字与布局');
   option(type, 'font', '字体', '选择界面和对话正文的字体。', '系统字体 衬线');
   option(type, 'size', '字号', '调整正文大小，界面文字会一同缩放。', '字体大小');
@@ -189,9 +206,15 @@ export function createAppearancePage({ onThemeChange }) {
   manage.row('reset', '恢复默认外观', '保留已保存的主题。', reset, '重置');
   manage.group.append(notice);
 
+  let previous;
   function sync() {
     const theme = currentAppearance();
-    syncPreviews(theme);
+    if (previous === theme) return;
+    previous = theme;
+    for (const input of mode.elements) input.checked = input.value === theme.mode;
+    currentMode.textContent = theme.scheme === 'dark' ? '深色' : '浅色';
+    revertColors.disabled = !Object.keys(theme.prefs[theme.scheme]).length;
+    palettes.sync(theme);
     for (const [key, select] of selects) select.value = theme.prefs[key];
     for (const color of colors.values()) color.sync(theme);
     const corrections = [['background', 'surface-l0', '背景'], ['foreground', 'text-primary', '前景'],
@@ -205,7 +228,13 @@ export function createAppearancePage({ onThemeChange }) {
     reduceRow.querySelector('.setting-note').textContent = theme.systemReduced
       ? '系统已启用减少动态效果。' : '关闭页面滑动和大部分动画。';
   }
-  window.addEventListener('rw-appearance', sync);
-  sync();
+  page.show = () => {
+    if (!previous) window.addEventListener('rw-appearance', sync);
+    sync();
+  };
+  page.hide = () => {
+    previous = null;
+    window.removeEventListener('rw-appearance', sync);
+  };
   return page;
 }

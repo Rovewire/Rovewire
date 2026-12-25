@@ -1,22 +1,15 @@
 import { el, reveal } from './dom.js';
 import {
   agentIcon, backIcon, chevronIcon, closeIcon, folderIcon, modelIcon, pulseIcon, refreshIcon,
-  searchIcon, settingsIcon, terminalIcon, themeIcon,
+  searchIcon, settingsIcon, terminalIcon,
 } from './icons.js';
 import { gatewayReady, getHostEntries } from './state.js';
 import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sidebar-model.js';
-import { modes } from './theme.js';
-import { createAppearancePage } from './settings-appearance.js';
+import { colorModeControl, createAppearancePage } from './settings-appearance.js';
 import { createSettingsPage, searchSettings, settingsButton, settingsSelect } from './settings-page.js';
 
 export function createQuickSettings(callbacks) {
-  const theme = el('fieldset', { class: 'quick-theme' },
-    el('legend', { class: 'sr-only', text: '颜色模式' }),
-    ...modes.map(([value, label]) =>
-      el('label', { class: 'quick-theme-option', title: label },
-        el('input', { class: 'sr-only', type: 'radio', name: 'quick-theme', value,
-          onchange: () => callbacks.onThemeChange(value) }),
-        themeIcon(value, 16), label)));
+  const theme = colorModeControl('quick-theme', callbacks.onThemeChange);
   const trigger = el('button', {
     class: 'btn-ghost quick-settings-trigger', id: 'quick-settings-btn', type: 'button',
     title: '快捷设置', 'aria-label': '快捷设置', 'aria-controls': 'quick-settings',
@@ -31,13 +24,6 @@ export function createQuickSettings(callbacks) {
   const panel = el('div', {
     id: 'quick-settings', class: 'popover-panel quick-settings', popover: 'auto', role: 'group',
     'aria-label': '快捷设置', onclick: event => event.stopPropagation(),
-    onkeydown: event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      panel.hidePopover();
-      trigger.focus({ preventScroll: true });
-    },
   }, theme,
     shortcut(pulseIcon(17), '连接与诊断', callbacks.onSettingsDiagnostics),
     shortcut(settingsIcon(17), '全部设置', callbacks.onOpenSettings));
