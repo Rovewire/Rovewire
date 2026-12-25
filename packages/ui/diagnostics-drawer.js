@@ -8,7 +8,7 @@ import { el, reveal } from './dom.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
 import { partitionTimelineRows } from './timeline-model.js';
-import { getHostEntries, hostLabel, modelGrants } from './state.js';
+import { environmentLabel, getHostEntries, hostLabel, modelGrants } from './state.js';
 import { createContextView } from './context-view.js';
 import { present } from './workbench-layout.js';
 
@@ -48,7 +48,7 @@ function createInspectionPanels() {
       el(
         'dl',
         { class: 'diag-kv' },
-        el('dt', { text: '环境' }), el('dd', { text: s.environment || store.catalog?.environment || '本机' }),
+        el('dt', { text: '环境' }), el('dd', { text: environmentLabel(s.environment || store.catalog?.environment) || '本机' }),
         el('dt', { text: '实时通道' }), el('dd', { text: store.sseConnected ? 'SSE 已连接' : 'SSE 重连中' }),
         ...(hostEntries.some(h => h.credentials !== null)
           ? [el('dt', { text: '默认模型' }), el('dd', { text: s.model || '-' })] : []),

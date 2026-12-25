@@ -68,6 +68,20 @@ export function getHostEntries(status, catalog = null) {
   return entries;
 }
 
+const platformLabels = new Map([
+  ['linux', 'Linux'], ['win32', 'Windows'], ['darwin', 'macOS'], ['android', 'Android'],
+  ['freebsd', 'FreeBSD'], ['openbsd', 'OpenBSD'], ['netbsd', 'NetBSD'], ['aix', 'AIX'], ['sunos', 'SunOS'],
+]);
+
+// The local service reports process.platform. Remote environment descriptions
+// are supplied by their owners and may contain a custom name or a path.
+export function environmentLabel(value) {
+  if (typeof value !== 'string') return '';
+  const prefix = value.startsWith('本机 · ') ? '本机 · ' : '';
+  const display = platformLabels.get(value.slice(prefix.length));
+  return display ? prefix + display : value;
+}
+
 export function hostLabel(host, status = null) {
   const raw = String(host || '').trim();
   if (!raw) return 'Agent';

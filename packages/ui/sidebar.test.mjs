@@ -4,6 +4,7 @@ import { createSidebarList, visibleRange } from './sidebar-list.js';
 import { createSidebarView } from './sidebar-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { useFakeDom } from './test-dom.mjs';
+import { agentIcon, agentMark } from './icons.js';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, loadSidebarFolds, saveSidebarFolds,
 } from './sidebar-model.js';
@@ -226,6 +227,60 @@ test('a delayed startup binding preserves the restored scroll, then a search sel
   activate(sessions[190]);
   assert.equal(scroll.scrollTop, 191 * 32 - (320 - 32) / 2);
   assert.match(root.querySelector('.session-row.is-active').textContent, /会话 190/);
+});
+
+test('same-title Pi sessions share a brand but keep distinct labels and installation numbers', t => {
+  const { root } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.agents.pi2 = { label: 'Pi 2', connected: true };
+  store.catalog.workspaces.push({ ...store.catalog.workspaces[0], host: 'pi2' });
+  const first = store.catalog.sessions[0];
+  store.catalog.sessions = [first, { ...first, host: 'pi2', nativeHandle: 'second', boundKey: 'second' }];
+  createSidebarView(root, {}).render(store);
+  const primary = root.querySelector('.session-row[data-host="pi"]');
+  const second = root.querySelector('.session-row[data-host="pi2"]');
+  assert.equal(primary.querySelector('.session-row-title').textContent, second.querySelector('.session-row-title').textContent);
+  const svg = second.querySelector('.session-agent-slot svg');
+  assert.equal(svg.getAttribute('data-agent'), 'pi');
+  assert.equal(svg.getAttribute('aria-label'), 'Pi 2');
+  assert.equal(svg.getAttribute('role'), 'img');
+  assert.equal(svg.getAttribute('width'), '16');
+  assert.equal(svg.querySelector('path').getAttribute('d'), primary.querySelector('.session-agent-slot path').getAttribute('d'));
+  assert.equal(primary.querySelector('.rw-agent-number'), null);
+  const number = second.querySelector('.rw-agent-number');
+  assert.equal(number.textContent, '2');
+  assert.equal(number.getAttribute('aria-hidden'), 'true');
+});
+
+test('labels adjacent to Pi 2 icons need no repeated ordinal and unknown hosts retain their initials', t => {
+  useFakeDom(t);
+  const named = agentIcon('Pi 2');
+  assert.equal(named.getAttribute('data-agent'), 'pi');
+  assert.equal(named.getAttribute('aria-hidden'), 'true');
+  assert.equal(named.querySelector('title').textContent, 'Pi 2');
+  assert.equal(named.querySelector('.rw-agent-number'), null);
+  for (const label of ['Pi 3', 'Pi2', 'Pi 2 Lab', 'Research 2']) {
+    const icon = agentIcon(label, 16, { announce: true });
+    assert.equal(icon.getAttribute('data-agent'), null);
+    assert.equal(icon.querySelector('text').textContent, agentMark(label).initials);
+  }
+});
+
+test('the footer formats known platforms while preserving environment data and custom names', t => {
+  const { root } = useFakeDom(t);
+  const store = catalogStore();
+  store.sseConnected = true;
+  const sidebar = createSidebarView(root, {});
+  for (const [source, display] of [
+    ['本机 · linux', '本机 · Linux'], ['本机 · win32', '本机 · Windows'], ['本机 · darwin', '本机 · macOS'],
+    ['android', 'Android'], ['远端 · linux', '远端 · linux'], ['本机 · linux / guest', '本机 · linux / guest'],
+    ['本机 · OtherOS', '本机 · OtherOS'],
+  ]) {
+    store.catalog.environment = source;
+    sidebar.render(store);
+    assert.equal(root.querySelector('.sidebar-environment').textContent, display);
+    assert.equal(store.catalog.environment, source);
+  }
 });
 
 test('sidebar controls group new and search actions while offline status stays readable without management links', t => {

@@ -198,6 +198,20 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 }
 .session-row.is-readonly:not(.is-active) { color: var(--text-secondary); }
 .session-agent-slot, .session-trailing { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+.rw-agent-instance { position: relative; display: inline-flex; align-items: flex-end; flex: none; }
+.rw-agent-number {
+  color: var(--text-secondary);
+  font-size: clamp(10px, var(--ui-caption) - 1px, 12px);
+  font-weight: var(--weight-label);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+/* Place the ordinal in the existing icon gap to keep session titles aligned. */
+.session-agent-slot .rw-agent-number {
+  position: absolute;
+  inset-inline-start: calc(100% - 2px);
+  bottom: -2px;
+}
 .session-row-main { display: flex; align-items: center; min-width: 0; flex: 1; gap: 4px; }
 .session-row-title { font-size: var(--ui-text); }
 .session-hint { flex: none; font: var(--ui-caption)/1.4 var(--font-mono); color: var(--text-secondary); }

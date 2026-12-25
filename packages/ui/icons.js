@@ -1,7 +1,7 @@
 /**
  * Refined monochrome UI icons and distinct Agent badges.
  */
-import { svgEl } from './dom.js';
+import { el, svgEl } from './dom.js';
 
 // The compact view box removes the app-icon margin from the brand mark.
 export function rovewireMark(width = 28) {
@@ -57,15 +57,20 @@ export function agentMark(label) {
 }
 
 export function agentKind(label) {
-  // Numbered installations keep distinct initials and tints in compact rows.
+  // A display variant is not itself a host family or a model provider.
   const family = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
   if (family === 'claude') return 'claude-code';
   if (family === 'deepseek' || family === 'deepseek-harness') return 'dsh';
   return agentMarks.has(family) ? family : null;
 }
 
+// Exact labels emitted for additional local installations. Do not infer
+// identity from arbitrary trailing digits in a host or model name.
+const installationMarks = new Map([['Pi 2', { family: 'pi', number: '2' }]]);
+
 export function agentIcon(label, size = 18, { announce = false } = {}) {
-  const mark = agentMarks.get(agentKind(label));
+  const installation = installationMarks.get(label);
+  const mark = agentMarks.get(installation?.family || agentKind(label));
   const { initials, hue } = agentMark(label);
   const badge = svgEl('svg', {
     viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
@@ -86,6 +91,11 @@ export function agentIcon(label, size = 18, { announce = false } = {}) {
     }, initials));
   } else {
     badge.append(svgEl('circle', { cx: '10', cy: '10', r: '3.5' }));
+  }
+  // Icon-only controls need a visible distinction as well as the full name.
+  if (installation && announce) {
+    return el('span', { class: 'rw-agent-instance' }, badge,
+      el('span', { class: 'rw-agent-number', 'aria-hidden': 'true', text: installation.number }));
   }
   return badge;
 }

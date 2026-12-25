@@ -4,7 +4,7 @@ import {
   agentIcon, backIcon, chevronIcon, closeIcon, connectionsIcon, folderIcon, keyboardIcon,
   pulseIcon, refreshIcon, searchIcon, settingsIcon,
 } from './icons.js';
-import { gatewayReady, getHostEntries } from './state.js';
+import { environmentLabel, gatewayReady, getHostEntries } from './state.js';
 import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sidebar-model.js';
 import { colorModeControl, createAppearancePage } from './settings-appearance.js';
 import { createSettingsPage, searchSettings, settingsButton, settingsSelect } from './settings-page.js';
@@ -117,7 +117,7 @@ function createGeneralPage(callbacks) {
     grouping.querySelector('select').value = getSidebarGrouping();
     files.label.textContent = store.inbox.length + ' 个文件';
     diagnostic.label.textContent = connectionSummary(store);
-    const environment = store.catalog?.environment || store.status?.environment;
+    const environment = environmentLabel(store.catalog?.environment || store.status?.environment);
     connection.querySelector('.setting-note').textContent = environment
       ? '当前环境为 ' + environment : '检查运行环境和会话状态。';
     exit.hidden = !callbacks.onShutdown || !store.status;

@@ -26,6 +26,7 @@ import {
   sidePanelIcon,
 } from './icons.js';
 import {
+  environmentLabel,
   forkOriginLabel,
   formatRelativeTime,
   gatewayReady,
@@ -711,7 +712,7 @@ export function createSidebarView(rootEl, callbacks) {
     const online = entries.filter(host => host.connected).length;
     const warning = !store.sseConnected ? '正在重连' : !entries.length ? '暂无接入'
       : online === 0 ? 'Agent 离线' : online < entries.length ? '部分 Agent 离线' : '';
-    const environment = store.catalog?.environment || store.status?.environment || '本机';
+    const environment = environmentLabel(store.catalog?.environment || store.status?.environment) || '本机';
     const label = warning || environment;
     settings.setAttribute('aria-expanded', String(store.settingsOpen));
     if (lastEnvironment !== environment || lastWarning !== warning) {

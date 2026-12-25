@@ -1,7 +1,7 @@
 import { el, reveal } from './dom.js';
 import { agentIcon, backIcon, checkIcon, chevronIcon, closeIcon, folderIcon, historyIcon, modelIcon, plusIcon, searchIcon, sendIcon } from './icons.js';
 import {
-  firstDraftKey, gatewayReady, getHostEntries, launchTarget, workbenchHint, workspaceChoices, workspaceParent,
+  environmentLabel, firstDraftKey, gatewayReady, getHostEntries, launchTarget, workbenchHint, workspaceChoices, workspaceParent,
 } from './state.js';
 
 let listId = 0;
@@ -441,7 +441,7 @@ function createWorkspaceForm(submit, cancel, clearNotice) {
       parentName.textContent = current?.label || '';
       useCurrent.title = suggestedParent;
       useCurrent.disabled = disabled;
-      location.textContent = store.status?.environment || store.catalog?.environment || '本机';
+      location.textContent = environmentLabel(store.status?.environment || store.catalog?.environment) || '本机';
       busy = disabled;
       existing.disabled = fresh.disabled = folder.disabled = clear.disabled = busy;
       name.disabled = !create || busy;
