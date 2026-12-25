@@ -2,7 +2,7 @@ import {homedir} from 'node:os';
 import {layout} from './layout.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, lstatSync, readlinkSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { lstat, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, win32, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { atomicJson } from './layout.mjs';
@@ -84,10 +84,10 @@ export const localGrants=(mounts,peer)=>Object.fromEntries(mounts.map(({id,root}
 export const mounts={};
 export const scopes={};
 export async function prepareMounts(labels,configFor,identity,preferences=settings(),onUnavailable){
+  // Managed installations restore only picker grants. Do not visit development roots.
+  if(!Object.keys(labels).length)return {};
   // A disconnected drive or unavailable plugin should not block unrelated hosts.
-  const roots=preferences.roots.map(localHistoryPath).filter(path=>{
-    try { return path && statSync(path).isDirectory(); } catch { return false; }
-  });
+  const roots=await readHistory(preferences.roots,localHistoryPath);
   const plan={};
   for(const [host,label] of Object.entries(labels)){
     try {
@@ -98,7 +98,7 @@ export async function prepareMounts(labels,configFor,identity,preferences=settin
         primary_id:label.isolated?'local':host==='dsh'?'dsh-local':'local-pi',
         excluded:label.isolated?[config.home,config.state]:[],
         scope,
-        discovered:scope==='all'?[...new Set(await discover(host,config,identity))].map(localHistoryPath).filter(Boolean):[]
+        discovered:scope==='all'?await readHistory([...new Set(await discover(host,config,identity))],localHistoryPath):[]
       };
       Object.assign(plan,planMounts(gateway,roots,{[host]:item}));
     } catch {
@@ -181,47 +181,115 @@ function resolvedDirectory(path,real,win) {
   return real;
 }
 
+// Windows can synthesize WSL directory birth times from mutable metadata.
+// Keep the volume and file ID, and bind them to the case-sensitive Linux path.
+function wslIdentity(path,share,dev,ino) {
+  const tail='/'+path.slice(share[0].length).replaceAll('\\','/');
+  return JSON.stringify([share[1].toLowerCase(),String(dev),String(ino),tail]);
+}
+
 function pin(path,st) {
   if(!st.isDirectory()||!st.ino)throw invalid();
-  // Keep the original distro and drive keys. Two SMB shares can report the
-  // same device and file numbers, even on the same server.
-  const volume=path.match(wslShare)?.[1].toLowerCase()??
-    (path.startsWith('\\\\')?win32.parse(path).root.toLowerCase():'');
+  const share=path.match(wslShare);
+  if(share){
+    if(st.dev==null)throw invalid();
+    return {path,identity:wslIdentity(path,share,st.dev,st.ino)};
+  }
+  // Two SMB shares can report the same device and file numbers.
+  const volume=path.startsWith('\\\\')?win32.parse(path).root.toLowerCase():'';
   return {path,identity:JSON.stringify([volume,String(st.dev),String(st.ino),String(st.birthtimeNs)])};
 }
 
-// A history entry is not an authorization to visit a network share. Inspect
-// junctions one component at a time so a local alias cannot bypass that rule.
-function localCandidate(path,links=0) {
-  if(path.startsWith('\\\\')||links>32)throw invalid();
-  const parts=path.slice(3).split('\\');
-  let current=path.slice(0,3);
-  for(const [i,part] of parts.entries()){
-    current=win32.join(current,part);
-    if(!lstatSync(current,{throwIfNoEntry:false})?.isSymbolicLink())continue;
-    const target=readlinkSync(current);
-    const next=win32.resolve(win32.dirname(current),target,...parts.slice(i+1));
-    return localCandidate(workspacePath(next,true),links+1);
-  }
-  return path;
+export function restoredDirectory(item,win=windows) {
+  let {path,identity}=item;
+  try{
+    path=workspacePath(path,win);
+    const share=win&&path.match(wslShare);
+    if(share&&typeof identity==='string'){
+      // Upgrade only the old tuple, using its saved IDs, never the current
+      // occupant's. The usual path and pin check must still succeed before use.
+      const old=JSON.parse(identity);
+      if(Array.isArray(old)&&old.length===4&&old[0]===share[1].toLowerCase()&&
+         old.slice(1).every(n=>typeof n==='string'&&/^-?\d+$/.test(n)))
+        identity=wslIdentity(path,share,old[1],old[2]);
+    }
+  }catch{ /* An invalid saved binding stays offline. */ }
+  return {...item,path,identity,offline:true};
 }
 
-function localHistoryPath(input) {
-  try {
-    const path=workspacePath(input);
-    return windows?localCandidate(path):path;
-  }catch{return undefined;}
+// Rewrite only confirmed records that still match the original saved binding.
+// Other preferences and unavailable grants must survive a concurrent edit.
+export function migrateDirectoryPins(prefs,verified,win=windows) {
+  const pins=new Map(verified.map(d=>[d.workspace_id,d]));
+  let changed=false;
+  for(const item of prefs.directories??Object.values(prefs.grants??{}).flat()){
+    const current=pins.get(item?.workspace_id);
+    if(!current||current.offline||!item.identity||item.identity===current.identity)continue;
+    const saved=restoredDirectory(item,win);
+    if(saved.identity!==current.identity||!sameDirectoryPath(saved.path,current.path,win))continue;
+    item.identity=current.identity;
+    changed=true;
+  }
+  return changed;
+}
+
+// Inspect junctions one component at a time. Restart from the drive root on
+// each link so a local history entry cannot cause a lookup on an unknown share.
+function* components(path) {
+  for(let links=0;links<=32;links++){
+    if(path.startsWith('\\\\'))throw invalid();
+    const parts=path.slice(3).split('\\');
+    let current=path.slice(0,3),target;
+    for(const [i,part] of parts.entries()){
+      current=win32.join(current,part);
+      target=yield current;
+      if(target===undefined)continue;
+      path=workspacePath(win32.resolve(win32.dirname(current),target,...parts.slice(i+1)),true);
+      break;
+    }
+    if(target===undefined)return path;
+  }
+  throw invalid();
+}
+
+// The development settings API also accepts paths that have yet to be created.
+function localCandidate(path) {
+  const walk=components(path);
+  let step=walk.next();
+  while(!step.done){
+    const link=lstatSync(step.value,{throwIfNoEntry:false})?.isSymbolicLink();
+    step=walk.next(link?readlinkSync(step.value):undefined);
+  }
+  return step.value;
+}
+
+async function localHistoryCandidate(path,check,{lstatPath=lstat,readlinkPath=readlink}={}) {
+  const walk=components(path);
+  let step=walk.next();
+  while(!step.done){
+    const link=(await lstatPath(step.value)).isSymbolicLink();
+    check();
+    step=walk.next(link?await readlinkPath(step.value):undefined);
+    if(link)check();
+  }
+  return step.value;
+}
+
+function inventoryGrant(path,inventory) {
+  const match=inventory.find(d=>sameDirectoryPath(d.path,path,true));
+  if(match){
+    if(match.offline||!match.identity)throw invalid();
+    return {path:match.path,identity:match.identity};
+  }
+  if(path.startsWith('\\\\'))throw invalid();
 }
 
 export function directory(input,options={}) {
   const {win=windows,resolvePath=realpathSync.native,statPath=statSync,inventory}=options;
   let path=protect(workspacePath(input,win),options);
   if(win&&inventory){
-    const match=inventory.find(d=>sameDirectoryPath(d.path,path,true));
-    if(match){
-      if(match.offline)throw invalid();
-      return {path:match.path,identity:match.identity};
-    }
+    const grant=inventoryGrant(path,inventory);
+    if(grant)return grant;
     path=localCandidate(path);
   }
   const real=resolvedDirectory(path,protect(workspacePath(resolvePath(path),win),options),win);
@@ -229,29 +297,119 @@ export function directory(input,options={}) {
   return pin(real,statPath(real,{bigint:true}));
 }
 
-// The OS can keep a disconnected drive lookup pending well beyond a launch.
-// Share that lookup until it settles, even if the caller has timed out.
-const pendingPaths=new Map();
-export async function pickedDirectory(input,options={}) {
-  try {
-    const {win=windows,resolvePath=realpath,statPath=stat}=options;
-    if(!win)return directory(input,options);
-    const path=protect(workspacePath(input,win),options);
-    let pending=pendingPaths.get(path);
-    if(!pending){
-      let timer;
-      const lookup=Promise.resolve(resolvePath(path)).then(async result=>{
-        const real=resolvedDirectory(path,protect(workspacePath(result,win),options),win);
-        return pin(real,await statPath(real,{bigint:true}));
-      }).finally(()=>{
-        pendingPaths.delete(path);
-        clearTimeout(timer);
-      });
-      pending=Promise.race([lookup,new Promise((_,reject)=>{
-        timer=setTimeout(()=>reject(invalid()),5000);
-      })]);
-      pendingPaths.set(path,pending);
+// Timeouts cannot cancel native filesystem requests. Keep their slots and
+// shared promises until the OS returns, but discard expired work still in line.
+const lookupTimeout=5000,lookupLimit=3;
+const pendingPaths=new Map(),grantsWaiting=new Set(),historyWaiting=new Set();
+let running=0,readingHistory=0;
+function dispatch() {
+  while(running<lookupLimit){
+    const history=!grantsWaiting.size;
+    if(history&&(readingHistory>=lookupLimit-1||!historyWaiting.size))return;
+    const queue=history?historyWaiting:grantsWaiting;
+    const next=queue.values().next().value;
+    queue.delete(next);
+    running++;
+    if(history)readingHistory++;
+    next().finally(()=>{
+      running--;
+      if(history)readingHistory--;
+      dispatch();
+    });
+  }
+}
+function boundedLookup(path,source,lookup,batch) {
+  const key=source?source+'\0'+path:path;
+  if(pendingPaths.has(key))return pendingPaths.get(key);
+  const queue=source?historyWaiting:grantsWaiting;
+  const {promise,resolve,reject}=Promise.withResolvers();
+  pendingPaths.set(key,promise);
+  let expired=false;
+  const check=()=>{if(expired||batch?.done)throw invalid();};
+  const run=async()=>{
+    try{
+      check();
+      resolve(await lookup(check));
     }
-    return await pending;
-  }catch{throw invalid();}
+    catch{reject(invalid());}
+    finally{
+      clearTimeout(timer);
+      pendingPaths.delete(key);
+    }
+  };
+  const timer=setTimeout(()=>{
+    expired=true;
+    if(queue.delete(run))pendingPaths.delete(key);
+    reject(invalid());
+  },lookupTimeout);
+  queue.add(run);
+  dispatch();
+  return promise;
+}
+
+// Only spend automatic retries on work that can start immediately. A drive
+// that is still tying up a worker must not consume another grant's retry.
+export function directoryRetries(offline) {
+  const free=lookupLimit-running;
+  if(!free)return [];
+  return offline.filter(d=>!pendingPaths.has(d.path)).slice(0,free);
+}
+
+export async function pickedDirectory(input,options={}) {
+  const {win=windows,resolvePath=realpath,statPath=stat,inventory}=options;
+  const path=protect(workspacePath(input,win),options);
+  if(win&&inventory){
+    const grant=inventoryGrant(path,inventory);
+    if(grant)return grant;
+  }
+  // A simultaneous explicit pick cannot bypass the history junction walk.
+  return boundedLookup(path,inventory?'history':'',async check=>{
+    const candidate=win&&inventory?await localHistoryCandidate(path,check,options):path;
+    const result=await resolvePath(candidate);
+    check();
+    const real=resolvedDirectory(candidate,protect(workspacePath(result,win),options),win);
+    if(inventory&&real.startsWith('\\\\'))throw invalid();
+    return pin(real,await statPath(real,{bigint:true}));
+  },options.batch);
+}
+
+function localHistoryPath(input,batch) {
+  const path=workspacePath(input);
+  return boundedLookup(path,'mount',async check=>{
+    const candidate=windows?await localHistoryCandidate(path,check):path;
+    if((await stat(candidate)).isDirectory())return candidate;
+  },batch);
+}
+
+// Give the entire history a single deadline. Only two readers advance the
+// cursor, leaving room for a picker even if both mapped drives stop responding.
+async function readHistory(items,read) {
+  if(!items.length)return [];
+  const results=[],batch={done:false};
+  let next=0,timer;
+  async function worker(){
+    while(!batch.done&&next<items.length){
+      const i=next++;
+      try{
+        const result=await read(items[i],batch);
+        if(!batch.done&&result)results[i]=result;
+      }catch{ /* Offline and protected folders are never offered. */ }
+    }
+  }
+  try{
+    const deadline=new Promise(resolve=>{
+      timer=setTimeout(()=>{batch.done=true;resolve();},lookupTimeout);
+    });
+    await Promise.race([deadline,Promise.all([worker(),worker()])]);
+  }finally{
+    batch.done=true;
+    clearTimeout(timer);
+  }
+  return results.filter(Boolean);
+}
+
+export function inventoryDirectories(roots,inventory,options={}) {
+  return readHistory(roots,async({path,count},batch)=>({
+    pin:await pickedDirectory(path,{...options,inventory,batch}),count,
+  }));
 }

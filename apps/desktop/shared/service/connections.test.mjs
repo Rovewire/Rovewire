@@ -737,6 +737,173 @@ test('foreground registrations share two slots and cancellation never launches a
   }
 });
 
+// The monitor reschedules only after the asynchronous status and grant work
+// has finished. Advance the timer, then wait for that boundary.
+function monitorPass(t,manager){
+  const finished=Promise.withResolvers(),schedule=manager.scheduleMonitor;
+  manager.scheduleMonitor=function(){
+    this.scheduleMonitor=schedule;
+    schedule.call(this);
+    finished.resolve();
+  };
+  t.mock.timers.tick(15000);
+  return finished.promise;
+}
+
+test('restore waits for a late volume lookup and shares one fresh check and publication across agents',async t=>{
+  const {pickedDirectory,directoryRetries}=await import('./workspaces.mjs');
+  const f=managedFixture(t,['kilo','cline']);
+  f.project=join(f.dir,'portable');
+  mkdirSync(f.project);
+  await f.manager.scan();
+  await f.act('workspace');
+  const saved=settings().directories;
+  const manager=new ManagedConnections({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
+    command:f.manager.command,busy:f.manager.busy,changed(){}});
+  assert.deepEqual(manager.directories,[{...saved[0],offline:true}]);
+  assert.deepEqual(manager.grants(),[]);
+  for(const row of f.rows)manager.connections[row.agent_id]={
+    enabled:true,installation_id:row.installation_id,adapter_version:builtinVersion};
+  t.mock.timers.enable({apis:['setTimeout']});
+  manager.desktop.socket={destroyed:false};
+  const blocked=Promise.withResolvers();
+  const timedOut=assert.rejects(pickedDirectory(saved[0].path,{resolvePath:()=>blocked.promise}),
+    {code:'workspace_unavailable'});
+  const startup=manager.recover();
+  t.mock.timers.tick(5000);
+  await Promise.all([timedOut,startup]);
+  assert.equal(f.launches.length,2);
+  for(const launch of f.launches)assert.deepEqual(launch.launch.workspaces,[]);
+  const refresh=t.mock.method(manager,'refreshDirectories');
+  await monitorPass(t,manager);
+  assert.equal(refresh.mock.callCount(),0);
+  assert.deepEqual(directoryRetries(manager.directories),[]);
+  blocked.resolve(saved[0].path);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(directoryRetries(manager.directories),manager.directories);
+  assert.deepEqual(manager.grants(),[]);
+  const publishing=Promise.withResolvers(),release=Promise.withResolvers();
+  f.onCommand=async({op,agent_id})=>{
+    if(op==='host.update_grants'&&agent_id==='kilo'){
+      publishing.resolve();
+      await release.promise;
+    }
+  };
+  const retry=monitorPass(t,manager);
+  await publishing.promise;
+  const commands=f.commands.length;
+  t.mock.timers.tick(60000);
+  assert.equal(f.commands.length,commands);
+  release.resolve();
+  await retry;
+  await monitorPass(t,manager);
+  assert.equal(refresh.mock.callCount(),1);
+  assert.deepEqual(manager.directories,saved);
+  assert.deepEqual(settings().directories,saved);
+  for(const {agent_id} of f.rows)assert.deepEqual(f.grants.get(agent_id),manager.grants());
+  assert.equal(f.commands.filter(([,op])=>op==='host.update_grants').length,2);
+});
+
+test('the monitor does not keep probing absent or replaced grants and never adopts their replacements',async t=>{
+  const f=managedFixture(t,['cursor']);
+  const {manager,act}=f;
+  await manager.scan();
+  await act('connect','cursor-1');
+  const missing=join(f.dir,'missing'),replaced=join(f.dir,'replaced'),local=join(f.dir,'local');
+  for(f.project of [missing,replaced,local]){
+    mkdirSync(f.project);
+    await act('workspace');
+  }
+  const saved=settings().directories;
+  renameSync(missing,missing+'-away');
+  renameSync(replaced,replaced+'-away');
+  mkdirSync(replaced);
+  await manager.refreshDirectories();
+  t.mock.timers.enable({apis:['setTimeout']});
+  manager.desktop.socket={destroyed:false};
+  const refresh=t.mock.method(manager,'refreshDirectories');
+  manager.scheduleMonitor();
+  for(let i=0;i<3;i++)await monitorPass(t,manager);
+  assert.equal(refresh.mock.callCount(),1);
+  assert.deepEqual(manager.grants().map(d=>d.path),[local]);
+  assert.deepEqual(settings().directories,saved);
+  renameSync(missing+'-away',missing);
+  await act('enable','cursor');
+  assert.deepEqual(manager.grants().map(d=>d.workspace_id),[saved[0].workspace_id,saved[2].workspace_id]);
+  assert.deepEqual(f.grants.get('cursor'),manager.grants());
+});
+
+test('a removal during an automatic volume check wins over the returning directory',async t=>{
+  const f=managedFixture(t,['hermes']);
+  const {manager,act}=f;
+  f.project=join(f.dir,'returning');
+  mkdirSync(f.project);
+  await manager.scan();
+  await act('connect','hermes-1');
+  const {workspaceId}=await act('workspace');
+  renameSync(f.project,f.project+'-away');
+  await manager.refreshDirectories();
+  renameSync(f.project+'-away',f.project);
+  const started=Promise.withResolvers(),refresh=manager.refreshDirectories.bind(manager);
+  manager.refreshDirectories=(...args)=>{
+    const result=refresh(...args);
+    started.resolve();
+    return result;
+  };
+  t.mock.timers.enable({apis:['setTimeout']});
+  manager.desktop.socket={destroyed:false};
+  manager.scheduleMonitor();
+  const retry=monitorPass(t,manager);
+  await started.promise;
+  await act('remove',workspaceId);
+  await retry;
+  assert.deepEqual(manager.directories,[]);
+  assert.deepEqual(settings().directories,[]);
+  assert.deepEqual(f.grants.get('hermes'),[]);
+});
+
+test('legacy picker records are pinned asynchronously, deduplicated and kept separate from development roots',async t=>{
+  const f=managedFixture(t,['kilo']);
+  const project=join(f.dir,'legacy');
+  mkdirSync(project);
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[f.dir],scopes:{},
+    grants:{kilo:[{workspace_id:'saved',path:project}],cline:[{workspace_id:'duplicate',path:project}]}});
+  const manager=new ManagedConnections({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
+    command:f.manager.command,busy:f.manager.busy,changed(){}});
+  assert.deepEqual(manager.grants(),[]);
+  await manager.recover();
+  assert.deepEqual(manager.grants().map(d=>[d.workspace_id,d.path]),[['saved',project]]);
+  assert.ok(manager.directories[0].identity);
+});
+
+test('a WSL write keeps the original workspace grant, while replacing its directory withdraws it',async t=>{
+  const {pickedDirectory,restoredDirectory}=await import('./workspaces.mjs');
+  const {manager}=managedFixture(t,['kilo']);
+  const path='\\\\wsl.localhost\\Ubuntu\\home\\owner\\Project';
+  const saved=restoredDirectory({workspace_id:'original',path,
+    identity:JSON.stringify(['ubuntu','12','34','56'])},true);
+  manager.directories=[saved];
+  const observe=async(ino,birthtimeNs)=>{
+    const pin=await pickedDirectory(path,{win:true,home:'C:\\Users\\owner',env:{},
+      resolvePath:async p=>p,statPath:async()=>({isDirectory:()=>true,dev:12n,ino,birthtimeNs})});
+    const [before]=manager.directories;
+    // Supply the exact picker observation on every platform, without UNC I/O.
+    assert.equal(pin.path,before.path);
+    const changes=await manager.availability(undefined,false,pin);
+    manager.directories=[changes.get(before)??before];
+  };
+  assert.deepEqual(manager.grants(),[]);
+  await observe(34n,57n);
+  const [active]=manager.directories;
+  assert.deepEqual(manager.grants(),[{workspace_id:'original',path,
+    read:[manager.identity],write:[manager.identity],create:[manager.identity]}]);
+  await observe(34n,58n);
+  assert.equal(manager.directories[0],active);
+  await observe(35n,58n);
+  assert.deepEqual(manager.grants(),[]);
+  assert.deepEqual(manager.directories,[saved]);
+});
+
 test('disable, re-enable and removal settle only the selected installation and preserve project data',async t=>{
   const f=managedFixture(t,['kilo','cline']);
   const {manager,act,slots}=f;

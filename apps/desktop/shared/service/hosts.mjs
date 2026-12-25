@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicJson as json } from './layout.mjs';
-import {directory,pickedDirectory,sameDirectoryPath,workspacePath,settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
+import {directoryRetries,inventoryDirectories,migrateDirectoryPins,pickedDirectory,restoredDirectory,sameDirectoryPath,
+  settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
 import { development, common, gatewayDir, here, root, dshBin, piDist, ip, packages, gateway, model, baseURL, provider, imageInput, runtimeEnvOverrides, validatePi, credential } from './paths.mjs';
 
@@ -219,25 +220,18 @@ export class ManagedConnections {
     const prefs=settings();
     // Migrate explicit legacy picker grants only, never development roots.
     const saved=prefs.directories??Object.values(prefs.grants??{}).flat();
+    const identities=new Set();
+    this.retriedDirectories=new WeakSet();
+    this.legacyPins=new WeakSet();
     for(const item of saved){
       if(!item?.workspace_id||typeof item.path!=='string')continue;
-      if(item.identity&&this.directories.some(d=>d.identity===item.identity))continue;
-      // A pinned Windows drive can be remote. Verify asynchronously before
-      // publishing any grants, even when restoring the last session.
-      if(process.platform==='win32'&&item.identity){
-        let path;
-        try{ path=workspacePath(item.path); }catch{ path=item.path; }
-        this.directories.push({...item,path,offline:true});
-        continue;
-      }
-      try{
-        const pin=directory(item.path);
-        if(item.identity&&item.identity!==pin.identity)throw problem('workspace_unavailable');
-        if(!this.directories.some(d=>d.identity===pin.identity))
-          this.directories.push({...pin,workspace_id:item.workspace_id});
-      }catch{
-        if(item.identity)this.directories.push({...item,offline:true});
-      }
+      // POSIX mounts can be remote too. Restore the saved binding without I/O
+      // and keep it out of every launch until asynchronous validation succeeds.
+      const entry=restoredDirectory(item);
+      if(entry.identity&&identities.has(entry.identity))continue;
+      if(entry.identity!==item.identity)this.legacyPins.add(entry);
+      identities.add(entry.identity);
+      this.directories.push(entry);
     }
     this.rows = this.read('installations',[]);
     this.connections = this.read('connections',{});
@@ -384,10 +378,20 @@ export class ManagedConnections {
   scheduleMonitor() {
     // Owner IPC reports child exits on host.status, without unsolicited events.
     // Use one unreferenced timer and one outstanding probe for the whole service.
-    if (!this.desktop.socket || this.desktop.socket.destroyed || (!this.live.size && !this.pendingReleases.size) ||
-        this.recovering || this.monitor) return;
+    const retryable=d=>d.offline&&d.identity&&!this.retriedDirectories.has(d);
+    if (!this.desktop.socket || this.desktop.socket.destroyed || this.recovering || this.monitor ||
+        (!this.live.size && !this.pendingReleases.size && !this.directories.some(retryable))) return;
     this.monitor=setTimeout(async()=>{
-      try { await this.recoverExits(); }
+      try {
+        if(this.recovering||this.desktop.socket.destroyed)return;
+        await this.recoverExits();
+        if(this.desktop.socket.destroyed||this.recovering||this.directoryRefresh||this.updating||
+           this.revoking||this.jobs.size||this.grantTasks.size||this.updates.jobs.size)return;
+        // A timed-out lookup still owns its slot. Wait for it to settle before
+        // spending the one automatic retry for this offline observation.
+        const offline=directoryRetries(this.directories.filter(retryable));
+        if(offline.length)await this.refreshDirectories(undefined,false,offline).catch(()=>{});
+      }
       finally {
         this.monitor=undefined;
         this.scheduleMonitor();
@@ -809,15 +813,16 @@ export class ManagedConnections {
   async inventory(agent){
     const slot=this.live.get(agent);
     const {roots}=await this.command({op:'host.inventory',agent_id:agent,...fence(slot)});
+    if(!Array.isArray(roots)||roots.some(row=>!Number.isSafeInteger(row?.count)||row.count<0))
+      throw problem('bad_ready');
+    const entries=await inventoryDirectories(roots,this.directories);
+    const current=this.live.get(agent);
+    if(!current||!sameSlot(current,slot))throw problem('stale_generation');
     const unique=new Map();
     let sessions=0;
-    for(const {path,count} of roots){
-      if(!Number.isSafeInteger(count)||count<0)throw problem('bad_ready');
-      try{
-        const pin=directory(path,{inventory:this.directories});
-        unique.set(pin.identity,pin);
-        sessions+=count;
-      }catch{ /* Offline and protected folders are never offered. */ }
+    for(const {pin,count} of entries){
+      unique.set(pin.identity,pin);
+      sessions+=count;
     }
     this.counts.set(slot.installation_id,{workspaces:unique.size,sessions});
     return [...unique.values()];
@@ -890,12 +895,51 @@ export class ManagedConnections {
     }));
     return changes;
   }
-  async refreshDirectories(agent,skipOffline=false) {
-    const changes=await this.availability(undefined,skipOffline);
-    if(!this.directories.some(d=>changes.has(d)))return;
-    this.directories=this.directories.map(d=>changes.get(d)??d);
-    this.changed(true);
-    await this.publishGrants(agent,true);
+  async refreshDirectories(agent,skipOffline=false,retry) {
+    const current=this.directoryRefresh;
+    if(current){
+      if(retry)return;
+      // A registration needs a full check even if a monitor pass is in flight.
+      if(!current.retry&&(!current.skipOffline||skipOffline))return current.promise;
+      await current.promise.catch(()=>{});
+      return this.refreshDirectories(agent,skipOffline);
+    }
+    const refresh=async()=>{
+      const targets=retry??this.directories.filter(d=>!d.identity);
+      const pins=Promise.all(targets.map(d=>pickedDirectory(d.path).catch(()=>undefined)));
+      const changes=retry?new Map():await this.availability(undefined,skipOffline);
+      const results=await pins;
+      if(retry&&(this.desktop.socket?.destroyed||this.revoking||this.updating||this.recovering||this.jobs.size))return;
+      const identities=!retry&&targets.length?new Set(this.directories.map(d=>d.identity)):undefined;
+      for(const [i,d] of targets.entries()){
+        if(!this.directories.includes(d))continue;
+        const pin=results[i];
+        if(retry){
+          this.retriedDirectories.add(d);
+          if(pin?.identity===d.identity&&sameDirectoryPath(d.path,pin.path))
+            changes.set(d,{workspace_id:d.workspace_id,path:d.path,identity:d.identity});
+        }else{
+          // Legacy picker records have no pin. Migrate each identity once.
+          if(!pin||identities.has(pin.identity))changes.set(d,null);
+          else{
+            identities.add(pin.identity);
+            changes.set(d,{...pin,workspace_id:d.workspace_id});
+          }
+        }
+      }
+      if(!this.directories.some(d=>changes.has(d)))return;
+      const migrated=this.directories.filter(d=>this.legacyPins.has(d)&&changes.get(d)).map(d=>changes.get(d));
+      if(migrated.length){
+        const prefs=settings();
+        if(migrateDirectoryPins(prefs,migrated))saveSettings(prefs);
+      }
+      this.directories=this.directories.map(d=>changes.has(d)?changes.get(d):d).filter(Boolean);
+      this.changed(true);
+      await this.publishGrants(agent,true);
+    };
+    this.directoryRefresh={retry,skipOffline,promise:refresh()};
+    try{await this.directoryRefresh.promise;}
+    finally{this.directoryRefresh=undefined;}
   }
   withdrawsGrant(agent,items) {
     const active=new Map(items.filter(d=>!d.offline).map(d=>[d.workspace_id,d.identity]));
