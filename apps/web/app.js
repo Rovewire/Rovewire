@@ -1368,6 +1368,7 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
         action: 'select', model: { provider: model.provider_id || model.provider, model_id: model.model_id },
         confirm: true, effort,
       });
+      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
       if (res.snapshot) installSnapshot(res.snapshot);
       if (res.result?.receipt?.state === 'accepted') {
         notify('info', '思考等级将在下次发送时生效。');
@@ -1388,15 +1389,20 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
   }
 }
 
+const changingPermissions = new Set();
 async function handleSelectPermission(key, permItem) {
+  const generation = store.selectionGen;
+  const current = () => store.bindingReady && store.activeKey === key && store.selectionGen === generation;
+  if (!current() || store.selectingSession || changingPermissions.has(key)) return;
   const ses = store.sessions.get(key);
   const perm = store.permissionsCatalog.get(key)?.data || ses?.permissions;
-  if (ses?.running || ses?.mode === "read" || !perm || perm.live !== true || permItem.selectable !== true) {
+  if (!ses || ses.running || ses.mode === 'read' || perm?.live !== true || permItem.selectable !== true ||
+      ses.capabilities?.operations?.['permission.select']?.enabled === false) {
     setNotice('warn', '当前权限预设不可在线切换');
     return;
   }
   store.permissionsPopoverOpen = false;
-  conversationView.render(store);
+  changingPermissions.add(key);
   setNotice('info', `正在切换权限预设为 ${permItem.label || permItem.id}…`);
   try {
     const res = await transport.selectPermission(key, {
@@ -1404,9 +1410,10 @@ async function handleSelectPermission(key, permItem) {
       requestId: crypto.randomUUID(),
       confirm: true,
     });
+    if (!current()) return;
     if (res.snapshot) {
       installSnapshot(res.snapshot);
-      if (res.snapshot.permissions) {
+      if (res.snapshot.permissions && store.sessions.get(key) === res.snapshot) {
         store.permissionsCatalog.set(key, {
           loaded: true,
           loading: false,
@@ -1415,11 +1422,15 @@ async function handleSelectPermission(key, permItem) {
         });
       }
     }
-    if (res.result.receipt?.state === 'accepted') setNotice('info','权限设置待下次发送生效');
-    else setNotice('good', `权限预设已切换为 ${permItem.label || permItem.id}（仅当前会话生效）`);
+    if (res.result?.receipt?.state === 'accepted') setNotice('info','权限设置待下次发送生效');
+    else if (store.sessions.get(key)?.permissions?.current === permItem.id) {
+      setNotice('good', `当前会话权限已切换为 ${permItem.label || permItem.id}`);
+    } else setNotice('warn', '权限变更尚未确认，请同步会话查看。');
     renderAll();
   } catch (err) {
-    setNotice('error', `切换权限预设失败（${err.code}）：${err.message}`);
+    if (current()) setNotice('error', `切换权限预设失败（${err.code || '请求异常'}）：${err.message}`);
+  } finally {
+    changingPermissions.delete(key);
   }
 }
 

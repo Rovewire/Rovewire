@@ -49,6 +49,7 @@ export function onlyLiveText(previous, next) {
 export function sameScope(previous, next) {
   return Boolean(previous && ['key', 'host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'viewId', 'epoch', 'mode']
     .every(key => previous[key] === next[key]) &&
+    previous.permissions?.current === next.permissions?.current &&
     JSON.stringify(previous.features) === JSON.stringify(next.features) &&
     JSON.stringify(previous.capabilities?.operations) === JSON.stringify(next.capabilities?.operations));
 }

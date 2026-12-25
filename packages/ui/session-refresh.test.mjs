@@ -61,6 +61,7 @@ test('redactions, scope changes, tools, approvals and new host controls bypass l
     assert.equal(onlyLiveText(session, { ...next, ...patch }), false);
   }
   for (const patch of [{ hostRef: 'changed' }, { epoch: '2' }, { mode: 'read' }, { viewId: 'other' },
+    { permissions: { current: 'read' } },
     { features: ['changes.summary'] }, { capabilities: { operations: { 'changes.diff': { enabled: false } } } }]) {
     assert.equal(sameScope(session, { ...next, ...patch }), false);
   }
