@@ -1405,8 +1405,12 @@ test('offline receipt repair requires a trusted index for exactly the committed 
   manager.connections.zcode={installation_id:'zcode-1',enabled:true,adapter_version:asset.version};
   let index;
   f.onInvoke=(method,params)=>{
-    if (method==='picker.adapter') return {selected:true,index};
+    if (method==='picker.adapter') {
+      assert.equal(params.repair_receipt,true);
+      return {selected:true,index};
+    }
     if (method==='adapter.install') {
+      assert.equal(params.repair_receipt,undefined);
       assert.equal(params.offline,true);
       assert.deepEqual(params.asset,asset);
       return {adapter:process.execPath,adapter_version:asset.version};

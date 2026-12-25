@@ -614,7 +614,8 @@ export class ManagedConnections {
     if (!asset) {
       if (recovering || (!offline && !params.asset)) throw problem('not_installed');
       if (offline) {
-        const picked=await this.desktop.invoke('picker.adapter',params,{signal});
+        const picker=repair ? {...params,repair_receipt:true} : params;
+        const picked=await this.desktop.invoke('picker.adapter',picker,{signal});
         if (signal.aborted) throw problem('cancelled');
         if (repair) first=await updates.repairReceipt(agent,{offline:true,index:picked?.index});
         else if (picked?.index && !params.asset) first=updates.offlineInstall(agent,picked.index,version);

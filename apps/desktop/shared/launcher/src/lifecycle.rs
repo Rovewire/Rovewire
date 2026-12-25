@@ -185,7 +185,10 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
                                                 "picker.workspace" => Ok(json!({"path":file})),
                                                 "picker.adapter" => {
                                                     let picked = crate::adapters::offline_selection(
-                                                        &agent, &file, !params["asset"].is_null()
+                                                        &agent,
+                                                        &file,
+                                                        !params["asset"].is_null(),
+                                                        params["repair_receipt"] == true,
                                                     );
                                                     if picked.is_ok() {
                                                         selection = Some((agent, file));

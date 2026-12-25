@@ -248,15 +248,29 @@ fn read_limit(file: impl Read, size: usize) -> Result<Vec<u8>> {
         .map_err(|_| IO)?;
     Ok(data)
 }
-// Only a first import without a bundled pin needs a sidecar. The service
+// First installs without a bundled pin and repairs of signed releases
+// can require a sidecar, even if the agent also has a bundled ZIP. The service
 // verifies the signature using its embedded keys before selecting an asset.
 // Neither the ZIP nor its adjacent index can supply a local path or a URL.
-pub(crate) fn offline_selection(agent: &str, file: &Path, pinned: bool) -> Result<Value> {
+pub(crate) fn offline_selection(
+    agent: &str,
+    file: &Path,
+    pinned: bool,
+    repair_receipt: bool,
+) -> Result<Value> {
     let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
     if !known_agent(agent) {
         return Err("unknown_agent");
     }
-    if pinned || select_asset(&catalog, agent, None).is_ok() {
+    if pinned || (!repair_receipt && select_asset(&catalog, agent, None).is_ok()) {
+        return Ok(json!({"selected":true}));
+    }
+    // A missing sidecar can still be repaired from a retained signed
+    // receipt. The service checks the exact version before installation.
+    if repair_receipt
+        && fs::symlink_metadata(file.with_file_name("index.json"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
         return Ok(json!({"selected":true}));
     }
     signed_selection(file)
@@ -463,7 +477,11 @@ fn plain(meta: &fs::Metadata, directory: bool) -> bool {
 }
 
 impl CacheEntry {
-    fn open(path: PathBuf, directory: bool, operation: Option<CacheFileOp>) -> Result<Option<Self>> {
+    fn open(
+        path: PathBuf,
+        directory: bool,
+        operation: Option<CacheFileOp>,
+    ) -> Result<Option<Self>> {
         let before = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -487,7 +505,9 @@ impl CacheEntry {
             // we verified, including DELETE access only inside this package.
             options.custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS);
             if operation.is_some() {
-                options.access_mode(GENERIC_READ | DELETE).share_mode(SHARE_READ);
+                options
+                    .access_mode(GENERIC_READ | DELETE)
+                    .share_mode(SHARE_READ);
             } else {
                 options.share_mode(SHARE_READ | SHARE_WRITE);
             }
@@ -809,7 +829,13 @@ mod tests {
                 ("launch.mjs", b"entry".as_slice()),
                 ("dist/host.js", b"host".as_slice()),
             ]);
-            remove_verified_tree(root, archive, files, fixture_op, &AtomicBool::new(cancelled))
+            remove_verified_tree(
+                root,
+                archive,
+                files,
+                fixture_op,
+                &AtomicBool::new(cancelled),
+            )
         }
 
         #[test]
@@ -844,8 +870,17 @@ mod tests {
         #[test]
         fn remove_uses_exact_membership_and_preserves_siblings_and_links() {
             for damage in [
-                "missing", "modified", "extra", "empty-dir", "symlink", "hardlink", "dir-link",
-                "zip-link", "root-link", "cancelled", "intact",
+                "missing",
+                "modified",
+                "extra",
+                "empty-dir",
+                "symlink",
+                "hardlink",
+                "dir-link",
+                "zip-link",
+                "root-link",
+                "cancelled",
+                "intact",
             ] {
                 let tmp = tempfile::tempdir().unwrap();
                 let cache = tmp.path().join("adapters");
@@ -917,10 +952,27 @@ mod tests {
         }
         let envelope = json!({"payload":"body","signature":"sig","path":"ignored"});
         std::fs::write(&index, envelope.to_string()).unwrap();
-        assert_eq!(super::signed_selection(&zip).unwrap(),
-            json!({"selected":true,"index":{"payload":"body","signature":"sig"}}));
-        assert_eq!(super::offline_selection("kimi-code", &zip, true).unwrap(),
-            json!({"selected":true}));
+        assert_eq!(
+            super::signed_selection(&zip).unwrap(),
+            json!({"selected":true,"index":{"payload":"body","signature":"sig"}})
+        );
+        assert_eq!(
+            super::offline_selection("pi", &zip, false, false).unwrap(),
+            json!({"selected":true})
+        );
+        assert_eq!(
+            super::offline_selection("pi", &zip, false, true).unwrap(),
+            json!({"selected":true,"index":{"payload":"body","signature":"sig"}})
+        );
+        std::fs::remove_file(&index).unwrap();
+        assert_eq!(
+            super::offline_selection("pi", &zip, false, true).unwrap(),
+            json!({"selected":true})
+        );
+        assert_eq!(
+            super::offline_selection("kimi-code", &zip, true, false).unwrap(),
+            json!({"selected":true})
+        );
     }
 
     #[test]
