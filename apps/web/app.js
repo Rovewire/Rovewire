@@ -1,6 +1,6 @@
 import { AgentConnectionStore, AgentConnectionsView, hostProblem } from '../../packages/ui/agent-connections.js';
 import {
-  canForkSession, externalLockedCopy, occupancyRetryNotice, reconcileHistory, sendMode,
+  canForkSession, externalLockedCopy, featureEnabled, occupancyRetryNotice, reconcileHistory, sendMode,
 } from '../../packages/ui/session-stream.js';
 /**
  * Rovewire Local Multi-Agent Workbench — Thin Web Entry (apps/web/app.js).
@@ -13,7 +13,7 @@ import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
-import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
+import { applyTheme, bindGlobalRipple, setThemePreference } from '../../packages/ui/dom.js';
 import {
   addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
   hasUserEcho, hostLabel, launchTarget, modelPickerState,
@@ -22,7 +22,8 @@ import {
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
-import { createDiagnosticsDrawer, diagnosticsView } from '../../packages/ui/diagnostics-drawer.js';
+import { createWorkbench } from '../../packages/ui/workbench.js';
+import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
 const STATIC_LOCAL_COMMANDS = [
   { id: 'sync', label: '/sync', description: '同步当前会话状态与历史' },
@@ -63,46 +64,20 @@ function getLocalCommands() {
   return [...hostCmds, ...STATIC_LOCAL_COMMANDS];
 }
 
-const narrow = matchMedia('(max-width: 780px)');
-const divider = document.querySelector('#sidebar-divider');
-divider.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || event.pointerType !== 'mouse') return;
-  event.preventDefault();
-  const offset = event.clientX - sidebarRoot.offsetWidth;
-  divider.setPointerCapture(event.pointerId);
-  divider.onpointermove = move => {
-    shellRoot.style.setProperty('--drag-width', (move.clientX - offset) + 'px');
-  };
-});
-divider.addEventListener('lostpointercapture', () => { divider.onpointermove = null; });
-
 function visibility() {
   if (!store.sseConnected || !store.bindingReady) return;
-  const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation' || store.diagnosticsOpen);
+  const active = !document.hidden && (!workbench.compact || store.narrowView === 'conversation' || store.diagnosticsOpen);
   void transport.subscribe(active ? store.activeKey || null : null);
 }
-document.addEventListener('visibilitychange', visibility);
-narrow.addEventListener('change', () => {
+document.addEventListener('visibilitychange', () => {
   visibility();
-  const showList = narrow.matches && shellRoot.dataset.view === 'list';
-  if (!narrow.matches || showList) reveal(sidebarRoot, 'translateX(-12px)');
-  if (!showList && !store.diagnosticsOpen && !store.settingsOpen) reveal(conversationRoot, 'translateX(12px)');
+  if (!document.hidden && store.activeKey) liveRefresh.request();
 });
-
-function showView() {
-  const view = store.settingsOpen || store.diagnosticsOpen ? 'conversation' : store.narrowView;
-  const changed = shellRoot.dataset.view !== view;
-  shellRoot.dataset.view = view;
-  if (!changed || !narrow.matches || store.diagnosticsOpen || store.settingsOpen) return;
-  const back = view === 'list';
-  reveal(back ? sidebarRoot : conversationRoot, back ? 'translateX(-18px)' : 'translateX(24px)');
-}
 
 function renderAll() {
   connectionView.sync(store.status);
+  workbench.sync();
   visibility();
-  conversationRoot.inert = store.settingsOpen || Boolean(store.activeKey && !store.bindingReady);
-  showView();
   sidebarView.render(store);
   settingsView.render(store);
   conversationView.render(store);
@@ -117,8 +92,9 @@ function renderSidebarAndDrawer() {
 }
 
 function renderConversationAndDrawer() {
+  workbench.sync();
   conversationView.render(store);
-  if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+  diagnosticsDrawer.render(store);
 }
 
 function setNotice(kind, text) {
@@ -157,47 +133,12 @@ function restoreWorkbenchFocus(trigger) {
   fallback?.focus(options);
 }
 
-function toggleSettings() {
-  closeAllPopovers();
-  closeTriggerMenu();
-  store.settingsOpen = store.diagnosticsOpen || !store.settingsOpen;
-  store.diagnosticsOpen = false;
-  renderAll();
-  if (!store.settingsOpen) restoreWorkbenchFocus(sidebarRoot.querySelector('#settings-btn'));
-}
-
-let diagnosticsTrigger;
-function closeDiagnostics() {
-  store.diagnosticsOpen = false;
-  renderAll();
-  restoreWorkbenchFocus(document.getElementById(diagnosticsTrigger));
-}
-
 function selectMainTab(tab) {
-  closeAllPopovers();
-  closeTriggerMenu();
-  const content = conversationRoot.querySelector('.conversation-content');
-  // A narrow rail occupies the same space as the selected tab.
-  if (store.diagnosticsOpen && content && getComputedStyle(content).visibility === 'hidden') {
-    store.diagnosticsOpen = false;
-  }
-  store.mainTab = tab;
-  store.narrowView = 'conversation';
-  renderAll();
-  document.getElementById('main-tab-' + tab)?.focus({ preventScroll: true });
+  workbench.selectMainTab(tab);
 }
 
-function toggleDiagnostics(tab, trigger = 'chat-tools-btn') {
-  if (!store.settingsOpen && store.activeKey && (tab === 'overview' || tab === 'session')) {
-    return selectMainTab(tab);
-  }
-  if (store.diagnosticsOpen && diagnosticsView(store).tabs.includes(tab)) return closeDiagnostics();
-  closeAllPopovers();
-  closeTriggerMenu();
-  diagnosticsTrigger = trigger;
-  store.diagnosticsOpen = true;
-  store.diagnosticsTab = tab;
-  renderAll();
+function toggleDiagnostics(tab, trigger) {
+  workbench.toggleDiagnostics(tab, trigger);
 }
 
 function closeTriggerMenu() {
@@ -342,7 +283,7 @@ async function loadSessionPermissions(sessionKey, force = false) {
 async function fetchChangesSummary(sessionKey, seq) {
   const changeKey = `${sessionKey}:${seq}`;
   const session = store.sessions.get(sessionKey);
-  if (sessionKey !== store.activeKey || !store.bindingReady || !session?.features?.includes('changes.summary')) return;
+  if (sessionKey !== store.activeKey || !store.bindingReady || !featureEnabled(session, 'changes.summary')) return;
   const existing = store.changesCache.get(changeKey);
   if (existing && (existing.loading || existing.availability)) return;
   const loading = {
@@ -389,7 +330,7 @@ async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
 
   const entry = store.changesCache.get(changeKey);
   if (!entry || entry.availability !== 'available' || !store.bindingReady ||
-      !store.sessions.get(sessionKey)?.features?.includes('changes.diff')) return;
+      !featureEnabled(store.sessions.get(sessionKey), 'changes.diff')) return;
   const existingDiff = entry.diffs.get(index);
   if (existingDiff && (existingDiff.loading || existingDiff.availability)) return;
 
@@ -495,7 +436,9 @@ function writeLink(cursor, push = false) {
   const url = new URL(location.href);
   url.searchParams.delete('turn');
   url.hash = activePath + (/^(0|[1-9]\d{0,19})$/.test(cursor) ? '/messages/' + cursor : '');
-  if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+  if (url.href !== location.href || (push && workbench.fromList)) {
+    workbench.link(url, push, push && workbench.fromList);
+  } else workbench.replace();
 }
 
 async function locateLinkedMessage(cursor, ordinal, revision) {
@@ -533,7 +476,11 @@ async function updateSessionLink(session, push) {
   const revision = ++linkRevision;
   activePath = null;
   const path = await sessionPath(session, store.status?.instance);
-  if (!path || revision !== linkRevision || session.key !== store.activeKey) return;
+  if (revision !== linkRevision || session.key !== store.activeKey) return;
+  if (!path) {
+    if (push && workbench.fromList) workbench.link(location.href, true, true);
+    return;
+  }
   activePath = path;
   const cursor = !push && readLink()?.cursor;
   const ordinal = !push && !location.hash && Number(new URL(location.href).searchParams.get('turn'));
@@ -571,8 +518,7 @@ async function selectSession(host, action, request, tab) {
   recovery.select();
   const gen = ++store.selectionGen;
   store.selectingSession = true;
-  store.settingsOpen = false;
-  store.diagnosticsOpen = false;
+  workbench.resetPanels();
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
   renderAll();
@@ -1742,7 +1688,8 @@ const settingsActions = {
 };
 const settingsView = createSettingsView(settingsRoot, {
   ...settingsActions,
-  onBack: toggleSettings,
+  onBack: options => workbench.backSettings(options),
+  onSettingsNavigate: () => workbench.onSettingsNavigate(),
   onDiagnostics: toggleDiagnostics,
   onDirectory: changeDirectory,
   onShutdown: async () => {
@@ -1756,19 +1703,16 @@ const settingsView = createSettingsView(settingsRoot, {
 
 const sidebarView = createSidebarView(sidebarRoot, {
   ...settingsActions,
-  onOpenSettings: () => {
-    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
-    else settingsRoot.querySelector('.settings-back')?.focus({ preventScroll: true });
-  },
+  onOpenSettings: () => workbench.openSettings(),
   onSettingsDiagnostics: () => {
-    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
+    workbench.openSettings();
     toggleDiagnostics('overview', 'sidebar-diag-btn');
   },
+  onToggleSidebar: () => workbench.toggleSidebar(),
   onReturnFocus: restoreWorkbenchFocus,
   onSelectSession: (item, tab) => void openCatalogSession(item, tab),
   onSyncSession: () => {
-    store.settingsOpen = false;
-    store.diagnosticsOpen = false;
+    workbench.resetPanels();
     store.narrowView = 'conversation';
     store.saveActivePointer(store.sessions.get(store.activeKey));
     renderAll();
@@ -1785,10 +1729,10 @@ const sidebarView = createSidebarView(sidebarRoot, {
     closeTriggerMenu();
     if (!store.activeKey && !store.catalog?.workspaces?.length && !store.catalogError) {
       closeAllPopovers();
-      store.settingsOpen = false;
-      store.diagnosticsOpen = false;
+      workbench.resetPanels();
       store.narrowView = 'conversation';
       renderAll();
+      if (workbench.compact) workbench.link(location.href, true, true);
       conversationRoot.querySelector('.start-composer:not([hidden]) .start-input')?.focus({ preventScroll: true });
       return;
     }
@@ -1811,23 +1755,14 @@ const sidebarView = createSidebarView(sidebarRoot, {
     else store.collapsedGroups.add(groupId);
   },
   onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
-  onToggleSettings: toggleSettings,
+  onToggleSettings: () => workbench.openSettings(),
   onToggleDiagnostics: toggleDiagnostics,
 });
 
 const conversationView = createConversationView(conversationRoot, {
   onConnections: settingsActions.onConnections,
-  onBackToList: () => {
-    store.narrowView = 'list';
-    if (store.diagnosticsOpen) {
-      store.settingsOpen = false;
-      closeDiagnostics();
-    } else {
-      visibility();
-      showView();
-    }
-    store.saveActivePointer(store.sessions.get(store.activeKey));
-  },
+  onBackToList: () => workbench.showList(),
+  onOpenSettings: () => workbench.openSettings(),
   onWorkspaces: updateWorkspaces,
   onDirectory: changeDirectory,
   onPickWorkspace: startWithFolder,
@@ -1881,7 +1816,7 @@ const conversationView = createConversationView(conversationRoot, {
     void updateTriggerMenu(store.drafts[store.activeKey] ?? '', cursorPos);
   },
   onComposerKeyDown: (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (store.trigger.open && store.trigger.items.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1907,6 +1842,7 @@ const conversationView = createConversationView(conversationRoot, {
       }
     }
     if (e.key === 'Escape' && store.trigger.open) {
+      e.preventDefault();
       closeTriggerMenu();
       return;
     }
@@ -1971,11 +1907,9 @@ const conversationView = createConversationView(conversationRoot, {
 });
 
 const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
-  onClose: closeDiagnostics,
-  onSelectTab: (tab) => {
-    store.diagnosticsTab = tab;
-    diagnosticsDrawer.render(store);
-  },
+  onClose: () => workbench.closeDiagnostics(),
+  onSelectTab: tab => workbench.onSelectTab(tab),
+  onLocate: target => workbench.locate(target),
   onPickFiles: () => pickFiles(null),
   onToggleFileAttachment: toggleAttachment,
   onSaveFileCopy: (resourceId) => handleSaveFileCopy(resourceId),
@@ -1984,34 +1918,38 @@ const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
 document.addEventListener('click', event => {
   if (!event.target.closest('.agent-dialog')) closeAllPopovers();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented || e.isComposing || document.querySelector('.agent-dialog[open]')) return;
-  if (e.key === 'Escape' && document.querySelector('#quick-settings:popover-open')) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
+function dismissTransient() {
+  const popover = document.querySelector(':popover-open');
+  if (popover) {
+    popover.hidePopover();
+    return true;
+  }
+  if (sidebarView.goBack()) return true;
+  const dialog = document.querySelector('dialog[open]');
+  if (dialog) {
+    if (dialog.requestClose) dialog.requestClose();
+    else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+    return true;
+  }
+  if (store.trigger.open) closeTriggerMenu();
+  else if (store.pendingModelConfirm) cancelModelConfirmation();
+  else if (store.modelPopoverOpen && store.effortModel) showEfforts(null);
+  else {
+    const trigger = store.modelPopoverOpen ? 'model-selector-btn'
+      : store.permissionsPopoverOpen ? 'permissions-selector-btn'
+      : store.sendPopoverOpen ? 'send-options-btn' : null;
+    if (!trigger) return false;
     closeAllPopovers();
-    sidebarView.toggleSearch(true);
-    return;
+    document.getElementById(trigger)?.focus({ preventScroll: true });
   }
-  if (e.key === 'Escape') {
-    if (store.pendingModelConfirm) {
-      cancelModelConfirmation();
-    } else if (store.modelPopoverOpen && store.effortModel) {
-      showEfforts(null);
-    } else {
-      const returnFocus = store.filterPopoverOpen ? '#sidebar-filter-btn'
-        : store.modelPopoverOpen ? '#model-selector-btn'
-        : store.permissionsPopoverOpen ? '#permissions-selector-btn'
-        : store.sendPopoverOpen ? '#send-options-btn' : null;
-      closeAllPopovers();
-      if (returnFocus) document.querySelector(returnFocus)?.focus({ preventScroll: true });
-      else if (store.diagnosticsOpen) closeDiagnostics();
-      else if (store.settingsOpen) toggleSettings();
-      else if (store.mainTab !== 'chat' && store.activeKey && (!narrow.matches || store.narrowView === 'conversation')) {
-        selectMainTab('chat');
-      }
-    }
-  }
+  return true;
+}
+
+const workbench = createWorkbench({
+  root: shellRoot, store, settings: settingsView, conversation: conversationView,
+  sidebar: sidebarView, diagnostics: diagnosticsDrawer, render: renderAll,
+  closeMenus: () => { closeAllPopovers(); closeTriggerMenu(); },
+  visibility, followLink, dismissTransient,
 });
 
 filePicker.addEventListener('change', (event) => {
@@ -2032,16 +1970,20 @@ const recovery = createSessionRecovery({
   },
 });
 
-window.addEventListener('popstate', () => {
+function followLink(screen) {
   const link = readLink();
   const revision = ++linkRevision;
   if (store.notice === missingMessage) store.notice = null;
-  store.settingsOpen = false;
-  store.diagnosticsOpen = false;
-  store.narrowView = 'conversation';
-  store.mainTab = 'chat';
+  workbench.resetPanels();
+  store.narrowView = screen?.view || 'conversation';
+  store.mainTab = screen?.tab || 'chat';
   closeAllPopovers();
   closeTriggerMenu();
+  if (screen?.view === 'list' && !link && workbench.compact) {
+    renderAll();
+    store.saveActivePointer(store.sessions.get(store.activeKey));
+    return;
+  }
   if (activePath && link?.path === activePath && store.activeKey && store.bindingReady && !store.selectingSession) {
     renderAll();
     if (link.cursor) void locateLinkedMessage(link.cursor, null, revision);
@@ -2051,7 +1993,7 @@ window.addEventListener('popstate', () => {
   activePath = null;
   catalogRequest++;
   void recovery.navigate();
-});
+}
 
 let stopped = false;
 function showShutdown() {

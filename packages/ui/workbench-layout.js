@@ -1,0 +1,230 @@
+import { loadStorageJson, saveStorageJson, reducedMotion, el } from './dom.js';
+import { sidePanelIcon } from './icons.js';
+
+const preferenceKey = 'rw_workbench_layout_v1';
+const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
+const leftMin = 224;
+const rightMin = 244;
+const centerMin = 540;
+
+// Keep preferred widths separate from the widths that fit this window. A
+// temporary split screen should not rewrite a layout chosen on a wide display.
+export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false } = {}) {
+  const compact = width <= 780;
+  const sidebar = !compact && !prefs.collapsed;
+  const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
+  const dock = session && dockable && (overlay || prefs.context === 'open' ||
+    (prefs.context !== 'closed' && useful));
+  const context = dock ? 'docked' : session && overlay ? 'overlay' : 'closed';
+  const maxLeft = Math.min(480, width - (dock ? rightMin + centerMin : 480));
+  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
+  const left = clamp(preferredLeft, leftMin, compact ? 320 : maxLeft);
+  const inset = sidebar ? left : 0;
+  const maxRight = Math.min(520, width - inset - centerMin);
+  const preferredRight = Number.isFinite(prefs.right) ? prefs.right : clamp(width * .186, 260, 340);
+  const right = clamp(preferredRight, rightMin, maxRight);
+  return { compact, sidebar, dockable, context, inset, left, right, maxLeft, maxRight };
+}
+
+function resizer(handle, side, get, resize) {
+  const dir = side === 'left' ? 1 : -1;
+  const min = dir > 0 ? leftMin : rightMin;
+  const max = dir > 0 ? 'maxLeft' : 'maxRight';
+  let drag, frame;
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary || drag) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, width: get()[side] };
+    handle.parentElement.dataset.resizing = side;
+  });
+  handle.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    drag.next = drag.width + (event.clientX - drag.x) * dir;
+    if (frame == null) frame = requestAnimationFrame(() => {
+      frame = null;
+      if (drag) resize(side, drag.next, false);
+    });
+  });
+  handle.addEventListener('lostpointercapture', event => {
+    if (drag?.id !== event.pointerId) return;
+    if (frame != null) cancelAnimationFrame(frame);
+    frame = null;
+    delete handle.parentElement.dataset.resizing;
+    if (drag.next != null) resize(side, drag.next, true);
+    drag = null;
+  });
+  handle.addEventListener('dblclick', () => resize(side, null, true));
+  handle.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 48 : 12;
+    const layout = get();
+    const actions = { ArrowLeft: layout[side] - dir * step, ArrowRight: layout[side] + dir * step,
+      Home: min, End: layout[max], Enter: null };
+    if (!Object.hasOwn(actions, event.key)) return;
+    event.preventDefault();
+    resize(side, actions[event.key], true);
+  });
+  return layout => {
+    handle.hidden = side === 'left' ? !layout.sidebar : layout.context !== 'docked';
+    if (handle.hidden) return;
+    handle.setAttribute('aria-valuemin', min);
+    handle.setAttribute('aria-valuemax', layout[max]);
+    handle.setAttribute('aria-valuenow', layout[side]);
+    handle.setAttribute('aria-valuetext', layout[side] + ' 像素');
+  };
+}
+
+// Use the visual viewport when an on-screen keyboard resizes only the visible
+// area. Do not reinterpret pinch zoom as a keyboard.
+function bindViewport(root) {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  let frame;
+  function update() {
+    frame = null;
+    const keyboard = Math.abs(viewport.scale - 1) < .01 && viewport.height < innerHeight - 1;
+    if (keyboard) {
+      root.style.setProperty('--window-height', Math.floor(viewport.height) + 'px');
+      root.style.top = Math.round(viewport.offsetTop) + 'px';
+    } else {
+      root.style.removeProperty('--window-height');
+      root.style.top = '';
+    }
+  }
+  function schedule() {
+    frame ??= requestAnimationFrame(update);
+  }
+  viewport.addEventListener('resize', schedule);
+  viewport.addEventListener('scroll', schedule);
+  window.addEventListener('resize', schedule);
+  update();
+}
+
+export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
+  const saved = loadStorageJson(preferenceKey, null);
+  const prefs = {
+    collapsed: saved?.collapsed === true,
+    left: saved?.left, right: saved?.right,
+    context: ['open', 'closed'].includes(saved?.context) ? saved.context : 'auto',
+  };
+  let width = root.clientWidth;
+  let state = {};
+  let current;
+  const left = root.querySelector('#sidebar-root');
+  const stage = root.querySelector('.workbench-stage');
+  const right = root.querySelector('#diagnostics-root');
+  const backdrop = root.querySelector('#context-scrim');
+  backdrop.addEventListener('click', onCloseOverlay);
+  const showSidebar = el('button', { type: 'button', class: 'btn-ghost icon-only show-sidebar',
+    id: 'sidebar-expand-btn', title: '展开侧栏 (Ctrl / ⌘ B)', 'aria-label': '展开侧栏',
+    'aria-controls': 'sidebar-root', onclick: () => collapse(false) }, sidePanelIcon(21));
+  stage.prepend(showSidebar);
+
+  const save = () => saveStorageJson(preferenceKey, prefs);
+  function resize(side, value, persist) {
+    const max = side === 'left' ? current.maxLeft : current.maxRight;
+    prefs[side] = value == null ? undefined : clamp(value, side === 'left' ? leftMin : rightMin, max);
+    apply();
+    if (persist) save();
+  }
+  const syncLeft = resizer(root.querySelector('#sidebar-divider'), 'left', () => current, resize);
+  const syncRight = resizer(root.querySelector('#context-divider'), 'right', () => current, resize);
+
+  function apply() {
+    const before = current;
+    const next = layoutFor(width, prefs, state);
+    const overlay = next.context === 'overlay';
+    const list = next.compact && state.view === 'list';
+    const hidden = state.settings || state.page;
+    const block = overlay || hidden;
+    if (!before || before.left !== next.left) root.style.setProperty('--sidebar-width', next.left + 'px');
+    if (!before || before.right !== next.right) root.style.setProperty('--context-width', next.right + 'px');
+    const mode = next.compact ? 'compact' : next.dockable ? 'wide' : 'split';
+    if (root.dataset.layout !== mode) root.dataset.layout = mode;
+    root.dataset.sidebar = next.sidebar ? 'visible' : 'collapsed';
+    root.dataset.view = state.view || 'list';
+    root.dataset.context = next.context;
+    root.dataset.workspace = state.settings ? 'settings' : 'sessions';
+    left.inert = Boolean(block || !(list || next.sidebar));
+    stage.inert = Boolean(block || list);
+    right.inert = Boolean(!state.page && (next.context === 'closed' || state.settings));
+    backdrop.hidden = !overlay || state.settings;
+    syncLeft(next);
+    syncRight(next);
+    for (const divider of root.querySelectorAll('.pane-divider')) divider.inert = Boolean(block);
+    showSidebar.hidden = next.sidebar || next.compact;
+    current = next;
+    return next;
+  }
+
+  function adjust() {
+    const before = current;
+    const next = apply();
+    if (before.compact !== next.compact || before.context !== next.context ||
+        before.sidebar !== next.sidebar || before.dockable !== next.dockable) onModeChange();
+  }
+
+  function collapse(value = !prefs.collapsed) {
+    if (current.compact || value === prefs.collapsed) return;
+    prefs.collapsed = value;
+    save();
+    adjust();
+    (value ? showSidebar : left.querySelector('#sidebar-collapse-btn'))?.focus({ preventScroll: true });
+  }
+
+  apply();
+  bindViewport(root);
+  const observer = new ResizeObserver(entries => {
+    const size = Math.floor(entries[0].contentRect.width);
+    if (width === size || size <= 0) return;
+    width = size;
+    adjust();
+  });
+  observer.observe(root);
+  return {
+    get current() { return current; },
+    update(next) {
+      state = next;
+      return apply();
+    },
+    collapse,
+    preferContext(open) {
+      if (!current.dockable) return;
+      prefs.context = open ? 'open' : 'closed';
+      save();
+    },
+  };
+}
+
+// Settings and the inspector stay mounted while sliding out. Reverse an
+// in-progress transition instead of queuing a second animation behind it.
+const transitions = new WeakMap();
+export function present(node, visible, from = 'translateX(20px)', afterClose) {
+  const previous = transitions.get(node);
+  if (previous?.visible === visible || (!previous && node.hidden === !visible)) return;
+  node.inert = !visible;
+  node.hidden = false;
+  if (reducedMotion() || !node.animate) {
+    previous?.animation.cancel();
+    transitions.delete(node);
+    node.hidden = !visible;
+    if (!visible) afterClose?.();
+    return;
+  }
+  let animation = previous?.animation;
+  if (animation) animation.reverse();
+  else {
+    const style = getComputedStyle(node);
+    animation = node.animate([{ transform: from, opacity: from.includes('100%') ? 1 : .35 },
+      { transform: 'none', opacity: 1 }], {
+      duration: parseFloat(style.getPropertyValue('--dur-page')) || 0,
+      direction: visible ? 'normal' : 'reverse', easing: style.getPropertyValue('--ease-tier2').trim(),
+    });
+  }
+  transitions.set(node, { animation, visible });
+  animation.onfinish = () => {
+    transitions.delete(node);
+    node.hidden = !visible;
+    if (!visible) afterClose?.();
+  };
+}

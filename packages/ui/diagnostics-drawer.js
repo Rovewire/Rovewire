@@ -8,8 +8,9 @@ import { el, reveal } from './dom.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
 import { partitionTimelineRows } from './timeline-model.js';
-import { getHostEntries, getSessionStatus, hostLabel, modelGrants, resolveWorkspaceName, sessionTitle } from './state.js';
-import { occupancyLabels } from './session-stream.js';
+import { getHostEntries, hostLabel, modelGrants } from './state.js';
+import { createContextView } from './context-view.js';
+import { present } from './workbench-layout.js';
 
 // A tab group never moves when the host catalog or inbox changes.
 const connections = { title: '连接与诊断', layout: 'page', tabs: ['overview', 'session'] };
@@ -250,38 +251,7 @@ function createInspectionPanels() {
 const inspectionPanels = createInspectionPanels();
 
 function createDrawerPanels(callbacks) {
-  function renderActivityTab(store) {
-    const session = store.sessions.get(store.activeKey);
-    if (!session) return el('p', { class: 'drawer-empty', text: '打开会话后可查看运行状态。' });
-    const status = getSessionStatus({}, session);
-    const online = store.sseConnected && store.bindingReady && (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected;
-    const label = hostLabel(session.host, store.status);
-    const workspace = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
-    const activity = store.cancelling.has(session.key) ? '正在停止'
-      : status.awaiting ? '待处理' : status.running ? '运行中'
-      : session.occupancy === 'detached_idle' ? '空闲' : occupancyLabels[session.occupancy] || '未报告';
-    const row = (name, value) => el('div', { class: 'activity-row' },
-      el('dt', { text: name }), el('dd', { text: value }));
-    const inbox = (store.selectedFiles[session.key] || []).length;
-    return el('div', { class: 'drawer-stack' },
-      el('div', { class: 'activity-detail' },
-        el('div', { class: 'diag-host-title' }, agentIcon(label, 19), label),
-        el('h3', { text: sessionTitle(session) }),
-        el('p', { text: workspace || '通用会话' }),
-        el('dl', {},
-          row('连接', !store.sseConnected || !store.bindingReady ? '正在重连' : online ? '已连接' : '未连接'),
-          row(online ? '会话状态' : '上次确认', activity),
-          row('访问方式', status.isReadOnly ? '只读' : session.mode === 'continue' ? '可续聊' : '未报告'),
-          row('当前模型', session.model?.model_id || '未报告'),
-          row('待处理', status.pendingCount || (status.awaiting ? '有待处理项' : 0)),
-          row('排队消息', session.queueStatus === 'unknown' ? '未知'
-            : session.queueStatus || session.queue?.length ? status.queueCount : '未报告'),
-          row('已选附件', inbox),
-          store.pendingRequests[session.key] && row('发送回执', '等待确认'))),
-      (status.awaiting || store.pendingRequests[session.key]) &&
-        el('button', { class: 'btn-secondary', type: 'button', onclick: callbacks.onClose,
-          text: status.awaiting ? '返回会话查看待处理项' : '返回会话查看回执' }));
-  }
+  const context = createContextView(callbacks);
 
   function renderFilesTab(store) {
     const key = store.activeKey;
@@ -377,7 +347,7 @@ function createDrawerPanels(callbacks) {
 
   return {
     ...inspectionPanels,
-    activity: { label: '会话', body: renderActivityTab },
+    activity: { label: '摘要', body: context.render },
     files: { label: '文件', body: renderFilesTab },
   };
 }
@@ -431,6 +401,7 @@ export function createConversationTabs(timeline, select) {
     const tab = store.mainTab;
     const changed = lastTab !== tab || lastKey !== store.activeKey;
     markSelected(bar, tab);
+    bar.hidden = tab === 'chat';
     protocol.title = gapCount ? `协议与时序（含 ${gapCount} 条已隔离适配记录）` : '协议与时序';
     timeline.inert = tab !== 'chat';
     details.hidden = tab === 'chat';
@@ -472,10 +443,11 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
   function render(store) {
     if (!store.diagnosticsOpen) {
       if (!lastView) return;
-      rootEl.classList.remove('is-open');
       rootEl.setAttribute('aria-hidden', 'true');
-      rootEl.replaceChildren();
-      content.replaceChildren();
+      present(rootEl, false, 'translateX(100%)', () => {
+        rootEl.replaceChildren();
+        content.replaceChildren();
+      });
       lastView = lastTab = null;
       return;
     }
@@ -489,7 +461,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       rootEl.dataset.context = context;
       rootEl.setAttribute('aria-label', view.title);
       rootEl.setAttribute('aria-hidden', 'false');
-      rootEl.classList.add('is-open');
+      present(rootEl, true, 'translateX(100%)');
       heading.textContent = view.title;
       close.hidden = store.settingsOpen;
       close.setAttribute('aria-label', '关闭' + view.title);
@@ -510,17 +482,21 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     }
     markSelected(bar, tab);
     const files = bar.querySelector('[data-tab="files"]');
-    if (files) files.textContent = '文件 (' + store.inbox.length + ')';
+    if (files) files.textContent = store.inbox.length ? '文件 (' + store.inbox.length + ')' : '文件';
     const changed = entering || lastTab !== tab;
     const scroll = changed ? 0 : content.scrollTop;
     if (tabbed) content.setAttribute('aria-labelledby', 'tab-' + tab);
     else content.removeAttribute('aria-labelledby');
-    content.replaceChildren(tabs[tab].body(store));
+    const body = tabs[tab].body(store);
+    if (body !== content.firstElementChild) content.replaceChildren(body);
     content.scrollTop = scroll;
     if (changed) {
-      reveal(content, view.layout === 'rail' ? 'none' : 'translateY(4px)', true);
+      if (!entering) reveal(content, 'translateY(4px)', true);
       const target = tabbed ? bar.querySelector('[aria-selected="true"]') : store.settingsOpen ? back : close;
-      target.focus({ preventScroll: true });
+      // Automatically docking the summary must not steal focus from the composer.
+      if (view.layout === 'page' || rootEl.parentElement.dataset.context === 'overlay' || !entering) {
+        target.focus({ preventScroll: true });
+      }
     }
     lastView = view;
     lastTab = tab;

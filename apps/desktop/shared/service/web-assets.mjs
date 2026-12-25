@@ -13,13 +13,19 @@ const assets = new Map([
   ['/app.js', { file: resolve(webAppDir, 'app.js'), type: 'text/javascript' }],
   ['/favicon.svg', { file: brandDir ? resolve(brandDir, 'app-icon-dark.svg') : resolve(webAppDir, 'favicon.svg'), type: 'image/svg+xml' }],
   ['/wordmark.svg', { file: brandDir ? resolve(brandDir, 'horizontal-black.svg') : resolve(webAppDir, 'wordmark.svg'), type: 'image/svg+xml' }],
-  ['/packages/ui/style.css', { file: resolve(uiPackageDir, 'style.css'), type: 'text/css' }],
 ]);
 
+for (const name of ['settings', 'sidebar', 'style', 'workbench']) {
+  const file = resolve(uiPackageDir, name + '.css');
+  assets.set('/packages/ui/' + name + '.css', { file, type: 'text/css' });
+}
+
 for (const name of [
-  'agent-connections', 'attachments', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
-  'session-launcher', 'session-recovery', 'session-refresh', 'session-stream', 'settings-view',
+  'agent-connections', 'attachments', 'context-view', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
+  'session-launcher', 'session-recovery', 'session-refresh', 'session-stream',
+  'settings-appearance', 'settings-page', 'settings-view',
   'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
+  'workbench', 'workbench-layout', 'workbench-navigation',
 ]) {
   const file = resolve(uiPackageDir, name + '.js');
   assets.set('/packages/ui/' + name + '.js', { file, type: 'text/javascript' });

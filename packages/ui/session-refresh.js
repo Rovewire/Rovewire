@@ -52,4 +52,3 @@ export function sameScope(previous, next) {
     JSON.stringify(previous.features) === JSON.stringify(next.features) &&
     JSON.stringify(previous.capabilities?.operations) === JSON.stringify(next.capabilities?.operations));
 }
-

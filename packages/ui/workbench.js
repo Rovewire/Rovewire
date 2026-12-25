@@ -1,0 +1,255 @@
+import { hasContext } from './context-view.js';
+import { createWorkbenchLayout, present } from './workbench-layout.js';
+import { bindBackGesture, createLayerHistory } from './workbench-navigation.js';
+
+// Layout decisions and browser navigation share the mounted views. The
+// session controller still owns binding, recovery and link authorization.
+export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics,
+  render, closeMenus, dismissTransient, visibility, followLink }) {
+  const chat = root.querySelector('#conversation-root');
+  const settingsRoot = root.querySelector('#settings-root');
+  const inspector = root.querySelector('#diagnostics-root');
+  let overlay = false;
+  let contextTab = 'activity';
+  let page = null;
+  let trigger;
+  let returnFromSettings;
+  let afterBack;
+  const layout = createWorkbenchLayout(root, refreshLayout, closeDiagnostics);
+  const nav = createLayerHistory({ capture, restore, followLink, dismissTransient });
+  const active = () => store.sessions.get(store.activeKey);
+
+  function capture() {
+    return {
+      view: store.narrowView, tab: store.mainTab, settings: store.settingsOpen, detail: settings.page,
+      page, overlay, contextTab,
+    };
+  }
+
+  function sync() {
+    const session = active();
+    if (!session) overlay = false;
+    const { compact, context } = layout.update({
+      session: Boolean(session), view: store.narrowView, settings: store.settingsOpen, page,
+      useful: hasContext(session), overlay,
+    });
+    const hasRail = context !== 'closed' && !store.settingsOpen && !page;
+    store.diagnosticsOpen = Boolean(page || hasRail);
+    store.diagnosticsTab = page || contextTab;
+    chat.inert = Boolean(store.activeKey && !store.bindingReady);
+    present(settingsRoot, store.settingsOpen, compact ? 'translateX(100%)' : 'translateX(16px)');
+    settingsRoot.inert = !store.settingsOpen || Boolean(page);
+    const toggle = chat.querySelector('#chat-tools-btn');
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(hasRail));
+      toggle.classList.toggle('is-active', hasRail);
+    }
+  }
+
+  function refreshLayout() {
+    sync();
+    visibility();
+    diagnostics.render(store);
+  }
+
+  function focusBack(target) {
+    if (target?.isConnected && !target.closest('[inert], [hidden]')) target.focus({ preventScroll: true });
+    if (document.activeElement !== target) {
+      const fallback = store.settingsOpen ? '.settings-back' :
+        layout.current.compact && store.narrowView === 'list' ? '#new-session-btn' : '#chat-tools-btn';
+      root.querySelector(fallback)?.focus({ preventScroll: true });
+    }
+  }
+
+  function restore(screen) {
+    const wasSettings = store.settingsOpen;
+    const wasInspector = Boolean(page || overlay);
+    closeMenus();
+    store.narrowView = screen.view;
+    store.mainTab = screen.tab;
+    store.settingsOpen = screen.settings;
+    page = screen.page;
+    overlay = screen.overlay;
+    contextTab = screen.contextTab;
+    render();
+    if (store.settingsOpen && !page && settings.page !== screen.detail) settings.navigate(screen.detail);
+    if (wasSettings && !store.settingsOpen) focusBack(returnFromSettings);
+    else if (wasInspector && !page && !overlay) focusBack(document.getElementById(trigger));
+    store.saveActivePointer(active());
+    const next = afterBack;
+    afterBack = null;
+    next?.();
+  }
+
+  function openSettings() {
+    if (store.settingsOpen) return;
+    returnFromSettings = document.activeElement;
+    closeMenus();
+    store.settingsOpen = true;
+    page = null;
+    render();
+    nav.enter('settings');
+  }
+
+  function backSettings({ exit = false } = {}) {
+    if (settings.page && !exit) {
+      if (!nav.back('detail')) settings.back();
+      return;
+    }
+    if (nav.back('settings') || nav.back('detail', 2)) return;
+    store.settingsOpen = false;
+    page = null;
+    render();
+    nav.replace();
+    focusBack(returnFromSettings);
+  }
+
+  function closeDiagnostics() {
+    if (page && nav.back('inspector')) return;
+    if (overlay && nav.back('context')) return;
+    if (!page) layout.preferContext(false);
+    overlay = false;
+    page = null;
+    contextTab = 'activity';
+    refreshLayout();
+    nav.replace();
+    focusBack(document.getElementById(trigger || 'chat-tools-btn'));
+  }
+
+  function selectMainTab(tab) {
+    if (tab === 'chat' && nav.back('inspection')) return;
+    if (overlay && nav.entry?.layer === 'context') {
+      afterBack = () => selectMainTab(tab);
+      closeDiagnostics();
+      return;
+    }
+    closeMenus();
+    store.mainTab = tab;
+    store.narrowView = 'conversation';
+    render();
+    if (tab === 'chat') nav.replace();
+    else nav.enter('inspection');
+    focusBack(document.getElementById(tab === 'chat' ? 'chat-more-btn' : 'main-tab-' + tab));
+  }
+
+  function toggleDiagnostics(tab, source = 'chat-tools-btn') {
+    if (!store.settingsOpen && active() && (tab === 'overview' || tab === 'session')) return selectMainTab(tab);
+    if (store.diagnosticsOpen && !page && tab === 'activity') return closeDiagnostics();
+    closeMenus();
+    trigger = source;
+    if (store.settingsOpen || !active()) {
+      page = tab;
+      refreshLayout();
+      nav.enter('inspector');
+    } else {
+      contextTab = tab;
+      overlay = !layout.current.dockable;
+      layout.preferContext(true);
+      refreshLayout();
+      if (overlay) nav.enter('context');
+      else nav.replace();
+    }
+  }
+
+  function onSelectTab(tab) {
+    if (page) page = tab;
+    else contextTab = tab;
+    refreshLayout();
+    nav.replace();
+  }
+
+  function showList() {
+    if (store.mainTab !== 'chat') return selectMainTab('chat');
+    if (nav.entry?.fromList && nav.back('')) return;
+    store.narrowView = 'list';
+    overlay = false;
+    refreshLayout();
+    nav.replace();
+    store.saveActivePointer(active());
+  }
+
+  function back() {
+    if (dismissTransient()) return true;
+    if (page) closeDiagnostics();
+    else if (store.settingsOpen) backSettings();
+    else if (overlay) closeDiagnostics();
+    else if (store.mainTab !== 'chat' && active()) selectMainTab('chat');
+    else if (layout.current.compact && store.narrowView === 'conversation') showList();
+    else return false;
+    return true;
+  }
+
+  function locate(target) {
+    if (overlay) {
+      afterBack = () => locate(target);
+      closeDiagnostics();
+      return;
+    }
+    if (target.tab) return selectMainTab(target.tab);
+    if (store.mainTab !== 'chat') {
+      if (nav.entry?.layer === 'inspection') afterBack = () => locate(target);
+      selectMainTab('chat');
+      if (store.mainTab !== 'chat') return;
+    }
+    if (target.dock) {
+      const selector = { interaction: '.interaction-card, .session-ownership', queue: '.queue-card', receipt: '#lookup-btn' };
+      const node = chat.querySelector(selector[target.dock]);
+      if (node) {
+        node.tabIndex = -1;
+        node.focus({ preventScroll: true });
+        node.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (!conversation.locateEvent(target)) {
+      conversation.scrollToBottom();
+    }
+  }
+
+  function resetPanels() {
+    overlay = false;
+    page = null;
+    contextTab = 'activity';
+    store.settingsOpen = false;
+    store.diagnosticsOpen = false;
+  }
+
+  function gesturePage() {
+    if (!layout.current.compact || document.querySelector('dialog[open], :popover-open') ||
+        store.modelPopoverOpen || store.permissionsPopoverOpen || store.sendPopoverOpen) return;
+    if (page) return inspector;
+    if (store.settingsOpen) return settings.page ? settingsRoot.querySelector('.settings-detail-pane') : settingsRoot;
+    if (overlay) return inspector;
+    if (store.narrowView === 'conversation') return root.querySelector('.workbench-stage');
+  }
+  bindBackGesture(root, gesturePage, back);
+
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape') {
+      if (back()) event.preventDefault();
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    const key = event.key.toLowerCase();
+    if (key === ',') {
+      event.preventDefault();
+      openSettings();
+    } else if (key === 'k' && !page) {
+      event.preventDefault();
+      closeMenus();
+      if (store.settingsOpen) settings.focusSearch();
+      else sidebar.toggleSearch(true);
+    } else if (key === 'b' && !layout.current.compact && !store.settingsOpen && !page && !overlay) {
+      event.preventDefault();
+      layout.collapse();
+    }
+  });
+
+  return {
+    sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics,
+    onSelectTab, showList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
+    toggleSidebar: () => layout.collapse(),
+    get compact() { return layout.current.compact; },
+    get fromList() { return nav.entry?.screen.view === 'list'; },
+    link: nav.link, replace: nav.replace,
+  };
+}

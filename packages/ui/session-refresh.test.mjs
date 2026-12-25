@@ -68,4 +68,3 @@ test('redactions, scope changes, tools, approvals and new host controls bypass l
   reconcileHistory(session, redacted);
   assert.equal(onlyLiveText(session, redacted), false);
 });
-
