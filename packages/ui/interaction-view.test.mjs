@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConversationView } from './conversation-view.js';
 import { canRespondInteraction, createInteractionView, interactionKey } from './interaction-view.js';
+import { createInteractionReplies } from './session-actions.js';
 import { contextSections, hasContext } from './context-view.js';
 import { focusDockTarget } from './workbench.js';
 import { createStore, getSessionStatus } from './state.js';
@@ -45,6 +46,258 @@ function scenario(t, pending) {
   };
   return { root, session, store, callbacks, answers, controls, operations };
 }
+
+function replyFixture(t) {
+  const item = request('input', '输入回答');
+  const { root, session, store, callbacks, operations } = scenario(t, [item]);
+  store.status.instance = 'one';
+  store.status.agents.h.hostRef = session.hostRef;
+  const writes = [], lookups = [], snapshots = [], installed = [];
+  const transport = {
+    async respondInteraction(key, body) {
+      writes.push([key, body]);
+      throw Object.assign(new Error(), { code: 'outcome_unknown', effect: 'unknown' });
+    },
+    async lookupRequest(key, body) {
+      lookups.push([key, body]);
+      return { lookup: { found: false }, snapshot: { ...session } };
+    },
+    async getSnapshot(key) {
+      snapshots.push(key);
+      return { session: { ...session } };
+    },
+  };
+  const render = () => view.update(store.sessions.get(store.activeKey), store);
+  const replies = createInteractionReplies({
+    store, transport, render,
+    sync: () => transport.getSnapshot(store.activeKey),
+    install(snapshot) {
+      installed.push(snapshot);
+      store.sessions.set(snapshot.key, snapshot);
+    },
+  });
+  callbacks.interactionReplies = replies;
+  callbacks.onRespondInteraction = replies.respond;
+  const view = createInteractionView(callbacks);
+  root.append(view.element);
+  render();
+  const submit = () => replies.respond(session.key, item, { value: 'private answer' });
+  const waiting = () => [...replies.pending(session.key).values()][0];
+  return { store, session, item, root, operations, transport, replies, render, submit, waiting,
+    writes, lookups, snapshots, installed };
+}
+
+test('a lost answer reply checks its original request once and a confirmed admission cannot be repeated', async t => {
+  const f = replyFixture(t);
+  f.store.drafts.s = 'other text';
+  f.store.pendingRequests.s = 'unrelated message';
+  f.transport.lookupRequest = async (key, body) => {
+    f.lookups.push([key, body]);
+    return { lookup: { found: true, outcome: { state: 'accepted', effect: 'admitted', receipt_id: body.requestId } },
+      snapshot: { ...f.session } };
+  };
+  await f.submit();
+  await f.submit();
+  assert.equal(f.writes.length, 1);
+  const id = f.writes[0][1].requestId;
+  assert.ok(id);
+  assert.deepEqual(f.lookups, [['s', { requestId: id }]]);
+  assert.equal(f.waiting(), undefined);
+  assert.equal(f.root.querySelector('.interaction-card'), null);
+  assert.equal(f.store.notice.kind, 'good');
+  assert.equal(f.store.drafts.s, 'other text');
+  assert.equal(f.store.pendingRequests.s, 'unrelated message');
+});
+
+test('no receipt preserves the editor but requires a deliberate unlock and a separate answer action', async t => {
+  const f = replyFixture(t);
+  f.transport.respondInteraction = async (key, body) => {
+    f.writes.push([key, body]);
+    throw new TypeError('network');
+  };
+  const field = f.root.querySelector('.interaction-input');
+  field.value = 'private answer';
+  await f.submit();
+  assert.equal(f.lookups.length, 1);
+  const panel = f.root.querySelector('.interaction-receipt');
+  const card = f.root.querySelector('.interaction-card');
+  assert.match(panel.textContent, /尚未确认/);
+  assert.equal(card.inert, true);
+  assert.doesNotMatch(JSON.stringify(f.waiting()), /private answer/);
+  focusDockTarget(f.root, 'interaction');
+  assert.equal(document.activeElement, panel);
+  await f.submit();
+  panel.querySelector('.btn-ghost').click();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.waiting(), undefined);
+  assert.equal(card.inert, false);
+  assert.equal(document.activeElement, card);
+  assert.equal(f.root.querySelector('.interaction-input'), field);
+  assert.equal(field.value, 'private answer');
+  await f.submit();
+  assert.equal(f.writes.length, 2);
+  assert.notEqual(f.writes[0][1].requestId, f.writes[1][1].requestId);
+});
+
+test('a manual answer check is single-flight and effect none allows editing without replay', async t => {
+  const f = replyFixture(t);
+  await f.submit();
+  const entry = f.waiting();
+  const late = Promise.withResolvers();
+  f.transport.lookupRequest = (key, body) => {
+    f.lookups.push([key, body]);
+    return late.promise;
+  };
+  const checking = f.replies.check(entry);
+  await f.replies.check(entry);
+  assert.deepEqual(f.lookups, [f.lookups[0], f.lookups[0]]);
+  late.resolve({ lookup: { found: true, error: { effect: 'none' } }, snapshot: { ...f.session } });
+  await checking;
+  assert.equal(f.waiting(), undefined);
+  assert.equal(f.root.querySelector('.interaction-card').inert, false);
+  assert.equal(f.writes.length, 1);
+});
+
+test('a missing lookup capability falls back to a read without claiming or resending', async t => {
+  const f = replyFixture(t);
+  f.operations['request.lookup'] = { enabled: false };
+  await f.submit();
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.snapshots, ['s']);
+  assert.equal(f.waiting().canEdit, true);
+  assert.equal(f.writes.length, 1);
+});
+
+test('a truncated answer and a receipt from another binding never count as success', async t => {
+  const f = replyFixture(t);
+  f.transport.respondInteraction = async () => ({});
+  f.transport.lookupRequest = async () => ({ lookup: { found: true, outcome: { effect: 'applied' } },
+    snapshot: { ...f.session, bindingId: 'other' } });
+  await f.submit();
+  assert.equal(f.installed.length, 0);
+  assert.equal(f.waiting().error, true);
+  assert.equal(f.store.answeredInteractions.size, 0);
+  assert.match(f.root.querySelector('.interaction-receipt').textContent, /同步会话/);
+});
+
+test('an explicit rejection allows corrections and a direct success needs no receipt query', async t => {
+  const f = replyFixture(t);
+  f.transport.respondInteraction = async () => {
+    throw Object.assign(new Error('无效输入'), { code: 'invalid_request', effect: 'none' });
+  };
+  await f.submit();
+  assert.equal(f.store.notice.kind, 'error');
+  assert.equal(f.root.querySelector('.interaction-card').inert, false);
+  f.transport.respondInteraction = async (key, body) => ({ requestId: body.requestId, snapshot: { ...f.session } });
+  await f.submit();
+  assert.equal(f.store.notice.kind, 'good');
+  assert.equal(f.root.querySelector('.interaction-card'), null);
+  assert.deepEqual(f.lookups, []);
+});
+
+test('a new question clears the previous answer acknowledgement without consuming unrelated notices', async t => {
+  const f = replyFixture(t);
+  f.transport.respondInteraction = async (key, body) => ({ requestId: body.requestId, snapshot: { ...f.session } });
+  await f.submit();
+  assert.equal(f.store.notice.kind, 'good');
+  const next = { ...f.item, revision: 'next' };
+  f.store.sessions.set(f.session.key, { ...f.session, pending: [next] });
+  f.render();
+  assert.equal(f.store.notice, null);
+  f.store.notice = { kind: 'warn', text: '其他状态' };
+  f.render();
+  assert.equal(f.store.notice.text, '其他状态');
+});
+
+test('a failed receipt read stays checkable after the host dropped pending details', async t => {
+  const f = replyFixture(t);
+  f.transport.lookupRequest = async () => { throw new TypeError('network'); };
+  await f.submit();
+  assert.deepEqual(f.snapshots, []);
+  f.session.pending = [];
+  assert.match(f.render().textContent, /查看待答/);
+  await f.replies.check(f.waiting());
+  assert.deepEqual(f.snapshots, ['s']);
+  assert.equal(f.root.querySelector('.interaction-receipt .btn-ghost').hidden, true);
+  f.session.summary.count = 0;
+  f.render();
+  assert.equal(f.waiting(), undefined);
+  assert.equal(f.root.querySelector('.interaction-receipt'), null);
+});
+
+test('a late receipt cannot replace a newer revision or disable its answer controls', async t => {
+  const f = replyFixture(t);
+  await f.submit();
+  const entry = f.waiting();
+  const late = Promise.withResolvers();
+  f.transport.lookupRequest = () => late.promise;
+  const checking = f.replies.check(entry);
+  const changed = { ...f.session, generation: 2, pending: [{ ...f.item, revision: 'r2' }] };
+  f.store.sessions.set('s', changed);
+  f.render();
+  f.replies.edit(entry);
+  late.resolve({ lookup: { found: true, outcome: { effect: 'admitted' } }, snapshot: { ...f.session } });
+  await checking;
+  assert.equal(f.waiting(), undefined);
+  assert.equal(f.store.sessions.get('s'), changed);
+  assert.equal(f.installed.length, 1);
+  assert.equal(f.root.querySelector('.interaction-card').inert, false);
+  assert.equal(f.store.answeredInteractions.size, 0);
+});
+
+test('an interrupted answer stays with its session and never queries another instance', async t => {
+  const f = replyFixture(t);
+  const late = Promise.withResolvers();
+  f.transport.respondInteraction = () => late.promise;
+  const submitting = f.submit();
+  f.store.sessions.set('other', { ...f.session, key: 'other', sessionId: 'other', bindingId: 'other' });
+  f.store.activeKey = 'other';
+  f.render();
+  late.reject(new TypeError('network'));
+  await submitting;
+  assert.equal(f.root.querySelector('.interaction-receipt'), null);
+  assert.equal(f.root.querySelector('.interaction-card').inert, false);
+  f.store.activeKey = 's';
+  f.render();
+  const entry = f.waiting();
+  assert.ok(f.root.querySelector('.interaction-receipt'));
+  f.store.status.instance = 'two';
+  f.render();
+  await f.replies.check(entry);
+  assert.deepEqual(f.lookups, []);
+  assert.equal(f.waiting(), undefined);
+});
+
+test('revoking directory access drops the receipt and prevents a stale answer check', async t => {
+  const f = replyFixture(t);
+  await f.submit();
+  const entry = f.waiting();
+  f.store.status.connections = { directories: [] };
+  f.render();
+  await f.replies.check(entry);
+  await f.submit();
+  assert.equal(f.waiting(), undefined);
+  assert.equal(f.lookups.length, 1);
+  assert.equal(f.writes.length, 1);
+});
+
+test('stale revisions are retired and refreshed once, without retrying the answer', async t => {
+  const f = replyFixture(t);
+  f.transport.respondInteraction = async (key, body) => {
+    f.writes.push([key, body]);
+    throw Object.assign(new Error(), { code: 'stale_revision', effect: 'none' });
+  };
+  await f.submit();
+  await f.submit();
+  assert.match(f.store.notice.text, /问题已更新/);
+  assert.deepEqual(f.snapshots, ['s']);
+  assert.deepEqual(f.lookups, []);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.root.querySelector('.interaction-card'), null);
+  f.session.pending = [{ ...f.item, revision: 'r2' }];
+  f.render();
+  assert.equal(f.root.querySelector('.interaction-card').inert, false);
+});
 
 test('R3 value prompts and choice descriptions are visible before sending a typed response', t => {
   const pending = [

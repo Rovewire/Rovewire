@@ -1,22 +1,43 @@
-import { el, reveal } from './dom.js';
+import { el, reveal, syncChildren } from './dom.js';
 import { hasPendingInteractions } from './state.js';
+import { canRespondInteraction, interactionKey } from './session-actions.js';
 
-// Host-provided interaction IDs may recur across sessions and revisions.
-export function interactionKey(session, item) {
-  return JSON.stringify([session.key, session.sessionId, session.hostRef, session.viewId, session.epoch,
-    session.mode, session.permissions?.current, item.interaction_id, item.revision]);
-}
-
-export function canRespondInteraction(session, item) {
-  if (!hasPendingInteractions(session) || session.mode === 'read' || session.controls?.can_respond === false ||
-      session.capabilities?.operations?.['interaction.respond']?.enabled === false) return false;
-  return !item || Boolean(session.pending?.some(row =>
-    row.interaction_id === item.interaction_id && row.revision === item.revision && row.kind === item.kind));
-}
+export { canRespondInteraction, interactionKey };
 
 export function createInteractionView(callbacks) {
   const element = el('div', { class: 'interactions-stack' });
   const mounted = new Map();
+  const receipts = new Map();
+  const replies = callbacks.interactionReplies;
+
+  function receiptPanel(entry, canEdit) {
+    let panel = receipts.get(entry);
+    if (!panel) {
+      const status = el('div', { class: 'interaction-body', role: 'status' });
+      const check = el('button', { class: 'btn-secondary', type: 'button', onclick: () => void replies.check(entry) });
+      const edit = el('button', { class: 'btn-ghost', type: 'button', text: '重新作答',
+        title: '只解锁表单，不会发送答复', onclick: () => {
+          if (!replies.edit(entry)) return;
+          const card = mounted.get(entry.identity)?.node;
+          if (!card?.isConnected || card.inert) return;
+          card.tabIndex = -1;
+          card.focus({ preventScroll: true });
+          card.scrollIntoView({ block: 'nearest' });
+        } });
+      const node = el('div', { class: 'interaction-card interaction-receipt', 'data-interaction-id': entry.item.interaction_id }, status,
+        el('div', { class: 'interaction-actions' }, check, edit));
+      panel = { node, status, check, edit };
+      receipts.set(entry, panel);
+    }
+    const allow = entry.canEdit && canEdit;
+    const label = entry.checking ? '正在核对答复…' : entry.error ? '暂时无法核对答复，送达情况未确认。'
+      : allow ? '答复是否送达尚未确认。重新作答前，请先在原应用中核对。' : '答复是否送达尚未确认。';
+    if (panel.status.textContent !== label) panel.status.textContent = label;
+    panel.check.textContent = entry.syncOnly || entry.error ? '同步会话' : '查答复回执';
+    panel.check.disabled = Boolean(entry.checking);
+    panel.edit.hidden = !allow;
+    return panel.node;
+  }
 
   function hostOnly(item, text = '请在原应用中作答。') {
     return el('div', { class: 'interaction-card', 'data-interaction-id': item.interaction_id, text });
@@ -236,6 +257,7 @@ export function createInteractionView(callbacks) {
   // retiring another card must not blur the current field or end composition.
   function update(session, store) {
     const pending = new Map();
+    const waiting = replies?.pending(session.key) ?? new Map();
     const requests = hasPendingInteractions(session) ? session.pending : [];
     for (const item of requests || []) {
       const key = interactionKey(session, item);
@@ -245,7 +267,8 @@ export function createInteractionView(callbacks) {
       record.node.remove();
       mounted.delete(key);
     }
-    let index = 0;
+    for (const entry of receipts.keys()) if (waiting.get(entry.identity) !== entry) receipts.delete(entry);
+    const nodes = [];
     const writable = canRespondInteraction(session);
     for (const [key, item] of pending) {
       const version = JSON.stringify([writable, item]);
@@ -258,20 +281,22 @@ export function createInteractionView(callbacks) {
         record = { version, node, answerable: Boolean(node.querySelector('button')) };
         mounted.set(key, record);
       }
-      const busy = store.respondingInteractions?.has(key) === true;
+      const receipt = waiting.get(key);
+      const busy = store.respondingInteractions?.has(key) === true || Boolean(receipt);
       if (record.node.inert !== busy) {
         record.node.inert = busy;
         if (busy) record.node.setAttribute('aria-busy', 'true');
         else record.node.removeAttribute('aria-busy');
       }
-      const previous = element.children[index++];
-      if (previous !== record.node) {
-        if (previous) previous.before(record.node);
-        else element.append(record.node);
-      }
+      nodes.push(record.node);
+      if (receipt) nodes.push(receiptPanel(receipt, writable));
       if (fresh) reveal(record.node, 'translateY(5px)');
     }
-    element.hidden = !index;
+    for (const [key, receipt] of waiting) {
+      if (!pending.has(key)) nodes.push(receiptPanel(receipt, false));
+    }
+    if (nodes.length || element.childElementCount) syncChildren(element, nodes);
+    element.hidden = !nodes.length;
     return pendingButton(session, pending);
   }
   return { element, update };

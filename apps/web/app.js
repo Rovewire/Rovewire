@@ -10,7 +10,7 @@ import {
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
 import {
-  beginSubmission, commandPrefix, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
+  beginSubmission, commandPrefix, createInteractionReplies, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
   receiptDisposition, settleSubmission,
 } from '../../packages/ui/session-actions.js';
 import { createChangeReader } from '../../packages/ui/change-reader.js';
@@ -31,7 +31,6 @@ import {
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
-import { canRespondInteraction, interactionKey } from '../../packages/ui/interaction-view.js';
 import { createWorkbench } from '../../packages/ui/workbench.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
@@ -1168,53 +1167,14 @@ async function handleQueueAction(key, action, itemId) {
   }
 }
 
-async function handleRespondInteraction(key, item, payload, triggerBtn) {
-  const session = store.sessions.get(key);
-  if (!item || !store.bindingReady || store.activeKey !== key || store.selectingSession ||
-      !canRespondInteraction(session, item)) return;
-  const identity = interactionKey(session, item);
-  if (store.respondingInteractions.has(identity) || store.answeredInteractions.has(identity)) return;
-  const instance = store.status?.instance;
-  const remember = () => {
-    store.answeredInteractions.add(identity);
-    if (store.answeredInteractions.size > 64) {
-      store.answeredInteractions.delete(store.answeredInteractions.values().next().value);
-    }
-  };
+const interactionReplies = createInteractionReplies({
+  store, transport, install: installSnapshot, render: renderAll, sync: syncActiveSession,
+});
+
+function handleRespondInteraction(key, item, payload, triggerBtn) {
   const card = triggerBtn?.closest?.('.interaction-card');
   if (!card?.isConnected || card.inert) return;
-  store.respondingInteractions.add(identity);
-  card.inert = true;
-  card.setAttribute('aria-busy', 'true');
-  try {
-    const res = await transport.respondInteraction(key, {
-      requestId:crypto.randomUUID(), interactionId: item.interaction_id,
-      revision: item.revision,
-      ...payload,
-    });
-    if (store.status?.instance !== instance) return;
-    remember();
-    installSnapshot(res.snapshot);
-    if (store.activeKey === key) store.notice = { kind: 'good', text: '答复已提交' };
-    renderAll();
-  } catch (err) {
-    if (store.status?.instance !== instance) return;
-    if (err.code === 'interaction_expired') {
-      remember();
-      if (store.activeKey === key) {
-        setNotice('warn', '该请求已处理、已在原生窗口回答或已过期');
-        void syncActiveSession();
-      }
-    } else {
-      if (store.activeKey === key) setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
-    }
-  } finally {
-    store.respondingInteractions.delete(identity);
-    card.inert = false;
-    card.removeAttribute('aria-busy');
-    if (store.activeKey === key && store.status?.instance === instance && !card.isConnected &&
-        !store.answeredInteractions.has(identity)) conversationView.render(store);
-  }
+  void interactionReplies.respond(key, item, payload);
 }
 
 function focusModelChoice(model, effort) {
@@ -1671,7 +1631,8 @@ const conversationView = createConversationView(conversationRoot, {
     store.queueConfirm = null;
     conversationView.render(store);
   },
-  onRespondInteraction: (key, item, payload, btn) => void handleRespondInteraction(key, item, payload, btn),
+  interactionReplies,
+  onRespondInteraction: handleRespondInteraction,
   onInputDraft: (val, cursorPos) => {
     if (!store.activeKey) return;
     clearSuccess();
