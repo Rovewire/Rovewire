@@ -48,18 +48,37 @@ const remedies = {
   stale_generation:'安装选择已变化，请重新检查当前连接。',
   session_busy:'此 Agent 正在处理其他任务，请稍后重试。',
   session_required:'本机服务授权尚未就绪，请等待重连或刷新页面。',
-  wait_confirmation:'此 Agent 正在运行，结束后将继续同步工作区。',
+  wait_confirmation:'仍有任务未结束。请先核对当前状态，再决定是否重试。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
   gateway_unavailable:'本机网关已断开，请重启 Rovewire。',
 };
 export function hostProblem(code, reason='') {
   const known=Object.hasOwn(remedies,code) && remedies[code];
+  // Workspace actions can receive an error already localized by the transport.
+  if (known && reason === known + '（' + code + '）') return reason;
   const detail=reason && reason!==code && !/^(?:Host exchange failed|HTTP \d+|[a-z_]+)$/.test(reason) ? reason : '';
   const message=detail && known && !known.includes(detail) ? detail+' · '+known
     : known || detail || '宿主未给出详细原因，请检查安装版本和登录状态后重试。';
   return /^[a-z0-9_-]{1,60}$/i.test(code||'') ? message+'（'+code+'）' : message;
 }
 const remedy = code => hostProblem(code);
+
+// Legacy pickers only accept a ZIP. Only describe signed imports on services
+// that report installation selections and have release verification configured.
+function offlineIndexHint(row, updates) {
+  if (updates?.configured !== true || typeof row?.selected !== 'boolean' || typeof row.enabled !== 'boolean' ||
+      row.connected || row.missing || row.ignored) return '';
+  return '首次离线安装非内置适配器或修复缺失的安装记录时，请将同版官方签名索引 index.json 与 ZIP 放在同一目录。';
+}
+
+function installationProblem(code, hint) {
+  if (hint && (code === 'invalid_index' || code === 'invalid_package')) {
+    const issue = code === 'invalid_index' ? '适配器索引校验失败。' : '安装包校验失败，请核对文件和版本。';
+    return issue + hint + '（' + code + '）';
+  }
+  return remedy(code);
+}
+
 const phaseLabel = {
   sync:'正在同步工作区', prepare:'正在检查安装', offline:'正在校验离线包', download:'正在下载', drain:'正在检查任务',
   wait_confirmation:'有任务正在运行，结束后可继续切换。', settle:'正在等待任务结束',
@@ -165,8 +184,14 @@ export class AgentConnectionStore {
       // A scan emits progress and final snapshots even when the HTTP request
       // fails. Those snapshots invalidate stale data, not the latest error.
       if (instance !== this.instance || action === 'later' || (discovery && request !== this.latestRequest)) return false;
-      if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
-        this.error=(action==='scan'?'未能扫描本机安装。':'')+remedy(e.code);
+      // Enable and disable take an agent name from the view, but the service
+      // publishes their errors against the selected installation.
+      const rowId = action === 'enable' || action === 'disable' ? target : id;
+      const row = this.data?.installations?.find(r => r.id === rowId);
+      if (e.code !== 'cancelled' && !row?.error) {
+        const hint = action === 'offline' && offlineIndexHint(row, this.data?.adapters);
+        this.error = (action === 'scan' ? '未能扫描本机安装。' : '') + installationProblem(e.code, hint);
+      }
       this.render?.();
       return false;
     } finally {
@@ -421,6 +446,7 @@ export class AgentConnectionsView {
             selection && !r.enabled && !r.connected ? '已停用' : '';
         const actions=el('div',{class:'agent-actions',role:'group','aria-label':label(r)});
         const adapter=adapters.get(r.agent);
+        const indexHint = offlineIndexHint(r, updates);
         if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
         if (r.phase) {
           if (r.phase==='wait_confirmation') actions.append(button('继续切换','confirm',r.id));
@@ -430,9 +456,15 @@ export class AgentConnectionsView {
           if(await this.model.act(action,id)&&welcome)this.dialog.close();
         },busy));
         else {
-          if (!r.missing) actions.append(
-            this.adapterButton(selection, 'enable') || button('连接','connect',r.id,busy,'btn-secondary'),
-            button('离线导入','offline',r.id,busy));
+          if (!r.missing) {
+            const offline = button('离线导入', 'offline', r.id, busy);
+            if (indexHint) {
+              offline.title = indexHint;
+              offline.setAttribute('aria-description', indexHint);
+            }
+            actions.append(
+              this.adapterButton(selection, 'enable') || button('连接', 'connect', r.id, busy, 'btn-secondary'), offline);
+          }
           actions.append(button('忽略','ignore',r.id,busy));
         }
         if (!r.phase && selection?.actions.includes('disable')) actions.append(this.adapterButton(selection, 'disable'));
@@ -445,7 +477,7 @@ export class AgentConnectionsView {
             el('span',{class:'agent-path',title:r.path,text:r.path}),
             status && el('span',{class:'agent-state',text:status}),
             r.connected && result(adapter),
-            r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)})));
+            r.error && !r.phase && el('span',{class:'agent-error',text:installationProblem(r.error, indexHint)})));
         list.append(el('div',{class:'agent-row'},entry,actions));
       }
       tools=el('div',{class:'agent-tools'},standalone && all,

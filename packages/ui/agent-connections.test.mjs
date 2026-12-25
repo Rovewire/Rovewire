@@ -4,7 +4,7 @@ import { useFakeDom } from './test-dom.mjs';
 import { createStore } from './state.js';
 import { createHttpTransport } from './transport.js';
 import { createSessionRecovery } from './session-recovery.js';
-import { adapterKeywords, AgentConnectionStore, AgentConnectionsView } from './agent-connections.js';
+import { adapterKeywords, AgentConnectionStore, AgentConnectionsView, hostProblem } from './agent-connections.js';
 
 function snapshot(row = {}, adapter = {}) {
   return {
@@ -424,4 +424,64 @@ test('reconnecting management waits for a verified /status even with no Agent bi
     ['/api/connections', 'check-updates', 'fourth', 'four'],
     ['/api/connections', 'scan', 'fourth', 'four'],
   ]);
+});
+
+test('a rejected operation asks for a status check while a pending switch still offers confirmation', async t => {
+  const code = 'wait_confirmation';
+  const transportMessage = hostProblem(code, code);
+  assert.equal(hostProblem(code, transportMessage), transportMessage);
+  assert.match(transportMessage, /核对当前状态/);
+  assert.doesNotMatch(transportMessage, /继续同步/);
+  const { root, button, accept, sync, pending, last, calls } = setup(t);
+  await last();
+  button('disable').click();
+  accept().click();
+  sync(snapshot({ error: code }));
+  pending[0].reject({ code });
+  assert.equal(await last(), false);
+  assert.ok(button('disable'));
+  assert.equal(root.textContent.match(/核对当前状态/g)?.length, 1);
+  assert.doesNotMatch(root.textContent, /继续同步|继续切换/);
+  sync(snapshot({ phase: code }));
+  const confirm = root.querySelector('[data-focus="confirmone"]');
+  assert.equal(confirm.textContent, '继续切换');
+  assert.ok(root.querySelector('[data-focus="cancelone"]'));
+  assert.deepEqual(calls, [['disable', 'one']]);
+  confirm.click();
+  pending[1].resolve({ connections: snapshot() });
+  assert.equal(await last(), true);
+  assert.deepEqual(calls.at(-1), ['confirm', 'one']);
+});
+
+test('signed offline guidance is scoped to newer configured pickers and visible for both error sources', async t => {
+  const data = snapshot({ connected: false, selected: false, enabled: false }, { current: undefined, rollback: undefined });
+  data.adapters.configured = true;
+  const { root, sync, pending, last } = setup(t, data);
+  await last();
+  const offline = () => root.querySelector('[data-focus="offlineone"]');
+  const hint = offline().getAttribute('aria-description');
+  assert.equal(offline().title, hint);
+  assert.match(hint, /首次离线安装非内置适配器.*修复缺失的安装记录.*同版.*index\.json.*ZIP.*同一目录/);
+  offline().click();
+  pending[0].reject({ code: 'invalid_index' });
+  assert.equal(await last(), false);
+  assert.match(root.querySelector('[role="alert"]').textContent, /索引校验失败.*index\.json/);
+
+  offline().click();
+  const repair = snapshot({ connected: false, error: 'invalid_package' });
+  repair.adapters.configured = true;
+  sync(repair);
+  pending[1].reject({ code: 'invalid_package' });
+  assert.equal(await last(), false);
+  assert.match(root.querySelector('.agent-row .agent-error').textContent, /安装包校验失败.*index\.json/);
+  assert.equal(root.querySelector('[role="alert"]'), null);
+  for (const legacy of [
+    { ...data, installations: [{ id: 'one', agent: 'kilo', error: 'invalid_package' }] },
+    snapshot({ connected: false, error: 'invalid_package' }),
+  ]) {
+    sync(legacy);
+    assert.equal(offline().getAttribute('aria-description'), null);
+    assert.match(root.textContent, /安装包校验失败.*官方 ZIP/);
+    assert.doesNotMatch(root.textContent, /index\.json/);
+  }
 });
