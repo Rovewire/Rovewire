@@ -6,7 +6,7 @@ import { featureEnabled, occupancyLabels } from './session-stream.js';
 import { getSessionStatus, hostLabel, resolveWorkspaceName } from './state.js';
 import {
   agentIcon, alertIcon, chevronIcon, conversationIcon, diffIcon, fileTypeIcon, folderIcon,
-  historyIcon, modelIcon, pulseIcon, toolIcon,
+  historyIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
 } from './icons.js';
 
 const records = new WeakMap();
@@ -53,9 +53,31 @@ export function indexContext(rows) {
 export function hasContext(session) {
   if (!session) return false;
   const { changes, media, references, tools } = indexContext(session.rows || []);
-  return Boolean(session.summary?.count || session.pending?.length || session.queue?.length ||
+  return Boolean(validPlan(session.plan) || session.summary?.count || session.pending?.length || session.queue?.length ||
     session.liveTools?.length || tools.size || media.size || references.size ||
     (changes.size && featureEnabled(session, 'changes.summary')));
+}
+
+const taskStates = { pending: '未开始', in_progress: '进行中', completed: '已完成' };
+function validPlan(plan) {
+  return Array.isArray(plan?.items) && plan.items.length > 0 &&
+    plan.items.every(item => neat(item?.text) && typeof item.state === 'string' && Object.hasOwn(taskStates, item.state));
+}
+
+function planProgress({ session }) {
+  if (!validPlan(session.plan)) return;
+  const items = session.plan.items.map(({ text, state }) => ({
+    label: text.trim(), tone: state, status: taskStates[state], icon: size => taskIcon(state, size),
+  }));
+  const done = items.filter(item => item.tone === 'completed').length;
+  // Keep the next task visible even when an earlier stage had many steps.
+  const first = items.findIndex(item => item.tone !== 'completed');
+  const compact = items.length > 6 && first >= 3;
+  return {
+    title: '任务计划', meta: done + ' / ' + items.length, items,
+    grouped: compact ? items.slice(first) : null,
+    showAll: compact ? '展开前 ' + first + ' 个已完成步骤' : '', showLess: '收起已完成步骤',
+  };
 }
 
 function activity({ session, store, index }) {
@@ -175,7 +197,7 @@ function details({ store, session, index }) {
 // A module projects actual snapshot data into rows. Returning no rows omits
 // it entirely. Actions remain local navigation, never arbitrary host commands.
 export const contextModules = [
-  ['activity', activity], ['changes', changedFiles], ['outputs', data => resources(data, true)],
+  ['activity', activity], ['plan', planProgress], ['changes', changedFiles], ['outputs', data => resources(data, true)],
   ['tools', executions], ['sources', data => resources(data, false)], ['details', details],
 ];
 
@@ -211,7 +233,8 @@ export function createContextView({ onLocate }) {
       class: 'context-row' + (item.description ? ' is-description' : ''),
       type: action ? 'button' : undefined, title: item.title || item.label, onclick: action,
       dataset: { tone: item.tone },
-    }, item.kind ? toolIcon(item.kind) : item.icon?.(16), el('bdi', { class: 'context-label' }, item.label,
+    }, item.kind ? toolIcon(item.kind) : item.icon?.(16), item.status && el('span', { class: 'sr-only', text: item.status }),
+      el('bdi', { class: 'context-label' }, item.label,
       item.operation && el('span', { class: 'context-operation', text: item.operation })), counts(item));
   }
 
@@ -248,9 +271,9 @@ export function createContextView({ onLocate }) {
       const visible = compact ? grouped : items;
       const limit = limits.get(id) || (id === 'tools' ? 5 : 6);
       more.textContent = '再显示 ' + Math.min(20, visible.length - limit) + ' 项';
-      if (mode) mode.textContent = compact ? '按执行顺序查看' : '按工具归纳';
+      if (mode) mode.textContent = compact ? section.showAll || '按执行顺序查看' : section.showLess || '按工具归纳';
       const nodes = visible.slice(0, limit).map((item, i) => {
-        if (!grouped || compact) return row(item);
+        if (id !== 'tools' || !grouped || compact) return row(item);
         return row({ ...item, meta: '#' + (items.length - i) + ' · ' + item.meta });
       });
       body.replaceChildren(...nodes, ...(visible.length > limit ? [more] : []), ...(mode ? [mode] : []));

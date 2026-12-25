@@ -210,6 +210,19 @@
 .context-row[data-tone="warn"] :is(.context-meta, .rw-icon) { color: var(--warn); }
 .context-row[data-tone="running"] .context-meta { color: var(--accent-bright); }
 .context-row[data-tone="danger"] .context-meta { color: var(--danger); }
+.context-section[data-module="plan"] .context-row {
+  align-items: flex-start;
+  line-height: 1.55;
+}
+.context-section[data-module="plan"] .context-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.context-section[data-module="plan"] .rw-icon { margin-block-start: calc(.775em - 8px); }
+.context-row[data-tone="completed"] { color: var(--text-muted); }
+.context-row[data-tone="completed"] .rw-icon { color: var(--good); }
+.context-row[data-tone="in_progress"] .rw-icon { color: var(--accent-bright); }
 @media (pointer: coarse) {
   .context-row, .context-toggle, .context-section .context-more { min-height: 42px; }
   .pane-divider { width: 15px; }

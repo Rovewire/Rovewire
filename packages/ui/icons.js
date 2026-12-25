@@ -204,6 +204,15 @@ export function checkIcon(size = 13) {
   );
 }
 
+// Keep the task marker on the same optical centre as the file and tool icons.
+export function taskIcon(state, size = 16) {
+  return icon('0 0 20 20', size, '',
+    svgEl('circle', { cx: 10, cy: 10, r: 7.1 }),
+    state === 'completed' && svgEl('path', { d: 'M6.6 10l2.3 2.3 4.6-4.7', 'stroke-width': 1.8 }),
+    state === 'in_progress' && svgEl('circle', { cx: 10, cy: 10, r: 3.6, stroke: 'none', fill: 'currentColor' })
+  );
+}
+
 export function closeIcon(size = 14) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5' })

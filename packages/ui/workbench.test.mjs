@@ -43,6 +43,29 @@ function setup(extra) {
   return { store, session };
 }
 
+test('show only a complete host plan and keep the next step visible in long plans', () => {
+  const { store, session } = setup({});
+  const plan = () => contextSections(store).find(section => section.id === 'plan');
+  for (const items of [null, [], [{ text: ' ', state: 'completed' }], [{ text: '测试', state: 'other' }]]) {
+    session.plan = { items };
+    assert.equal(hasContext(session), false);
+    assert.equal(plan(), undefined);
+  }
+  session.plan = { revision: 'p1', plan_id: 'p', items: Array.from({ length: 9 }, (_, i) => ({
+    text: '步骤 ' + i, state: i < 7 ? 'completed' : i === 7 ? 'in_progress' : 'pending',
+  })) };
+  assert.equal(hasContext(session), true);
+  assert.equal(plan().meta, '7 / 9');
+  assert.equal(plan().items.length, 9);
+  assert.equal(plan().grouped[0].label, '步骤 7');
+  assert.equal(plan().grouped[0].status, '进行中');
+  session.plan.items.forEach(item => item.state = 'completed');
+  assert.equal(plan().meta, '9 / 9');
+  assert.equal(plan().grouped, null);
+  delete session.plan;
+  assert.equal(hasContext(session), false);
+});
+
 test('summary excludes hidden data and links available sources to the correct message', () => {
   const { store, session } = setup({ rows: [
     { kind: 'user', text: '检查工作区', cursor: '1' },
