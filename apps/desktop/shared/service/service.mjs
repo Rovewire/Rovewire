@@ -61,6 +61,13 @@ function call(op, target, body = {}, request_id = randomUUID(), if_match = undef
 }
 
 // The shared link accepts eight calls. Keep a slot available for Pause.
+// Mirror the Gateway's bounded startup and history deadline. Allow for
+// transport shutdown and return of a definitive native error.
+const loading = new Set(['session.create','session.bind','session.resume','session.fork_latest',
+  'sync.snapshot','sync.pull','state.read','history.page']);
+const hostExchange = request => transport.hostExchange(request,
+  loading.has(request.op) ? {timeoutMs:115000} : undefined);
+
 let activeCalls = 0;
 const waiting = [];
 async function exchange(op, target, body, request_id, if_match) {
@@ -83,8 +90,7 @@ async function dispatch(op, target, body, request_id, if_match) {
     if(manager&&target?.workspace_id&&!manager.grants().some(g=>g.workspace_id===target.workspace_id))
       throw Object.assign(Error(),{code:'grant_denied'});
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
-    const loading=['session.bind','sync.snapshot','sync.pull','state.read','history.page'].includes(op);
-    return (await transport.hostExchange(req,loading?{timeoutMs:115000}:undefined)).result;
+    return (await hostExchange(req)).result;
   } catch (err) {
     log(op, code(err));
     throw err;
@@ -476,7 +482,7 @@ const web = http.createServer(async (req, res) => {
           throw Object.assign(Error(),{code:'grant_denied'});
         if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
           throw Object.assign(Error(),{code:'grant_denied'});
-        const exchange = () => transport.hostExchange(request);
+        const exchange = () => hostExchange(request);
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});

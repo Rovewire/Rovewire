@@ -558,11 +558,21 @@ async fn serve_link(link: Arc<Link>, state: Arc<State>, _slot: OwnedSemaphorePer
     }
 }
 
+// Opening a native CLI can include loading the project from a network
+// volume. Both ends of the stream must give the adapter time to confirm it.
+// Keep explicit link deadlines and normal interaction latency unchanged.
 fn request_deadline(link: &Link, request: &ApiRequest) -> Duration {
     if let ApiRequest::HostExchange(x) = request
         && matches!(
             x.op.as_str(),
-            "session.bind" | "history.page" | "sync.pull" | "sync.snapshot" | "state.read"
+            "session.create"
+                | "session.bind"
+                | "session.resume"
+                | "session.fork_latest"
+                | "history.page"
+                | "sync.pull"
+                | "sync.snapshot"
+                | "state.read"
         )
         && link.deadline == DEFAULT_DEADLINE
     {
