@@ -209,6 +209,37 @@ fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "set ROVEWIRE_TEST_SHARE to a disposable Windows UNC project directory"]
+fn network_installation_identity_is_stable_across_rescans() -> io::Result<()> {
+    use rovewire_desktop_launcher::discovery::scan;
+    let share = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_SHARE").unwrap());
+    assert!(share.as_os_str().to_string_lossy().starts_with(r"\\"));
+    let dir = tempfile::tempdir_in(&share)?;
+    let os = isolated()?;
+    let package = dir.path().join("node_modules/@moonshot-ai/kimi-code");
+    fs::create_dir_all(package.join("dist"))?;
+    let entry = package.join("dist/main.mjs");
+    fs::write(&entry, "throw Error('discovery must not execute the CLI')")?;
+    let manifest = package.join("package.json");
+    fs::write(
+        &manifest,
+        r#"{"name":"@moonshot-ai/kimi-code","version":"2.11.0","bin":{"kimi":"dist/main.mjs"}}"#,
+    )?;
+    let id = os.file_identity(&entry)?;
+    assert_eq!(os.file_identity(&entry)?, id);
+    assert_ne!(os.file_identity(&manifest)?, id);
+    assert_ne!(id.file, [0; 16]);
+    let rows = scan(&os, Some(&entry));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["agent_id"], "kimi-code");
+    assert_eq!(
+        rows[0]["installation_id"],
+        scan(&os, Some(&entry))[0]["installation_id"]
+    );
+    Ok(())
+}
+
 mod adapter_installation {
     use super::*;
     use rovewire_desktop_launcher::{

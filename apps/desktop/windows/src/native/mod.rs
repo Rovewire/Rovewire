@@ -161,12 +161,30 @@ impl DesktopPlatform for Windows {
                 null_mut(),
             ))?;
             let mut id = FILE_ID_INFO::default();
-            check(GetFileInformationByHandleEx(
+            if let Err(error) = check(GetFileInformationByHandleEx(
                 file.as_raw_handle(),
                 FileIdInfo,
                 (&mut id as *mut FILE_ID_INFO).cast(),
                 size_of::<FILE_ID_INFO>() as u32,
-            ))?;
+            )) {
+                // Some redirectors (including WSL) expose only the 64-bit
+                // file index. Query the original handle, never reopen by name.
+                if !matches!(
+                    error.raw_os_error().map(|v| v as u32),
+                    Some(ERROR_NOT_SUPPORTED | ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER)
+                ) {
+                    return Err(error);
+                }
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                check(GetFileInformationByHandle(file.as_raw_handle(), &mut info))?;
+                id.VolumeSerialNumber = u64::from(info.dwVolumeSerialNumber);
+                id.FileId.Identifier[..4].copy_from_slice(&info.nFileIndexLow.to_le_bytes());
+                id.FileId.Identifier[4..8].copy_from_slice(&info.nFileIndexHigh.to_le_bytes());
+                id.FileId.Identifier[8..].fill(0);
+            }
+            if id.FileId.Identifier == [0; 16] {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             Ok(FileIdentity {
                 volume: id.VolumeSerialNumber,
                 file: id.FileId.Identifier,
