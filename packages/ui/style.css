@@ -2025,8 +2025,9 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 
 .composer-notice-text {
+  min-width: 0;
   overflow-wrap: anywhere;
-  max-height: 12dvh;
+  max-height: max(28px, min(12dvh, var(--window-height, 100dvh) * .15));
   overflow-y: auto;
 }
 .composer-notice {
@@ -2041,13 +2042,10 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: var(--surface-l1);
   color: var(--text-secondary);
 }
-.composer-notice.is-info { background: var(--accent-soft); color: var(--accent-bright); border-color: var(--accent-soft); }
-.composer-notice.is-good { background: var(--good-soft); color: var(--good); border-color: rgba(22, 163, 74, 0.25); }
-.composer-notice.is-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
-.composer-notice.is-error { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
-.composer-shell > .composer-notice {
-  background: color-mix(in srgb, currentColor 11%, var(--surface-l0));
-}
+.composer-notice.is-warn { color: var(--warn); }
+.composer-notice.is-error { color: var(--danger); }
+.composer-shell > .composer-notice { border-color: transparent; }
+.composer-shell > .composer-notice :is(.btn-ghost, .btn-secondary) { flex: none; }
 
 /* External occupancy: actionable, calm, directly above the composer. */
 .occupancy-notice {
@@ -2165,6 +2163,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .composer-chip .media-file { padding: 6px 30px 6px 10px; }
 .composer-chip .media-description { max-width: 200px; flex: 0 1 auto; gap: 6px; }
+.composer-chip:has(.media-file) .remove-attachment { top: 50%; translate: 0 -50%; }
 .composer-chip .media-description small { font-size: var(--ui-caption); }
 .composer-chip .media-tile.is-thumb { width: 96px; border-radius: var(--radius-sm); }
 .composer-chip .remove-attachment {
@@ -2560,56 +2559,50 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   color: var(--text-secondary);
 }
 
-/* Drawer File Inbox */
-.drawer-delivery-status {
-  margin-top: 8px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent-bright);
-  font-size: 12px;
-  word-break: break-word;
-}
-.drawer-file-list {
+/* The same inbox fits the session rail and the full settings page. */
+.file-inbox { max-width: var(--reading-width); margin-inline: auto; padding-inline: 6px; }
+.file-inbox-head {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.drawer-file-row {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-l2);
-  border: 1px solid var(--border-l1);
+  padding-block: 2px 14px;
 }
-.drawer-file-check {
+.file-inbox-summary, .drawer-file-meta, .drawer-delivery-status {
+  font-size: var(--ui-caption);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.drawer-delivery-status { margin-block-end: 10px; color: var(--text-secondary); }
+.drawer-file-row, .drawer-file-check {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
-  cursor: pointer;
 }
-.drawer-file-info {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.drawer-file-row {
+  border-block-start: 1px solid var(--border-l1);
+  padding-block: calc(11px + var(--density-step));
 }
+.drawer-file-check { flex: 1; cursor: pointer; }
+.drawer-file-check .rw-icon { color: var(--text-muted); }
+.drawer-file-check input { flex: none; width: 15px; height: 15px; margin: 0; }
+.drawer-file-check:has(input:disabled) { cursor: default; }
+.drawer-file-row > .btn-ghost { flex: none; padding-inline: 5px; color: var(--text-secondary); }
+.drawer-file-info { display: grid; gap: 2px; min-width: 0; }
 .drawer-file-name {
-  font-size: 12.5px;
-  font-weight: 520;
-  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: max(13px, calc(var(--ui-text) - 1px));
+  font-weight: 470;
+  color: var(--text-primary);
 }
-.drawer-file-meta {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
+@media (pointer: coarse) {
+  .file-inbox :is(.btn-secondary, .btn-ghost) { min-height: 38px; }
 }
 
 /* ==========================================================================
@@ -2741,8 +2734,13 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   flex-wrap: wrap;
 }
 
-.model-popover { --panel-width: 292px; }
-.permissions-popover { --panel-width: 256px; }
+.model-popover { --panel-width: 304px; }
+.permissions-popover { --panel-width: 300px; }
+.permissions-popover :is(.popover-option-title, .popover-label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
 .model-picker .trigger-note { margin: 0; background: transparent; }
 .permissions-popover .perm-option.is-selected:disabled { opacity: 1; }
 .model-option:disabled { color: var(--text-muted); }
@@ -2793,7 +2791,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   width: min(var(--panel-width, 280px), 100%);
   min-width: 0;
   max-width: 100%;
-  max-height: min(340px, 55dvh);
+  max-height: min(360px, 56dvh, calc(var(--window-height, 100dvh) - 92px));
   overscroll-behavior: contain;
   overflow-y: auto;
 }
@@ -2801,13 +2799,12 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 
 /* Keep both surfaces intact while the closing menu fades outside the composer. */
 .model-popover.has-levels {
-  width: min(var(--panel-width), 58%);
+  width: min(var(--panel-width), 100%);
   padding: 0;
   overflow: visible;
   border: 0;
   background: transparent;
   box-shadow: none;
-  max-height: min(340px, 55dvh);
 }
 .has-levels .model-picker, .model-levels {
   background: var(--surface-l3);
@@ -2831,10 +2828,14 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .model-popover.is-retained { animation: none; }
 .model-picker .popover-option:focus-visible, .model-levels .popover-option:focus-visible { outline-offset: -2px; }
 .model-levels .model-only { margin-top: 4px; color: var(--text-secondary); }
-@media (max-width: 540px) {
-  .has-levels .model-picker, .model-levels { padding: 4px; }
-  .has-levels .popover-option { padding-inline: 6px; gap: 4px; font-size: 13px; }
-  .has-levels .model-option .rw-agent-icon { display: none; }
+.model-popover.is-stacked .model-picker:has(+ .model-levels) { display: none; }
+.model-popover.is-stacked .model-levels { position: relative; inset: auto; width: 100%; }
+.model-popover.is-stacked .model-levels:not(.is-retained) {
+  animation: rw-drill-in var(--dur-tier1-in) var(--ease-tier1);
+}
+@keyframes rw-drill-in { from { transform: translateX(8px); opacity: .5; } }
+@container chat (width < 500px) {
+  .composer-bar .popover-option { min-height: 40px; padding-inline: 10px; }
 }
 
 .popover-warn-banner {
@@ -3141,6 +3142,8 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .composer-bar-left { column-gap: 4px; }
 
 .composer-bar .model-capsule-wrap { min-width: 0; }
+.composer-bar #attach-btn[aria-busy="true"] svg { animation: rw-upload 1s linear infinite; }
+@keyframes rw-upload { to { transform: rotate(1turn); } }
 .composer-bar #attach-btn svg { width: 19px; height: 19px; }
 button, input, select, textarea { accent-color: var(--accent); }
 .interaction-card select { max-width: 100%; min-height: 32px; }
@@ -3261,7 +3264,6 @@ button, input, select, textarea { accent-color: var(--accent); }
   min-width: 0; text-align: left; flex: 1; padding: 10px; background: transparent;
   color: inherit; border: 0; border-radius: var(--radius-sm); font: inherit;
 }
-.agent-choice:enabled:hover { background: var(--surface-l2); color: var(--accent-bright); cursor: pointer; }
 .agent-choice svg, .agent-heading svg { flex: none; }
 .agent-copy { display: grid; gap: 3px; min-width: 0; }
 .agent-path { overflow-wrap: anywhere; }

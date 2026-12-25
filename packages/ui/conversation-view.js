@@ -59,21 +59,26 @@ export function createConversationView(rootEl, callbacks) {
 
   function placeModelMenu(panel, trigger, bar) {
     const gap = 8;
-    const minLevelsWidth = 112;
+    const minLevelsWidth = 144;
     // Measure relative to the pane so its entrance animation cancels out.
     const pane = rootEl.getBoundingClientRect();
-    const edge = Math.min(trigger.getBoundingClientRect().right, pane.right - gap);
+    const drillIn = pane.width < 500;
+    const barEdge = bar.getBoundingClientRect().right;
+    const edge = Math.min(drillIn ? barEdge : trigger.getBoundingClientRect().right, pane.right - gap);
     const roomRight = pane.right - edge - 2 * gap;
-    const openLeft = panel.classList.contains('has-levels') && roomRight < minLevelsWidth;
+    const openLeft = !drillIn && panel.classList.contains('has-levels') && roomRight < minLevelsWidth;
     // Keep the model list anchored even when the level list opens or closes.
     const roomLeft = edge - pane.left - 2 * gap;
     const maxWidth = openLeft ? roomLeft - Math.min(minLevelsWidth, roomLeft / 2) : edge - pane.left - gap;
-    panel.style.right = (bar.getBoundingClientRect().right - edge) + 'px';
+    panel.classList.toggle('is-stacked', drillIn);
+    panel.style.right = (barEdge - edge) + 'px';
     panel.style.maxWidth = Math.max(0, maxWidth) + 'px';
     panel.style.transformOrigin = 'right bottom';
 
     const levels = panel.querySelector('.model-levels');
-    if (levels) {
+    if (levels && drillIn) {
+      levels.style.left = levels.style.right = '';
+    } else if (levels) {
       const available = openLeft ? 'calc(' + roomLeft + 'px - 100%)' : roomRight + 'px';
       panel.style.setProperty('--effort-width', 'min(190px, ' + available + ')');
       levels.style.left = openLeft ? 'auto' : '';
@@ -650,43 +655,8 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
-  function renderComposer(session, store) {
-    const hostOnline = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected !== false;
-    const isReadOnly = session.mode === 'read';
-    const isRunning = Boolean(session.running);
-    const isCancelling = store.cancelling.has(session.key);
-    const canCancel = isRunning && session.controls?.can_cancel && session.features?.includes('attempt.cancel');
-
-    const selectedIds = store.selectedFiles[session.key] || [];
-    const attachedFiles = selectedIds.map(id => store.inbox.find(f => f.resource_id === id)
-      ?? { resource_id: id, name: '附件已失效，请移除后重新选择' });
-    const uploadingHere = store.uploading && store.uploadKey === session.key;
-    const attachments = session.attachmentPolicy;
-    const sending = store.sending.has(session.key);
-    const pendingReq = !sending && store.pendingRequests[session.key];
-
-    const caps = session.capabilities || {};
-    const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
-
-    const noticeBar = store.notice
-      ? el(
-          'div',
-          { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
-          el('span', { class: 'composer-notice-text', text: store.notice.text }),
-          retryButton(store.notice),
-          el(
-            'button',
-            {
-              class: 'btn-ghost icon-only tiny',
-              type: 'button',
-              title: '关闭提示',
-              onclick: () => callbacks.onDismissNotice?.(),
-            },
-            closeIcon(12)
-          )
-        )
-      : null;
-
+  let chipSignature, chipRow;
+  function renderChips(session, store, attachedFiles) {
     const chipItems = [];
     if (store.claimedCommand) {
       chipItems.push(
@@ -727,7 +697,54 @@ export function createConversationView(rootEl, callbacks) {
         )
       );
     }
-    const chipRow = chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
+    return chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
+  }
+
+  function renderComposer(session, store) {
+    const hostOnline = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected !== false;
+    const isReadOnly = session.mode === 'read';
+    const isRunning = Boolean(session.running);
+    const isCancelling = store.cancelling.has(session.key);
+    const canCancel = isRunning && session.controls?.can_cancel && session.features?.includes('attempt.cancel');
+
+    const selectedIds = store.selectedFiles[session.key] || [];
+    const attachedFiles = selectedIds.map(id => store.inbox.find(f => f.resource_id === id)
+      ?? { resource_id: id, name: '附件已失效，请移除后重新选择' });
+    const uploadingHere = store.uploading && store.uploadKey === session.key;
+    const attachments = session.attachmentPolicy;
+    const sending = store.sending.has(session.key);
+    const pendingReq = !sending && store.pendingRequests[session.key];
+
+    const caps = session.capabilities || {};
+    const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
+
+    const noticeBar = store.notice
+      ? el(
+          'div',
+          { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
+          el('span', { class: 'composer-notice-text', text: store.notice.text }),
+          retryButton(store.notice),
+          el(
+            'button',
+            {
+              class: 'btn-ghost icon-only tiny',
+              type: 'button',
+              title: '关闭提示',
+              onclick: () => callbacks.onDismissNotice?.(),
+            },
+            closeIcon(12)
+          )
+        )
+      : null;
+
+    const signature = !isReadOnly && (attachedFiles.length || store.claimedCommand) ? JSON.stringify([
+      session.key, session.bindingId, session.viewId, session.epoch,
+      session.mode, session.permissions?.current, session.features, session.capabilities?.operations?.['resource.read'],
+      store.claimedCommand?.id, attachedFiles]) : null;
+    if (signature !== chipSignature) {
+      chipSignature = signature;
+      chipRow = signature && renderChips(session, store, attachedFiles);
+    }
 
     if (isReadOnly) {
       draftField?.disconnect();
@@ -830,7 +847,8 @@ export function createConversationView(rootEl, callbacks) {
           'button',
           {
             id: 'attach-btn',
-            'aria-label': '添加附件',
+            'aria-label': uploadingHere ? '正在添加附件' : '添加附件',
+            'aria-busy': String(uploadingHere),
             class: 'btn-ghost icon-only compact',
             type: 'button',
             disabled: store.selectingSession || store.uploading || !attachments || isRunning ||
@@ -841,7 +859,7 @@ export function createConversationView(rootEl, callbacks) {
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
           },
-          attachmentIcon(19)
+          uploadingHere ? refreshIcon(19) : attachmentIcon(19)
         ),
         renderPermissionsControl(session, store),
         el('span', { class: 'composer-space', 'aria-hidden': 'true' }),
@@ -925,6 +943,7 @@ export function createConversationView(rootEl, callbacks) {
       header = null;
       conversationTabs = null;
       dockCardsHostEl = dockStatus = interactions = null;
+      chipSignature = chipRow = null;
       composerHostEl = null;
       textareaEl = null;
       renderEmptyStage(store);

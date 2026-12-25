@@ -78,15 +78,17 @@ export function createComposerField(callbacks) {
     notice = noticeBar;
     if (notice) box.before(notice);
 
-    const count = chips?.childElementCount || 0;
-    const position = chips?.scrollTop || 0;
-    chips?.remove();
-    chips = chipRow;
-    if (chips) {
-      input.before(chips);
-      if (position) chips.scrollTop = position;
-      if (chips.childElementCount > count) reveal(chips.lastElementChild, 'translateY(4px)', true);
-      if (chips.childElementCount < count) reveal(chips, 'translateX(-4px)', true, .85);
+    if (chips !== chipRow) {
+      const count = chips?.childElementCount || 0;
+      const position = chips?.scrollTop || 0;
+      chips?.remove();
+      chips = chipRow;
+      if (chips) {
+        input.before(chips);
+        if (position) chips.scrollTop = position;
+        if (chips.childElementCount > count) reveal(chips.lastElementChild, 'translateY(4px)', true);
+        if (chips.childElementCount < count) reveal(chips, 'translateX(-4px)', true, .85);
+      }
     }
     actions = queueActions;
     if (toolbar) toolbar.replaceWith(bottomBar);

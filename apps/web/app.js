@@ -105,6 +105,14 @@ function setNotice(kind, text) {
   conversationView.render(store);
 }
 
+// A new edit supersedes a success acknowledgement. Keep errors, pending
+// receipts and permission warnings visible until they are resolved.
+function clearSuccess() {
+  if (store.notice?.kind !== 'good') return;
+  store.notice = null;
+  conversationRoot.querySelector('.composer-notice.is-good')?.remove();
+}
+
 function togglePopover(target) {
   const opening = target && !store[target];
   const sidebar = ['newSessionDialogOpen', 'filterPopoverOpen'];
@@ -1142,8 +1150,9 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       renderAll();
       return;
     }
-    const prefix = files.length ? '文件已送达，宿主未接受附件（取消勾选后可另发文本）。' : '';
-    setNotice('error', `${prefix}发送被拒绝（${err.code}）：${err.message} — 草稿已保留`);
+    const retained = files.length ? '草稿和附件已保留' : '草稿已保留';
+    const reason = err.message || err.code;
+    setNotice('error', '发送失败，' + retained + (reason ? '。' + reason : '。'));
     return;
   }
   store.sending.delete(key);
@@ -1626,6 +1635,7 @@ function selectedAttachments(ids) {
 
 function toggleAttachment(key, resourceId, attach) {
   if (!key || store.selectingSession) return;
+  if (key === store.activeKey) clearSuccess();
   const current = store.selectedFiles[key] || [];
   const next = attach ? [...new Set([...current, resourceId])] : current.filter(id => id !== resourceId);
   try {
@@ -1640,11 +1650,12 @@ function toggleAttachment(key, resourceId, attach) {
 }
 
 async function handleFilesPicked(files, key) {
+  if (key && key === store.activeKey) clearSuccess();
   const instance = store.status?.instance;
   const session = key ? store.sessions.get(key) : null;
   const report = (kind, text) => {
     store.deliveryStatus = text;
-    if (key && store.activeKey === key && !store.selectingSession) setNotice(kind, text);
+    if (key && store.activeKey === key && !store.selectingSession && kind === 'error') setNotice(kind, text);
     if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
   };
   store.uploading = true;
@@ -1679,7 +1690,7 @@ async function handleFilesPicked(files, key) {
         throw Error('文件交付校验失败');
       }
       mediaReader.remember(meta, bytes);
-      store.inbox.unshift(meta);
+      store.inbox = [meta, ...store.inbox.filter(file => file.resource_id !== meta.resource_id)];
       if (key) {
         const cur = store.selectedFiles[key] || [];
         if (!cur.includes(meta.resource_id)) {
@@ -1694,8 +1705,8 @@ async function handleFilesPicked(files, key) {
         }
       }
       store.saveFiles();
-      report('good', key ? `已附加 ${file.name}` : `${file.name} 已送达收发箱`);
-      renderAll();
+      store.deliveryStatus = '';
+      if (file !== files.at(-1)) renderConversationAndDrawer();
     }
   } catch (err) {
     report('error', err.message);
@@ -1712,10 +1723,10 @@ async function handleSaveFileCopy(resourceId) {
   try {
     const result = await transport.saveFileCopy({ resource_id: resourceId });
     store.deliveryStatus = `已另存到 ${result.directory}/${result.name}`;
-    setNotice('good', store.deliveryStatus);
+    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('good', store.deliveryStatus);
   } catch (err) {
     store.deliveryStatus = err.message;
-    setNotice('error', `另存失败：${err.message}`);
+    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('error', '另存失败。' + err.message);
   }
   diagnosticsDrawer.render(store);
 }
@@ -1848,6 +1859,7 @@ const conversationView = createConversationView(conversationRoot, {
   onRespondInteraction: (key, item, payload, btn) => void handleRespondInteraction(key, item, payload, btn),
   onInputDraft: (val, cursorPos) => {
     if (!store.activeKey) return;
+    clearSuccess();
     const hadDraft = Boolean(store.drafts[store.activeKey]?.trim());
     store.saveDraft(store.activeKey, val, { typing: true });
     void updateTriggerMenu(val, cursorPos);

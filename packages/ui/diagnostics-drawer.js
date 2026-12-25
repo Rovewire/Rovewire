@@ -250,105 +250,98 @@ function createInspectionPanels() {
 
 const inspectionPanels = createInspectionPanels();
 
+function createFileInbox(callbacks) {
+  const addLabel = el('span');
+  const add = el('button', { type: 'button', class: 'btn-secondary compact', onclick: () => callbacks.onPickFiles?.() },
+    plusIcon(16), addLabel);
+  const summary = el('span', { class: 'file-inbox-summary' });
+  const status = el('div', { id: 'delivery', role: 'status', class: 'drawer-delivery-status' });
+  const empty = el('p', { class: 'diag-note', text: '还没有文件。添加后可以在会话中勾选发送。' });
+  const list = el('div', { id: 'inbox', class: 'drawer-file-list' });
+  const rows = new Map();
+  let current, limit = 30;
+  const more = el('button', { type: 'button', class: 'btn-ghost', text: '显示更多文件', onclick: () => {
+    const first = limit;
+    limit += 30;
+    render(current);
+    list.children[first]?.querySelector('button')?.focus({ preventScroll: true });
+  } });
+  const body = el('section', { class: 'file-inbox', 'aria-label': '本机文件收发箱' },
+    el('div', { class: 'file-inbox-head' }, add, summary), status, list, empty, more);
+
+  function createRow(file) {
+    const id = file.resource_id;
+    const info = attachmentDetails(file);
+    const select = el('input', { type: 'checkbox', 'aria-label': '附加 ' + info.name,
+      onchange: () => callbacks.onToggleFileAttachment?.(current.activeKey, id, select.checked),
+    });
+    const save = el('button', {
+      type: 'button', class: 'btn-ghost compact', text: '另存', title: '校验后将副本保存到本机下载目录',
+      'aria-label': '另存 ' + info.name,
+      onclick: async () => {
+        save.disabled = true;
+        try { await callbacks.onSaveFileCopy?.(id); }
+        finally { save.disabled = false; }
+      },
+    });
+    const name = el('bdi', { class: 'drawer-file-name', text: info.name });
+    const meta = el('small', { class: 'drawer-file-meta', text: info.detail });
+    const label = el('label', { class: 'drawer-file-check' }, select, fileTypeIcon(info.type, 17),
+      el('span', { class: 'drawer-file-info' }, name, meta));
+    const node = el('div', { class: 'drawer-file-row' }, label, save);
+    return { file, node, update(store, session, selected) {
+      select.hidden = !session;
+      select.checked = selected.includes(id);
+      const blocked = file.kind === 'image' && session?.imageInputDisabled;
+      select.disabled = !store.bindingReady || store.selectingSession || store.uploading || !session ||
+        (!select.checked && (session.mode === 'read' || session.running || blocked ||
+          !(file.kind === 'image' ? session.attachmentPolicy?.images : session.attachmentPolicy?.files)));
+      label.title = blocked ? IMAGE_INPUT_DISABLED : info.name;
+      if (file.sha256) meta.title = 'SHA-256 ' + file.sha256;
+    } };
+  }
+
+  function render(store) {
+    current = store;
+    const session = store.sessions.get(store.activeKey);
+    const selected = store.selectedFiles[store.activeKey] || [];
+    const files = store.inbox.slice(0, limit);
+    const visible = new Set(files);
+    for (const [id, entry] of rows) if (!visible.has(entry.file)) {
+      entry.node.remove();
+      rows.delete(id);
+    }
+    for (const [index, file] of files.entries()) {
+      const id = file.resource_id;
+      let entry = rows.get(id);
+      if (!entry) {
+        entry = createRow(file);
+        rows.set(id, entry);
+        const before = list.children[index];
+        if (before) before.before(entry.node);
+        else list.append(entry.node);
+      }
+      entry.update(store, session, selected);
+    }
+    add.disabled = store.uploading || !store.sseConnected;
+    addLabel.textContent = store.uploading ? '添加中…' : '添加文件';
+    summary.textContent = selected.length ? '已选 ' + selected.length + ' / 8' : '单个文件 ≤ 8 MiB';
+    empty.hidden = files.length > 0;
+    more.hidden = store.inbox.length <= limit;
+    status.hidden = !store.deliveryStatus;
+    if (status.textContent !== store.deliveryStatus) status.textContent = store.deliveryStatus || '';
+    return body;
+  }
+  return render;
+}
+
 function createDrawerPanels(callbacks) {
   const context = createContextView(callbacks);
-
-  function renderFilesTab(store) {
-    const key = store.activeKey;
-    const session = store.sessions.get(key);
-    const selected = key ? (store.selectedFiles[key] || []) : [];
-
-    const topBar = el(
-      'div',
-      { class: 'diag-card' },
-      el(
-        'div',
-        { class: 'diag-card-head' },
-        el('strong', { text: '本机文件收发箱' }),
-        el(
-          'button',
-          {
-            class: 'btn-secondary compact',
-            type: 'button',
-            disabled: store.uploading,
-            onclick: () => callbacks.onPickFiles?.(),
-          },
-          plusIcon(13),
-          el('span', { text: store.uploading ? '送达中…' : '发送到收发箱' })
-        )
-      ),
-      el('p', {
-        class: 'diag-note',
-        text: '单文件上限 8 MiB。勾选后附加到当前会话，每轮最多 8 个。点击「另存」可将已送达副本校验后保存到本机 Downloads 目录。',
-      }),
-      store.deliveryStatus
-        ? el('div', { id: 'delivery', class: 'drawer-delivery-status', role: 'status', text: store.deliveryStatus })
-        : null
-    );
-
-    const fileRows = store.inbox.map((file) => {
-      const id = file.resource_id;
-      const details = attachmentDetails(file);
-      const isChecked = selected.includes(id);
-      const saveBtn = el('button', {
-        class: 'btn-ghost compact',
-        type: 'button',
-        text: '另存',
-        onclick: async () => {
-          saveBtn.disabled = true;
-          try {
-            await callbacks.onSaveFileCopy?.(id);
-          } finally {
-            saveBtn.disabled = false;
-          }
-        },
-      });
-
-      return el(
-        'div',
-        { class: 'drawer-file-row' },
-        el(
-          'label',
-          { class: 'drawer-file-check', title: file.kind === 'image' && session?.imageInputDisabled ? IMAGE_INPUT_DISABLED : '' },
-          el('input', {
-            type: 'checkbox',
-            checked: isChecked,
-            disabled: store.selectingSession || store.uploading || !key || (!isChecked &&
-              (session?.mode === 'read' || session?.running || !(file.kind === 'image'
-                ? session?.attachmentPolicy?.images && !session.imageInputDisabled : session?.attachmentPolicy?.files))),
-            onchange: (e) => callbacks.onToggleFileAttachment?.(key, id, e.target.checked),
-          }),
-          fileTypeIcon(details.type, 17),
-          el(
-            'div',
-            { class: 'drawer-file-info' },
-            el('bdi', { class: 'drawer-file-name', text: details.name }),
-            el('small', {
-              class: 'drawer-file-meta',
-              text: [details.detail, file.sha256 && 'sha256 ' + file.sha256.slice(0, 10)].filter(Boolean).join(' · '),
-            })
-          )
-        ),
-        saveBtn
-      );
-    });
-
-    const listCard = el(
-      'div',
-      { class: 'diag-card' },
-      el('div', { class: 'diag-card-head' }, el('strong', { text: `已送达文件 (${store.inbox.length})` })),
-      fileRows.length
-        ? el('div', { id: 'inbox', class: 'drawer-file-list' }, ...fileRows)
-        : el('p', { class: 'diag-note', text: '还没有文件。可以从本机添加，也可以在对话中附加文件。' })
-    );
-
-    return el('div', { class: 'drawer-stack' }, topBar, listCard);
-  }
 
   return {
     ...inspectionPanels,
     activity: { label: '会话动态', body: context.render },
-    files: { label: '文件', body: renderFilesTab },
+    files: { label: '文件', body: createFileInbox(callbacks) },
   };
 }
 
