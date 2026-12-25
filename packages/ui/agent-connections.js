@@ -158,7 +158,7 @@ export class AgentConnectionsView {
           el('p',{text:'更新后将在下次连接时生效，当前会话可继续使用。'}))),
         el('div',{class:'agent-tools'},
           updates.builtin&&el('span',{role:'status',class:'agent-state',
-            text:updates.invalid?'当前使用内置清单 · 索引校验失败':'当前使用内置清单'}),
+            text:updates.invalid?'当前使用内置清单 · 索引校验失败':updates.offline?'当前使用内置清单 · 无法下载更新索引':'当前使用内置清单'}),
           updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all),
         list,footer);
     } else {

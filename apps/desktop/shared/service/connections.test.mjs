@@ -27,7 +27,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
     entry_path:process.execPath,kind:'native',presence:'present'}));
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
-    dsh:{version:'0.0.2',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
+    dsh:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   const trust=manager=>{
     manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -116,7 +116,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   trust(manager);
   await act('check-updates');
   await act('update','dsh');
-  assert.equal(manager.updates.current('dsh'),'0.0.2');
+  assert.equal(manager.updates.current('dsh'),'0.0.2.26.1225.1');
   assert.equal(slots.dsh,before);
   assert.equal(manager.connections.dsh.adapter_version,builtinVersion);
   assert.deepEqual(manager.directories,grants);
@@ -127,7 +127,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   const Updates=manager.updates.constructor;
   manager.updates=new Updates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
   await manager.recover();
-  assert.equal(manager.connections.dsh.adapter_version,'0.0.2');
+  assert.equal(manager.connections.dsh.adapter_version,'0.0.2.26.1225.1');
   assert.deepEqual(manager.directories,grants);
   assert.equal(slots.dsh.installation_id,'a');
   assert.equal(slots.dsh.chat_ready,true);

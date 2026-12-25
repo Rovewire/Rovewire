@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: write
-  models: read
 
 concurrency:
   group: rovewire-release
@@ -226,7 +225,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Release notes generation failed' }
           node scripts/distribution/build-release-manifest.mjs --assets-dir $assetsDir --portable-zip $destZip --release-version $env:RELEASE_VERSION --adapter-version $env:PAIRED_ADAPTER_VERSION --commit $env:HEAD_SHA
           if ($LASTEXITCODE) { throw 'Release manifest generation or local verification failed' }
-          foreach ($name in @($zipName, 'release-manifest.json', 'SHA256SUMS.txt', 'CHANGELOG.md', 'CHANGELOG.zh-CN.md', 'release-notes.md')) {
+          foreach ($name in @($zipName, 'release-manifest.json', 'SHA256SUMS.txt', 'CHANGELOG.md', 'release-notes.md')) {
             if (!(Test-Path -LiteralPath (Join-Path $assetsDir $name))) { throw "Missing release asset $name" }
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
@@ -251,7 +250,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
-          gh release create $tag --draft --target $env:COMMIT --title "$env:RELEASE_VERSION" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md') (Join-Path $env:ASSETS_DIR 'CHANGELOG.zh-CN.md')
+          gh release create $tag --draft --target $env:COMMIT --title "$env:RELEASE_VERSION" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md')
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
       - name: Download back draft assets and verify hashes

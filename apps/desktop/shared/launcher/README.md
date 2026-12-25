@@ -123,15 +123,16 @@ receipts have been replaced. Revocation requires shipping a trusted build with
 that pin removed. An index cannot add a trusted key.
 
 At startup and when opening update settings, the service asynchronously reads
-the adapter-index-v1 release asset index.json from Rovewire/Rovewire-Adapter
-on GitHub. The maximum size is 64 KiB and the deadline is eight seconds. A
+https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json. The maximum size is 64 KiB and the deadline is eight seconds. A
 failed fetch or validation discards the in-memory offer. Only signed installation
 receipts persist. They are verified again on startup, including offline.
 The envelope contains a UTF-8 payload string and a base64 Ed25519 signature on
 its exact bytes. The payload has format rovewire-windows-x64-r3-v1 and an
 adapters object keyed by known IDs. Each entry supplies version, notes,
-size_bytes and sha256. Numeric major.minor.patch components are compared
-individually. Replaying an old index can hide releases but cannot install a
+size_bytes and sha256. New updates require six numeric components of one to six digits each.
+The launcher downloads the same package as a first install from
+https://github.com/Rovewire/Rovewire-Adapter/releases/download/v<version>/<id>-windows-x64-v<version>.zip.
+Version components are compared numerically. Replaying an old index can hide releases but cannot install a
 version at or below the selected version.
 
 POST /api/connections accepts check-updates and update with an agent ID or

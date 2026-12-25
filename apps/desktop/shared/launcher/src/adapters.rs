@@ -18,6 +18,15 @@ fn valid_version(version: &str) -> bool {
             .iter()
             .all(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
+fn update_url(agent: &str, version: &str) -> Result<String> {
+    if !valid_version(version) || version.split('.').count() != 6 {
+        return Err(BAD);
+    }
+    Ok(format!(
+        "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-x64-v{version}.zip"
+    ))
+}
+
 fn entries(mut bytes: &[u8]) -> Option<BTreeMap<&str, &[u8]>> {
     let mut files = BTreeMap::new();
     while bytes.starts_with(b"PK\x03\x04") {
@@ -115,10 +124,8 @@ pub fn acquire_selected(
     if !valid_version(version) {
         return Err(BAD);
     }
-    let url = if selected.is_some() {
-        format!(
-            "https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapter-{agent}-v{version}/{agent}-windows-x64-v{version}.zip"
-        )
+    let url = if selected.is_some() && install && offline.is_none() {
+        update_url(agent, version)?
     } else {
         builtin["url"].as_str().unwrap().to_owned()
     };
@@ -213,7 +220,23 @@ pub fn acquire_selected(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_version;
+    use super::{update_url, valid_version};
+
+    #[test]
+    fn signed_updates_use_the_install_release() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+        let version = catalog["catalog_version"].as_str().unwrap();
+        for (agent, entry) in catalog["adapters"].as_object().unwrap() {
+            assert_eq!(
+                update_url(agent, version).unwrap(),
+                entry["artifacts"][0]["url"].as_str().unwrap()
+            );
+        }
+        for bad in ["1.2.3", "1.2.3.4.5.6.7", "1.2.3.4.5.1234567", "../1"] {
+            assert!(update_url("pi", bad).is_err());
+        }
+    }
 
     #[test]
     fn version_validation_accepts_up_to_six_numeric_segments() {

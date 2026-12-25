@@ -103,18 +103,19 @@ export function prepareReleaseAssets({
     filePath: destZip, name: zipName, kind: 'desktop-portable', os: 'windows', arch: 'amd64', version: releaseVersion,
     releaseTag, url: releaseUrl(zipName), extra: bundledAdapters ? { bundled_adapters: bundledAdapters } : {},
   });
-  const changelogs = ['CHANGELOG.md', 'CHANGELOG.zh-CN.md'].map(name => packageEntry({
+  const name = 'CHANGELOG.md';
+  const changelog = packageEntry({
     filePath: join(assetsDir, name), name, kind: 'changelog', version: releaseVersion,
     releaseTag, url: releaseUrl(name),
-  }));
-  const payload = [portable, ...changelogs];
+  });
+  const payload = [portable, changelog];
   const sumsPath = join(assetsDir, 'SHA256SUMS.txt');
   writeSha256Sums(payload, sumsPath);
   const sumsEntry = packageEntry({
     filePath: sumsPath, name: 'SHA256SUMS.txt', kind: 'checksums', version: releaseVersion,
     releaseTag, url: releaseUrl('SHA256SUMS.txt'),
   });
-  const packages = [portable, sumsEntry, ...changelogs];
+  const packages = [portable, sumsEntry, changelog];
   const manifest = buildReleaseManifest({ repository, releaseVersion, adapterVersion, commit, createdAt, packages });
   writeFileSync(join(assetsDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   verifyLocalAssets(manifest, assetsDir);
@@ -139,7 +140,7 @@ if (import.meta.main) {
     const result = verifyLocalAssets(manifest, values['verify-dir']);
     const localManifestBytes = readFileSync(join(values['assets-dir'], 'release-manifest.json'));
     const downloadedManifest = join(values['verify-dir'], 'release-manifest.json');
-    if (existsSync(downloadedManifest)) assert.ok(readFileSync(downloadedManifest).equals(localManifestBytes), 'Downloaded release-manifest.json differs from local manifest');
+    assert.ok(readFileSync(downloadedManifest).equals(localManifestBytes), 'Downloaded release-manifest.json differs from local manifest');
     process.stdout.write(JSON.stringify(result) + '\n');
   } else {
     for (const required of ['assets-dir', 'portable-zip', 'release-version', 'adapter-version', 'commit']) {

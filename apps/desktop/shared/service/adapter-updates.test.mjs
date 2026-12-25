@@ -8,7 +8,7 @@ const builtin=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',i
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys=[publicKey.export({format:'pem',type:'spki'})];
 const known=new Set(['pi','codex','dsh']);
-const asset={version:'0.0.10',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)};
+const asset={version:'0.0.10.26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)};
 function index(pi=asset) {
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',
     adapters:{pi,codex:asset,dsh:asset,unknown:{}}});
@@ -39,15 +39,15 @@ test('signed discovery is passive, hides unknown agents and isolates failures an
   assert.equal(calls.length,2);
   assert.equal(updates.current('pi'),'0.0.1');
   assert.equal(updates.snapshot().rows[0].error,'invalid_package');
-  assert.equal(updates.current('codex'),'0.0.10');
+  assert.equal(updates.current('codex'),'0.0.10.26.1225.1');
   m.fail=null;
   await updates.install('pi');
-  assert.equal(updates.current('pi'),'0.0.10');
+  assert.equal(updates.current('pi'),'0.0.10.26.1225.1');
   assert.equal(m.live.get('pi').host_ref,'running');
   assert.equal(updates.snapshot().rows[0].active,'0.0.1');
-  const restart=new AdapterUpdates(m,known,keys,async()=>index({...asset,version:'0.0.9'}));
+  const restart=new AdapterUpdates(m,known,keys,async()=>index({...asset,version:'0.0.9.26.1225.1'}));
   await restart.refresh();
-  assert.equal(restart.current('pi'),'0.0.10');
+  assert.equal(restart.current('pi'),'0.0.10.26.1225.1');
   assert.equal(restart.snapshot().rows[0].available,false);
   data.get('update-pi').payload+=' ';
   assert.equal(new AdapterUpdates(m,known,keys).installed.has('pi'),false);
@@ -86,7 +86,7 @@ test('parallel clicks cannot commit two releases or change the receipt during do
   gate.resolve();
   await pending;
   assert.equal(count,1);
-  assert.equal(new AdapterUpdates(m,known,keys).current('pi'),'0.0.10');
+  assert.equal(new AdapterUpdates(m,known,keys).current('pi'),'0.0.10.26.1225.1');
 });
 
 test('initial install reports a six-part connection version, updates, and rejects the baseline as a receipt',async()=>{
@@ -131,4 +131,26 @@ test('version validation and ranking cover one to six numeric segments',()=>{
   const ordered=['0.0.1','0.0.1.26.1224.1','0.0.1.26.1224.2','0.0.1.26.1224.10','0.0.1.26.1225.1','0.0.2'];
   for (let i=1;i<ordered.length;i++) assert.ok(rank(ordered[i-1])<rank(ordered[i]),ordered[i-1]+' < '+ordered[i]);
   assert.equal(rank('0.0.1'),rank('0.0.1.0.0.0'));
+});
+
+test('latest signed release is cleared on offline or invalid version responses',async t=>{
+  const {m,calls}=setup();
+  let reply=index();
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(reply,{status:reply?200:404}));
+  const updates=new AdapterUpdates(m,known,keys);
+  await updates.refresh();
+  assert.equal(fetch.mock.calls[0].arguments[0],
+    'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json');
+  assert.ok(updates.snapshot().rows[0].available);
+  reply=null;
+  await updates.refresh();
+  assert.ok(updates.snapshot().offline);
+  await updates.install('all');
+  for (const version of ['1.2.3','1.2.3.4.5.6.7','0.0.1.26.1234567.1','../1']) {
+    reply=index({...asset,version});
+    await updates.refresh();
+    assert.ok(updates.snapshot().invalid);
+    await updates.install('all');
+  }
+  assert.deepEqual(calls,[]);
 });
