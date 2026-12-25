@@ -70,6 +70,7 @@ impl Fixture {
         assert_eq!(again[0]["installation_id"], row["installation_id"]);
         assert_eq!(again[0]["entry_path"], row["entry_path"]);
         assert_eq!(again[0]["kind"], row["kind"]);
+        assert_eq!(again[0]["version"], row["version"]);
         assert_eq!(again[0]["manual"], true);
     }
 }
@@ -455,7 +456,14 @@ fn altered_bin_wrong_owner_and_npx_cache_cannot_supply_an_entry() {
         assert!(f.find("kimi-code", &[], Some(&file)).is_empty());
     }
     let mut data = json!({"name":pkg, "bin":{"kimi":"dist/main.mjs"}});
-    for bad in ["", "2.1", "2.1.0-rc..2", "2.1.0+invalid/segment"] {
+    for bad in [
+        "",
+        "2.1",
+        "2.1.0-rc..2",
+        "2.1.0-rc_2",
+        "2.1.0+build_2",
+        "2.1.0+invalid/segment",
+    ] {
         data["version"] = json!(bad);
         put(&manifest, data.to_string());
         assert!(f.find("kimi-code", &[], Some(&file)).is_empty());
@@ -538,7 +546,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
         let modules = prefix.join("node_modules");
         let root = modules.join(pkg);
         let info = json!({
-            "name":pkg, "version":"1.2.3", "bin":{(id):bin},
+            "name":pkg, "version":"1.2.4", "bin":{(id):bin},
             "optionalDependencies":{(dep):"1.2.3"}
         });
         put(&root.join("package.json"), info.to_string());
@@ -564,7 +572,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             let rows = f.find(id, std::slice::from_ref(&prefix), None);
             if owner == dep && version == "1.2.3" && cpu == "x64" && os == "win32" {
                 f.expect(&rows, "npm", &file);
-                f.expect(&f.find(id, &[], Some(&shim)), "npm", &file);
+                assert_eq!(rows[0]["version"], version);
+                assert_eq!(rows[0]["version_source"], "package.json");
+                let selected = f.find(id, &[], Some(&shim));
+                f.expect(&selected, "npm", &file);
+                assert_eq!(selected[0]["version"], version);
                 assert_eq!(
                     Path::new(rows[0]["package_root"].as_str().unwrap()),
                     root.as_path()
@@ -597,7 +609,105 @@ fn opencode_postinstall_binary_and_copilot_node_fallback_are_revalidated() {
     put(&copilot.join("package.json"), legacy.to_string());
     let rows = f.find("opencode", std::slice::from_ref(&prefix), None);
     f.expect(&rows, "npm", &exe);
-    f.expect(&f.find("copilot", &[prefix], None), "npm", &index);
+    assert_eq!(rows[0]["version"], "1.2.3");
+    let rows = f.find("copilot", &[prefix], None);
+    f.expect(&rows, "npm", &index);
+    assert_eq!(rows[0]["version"], "0.0.420");
+}
+
+#[test]
+fn minimax_current_supersedes_only_the_same_prefix_and_preserves_direct_picks() {
+    let f = Fixture::new();
+    let prefix = f.path("~/.minimax-code");
+    let modules = prefix.join("node_modules");
+    let pkg = "@minimax-ai/code";
+    let npm = modules.join(pkg);
+    let npm_entry = npm.join("cli.js");
+    let dispatcher = prefix.join("mcode.cmd");
+    put(&dispatcher, "not executed");
+    package(&npm, pkg, "mcode", "cli.js");
+    let dirs = std::slice::from_ref(&prefix);
+    let original = f.find("minimax-code", dirs, None);
+    f.expect(&original, "npm", &npm_entry);
+
+    let managed = prefix.join("releases/1.2.3/node_modules").join(pkg);
+    let active = managed.join("cli.js");
+    package(&managed, pkg, "mcode", "cli.js");
+    let current = prefix.join("current");
+    put(&current, "1.2.3");
+    f.expect(
+        &f.find("minimax-code", dirs, None),
+        "managed_package",
+        &active,
+    );
+    f.expect(
+        &f.find("minimax-code", &[], Some(&dispatcher)),
+        "managed_package",
+        &active,
+    );
+    for picked in [npm_entry.clone(), npm.join("package.json")] {
+        let rows = f.find("minimax-code", &[], Some(&picked));
+        f.expect(&rows, "npm", &npm_entry);
+        assert_eq!(rows[0]["installation_id"], original[0]["installation_id"]);
+    }
+
+    let other = f.path("independent npm");
+    let other_root = other.join("node_modules").join(pkg);
+    package(&other_root, pkg, "mcode", "cli.js");
+    let rows = f.find("minimax-code", &[prefix.clone(), other], None);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (kind, path) in [
+        ("managed_package", active),
+        ("npm", other_root.join("cli.js")),
+    ] {
+        let row = rows.iter().find(|row| row["kind"] == kind).unwrap();
+        f.expect(std::slice::from_ref(row), kind, &path);
+    }
+
+    // A damaged pointer must not silently switch a dispatcher to the old npm copy.
+    put(&current, "1.2.4");
+    assert!(f.find("minimax-code", dirs, None).is_empty());
+    assert!(f.find("minimax-code", &[], Some(&dispatcher)).is_empty());
+    f.expect(
+        &f.find("minimax-code", &[], Some(&npm_entry)),
+        "npm",
+        &npm_entry,
+    );
+}
+
+#[test]
+fn minimax_configured_npm_prefix_and_local_bin_follow_the_current_release() {
+    for base in [
+        "${NPM_CONFIG_PREFIX}",
+        "${BUN_INSTALL}/install/global",
+        "custom",
+    ] {
+        let f = Fixture::new();
+        let prefix = f.path(base);
+        let modules = prefix.join("node_modules");
+        let pkg = "@minimax-ai/code";
+        package(&modules.join(pkg), pkg, "mcode", "cli.js");
+        let root = prefix.join("releases/1.2.3/node_modules").join(pkg);
+        package(&root, pkg, "mcode", "cli.js");
+        put(&prefix.join("current"), "1.2.3");
+        let mut dirs = Vec::new();
+        if base == "custom" {
+            let bin = modules.join(".bin");
+            let shim = bin.join("mcode.ps1");
+            put(&shim, "not executed");
+            f.expect(
+                &f.find("minimax-code", &[], Some(&shim)),
+                "managed_package",
+                &root.join("cli.js"),
+            );
+            dirs.push(bin);
+        }
+        f.expect(
+            &f.find("minimax-code", &dirs, None),
+            "managed_package",
+            &root.join("cli.js"),
+        );
+    }
 }
 
 #[test]
@@ -640,6 +750,19 @@ fn managed_minimax_follows_only_the_current_release() {
         assert!(f.find("minimax-code", &[], None).is_empty());
         assert!(f.find("minimax-code", &[], Some(&entry)).is_empty());
     }
+
+    // Matching directory and manifest text cannot validate an invalid version.
+    let key = "1.2.3-rc_1";
+    let root = prefix
+        .join(format!("releases/{key}/node_modules"))
+        .join(pkg);
+    let meta = json!({"name":pkg, "version":key, "bin":{"mcode":"cli.js"}});
+    put(&root.join("package.json"), meta.to_string());
+    let entry = root.join("cli.js");
+    put(&entry, "// not executed");
+    put(&current, key);
+    assert!(f.find("minimax-code", &[], None).is_empty());
+    assert!(f.find("minimax-code", &[], Some(&entry)).is_empty());
 }
 
 fn shortcut_bytes(target: &Path) -> Vec<u8> {

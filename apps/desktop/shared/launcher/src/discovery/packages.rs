@@ -8,10 +8,7 @@ use std::path::{Path, PathBuf};
 pub(super) fn version(value: &str) -> bool {
     let identifiers = |s: &str| {
         s.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
     };
     let mut build = value.splitn(2, '+');
@@ -69,11 +66,19 @@ fn selected_module(file: &Path, modules: &Path, source: &Value) -> bool {
         .filter_map(|key| source[*key].as_str())
         .any(|name| {
             let root = modules.join(name);
-            file.ancestors().skip(1).take(8).any(|p| same_path(p, &root))
+            file.ancestors()
+                .skip(1)
+                .take(8)
+                .any(|p| same_path(p, &root))
         })
 }
 
-fn platform_binary(scope: Scope<'_>, root: &Path, source: &Value, meta: &Value) -> Option<PathBuf> {
+fn platform_binary<'a>(
+    scope: Scope<'_>,
+    root: &Path,
+    source: &Value,
+    meta: &'a Value,
+) -> Option<(PathBuf, &'a str)> {
     let name = source["package"].as_str()?;
     let modules = root.ancestors().nth(Path::new(name).components().count())?;
     let nested = root.join("node_modules");
@@ -106,15 +111,22 @@ fn platform_binary(scope: Scope<'_>, root: &Path, source: &Value, meta: &Value) 
             if let Some(entry) = scope.owned_file(&platform, source["entry"].as_str()?)
                 && scope.console(&entry)
             {
-                return Some(entry);
+                // The exact pin was matched against this binary's own manifest.
+                return Some((entry, pin));
             }
         }
     }
     None
 }
 
-fn resolve(scope: Scope<'_>, root: &Path, source: &Value, meta: &Value) -> Option<PathBuf> {
+fn resolve<'a>(
+    scope: Scope<'_>,
+    root: &Path,
+    source: &Value,
+    meta: &'a Value,
+) -> Option<(PathBuf, &'a str)> {
     let bin = package_bin(meta, source)?;
+    let version = meta["version"].as_str()?;
     if source["platform_package"].is_string() {
         // Recent OpenCode packages install a PE at bin/opencode.exe. Other
         // wrappers delegate to a nested or hoisted platform-specific package.
@@ -122,7 +134,7 @@ fn resolve(scope: Scope<'_>, root: &Path, source: &Value, meta: &Value) -> Optio
             && let Some(entry) = scope.owned_file(root, bin)
             && scope.console(&entry)
         {
-            return Some(entry);
+            return Some((entry, version));
         }
         if let Some(entry) = platform_binary(scope, root, source, meta) {
             return Some(entry);
@@ -135,11 +147,11 @@ fn resolve(scope: Scope<'_>, root: &Path, source: &Value, meta: &Value) -> Optio
                 .is_some_and(|files| files.iter().any(|file| file == "index.js"))
             && scope.owned_file(root, bin).is_some()
         {
-            return scope.owned_file(root, "index.js");
+            return Some((scope.owned_file(root, "index.js")?, version));
         }
         return None;
     }
-    scope.owned_file(root, bin)
+    Some((scope.owned_file(root, bin)?, version))
 }
 
 fn shim_name<'a>(file: &'a Path, rule: &Value) -> Option<&'a str> {
@@ -160,6 +172,8 @@ fn shim_name<'a>(file: &'a Path, rule: &Value) -> Option<&'a str> {
     None
 }
 
+// The installer may append a repair identifier to the package version.
+// Only the version before that suffix is compared with the validated manifest.
 fn release_key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -171,6 +185,19 @@ fn release_key(value: &str) -> bool {
 }
 
 impl<P: DesktopPlatform> Scanner<'_, P> {
+    fn npm_modules(&self, dirs: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+        let configured = [
+            "${NPM_CONFIG_PREFIX}",
+            "${BUN_INSTALL}/install/global",
+            "~/.bun/install/global",
+        ]
+        .into_iter()
+        .map(self.location)
+        .filter(move |dir| self.scope.allows(dir))
+        .map(|dir| modules_root(&dir));
+        dirs.iter().map(|dir| modules_root(dir)).chain(configured)
+    }
+
     pub(super) fn session_package(&mut self, rule: &Value, source: &Value, dirs: &[PathBuf]) {
         let package = source["package"].as_str().unwrap();
         let shim = self.manual.and_then(|file| shim_name(file, rule));
@@ -197,21 +224,11 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 }
             }
         } else {
-            roots.extend(dirs.iter().map(|dir| modules_root(dir).join(package)));
-            for base in [
-                "${NPM_CONFIG_PREFIX}",
-                "${BUN_INSTALL}/install/global",
-                "~/.bun/install/global",
-            ] {
-                let prefix = (self.location)(base);
-                if self.scope.allows(&prefix) {
-                    roots.push(modules_root(&prefix).join(package));
-                }
-            }
+            roots.extend(self.npm_modules(dirs).map(|dir| dir.join(package)));
             if rule["agent_id"] == "minimax-code" {
                 for base in ["~/.minimax-code", "${MCODE_INSTALL_DIR}"] {
                     let prefix = (self.location)(base);
-                    if self.scope.missing_child(&prefix, "current") {
+                    if self.scope.allows(&prefix) {
                         roots.push(modules_root(&prefix).join(package));
                     }
                 }
@@ -220,7 +237,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         roots.sort();
         roots.dedup();
         for root in roots {
-            // A managed release must still be current when it is revalidated.
+            // Never reclassify a retained release as an npm installation.
             if rule["agent_id"] == "minimax-code"
                 && root.ancestors().nth(4).is_some_and(|p| same(p, "releases"))
             {
@@ -248,8 +265,16 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             if meta["version"] != version {
                 return;
             }
+        } else if rule["agent_id"] == "minimax-code"
+            && (self.manual.is_none() || shim.is_some())
+            && let Some(prefix) = root.ancestors().nth(3)
+            && !self.scope.missing_child(prefix, "current")
+        {
+            // A dispatcher or automatic scan follows this prefix's current
+            // pointer. A directly picked npm script or manifest stays pinned.
+            return;
         }
-        let Some(entry) = resolve(self.scope, root, source, &meta) else {
+        let Some((entry, version)) = resolve(self.scope, root, source, &meta) else {
             return;
         };
         if let Some(command) = shim {
@@ -267,12 +292,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             return;
         }
         let root: PathBuf = root.components().collect();
-        self.record(
-            rule,
-            source,
-            &entry,
-            Some((&root, meta["version"].as_str())),
-        );
+        self.record(rule, source, &entry, Some((&root, Some(version))));
     }
 
     fn managed(&mut self, rule: &Value, source: &Value, dirs: &[PathBuf], shim: Option<&str>) {
@@ -286,7 +306,10 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         let mut prefixes = Vec::new();
         if let Some(file) = self.manual {
             if shim.is_some() {
-                prefixes.extend(file.parent().map(Path::to_owned));
+                let Some(parent) = file.parent() else {
+                    return;
+                };
+                prefixes.extend(modules_root(parent).parent().map(Path::to_owned));
             } else {
                 prefixes.extend(
                     file.ancestors()
@@ -299,18 +322,32 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         } else {
             prefixes.push((self.location)(base));
             prefixes.push((self.location)("${MCODE_INSTALL_DIR}"));
-            prefixes.extend(
-                dirs.iter()
-                    .filter(|p| self.scope.is_file(&p.join("mcode.cmd")))
-                    .cloned(),
-            );
+            let package = source["package"].as_str().unwrap();
+            for modules in self.npm_modules(dirs) {
+                let Some(prefix) = modules.parent() else {
+                    continue;
+                };
+                if !self.scope.is_file(&prefix.join("current")) {
+                    continue;
+                }
+                // Only read a PATH directory's current file for MiniMax installs.
+                if self.scope.is_file(&prefix.join("mcode.cmd"))
+                    || self.scope.is_file(&prefix.join("mcode.ps1"))
+                    || self
+                        .scope
+                        .is_file(&modules.join(package).join("package.json"))
+                {
+                    prefixes.push(prefix.to_owned());
+                }
+            }
         }
         prefixes.sort();
         prefixes.dedup();
         for prefix in prefixes {
-            let Some(value) =
-                self.scope.owned_file(&prefix, "current")
-                    .and_then(|p| self.scope.bounded_text(&p, 256 * 1024))
+            let Some(value) = self
+                .scope
+                .owned_file(&prefix, "current")
+                .and_then(|p| self.scope.bounded_text(&p, 256 * 1024))
             else {
                 continue;
             };
