@@ -42,7 +42,9 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
   z-index: 2;
 }
 .show-sidebar svg { transform: scaleX(-1); }
-.workbench-stage:has(.show-sidebar:not([hidden])) .chat-topbar { padding-inline-start: 54px; }
+/* The layout already owns this state. Avoid scanning the transcript for
+   the sidebar trigger every time a history page enters the viewport. */
+.app-shell[data-sidebar="collapsed"]:not([data-layout="compact"]) .chat-topbar { padding-inline-start: 54px; }
 .conversation-pane { flex: 1; }
 .timeline-region[inert] { visibility: hidden; pointer-events: none; }
 .chat-stage { container: chat / size; }
