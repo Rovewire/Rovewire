@@ -63,7 +63,7 @@ export function createConversationView(rootEl, callbacks) {
     const minLevelsWidth = 144;
     // Measure relative to the pane so its entrance animation cancels out.
     const pane = rootEl.getBoundingClientRect();
-    const drillIn = pane.width < 500;
+    const drillIn = pane.width < 500 || bar.clientWidth < 390;
     const barEdge = bar.getBoundingClientRect().right;
     const edge = Math.min(drillIn ? barEdge : trigger.getBoundingClientRect().right, pane.right - gap);
     const roomRight = pane.right - edge - 2 * gap;
@@ -656,6 +656,27 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
+  function renderNotice(store) {
+    return store.notice
+      ? el(
+          'div',
+          { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
+          el('span', { class: 'composer-notice-text', text: store.notice.text }),
+          retryButton(store.notice),
+          el(
+            'button',
+            {
+              class: 'btn-ghost icon-only tiny',
+              type: 'button',
+              title: '关闭提示',
+              onclick: () => callbacks.onDismissNotice?.(),
+            },
+            closeIcon(12)
+          )
+        )
+      : null;
+  }
+
   let chipSignature, chipRow;
   function renderChips(session, store, attachedFiles) {
     const chipItems = [];
@@ -719,25 +740,6 @@ export function createConversationView(rootEl, callbacks) {
     const caps = session.capabilities || {};
     const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
 
-    const noticeBar = store.notice
-      ? el(
-          'div',
-          { class: `composer-notice is-${store.notice.kind}`, role: 'status' },
-          el('span', { class: 'composer-notice-text', text: store.notice.text }),
-          retryButton(store.notice),
-          el(
-            'button',
-            {
-              class: 'btn-ghost icon-only tiny',
-              type: 'button',
-              title: '关闭提示',
-              onclick: () => callbacks.onDismissNotice?.(),
-            },
-            closeIcon(12)
-          )
-        )
-      : null;
-
     const signature = !isReadOnly && (attachedFiles.length || store.claimedCommand) ? JSON.stringify([
       session.key, session.bindingId, session.viewId, session.epoch,
       session.mode, session.permissions?.current, session.features, session.capabilities?.operations?.['resource.read'],
@@ -752,7 +754,7 @@ export function createConversationView(rootEl, callbacks) {
       draftField = null;
       textareaEl = null;
       const label = session.occupancy === 'external_locked' ? '外部占用 · 只读' : '只读会话';
-      return el('div', { class: 'composer-shell' }, noticeBar,
+      return el('div', { class: 'composer-shell' },
         el('div', { class: 'composer-box is-readonly' },
           el('div', { class: 'composer-bar' },
             renderPermissionsControl(session, store),
@@ -844,19 +846,20 @@ export function createConversationView(rootEl, callbacks) {
       el(
         'div',
         { class: 'composer-bar-left' },
-        el(
+        attachments && el(
           'button',
           {
             id: 'attach-btn',
+            dataset: { running: String(isRunning) },
             'aria-label': uploadingHere ? '正在添加附件' : '添加附件',
             'aria-busy': String(uploadingHere),
             class: 'btn-ghost icon-only compact',
             type: 'button',
-            disabled: store.selectingSession || store.uploading || !attachments || isRunning ||
+            disabled: store.selectingSession || store.uploading || isRunning ||
               (!attachments.files && session.imageInputDisabled),
             title: isRunning ? '当前轮次结束后可添加附件'
               : session.imageInputDisabled ? (attachments?.files ? '添加普通文件，当前模型未启用图片输入' : IMAGE_INPUT_DISABLED)
-              : !attachments ? '此会话不支持附件' : store.uploading ? '文件送达中…'
+              : store.uploading ? '文件送达中…'
               : attachments.files ? '添加本地文件附件' : '添加 PNG、JPEG、GIF 或 WebP 图片',
             onclick: () => callbacks.onPickFiles?.(),
           },
@@ -882,7 +885,7 @@ export function createConversationView(rootEl, callbacks) {
     textareaEl = draftField.input;
     draftField.update({
       value: draftValue, hint, disabled: Boolean(store.selectingSession),
-      noticeBar, chipRow, bottomBar, queueActions,
+      chipRow, bottomBar, queueActions,
     });
     return draftField.shell;
   }
@@ -989,6 +992,7 @@ export function createConversationView(rootEl, callbacks) {
           el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
         pendingButton);
     dockStatus.replaceChildren(...[
+      renderNotice(store),
       renderOccupancyNotice(session, store),
       (ownershipNode.textContent || ownershipNode.querySelector('button, select')) && ownershipNode,
       renderQueueBar(session),

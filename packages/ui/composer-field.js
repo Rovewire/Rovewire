@@ -6,7 +6,7 @@ import { el, reveal } from './dom.js';
 export function createComposerField(callbacks) {
   let composing = false;
   let lastValue = '';
-  let actions, toolbar, chips, notice;
+  let actions, toolbar, chips;
   let frame = null;
   const nativeSizing = globalThis.CSS?.supports?.('field-sizing', 'content');
   const input = el('textarea', {
@@ -69,7 +69,7 @@ export function createComposerField(callbacks) {
   });
   observer.observe(input);
 
-  function update({ value, hint, disabled, noticeBar, chipRow, bottomBar, queueActions }) {
+  function update({ value, hint, disabled, chipRow, bottomBar, queueActions }) {
     input.disabled = box.inert = disabled;
     if (input.placeholder !== hint) {
       input.placeholder = input.dataset.hint = hint;
@@ -79,18 +79,16 @@ export function createComposerField(callbacks) {
       input.value = lastValue = value;
       resize();
     }
-    notice?.remove();
-    notice = noticeBar;
-    if (notice) box.before(notice);
-
     if (chips !== chipRow) {
       const count = chips?.childElementCount || 0;
       const position = chips?.scrollTop || 0;
+      const horizontal = chips?.scrollLeft || 0;
       chips?.remove();
       chips = chipRow;
       if (chips) {
         input.before(chips);
         if (position) chips.scrollTop = position;
+        if (horizontal) chips.scrollLeft = horizontal;
         if (chips.childElementCount > count) reveal(chips.lastElementChild, 'translateY(4px)', true);
         if (chips.childElementCount < count) reveal(chips, 'translateX(-4px)', true, .85);
       }

@@ -8,7 +8,7 @@
   height: var(--window-height, 100dvh);
   background: var(--surface-l0);
   isolation: isolate;
-  overflow: hidden;
+  overflow: clip;
 }
 .app-shell[data-sidebar="collapsed"] { --left-space: 0px; }
 .app-shell[data-context="docked"] { --right-space: var(--context-width); }
@@ -43,7 +43,7 @@
 .workbench-stage:has(.show-sidebar:not([hidden])) .chat-topbar { padding-inline-start: 54px; }
 .conversation-pane { flex: 1; }
 .timeline-region[inert] { visibility: hidden; pointer-events: none; }
-.chat-stage { container: chat / inline-size; }
+.chat-stage { container: chat / size; }
 .settings-page {
   inset-inline: 0;
   z-index: 6;

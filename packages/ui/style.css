@@ -213,6 +213,7 @@
 
 html, body {
   height: 100%;
+  overflow: hidden;
   margin: 0;
   padding: 0;
   background: var(--surface-l0);
@@ -489,7 +490,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   bottom: calc(100% + 8px);
   left: 0;
   right: 0;
-  max-height: min(260px, 40vh);
+  max-height: min(260px, 45cqh, calc(100cqh - 100% - 40px));
   overflow-y: auto;
 }
 
@@ -1096,20 +1097,23 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   position: absolute;
   inset: 0;
   overflow-y: auto;
-  padding: 18px var(--gutter) 26px;
+  padding-block: 18px 26px;
+  scrollbar-width: thin;
 }
 @container stage (width < 680px) {
   .chat-stage { --gutter: 24px; }
-  .turn-index:not([hidden]) { right: 2px; width: 21px; }
+  .timeline-region .turn-index:not([hidden]) { right: 2px; width: 21px; }
 }
 @container stage (width < 500px) {
   .chat-stage { --gutter: 16px; }
   .timeline-region .turn-index:not([hidden]) { right: 0; width: 16px; }
-  .timeline-region .turn-mark.is-current::before { width: 12px; }
+  .timeline-region .turn-mark[aria-current]::before { width: 12px; }
 }
 .timeline-column {
-  max-width: var(--reading-width);
-  margin: 0 auto;
+  /* Anchor both edges to the chat pane. A classic scrollbar takes space
+     from the end gutter, leaving the text and composer aligned. */
+  width: min(var(--reading-width), 100cqw - 2 * var(--gutter));
+  margin-inline-start: max(var(--gutter), (100cqw - var(--reading-width)) / 2);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1588,7 +1592,7 @@ button.media-tile.is-video { cursor: pointer; }
   transition: width var(--dur-tier1-in) var(--ease-tier1), opacity var(--dur-tier1-in) var(--ease-tier1);
 }
 .turn-mark:is(:hover, :focus-visible)::before { width: 16px; opacity: 1; }
-.turn-mark[aria-current]::before { width: 20px; color: var(--text-primary); opacity: 1; }
+.turn-mark[aria-current]::before { width: 18px; color: var(--text-primary); opacity: 1; }
 .turn-preview {
   position: absolute;
   right: 42px;
@@ -1850,7 +1854,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .composer-dock[inert] .composer-bar { opacity: .46; }
 .composer-column {
   max-height: 70vh;
-  max-height: min(70dvh, calc(var(--window-height, 100dvh) - 104px));
+  max-height: min(70cqh, calc(100cqh - 104px));
   max-width: var(--reading-width);
   margin: 0 auto;
   display: flex;
@@ -2049,8 +2053,9 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .composer-notice.is-warn { color: var(--warn); }
 .composer-notice.is-error { color: var(--danger); }
-.composer-shell > .composer-notice { border-color: transparent; }
-.composer-shell > .composer-notice :is(.btn-ghost, .btn-secondary) { flex: none; }
+.dock-status > .composer-notice { border-color: transparent; }
+.dock-status > .composer-notice :is(.btn-ghost, .btn-secondary) { flex: none; }
+.composer-dock-cards:has(.dock-status:empty):not(:has(.interaction-card)) { display: none; }
 
 /* External occupancy: actionable, calm, directly above the composer. */
 .occupancy-notice {
@@ -2119,7 +2124,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 
 .composer-chips {
   overflow-y: auto;
-  max-height: min(96px, 12dvh);
+  max-height: min(96px, 12cqh);
   padding-inline: 6px;
   display: flex;
   align-items: center;
@@ -2189,7 +2194,8 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   field-sizing: content;
   min-height: max(32px, 1.8em);
   max-height: min(260px, 28vh);
-  max-height: clamp(32px, 28dvh, min(260px, var(--window-height, 100dvh) * .24));
+  max-height: clamp(32px, 24cqh, 260px);
+  max-height: calc(2px + round(down, clamp(1lh, 24cqh, 258px), 1lh));
   overscroll-behavior: contain;
   border: none;
   outline: none;
@@ -2697,21 +2703,8 @@ button.md-file-ref:hover { background: var(--accent-soft); }
     padding-bottom: max(6px, env(safe-area-inset-bottom));
     --action-inset: 6px;
   }
-  .composer-column { max-height: 66dvh; gap: 4px; }
-  .composer-box { padding-top: 7px; gap: 3px; }
-  .composer-textarea { max-height: max(30px, 19dvh); }
-  .composer-dock-cards { gap: 4px; }
-  .composer-dock .composer-bar .btn-ghost.compact { min-height: 30px; height: 32px; }
   .queue-card { padding-block: 5px; }
   .queue-card-row { padding-block: 1px; }
-  /* Keep short-screen menus above the keyboard and the send row. */
-  .composer-dock .trigger-popover {
-    position: fixed;
-    left: calc(var(--left-space) + 16px);
-    bottom: 64px;
-    width: min(360px, calc(100vw - var(--left-space) - var(--right-space) - 32px));
-    max-height: min(230px, 56dvh);
-  }
 }
 
 /* ==========================================================================
@@ -3128,7 +3121,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 
 /* The action rail never scrolls with the text or pending cards. */
-.composer-host { flex: none; }
+.composer-host { flex: none; min-width: 0; container: editor / inline-size; }
 .composer-dock .composer-bar .btn-ghost.model-capsule {
   padding-inline: 7px;
   height: var(--action-size);
@@ -3165,7 +3158,7 @@ button, input, select, textarea { accent-color: var(--accent); }
   .chat-host-indicator { gap: 4px; }
   .chat-host-status { font-size: 12px; }
 }
-@container chat (width < 520px) {
+@container editor (width < 475px) {
   .composer-dock .composer-bar .model-chip-text { max-width: max(6em, 26cqw); }
   .composer-dock .composer-bar .model-chip-effort { display: none; }
   #permissions-selector-btn { min-width: 34px; }
@@ -3173,8 +3166,70 @@ button, input, select, textarea { accent-color: var(--accent); }
   #permissions-selector-btn svg:first-child { width: 17px; height: 17px; }
   #permissions-selector-btn .rw-chevron { display: none; }
   .composer-bar .model-thinking-group .model-capsule > .rw-icon:first-child { display: none; }
+}
+@container chat (width < 520px) {
   .chat-topbar { padding-inline: 8px 4px; }
   .chat-title { font-size: var(--ui-text); }
+}
+@container editor (width < 398px) {
+  .composer-bar #attach-btn[data-running="true"] { display: none; }
+  .composer-dock .composer-bar .btn-ghost.model-capsule { padding-inline: 4px; }
+  .composer-bar .model-thinking-group { flex-shrink: 1; }
+}
+/* The keyboard may shorten the visual viewport without changing dvh.
+   Reserve the action row and let attachments occupy one scrollable line. */
+@container chat (height <= 520px) {
+  .chat-topbar { height: 42px; }
+  .composer-dock {
+    --action-inset: 5px;
+    --action-size: 36px;
+    padding-block: 2px max(5px, env(safe-area-inset-bottom));
+  }
+  .composer-column { max-height: min(80cqh, calc(100cqh - 78px)); gap: 4px; }
+  .composer-box { padding-top: 6px; gap: 3px; }
+  .composer-textarea {
+    max-height: clamp(32px, calc(25cqh - 34px), 90px);
+    max-height: calc(2px + round(down, clamp(1lh, 25cqh - 34px, 88px), 1lh));
+  }
+  .composer-dock-cards { gap: 4px; }
+  .composer-dock .composer-bar .btn-ghost.compact { min-height: 32px; height: var(--action-size); }
+  .composer-chips {
+    max-height: 38px;
+    flex-wrap: nowrap;
+    overflow: auto hidden;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+    padding-block: 1px;
+  }
+  .composer-chip { flex: none; }
+  .composer-chip .media-file { padding-block: 2px; }
+  .composer-chip .media-tile.is-thumb { height: 34px; width: 60px; }
+  .composer-chip .remove-attachment { top: 50%; translate: 0 -50%; }
+  .composer-notice { padding-block: 3px; }
+  .composer-dock .trigger-popover { max-height: min(236px, calc(100cqh - 100% - 28px)); }
+}
+@container chat (height <= 260px) {
+  .chat-stage .chat-topbar { height: 38px; }
+  .composer-dock { --action-inset: 3px; --action-size: 34px; padding-block: 0 4px; }
+  .composer-column { max-height: calc(100cqh - 62px); gap: 2px; }
+  .composer-box { gap: 1px; padding-block: 2px; }
+  .composer-chips { max-height: 32px; padding-block: 0; }
+  .composer-textarea {
+    min-height: max(28px, 1.5em + 4px);
+    max-height: max(28px, 1.5em + 4px);
+    padding-block: 2px;
+    line-height: 1.5;
+  }
+}
+/* A landscape keyboard can leave less than two cards of vertical room.
+   Keep the pending question next to the draft when both can be read. */
+@container chat (height <= 300px) and (width >= 540px) {
+  .composer-column { flex-direction: row; gap: 8px; }
+  .composer-dock-cards { min-width: 0; flex: 1 1 228px; }
+  .composer-host { flex: 2 0 288px; align-self: end; }
+  .composer-dock-cards .interaction-card { padding: 7px 9px; }
+  .composer-dock-cards .interaction-actions { gap: 4px; }
+  .composer-dock-cards .interaction-actions button { padding-inline: 8px; }
 }
 @media (max-width: 480px) {
   .drawer-tabs { padding-inline: 8px; gap: 2px; }
@@ -3215,13 +3270,10 @@ button, input, select, textarea { accent-color: var(--accent); }
   .question-block legend { padding-block: 0 4px; }
   .question-option { padding-block: 6px; }
   .answer-row { margin-top: 4px; }
-  .composer-column { max-height: min(66dvh, calc(100dvh - 102px)); }
   .composer-dock .composer-bar .model-chip-text { max-width: 112px; }
 }
 @media (max-height: 320px) {
   .composer-dock { padding-top: 0; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
-  .composer-column { max-height: calc(100dvh - 90px); }
-  .composer-textarea { max-height: 54px; }
   .composer-notice { padding-block: 2px; }
   .question-block:has(.question-option) { display: flex; flex-flow: row wrap; gap: 2px; }
   .answer-row, .question-detail { flex-basis: 100%; }
