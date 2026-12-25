@@ -19,9 +19,10 @@ export function createSidebarList(scroller, label, renderRow) {
   let version;
   let frame;
   let range;
+  let measuredTrack;
 
   const indexOf = node => Number(node?.closest('.sidebar-entry')?.dataset.index ?? -1);
-  const size = () => root.offsetHeight / rows.length || 34;
+  const size = () => (rows.length && root.offsetHeight / rows.length) || 34;
 
   function draw(force = false) {
     const [first, last] = rows.length <= eagerLimit ? [0, rows.length]
@@ -70,17 +71,45 @@ export function createSidebarList(scroller, label, renderRow) {
     });
   }
   scroller.addEventListener('scroll', schedule, { passive: true });
-  const observer = new ResizeObserver(schedule);
+  const observer = new ResizeObserver(entries => {
+    const height = entries.find(entry => entry.target === root)?.contentRect.height;
+    if (height && rows.length) {
+      const track = height / rows.length;
+      // Density changes and compact touch targets resize every row. Keep the
+      // same row at the same fractional offset instead of keeping raw pixels.
+      if (measuredTrack && Math.abs(track - measuredTrack) > .1) {
+        const offset = scroller.scrollTop - root.offsetTop;
+        if (offset > 0) scroller.scrollTop = root.offsetTop + offset * track / measuredTrack;
+      }
+      measuredTrack = track;
+    }
+    schedule();
+  });
   observer.observe(scroller);
   observer.observe(root);
 
-  function update(nextRows, nextVersion, scrollTop) {
+  function update(nextRows, nextVersion, position) {
     const changed = rows !== nextRows || version !== nextVersion;
-    if (!changed && scrollTop == null) return;
+    if (!changed && position == null) return;
+    let anchoredTop;
+    if (position == null && rows !== nextRows && scroller.scrollTop > 0) {
+      const track = size();
+      const first = Math.floor((scroller.scrollTop - root.offsetTop) / track);
+      const key = rows[first]?.key;
+      // A newly running session can move an entire directory above the user.
+      if (first > 0 && key && key !== nextRows[first]?.key) {
+        const next = nextRows.findIndex(row => row.key === key);
+        if (next >= 0) anchoredTop = scroller.scrollTop + (next - first) * track;
+      }
+    }
     if (rows.length !== nextRows.length) root.style.setProperty('--rows', nextRows.length);
     rows = nextRows;
     version = nextVersion;
-    if (scrollTop != null) scroller.scrollTop = scrollTop;
+    if (!rows.length) measuredTrack = null;
+    if (position != null) {
+      if (position) measuredTrack = size();
+      scroller.scrollTop = position ? position * measuredTrack : 0;
+    } else if (anchoredTop != null) scroller.scrollTop = anchoredTop;
     draw(changed);
   }
 
@@ -102,5 +131,9 @@ export function createSidebarList(scroller, label, renderRow) {
     }
   }
 
-  return { root, update, focus, find, indexOf, get rows() { return rows; } };
+  return {
+    root, update, focus, find, indexOf,
+    get rows() { return rows; },
+    get position() { return scroller.scrollTop / size(); },
+  };
 }

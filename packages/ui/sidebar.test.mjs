@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { visibleRange } from './sidebar-list.js';
+import { createSidebarList, visibleRange } from './sidebar-list.js';
 import { createSidebarView } from './sidebar-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { useFakeDom } from './test-dom.mjs';
@@ -130,6 +130,51 @@ test('virtual windows keep the whole viewport mounted at each density and clamp 
       assert.ok(last >= Math.min(count, Math.ceil((offset + 450) / rowSize)));
     }
   }
+});
+
+test('list anchors follow new activity, density changes and restored positions across window sizes', t => {
+  const { root, doc } = useFakeDom(t);
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+  };
+  const list = createSidebarList(root, '会话', () => doc.createElement('button'));
+  root.append(list.root);
+  const rows = Array.from({ length: 16 }, (_, key) => ({ key: String(key) }));
+  const measure = track => {
+    list.root.offsetHeight = list.rows.length * track;
+    resize([{ target: list.root, contentRect: { height: list.root.offsetHeight } }]);
+  };
+  list.update(rows);
+  measure(32);
+  root.scrollTop = 6.5 * 32;
+  const prioritized = [rows[15], ...rows.slice(0, 15)];
+  list.update(prioritized);
+  assert.equal(list.position, 7.5, 'new activity above the viewport should not move the visible row');
+  assert.equal(list.rows[Math.floor(list.position)].key, '6');
+  measure(44);
+  assert.equal(root.scrollTop, 7.5 * 44);
+  const saved = list.position;
+  list.update(rows, null, 0);
+  measure(28);
+  list.update(prioritized, null, saved);
+  assert.equal(root.scrollTop, 7.5 * 28);
+});
+
+test('sidebar controls group new and search actions while offline status stays readable without management links', t => {
+  const { root } = useFakeDom(t);
+  const store = catalogStore();
+  store.sseConnected = true;
+  const sidebar = createSidebarView(root, { onConnections() {} });
+  sidebar.render(store);
+  assert.ok(root.querySelector('.sidebar-commands #new-session-btn'));
+  assert.ok(root.querySelector('.sidebar-commands #search-btn'));
+  assert.equal(root.querySelector('#sidebar-agents-btn'), null);
+  assert.equal(root.querySelector('button.sidebar-status'), null);
+  store.status.agents.pi.connected = false;
+  sidebar.render(store);
+  assert.match(root.querySelector('.sidebar-status').textContent, /部分 Agent 离线/);
 });
 
 test('a large live catalog bounds mounted rows while keyboard navigation can reach both ends', t => {

@@ -713,7 +713,7 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
     folder.update(options, store.newWorkspaceKey, disabled, allowAdd);
     const choices = hosts.map(host => {
       const { workspaceId, reason } = launchTarget(current, host);
-      const hint = reason || host.catalogModel || (host.credentials !== null && store.status?.model) || '已连接';
+      const hint = reason || host.catalogModel || (host.credentials !== null && store.status?.model) || '';
       return { host: host.host, label: host.label, workspaceId, hint };
     });
     const version = JSON.stringify([disabled, choices]);
@@ -722,13 +722,13 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
       const focused = hostsList.querySelector('button:focus')?.dataset.host;
       hostsList.replaceChildren(...choices.map(({ host, label, workspaceId, hint }) => el('button', {
         class: 'launch-host', type: 'button', 'data-host': host,
-        title: hint, disabled: !workspaceId || disabled,
+        title: hint || label, disabled: !workspaceId || disabled,
         onclick: () => callbacks.onCreateSession(host, workspaceId),
       },
       agentIcon(label || host, 21),
       el('span', { class: 'launch-details' },
         el('strong', { text: label }),
-        el('span', { text: hint })
+        hint && el('span', { text: hint })
       ),
       workspaceId && chevronIcon(16))));
       if (!hosts.length) hostsList.append(el('div', { class: 'launch-message', text: '尚未发现可用的 Agent' }));

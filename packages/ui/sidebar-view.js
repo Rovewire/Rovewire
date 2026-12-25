@@ -16,7 +16,6 @@ import {
   filterIcon,
   fileTypeIcon,
   folderIcon,
-  modelIcon,
   moreIcon,
   plusIcon,
   refreshIcon,
@@ -35,11 +34,11 @@ import {
   workbenchHint,
 } from './state.js';
 
-const scrollKey = 'rw_sidebar_scroll_v1';
+const scrollKey = 'rw_sidebar_position_v1';
 
 export function createSidebarView(rootEl, callbacks) {
   const project = createSidebarProjection();
-  const searchProject = createSidebarProjection();
+  let searchProject = createSidebarProjection();
   let currentStore;
   let actionAnchor;
   let hosts;
@@ -60,14 +59,14 @@ export function createSidebarView(rootEl, callbacks) {
     onkeydown: event => navigate(event, list),
   });
   const list = createSidebarList(listScrollEl, '会话列表', row => row.item
-    ? renderSessionRow(row.item) : renderGroup(row.group, row.closed));
+    ? renderSessionRow(row.item, false, row.depth > 0) : renderGroup(row.group, row.closed));
   const notices = el('div', { class: 'sidebar-notices' });
   const pagination = el('div', { class: 'sidebar-more-wrap' });
   listScrollEl.append(notices, list.root, pagination);
 
   function saveScroll() {
     if (!scrollScope || !listScrollEl.clientHeight) return;
-    positions.set(scrollScope, listScrollEl.scrollTop);
+    positions.set(scrollScope, list.position);
     saveStorageJson(scrollKey, Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])));
   }
   listScrollEl.addEventListener('scrollend', saveScroll);
@@ -138,10 +137,10 @@ export function createSidebarView(rootEl, callbacks) {
     oncompositionend: () => renderResults(true),
   });
   const searchButton = el('button', {
-    id: 'search-btn', class: 'btn-ghost icon-only compact', type: 'button',
+    id: 'search-btn', class: 'btn-ghost sidebar-search-btn', type: 'button',
     title: '搜索会话 (Ctrl / ⌘ K)', 'aria-label': '搜索会话', 'aria-haspopup': 'dialog',
     'aria-controls': 'session-search', 'aria-keyshortcuts': 'Control+k Meta+k', onclick: () => toggleSearch(true),
-  }, searchIcon(19));
+  }, searchIcon(17), '搜索');
   const collapse = callbacks.onToggleSidebar && el('button', {
     id: 'sidebar-collapse-btn', class: 'btn-ghost icon-only compact', type: 'button',
     title: '收起侧栏 (Ctrl / ⌘ B)', 'aria-label': '收起侧栏', 'aria-keyshortcuts': 'Control+b Meta+b',
@@ -155,7 +154,7 @@ export function createSidebarView(rootEl, callbacks) {
   const filterWrap = el('div', { class: 'sidebar-filter-wrap' }, filterButton);
   const brandRow = el('div', { class: 'sidebar-brand-row' },
     el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 122, height: 32 }),
-    filterWrap, searchButton, collapse);
+    filterWrap, collapse);
   const header = el('div', { class: 'sidebar-top' }, brandRow);
   const searchStatus = el('div', { class: 'search-summary', role: 'status' });
   const results = el('div', { class: 'search-results' });
@@ -168,6 +167,13 @@ export function createSidebarView(rootEl, callbacks) {
   const searchDialog = el('dialog', {
     id: 'session-search', class: 'session-search', 'aria-label': '搜索会话',
     onclick: event => { if (event.target === searchDialog) toggleSearch(false); },
+    onclose: () => {
+      if (searchDialog.open) return;
+      searchGroups = null;
+      searchProject = createSidebarProjection();
+      searchList.update([], null);
+      searchMore.replaceChildren();
+    },
     onkeydown: event => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== 'Escape') return navigate(event, searchList);
@@ -230,14 +236,12 @@ export function createSidebarView(rootEl, callbacks) {
     },
   }, plusIcon(17), el('span', { text: '新建会话' }));
 
-  const agentCount = el('span', { class: 'sidebar-agent-count' });
-  const manageAgents = el('button', {
-    id: 'sidebar-agents-btn', class: 'btn-ghost sidebar-agents-btn', type: 'button',
-    onclick: callbacks.onConnections,
-  }, modelIcon(17), 'Agent 与连接', agentCount);
   const shortcuts = el('div', { class: 'activity-shortcuts' });
   const collectionTitle = el('span', { class: 'sidebar-collection-title' });
-  header.append(newButton, manageAgents, el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts));
+
+  header.append(
+    el('div', { class: 'sidebar-commands' }, newButton, searchButton),
+    el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts));
 
   let launchGroupId;
   const launcher = createSessionLauncher(callbacks);
@@ -479,7 +483,7 @@ export function createSidebarView(rootEl, callbacks) {
 
   rootEl.addEventListener('contextmenu', event => {
     if (event.defaultPrevented || !event.target.matches(
-      '.sidebar, .sidebar-top, .sidebar-brand-row, ' +
+      '.sidebar, .sidebar-top, .sidebar-brand-row, .sidebar-commands, ' +
       '.sidebar-scroll, .sidebar-empty, .sidebar-collection, .sidebar-notices, .sidebar-list, ' +
       '.activity-shortcuts, .sidebar-more-wrap, .sidebar-footer'
     )) return;
@@ -569,7 +573,7 @@ export function createSidebarView(rootEl, callbacks) {
     return time && el('span', { class: 'session-time', text: time, dataset: { time: item.lastActivity } });
   }
 
-  function renderSessionRow(item, search = false) {
+  function renderSessionRow(item, search = false, nested = false) {
     const store = currentStore;
     const isActive = Boolean(item.boundKey && item.boundKey === store.activeKey);
     const trailing = rowStatus(item, isActive);
@@ -594,7 +598,8 @@ export function createSidebarView(rootEl, callbacks) {
           callbacks.onSelectSession?.(item);
         },
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
+      nested ? el('span', { class: 'sr-only', text: label })
+        : el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
       el(
         'span',
         { class: 'session-row-main' },
@@ -638,16 +643,11 @@ export function createSidebarView(rootEl, callbacks) {
     id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
     'aria-controls': 'settings-root', onclick: callbacks.onToggleSettings,
   }, settingsIcon(18), '设置');
-  const statusButton = el('button', {
-    id: 'sidebar-status-btn', class: 'btn-ghost sidebar-status-btn', type: 'button',
-    'aria-label': '连接与诊断',
-    onclick: event => callbacks.onToggleDiagnostics?.('overview', event.currentTarget.id),
-  });
-
-  const footer = el('div', { class: 'sidebar-footer' }, statusButton,
+  const connection = el('div', { class: 'sidebar-status', role: 'status' });
+  const footer = el('div', { class: 'sidebar-footer' }, connection,
     el('div', { class: 'settings-access', role: 'group', 'aria-label': '设置' }, settings, quick.trigger), quick.panel);
   rootEl.append(header, listScrollEl, footer);
-  let lastEnvironment;
+  let lastEnvironment, lastWarning;
   function renderFooter(store, entries) {
     const online = entries.filter(host => host.connected).length;
     const warning = !store.sseConnected ? '正在重连' : !entries.length ? '暂无接入'
@@ -655,14 +655,11 @@ export function createSidebarView(rootEl, callbacks) {
     const environment = store.catalog?.environment || store.status?.environment || '本机';
     const label = warning || environment;
     settings.setAttribute('aria-expanded', String(store.settingsOpen));
-    manageAgents.hidden = !store.status?.connections || !callbacks.onConnections;
-    manageAgents.disabled = !store.sseConnected || !store.status?.ready;
-    const total = entries.length ? online + '/' + entries.length : '';
-    if (agentCount.textContent !== total) agentCount.textContent = total;
-    if (lastEnvironment !== label) {
-      lastEnvironment = label;
-      statusButton.title = label + ' · 连接与诊断';
-      statusButton.replaceChildren(el('span', { class: 'status-dot ' + (warning ? 'is-warn' : 'is-good') }),
+    if (lastEnvironment !== environment || lastWarning !== warning) {
+      lastEnvironment = environment;
+      lastWarning = warning;
+      connection.title = warning ? environment + ' · ' + warning : environment;
+      connection.replaceChildren(el('span', { class: 'status-dot ' + (warning ? 'is-warn' : 'is-good') }),
         el('span', { class: 'sidebar-environment', text: label }));
     }
     quick.render(store);
@@ -827,8 +824,10 @@ export function createSidebarView(rootEl, callbacks) {
       const picker = launchDialog.querySelector(':popover-open');
       if (picker) picker.hidePopover();
       else if (!launcher.goBack()) callbacks.onClosePopovers();
-    } else if (currentStore?.filterPopoverOpen) callbacks.onClosePopovers();
-    else return false;
+    } else if (currentStore?.filterPopoverOpen) {
+      callbacks.onClosePopovers();
+      filterButton.focus({ preventScroll: true });
+    } else return false;
     return true;
   }
 
