@@ -12,7 +12,9 @@ export function visibleRange(count, offset, height, rowSize) {
   return [first, last];
 }
 
-export function createSidebarList(scroller, label, renderRow) {
+// Headers return a node. Session rows can return { element, update } so the
+// list can retain a button while its binding, state or title changes.
+export function createSidebarList(scroller, label, renderRow, prefix) {
   const root = el('div', { class: 'sidebar-list', role: 'list', 'aria-label': label });
   const mounted = new Map();
   let rows = [];
@@ -20,13 +22,17 @@ export function createSidebarList(scroller, label, renderRow) {
   let frame;
   let range;
   let measuredTrack;
+  let viewport;
 
   const indexOf = node => Number(node?.closest('.sidebar-entry')?.dataset.index ?? -1);
   const size = () => (rows.length && root.offsetHeight / rows.length) || 34;
+  function measure() {
+    return viewport ??= { offset: scroller.scrollTop - root.offsetTop, height: scroller.clientHeight, track: size() };
+  }
 
   function draw(force = false) {
-    const [first, last] = rows.length <= eagerLimit ? [0, rows.length]
-      : visibleRange(rows.length, scroller.scrollTop - root.offsetTop, scroller.clientHeight, size());
+    const box = rows.length > eagerLimit && measure();
+    const [first, last] = box ? visibleRange(rows.length, box.offset, box.height, box.track) : [0, rows.length];
     if (!force && range && range[0] === first && range[1] === last) return;
     range = [first, last];
 
@@ -35,29 +41,53 @@ export function createSidebarList(scroller, label, renderRow) {
     const index = root.contains(focused) ? indexOf(focused) : -1;
     const focusKey = mounted.get(index)?.key;
     const pinned = focusKey && force ? rows.findIndex(row => row.key === focusKey) : index;
+    // Only reuse departing session rows within this scroll frame. No cache
+    // of offscreen names, menus or listeners survives the draw.
+    const spares = new Map();
     for (const [i, entry] of mounted) {
-      if (force || (i !== pinned && (i < first || i >= last))) {
-        entry.node.remove();
-        mounted.delete(i);
+      if (i === pinned || (i >= first && i < last)) {
+        if (!force) continue;
+        if (entry.key === rows[i].key && entry.update?.(rows[i])) {
+          if (entry.node.getAttribute('aria-setsize') !== String(rows.length)) {
+            entry.node.setAttribute('aria-setsize', rows.length);
+          }
+          continue;
+        }
+      } else if (!force && entry.update && rows[i].item) {
+        const host = rows[i].item.host;
+        if (!spares.has(host)) spares.set(host, []);
+        spares.get(host).push(entry);
       }
+      entry.node.remove();
+      mounted.delete(i);
     }
     function mount(i) {
       if (mounted.has(i)) return;
       const row = rows[i];
-      const node = el('div', {
-        class: 'sidebar-entry', role: 'listitem', 'aria-posinset': i + 1, 'aria-setsize': rows.length,
-        dataset: { index: i, depth: row.depth },
-      }, renderRow(row));
+      let entry = row.item && spares.get(row.item.host)?.pop();
+      if (!entry?.update(row)) {
+        const view = renderRow(row);
+        const node = el('div', {
+          class: 'sidebar-entry', role: 'listitem', 'aria-setsize': rows.length, dataset: { depth: row.depth },
+        }, view.element || view);
+        entry = { node, update: view.update };
+      }
+      const { node } = entry;
+      node.dataset.index = String(i);
+      node.setAttribute('aria-posinset', i + 1);
       node.style.setProperty('--index', i);
-      mounted.set(i, { node, key: row.key });
+      entry.key = row.key;
+      mounted.set(i, entry);
       const next = mounted.get(i + 1)?.node || (pinned > i ? mounted.get(pinned)?.node : null);
       if (next) next.before(node);
+      else if (i < first && mounted.has(first)) mounted.get(first).node.before(node);
       else root.append(node);
     }
-    if (pinned >= 0) mount(pinned);
+    if (pinned >= last) mount(pinned);
     for (let i = last - 1; i >= first; i--) mount(i);
+    if (pinned >= 0 && pinned < first) mount(pinned);
 
-    if (force && pinned >= 0) {
+    if (force && pinned >= 0 && !root.contains(focused)) {
       const selector = focused.matches('.session-more, .workspace-create') ? '.session-more, .workspace-create'
         : '.session-row, .dir-group-head';
       mounted.get(pinned)?.node.querySelector(selector)?.focus({ preventScroll: true });
@@ -65,6 +95,7 @@ export function createSidebarList(scroller, label, renderRow) {
   }
 
   function schedule() {
+    viewport = null;
     if (!frame && rows.length > eagerLimit) frame = requestAnimationFrame(() => {
       frame = null;
       draw();
@@ -87,12 +118,15 @@ export function createSidebarList(scroller, label, renderRow) {
   });
   observer.observe(scroller);
   observer.observe(root);
+  // A notice can move the list without resizing its rows or the scroll box.
+  if (prefix) observer.observe(prefix);
 
   function update(nextRows, nextVersion, position) {
     const changed = rows !== nextRows || version !== nextVersion;
     if (!changed && position == null) return;
     let anchoredTop;
-    if (position == null && rows !== nextRows && scroller.scrollTop > 0) {
+    if (position == null && rows !== nextRows && rows.length &&
+        rows.some((row, i) => row.key !== nextRows[i]?.key) && scroller.scrollTop > 0) {
       const track = size();
       const first = Math.floor((scroller.scrollTop - root.offsetTop) / track);
       const key = rows[first]?.key;
@@ -102,14 +136,22 @@ export function createSidebarList(scroller, label, renderRow) {
         if (next >= 0) anchoredTop = scroller.scrollTop + (next - first) * track;
       }
     }
-    if (rows.length !== nextRows.length) root.style.setProperty('--rows', nextRows.length);
+    const hadRows = rows.length > 0;
+    if (rows.length !== nextRows.length) {
+      viewport = null;
+      root.style.setProperty('--rows', nextRows.length);
+    }
     rows = nextRows;
     version = nextVersion;
     if (!rows.length) measuredTrack = null;
-    if (position != null) {
+    if (position != null && (position || hadRows)) {
+      viewport = null;
       if (position) measuredTrack = size();
       scroller.scrollTop = position ? position * measuredTrack : 0;
-    } else if (anchoredTop != null) scroller.scrollTop = anchoredTop;
+    } else if (anchoredTop != null) {
+      viewport = null;
+      scroller.scrollTop = anchoredTop;
+    }
     draw(changed);
   }
 
@@ -117,12 +159,11 @@ export function createSidebarList(scroller, label, renderRow) {
   // only on selection, without taking keyboard focus from the conversation.
   function reveal(index) {
     if (!rows[index]) return;
-    const height = scroller.clientHeight;
-    const track = size();
-    const top = root.offsetTop + index * track;
-    const offset = top - scroller.scrollTop;
+    const { height, track, offset: start } = measure();
+    const offset = index * track - start;
     if (height && (offset < 0 || offset + track > height)) {
-      scroller.scrollTop = Math.max(0, top - (height - track) / 2);
+      viewport = null;
+      scroller.scrollTop = Math.max(0, root.offsetTop + index * track - (height - track) / 2);
       draw();
     }
     return mounted.get(index)?.node;
@@ -131,6 +172,7 @@ export function createSidebarList(scroller, label, renderRow) {
   function focus(index) {
     if (!rows[index]) return;
     if (!mounted.has(index)) {
+      viewport = null;
       scroller.scrollTop = root.offsetTop + size() * index;
       draw();
     }

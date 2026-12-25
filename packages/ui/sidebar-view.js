@@ -58,9 +58,9 @@ export function createSidebarView(rootEl, callbacks) {
     class: 'sidebar-scroll', onscroll: positionActions,
     onkeydown: event => navigate(event, list),
   });
-  const list = createSidebarList(listScrollEl, '会话列表', row => row.item
-    ? renderSessionRow(row.item, false, row.depth > 0) : renderGroup(row.group, row.closed));
   const notices = el('div', { class: 'sidebar-notices' });
+  const list = createSidebarList(listScrollEl, '会话列表', row => row.item
+    ? renderSessionRow(row) : renderGroup(row.group, row.closed), notices);
   const pagination = el('div', { class: 'sidebar-more-wrap' });
   listScrollEl.append(notices, list.root, pagination);
 
@@ -98,7 +98,6 @@ export function createSidebarView(rootEl, callbacks) {
     if (target === searchList && up) searchInput.focus();
   }
 
-  const rowKeys = new WeakMap();
   const actions = el('div', {
     id: 'session-actions', class: 'popover-panel session-actions', role: 'group', popover: 'auto', tabindex: '-1',
     'aria-label': '会话操作', onclick: event => event.stopPropagation(),
@@ -158,10 +157,10 @@ export function createSidebarView(rootEl, callbacks) {
   const header = el('div', { class: 'sidebar-top' }, brandRow);
   const searchStatus = el('div', { class: 'search-summary', role: 'status' });
   const results = el('div', { class: 'search-results' });
-  const searchList = createSidebarList(results, '搜索结果', ({ item, group }) => item
-    ? renderSessionRow(item, true)
-    : el('h3', { class: 'search-folder', title: group.fullPath || group.name },
-      folderIcon(15), el('span', { text: group.name })));
+  const searchList = createSidebarList(results, '搜索结果', row => row.item
+    ? renderSessionRow(row, true)
+    : el('h3', { class: 'search-folder', title: row.group.fullPath || row.group.name },
+      folderIcon(15), el('span', { text: row.group.name })));
   const searchMore = el('div', { class: 'sidebar-more-wrap' });
   results.append(searchList.root, searchMore);
   const searchDialog = el('dialog', {
@@ -382,13 +381,12 @@ export function createSidebarView(rootEl, callbacks) {
 
   function showRowActions(trigger, item, store, { point, restoreRow } = {}) {
     detachActionTrigger();
-    actionAnchor = { trigger, key: rowKeys.get(trigger), point, restoreRow };
+    actionAnchor = { trigger, key: sessionRowKey(item), point, restoreRow };
     trigger.popoverTargetElement = actions;
     trigger.setAttribute('aria-expanded', 'true');
     const active = Boolean(item.boundKey && item.boundKey === store.activeKey);
     const host = hosts.get(item.host);
-    const ready = store.sseConnected && gatewayReady(store.status) && host?.connected &&
-      (!active || store.bindingReady) && !store.selectingSession;
+    const ready = enabled(item) && (!active || store.bindingReady) && !store.selectingSession;
     const directory = directories.get(item.groupKey);
     const { workspaceId } = launchTarget(directory, host);
     const action = (icon, title, run) => actionButton(icon, title, run, !ready);
@@ -549,7 +547,7 @@ export function createSidebarView(rootEl, callbacks) {
       (!item.hostRef || item.hostRef === agent.hostRef);
   }
 
-  function rowStatus(item, active) {
+  function rowStatus(item, active, previous) {
     if (item.awaiting) {
       return el('span', { class: 'session-trailing is-awaiting', title: '等待你处理' },
         el('span', { class: 'status-dot is-warn' }), el('span', { class: 'sr-only', text: '待处理' }),
@@ -572,6 +570,11 @@ export function createSidebarView(rootEl, callbacks) {
         failed ? alertIcon(15) : checkIcon(15), el('span', { class: 'sr-only', text: title }));
     }
     const time = formatRelativeTime(item.lastActivity);
+    if (time && previous?.className === 'session-time') {
+      if (previous.textContent !== time) previous.textContent = time;
+      if (previous.dataset.time !== String(item.lastActivity)) previous.dataset.time = String(item.lastActivity);
+      return previous;
+    }
     return time && el('span', { class: 'session-time', text: time, dataset: { time: item.lastActivity } });
   }
 
@@ -583,45 +586,65 @@ export function createSidebarView(rootEl, callbacks) {
       item.host === session.host && item.hostRef === session.hostRef && item.workspaceId === session.workspaceId);
   }
 
-  function renderSessionRow(item, search = false, nested = false) {
-    const store = currentStore;
-    const isActive = activeRow(item);
-    const trailing = rowStatus(item, isActive);
-    const label = hostLabel(item.host, store.status);
-    const name = [item.displayTitle, item.displayHint].filter(Boolean).join(' ');
+  function renderSessionRow(initial, search = false) {
+    const { host } = initial.item;
+    const depth = initial.depth;
+    const label = hostLabel(host, currentStore.status);
+    const title = el('span', { class: 'session-row-title' });
+    const main = el('span', { class: 'session-row-main' });
+    let item, trailing, more;
     const row = el(
       'button',
       {
-        class: [
-          'session-row',
-          isActive ? 'is-active' : '',
-          item.isReadOnly ? 'is-readonly' : '',
-        ].filter(Boolean).join(' '),
-        type: 'button',
-        disabled: !enabled(item),
-        'aria-current': isActive ? 'true' : null,
-        'data-host': item.host,
-        'data-mode': item.mode,
-        title: [`${label} · ${name}${item.isReadOnly ? '（外部只读）' : ''}`, forkOriginLabel(item)].filter(Boolean).join(' · '),
+        class: 'session-row', type: 'button', 'data-host': host,
         onclick: () => {
           if (search) toggleSearch(false);
           callbacks.onSelectSession?.(item);
         },
       },
-      nested ? el('span', { class: 'sr-only', text: label })
+      !search && depth > 0 ? el('span', { class: 'sr-only', text: label })
         : el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
-      el(
-        'span',
-        { class: 'session-row-main' },
-        el('span', { class: 'session-row-title', text: item.displayTitle }),
-        item.displayHint && el('span', { class: 'session-hint', text: item.displayHint }),
-        item.hasDraft ? el('span', { class: 'session-draft-dot', title: '有未发送草稿' }) : null
-      ),
-      search && el('span', { class: 'search-host', text: label, title: label }),
-      trailing
+      main, search && el('span', { class: 'search-host', text: label, title: label })
     );
-    rowKeys.set(row, sessionRowKey(item));
-    if (search) return row;
+
+    // Keep the Agent mark and event listeners. Every action reads the latest
+    // binding, including when a catalog response replaces a native handle.
+    function update(entry) {
+      const next = entry.item;
+      if (!next || entry.depth !== depth || next.host !== host || hostLabel(host, currentStore.status) !== label) return false;
+      if (more && actionAnchor?.trigger === more && actionAnchor.key !== entry.key) return false;
+      if (item && !row.isConnected && row.lastElementChild?.className === 'rw-ripple') return false;
+      const active = activeRow(next);
+      const name = [next.displayTitle, next.displayHint].filter(Boolean).join(' ');
+      const tooltip = [label + ' · ' + name + (next.isReadOnly ? '（外部只读）' : ''), forkOriginLabel(next)]
+        .filter(Boolean).join(' · ');
+      if (row.getAttribute('title') !== tooltip) row.setAttribute('title', tooltip);
+      if (row.classList.contains('is-active') !== active) {
+        row.classList.toggle('is-active', active);
+        if (active) row.setAttribute('aria-current', 'true');
+        else row.removeAttribute('aria-current');
+      }
+      if (item?.isReadOnly !== next.isReadOnly) row.classList.toggle('is-readonly', next.isReadOnly);
+      if (item?.mode !== next.mode) row.setAttribute('data-mode', next.mode);
+      const disabled = !enabled(next);
+      if (row.disabled !== disabled) row.disabled = disabled;
+      if (item?.displayTitle !== next.displayTitle) title.textContent = next.displayTitle;
+      if (!item || item.displayHint !== next.displayHint || item.hasDraft !== next.hasDraft) {
+        main.replaceChildren(title);
+        if (next.displayHint) main.append(el('span', { class: 'session-hint', text: next.displayHint }));
+        if (next.hasDraft) main.append(el('span', { class: 'session-draft-dot', title: '有未发送草稿' }));
+      }
+      if (more && more.getAttribute('aria-label') !== name + ' · 会话操作') more.setAttribute('aria-label', name + ' · 会话操作');
+      const status = rowStatus(next, active, trailing);
+      if (status !== trailing) {
+        if (trailing) trailing.remove();
+        if (status) row.append(status);
+        trailing = status;
+      }
+      item = next;
+      return true;
+    }
+
     function openActions(event) {
       event.preventDefault();
       event.stopPropagation();
@@ -630,22 +653,23 @@ export function createSidebarView(rootEl, callbacks) {
       if (actionAnchor) actions.hidePopover();
       const restoreRow = context && !more.contains(event.target);
       const point = context ? contextPoint(event, restoreRow ? row : more) : null;
-      showRowActions(more, item, store, { point, restoreRow });
+      showRowActions(more, item, currentStore, { point, restoreRow });
       // Closing a filter can rebuild the list. Bind its row key first.
       callbacks.onClosePopovers?.();
     }
-    const more = el('button', {
+    more = !search && el('button', {
       type: 'button', class: 'btn-ghost compact icon-only session-more', title: '会话操作',
-      'aria-label': name + ' · 会话操作', 'aria-expanded': 'false', 'aria-controls': actions.id,
+      'aria-expanded': 'false', 'aria-controls': actions.id,
       onclick: openActions,
     }, moreIcon(17));
-    rowKeys.set(more, rowKeys.get(row));
-    return el('div', {
+    const element = search ? row : el('div', {
       class: 'session-item', oncontextmenu: openActions,
       onkeydown: event => {
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openActions(event);
       },
     }, row, more);
+    update(initial);
+    return { element, update };
   }
 
   const quick = createQuickSettings(callbacks);

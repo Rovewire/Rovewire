@@ -162,6 +162,34 @@ test('list anchors follow new activity, density changes and restored positions a
   assert.equal(root.scrollTop, 7.5 * 28);
 });
 
+test('revealing a retained selection reuses measurements until a notice moves the list', t => {
+  const { root, doc } = useFakeDom(t);
+  let resize;
+  const observed = new Set();
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(node) { observed.add(node); }
+  };
+  let reads = 0;
+  Object.defineProperty(root, 'clientHeight', { get() { reads++; return 120; } });
+  const notice = doc.createElement('div');
+  const list = createSidebarList(root, '会话', () => doc.createElement('button'), notice);
+  root.append(notice, list.root);
+  const rows = Array.from({ length: 20 }, (_, i) => ({ key: String(i) }));
+  list.root.offsetHeight = rows.length * 34;
+  list.update(rows);
+  list.reveal(2);
+  list.update([...rows]);
+  list.reveal(2);
+  assert.equal(reads, 1);
+  assert.equal(root.scrollTop, 0);
+  assert.ok(observed.has(notice));
+  list.root.offsetTop = 120;
+  resize([{ target: notice, contentRect: { height: 120 } }]);
+  list.reveal(2);
+  assert.equal(root.scrollTop, 145);
+});
+
 test('sidebar controls group new and search actions while offline status stays readable without management links', t => {
   const { root } = useFakeDom(t);
   const store = catalogStore();
@@ -201,6 +229,95 @@ test('a large live catalog bounds mounted rows while keyboard navigation can rea
   assert.ok(root.querySelectorAll('.session-row').length < 40);
   scroller.dispatchEvent({ type: 'keydown', key: 'Home', target: doc.activeElement });
   assert.ok(doc.activeElement.matches('.dir-group-head'));
+});
+
+test('catalog refreshes retain focused rows and replace their state, permissions and action targets', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = store.bindingReady = true;
+  const first = store.catalog.sessions[0];
+  first.hostRef = store.status.agents.pi.hostRef = 'installation';
+  store.catalog.sessions = [first];
+  store.activeKey = first.boundKey;
+  const opened = [];
+  const sidebar = createSidebarView(root, { onSelectSession: (item, tab) => opened.push([item.boundKey, tab]) });
+  sidebar.render(store);
+  const row = root.querySelector('.session-row');
+  const more = root.querySelector('.session-more');
+  row.focus();
+  store.selectingSession = true;
+  sidebar.render(store);
+  assert.ok(row.isConnected);
+  assert.equal(doc.activeElement, row);
+  store.selectingSession = false;
+  store.activeKey = null;
+  store.drafts.rebound = 'draft';
+  store.catalog = { ...store.catalog, sessions: [{ ...first, title: '新名称', boundKey: 'rebound', pendingCount: 3 }] };
+  sidebar.render(store);
+  assert.ok(row.isConnected && more.isConnected);
+  assert.equal(row.getAttribute('aria-current'), null);
+  assert.match(row.textContent, /新名称待处理3/);
+  assert.match(more.getAttribute('aria-label'), /新名称/);
+  assert.ok(row.querySelector('.session-draft-dot'));
+  row.click();
+  more.click();
+  const menu = doc.getElementById('session-actions');
+  store.status.agents.pi.connected = false;
+  sidebar.render(store);
+  assert.ok(row.disabled);
+  assert.ok(menu.querySelectorAll('button').every(button => button.disabled));
+  row.click();
+  store.status.agents.pi.connected = true;
+  store.status.agents.pi.hostRef = 'replaced';
+  sidebar.render(store);
+  assert.ok(row.disabled);
+  assert.ok(menu.querySelectorAll('button').every(button => button.disabled));
+  store.status.agents.pi.hostRef = first.hostRef;
+  sidebar.render(store);
+  menu.querySelectorAll('button').find(button => button.textContent === '会话详情').click();
+  assert.deepEqual(opened, [['rebound', undefined], ['rebound', 'activity']]);
+});
+
+test('wheel scrolling reuses departing rows while the focused session remains pinned', t => {
+  const { root, doc } = useFakeDom(t);
+  const store = catalogStore();
+  store.status.ready = store.sseConnected = store.bindingReady = true;
+  const source = store.catalog.sessions[0];
+  store.catalog.sessions = Array.from({ length: 200 }, (_, i) => ({
+    ...source, title: '会话 ' + i, nativeHandle: 'n' + i, boundKey: 'key-' + i, lastActivity: 200 - i,
+  }));
+  let frame;
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = fn => { frame = fn; return 1; };
+  t.after(() => {
+    if (previous) globalThis.requestAnimationFrame = previous;
+    else delete globalThis.requestAnimationFrame;
+  });
+  const calls = [];
+  const sidebar = createSidebarView(root, { onSelectSession: item => calls.push(item.boundKey) });
+  const scroll = root.querySelector('.sidebar-scroll');
+  scroll.clientHeight = 440;
+  sidebar.render(store);
+  const old = new Set(root.querySelectorAll('.session-row'));
+  const first = root.querySelector('.session-row');
+  first.focus();
+  scroll.scrollTop = 42 * 34;
+  scroll.dispatchEvent({ type: 'scroll' });
+  frame();
+  assert.equal(doc.activeElement, first);
+  assert.equal(first.querySelector('.session-row-title').textContent, '会话 0');
+  const entries = root.querySelectorAll('.sidebar-entry');
+  const indices = entries.map(node => Number(node.dataset.index));
+  assert.deepEqual(indices, [...indices].sort((a, b) => a - b));
+  const reused = entries.slice(1).filter(entry => old.has(entry.querySelector('.session-row')));
+  assert.ok(reused.length >= 10);
+  const entry = reused[0];
+  const i = Number(entry.dataset.index);
+  assert.equal(entry.getAttribute('aria-posinset'), String(i + 1));
+  assert.equal(entry.querySelector('.session-row-title').textContent, '会话 ' + (i - 1));
+  first.click();
+  entry.querySelector('.session-row').click();
+  assert.deepEqual(calls, ['key-0', 'key-' + (i - 1)]);
 });
 
 test('text-only streams retain visible nodes and focus while collapsed groups unmount and reload current state', t => {
