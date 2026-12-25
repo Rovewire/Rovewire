@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { layoutFor } from './workbench-layout.js';
 import { contextSections, createContextView, hasContext, indexContext } from './context-view.js';
 import { createStore } from './state.js';
+import { buildTimelineSegments } from './timeline-model.js';
 import { useFakeDom } from './test-dom.mjs';
 
 const context = { session: true, useful: true };
@@ -169,6 +170,48 @@ test('summary excludes hidden data and links available sources to the correct me
   session.rows = [{ kind: 'user', cursor: '1', text: '普通对话' }];
   session.liveTools = [];
   assert.equal(hasContext(session), false);
+});
+
+test('the transcript and inspector follow the same live call without importing its details', () => {
+  const saved = { kind: 'tool', cursor: '7', callId: 'x', name: 'read', status: 'proposed',
+    argumentsState: 'restricted', availability: 'restricted' };
+  const { store, session } = setup({ rows: [saved] });
+  const live = { call_id: 'x', name: 'read', arguments: 'private input', output: 'private output',
+    availability: 'available', argumentsState: 'available' };
+  for (const [update, label] of [
+    [{ status: 'awaiting_approval' }, '等待确认'], [{ status: 'running' }, '运行中'],
+    [{ status: 'failed' }, '失败'], [{ status: 'cancelled' }, '已取消'],
+    [{ phase: 'tool_execution_end' }, '状态未知'], [{ phase: 'end' }, '状态未知'],
+  ]) {
+    session.liveTools = [{ ...live, ...update }];
+    const { segments, unmatchedLiveTools } = buildTimelineSegments(session.rows, [], session);
+    const [step] = segments[0].steps;
+    const section = contextSections(store).find(s => s.id === 'tools');
+    assert.equal(step.statusLabel, label);
+    assert.deepEqual(section.items.map(item => item.meta), [label]);
+    assert.equal(section.items[0].target.callId, saved.callId);
+    assert.deepEqual(unmatchedLiveTools, []);
+    assert.equal(step.hasDetail, false);
+    assert.doesNotMatch(JSON.stringify([section, step, step.summary, step.argsFormatted]), /private/);
+  }
+});
+
+test('a replayed proposal cannot reopen a terminal call in either view', () => {
+  const pending = { kind: 'tool', cursor: '1', callId: 'x', name: 'edit', status: 'proposed' };
+  const done = { ...pending, cursor: '2', status: 'completed' };
+  const result = { ...done, name: 'tool' };
+  for (const [rows, liveTools] of [
+    [[result, pending], [pending]], [[pending, result], [{ ...pending, status: 'running' }]],
+    [[pending], [done, pending]], [[], [done, pending]],
+  ]) {
+    const { store, session } = setup({ rows, liveTools });
+    const { segments, unmatchedLiveTools } = buildTimelineSegments(rows, [], session);
+    const statuses = [...segments.flatMap(group => group.steps), ...unmatchedLiveTools].map(item => item.status);
+    assert.deepEqual(statuses, ['completed']);
+    const tools = contextSections(store).find(s => s.id === 'tools');
+    assert.deepEqual(tools.items.map(item => item.meta), ['已完成']);
+    assert.equal(tools.items[0].label, '编辑');
+  }
 });
 
 test('repeated completed tools share a latest target while failures and live steps remain actionable', () => {

@@ -146,15 +146,7 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) 
 
   const normalizedLiveTools = (Array.isArray(liveTools) ? liveTools : [])
     .filter((t) => t && typeof t === 'object')
-    .map((t) => ({
-      callId: safeString(t.call_id || t.callId),
-      name: safeString(t.name) || 'Tool',
-      phase: safeString(t.phase),
-      status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
-      durationMs: (t.duration_ms ?? t.durationMs) != null && Number.isFinite(Number(t.duration_ms ?? t.durationMs))
-        ? Number(t.duration_ms ?? t.durationMs)
-        : null,
-    }));
+    .map(liveToolMetadata);
 
   const text = textParts.join('');
   const reasoning = reasoningParts.join('\n').trim();
@@ -356,8 +348,34 @@ class ProcessGroup {
   get summary() { return this.#summary ??= summarizeProcessGroup(this.steps); }
 }
 
-function terminal(tool) {
-  return tool?.phase === 'tool_execution_end' || ['completed','failed','error','cancelled'].includes(tool?.status);
+export function isTerminalTool(tool) {
+  return tool?.phase === 'tool_execution_end' || tool?.phase === 'end' ||
+    ['completed', 'failed', 'error', 'cancelled', 'interrupted'].includes(tool?.status);
+}
+
+// Share progress, never arguments or output, between the transcript and inspector.
+// A finished phase alone says nothing about success or failure.
+function liveToolMetadata(tool) {
+  const duration = tool.duration_ms ?? tool.durationMs;
+  return {
+    callId: safeString(tool.call_id || tool.callId),
+    name: safeString(tool.name) || 'Tool',
+    phase: safeString(tool.phase),
+    status: safeString(tool.status) || (isTerminalTool(tool) ? 'unknown' : 'running'),
+    durationMs: duration != null && Number.isFinite(Number(duration)) ? Number(duration) : null,
+  };
+}
+
+export function indexLiveTools(liveTools) {
+  const byCallId = new Map();
+  const anonymous = [];
+  for (const tool of Array.isArray(liveTools) ? liveTools : []) {
+    if (!tool || typeof tool !== 'object') continue;
+    const entry = liveToolMetadata(tool);
+    if (!entry.callId) anonymous.push(entry);
+    else if (!isTerminalTool(byCallId.get(entry.callId))) byCallId.set(entry.callId, entry);
+  }
+  return { byCallId, anonymous };
 }
 
 // A long session can contain thousands of folded calls. Share the accessors
@@ -404,11 +422,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const callId = safeString(row.callId);
   const live = callId ? liveByCallId.get(callId) : null;
   const name = safeString(row.name) || safeString(live?.name) || 'Tool';
-  // A finished phase alone says nothing about success or failure.
-  const recorded = safeString(row.status);
-  const rawStatus = !recorded || (activeStatuses.has(recorded) && terminal(live))
-    ? safeString(live?.status)
-    : recorded;
+  const rawStatus = live && !isTerminalTool(row) ? live.status : safeString(row.status);
   const status = Object.hasOwn(stepLabels, rawStatus) ? rawStatus : 'unknown';
 
   const mayShowResult = row.availability === 'available' || (!row.availability && !row.restricted);
@@ -528,7 +542,7 @@ function buildEventStep(row, index) {
 // The host combines calls and results within a history page. Across pages
 // a late proposal may supply arguments but cannot reopen a finished call.
 function mergeToolRows(prior, row) {
-  const result = terminal(prior) && !terminal(row) ? prior : row;
+  const result = isTerminalTool(prior) && !isTerminalTool(row) ? prior : row;
   const input = row.arguments == null && row.argumentsState !== 'restricted' && !row.restricted ? prior : row;
   return {
     ...result,
@@ -635,14 +649,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       : code ? hostProblem(code) : undefined, switchModel: Boolean(code && !guidance) });
   }
 
-  const liveByCallId = new Map();
-  const anonymous = [];
-  for (const t of Array.isArray(liveTools) ? liveTools : []) {
-    if (!t || typeof t !== 'object') continue;
-    const id = safeString(t.call_id || t.callId);
-    if (!id) anonymous.push(t);
-    else if (!terminal(liveByCallId.get(id))) liveByCallId.set(id, t);
-  }
+  const { byCallId: liveByCallId, anonymous } = indexLiveTools(liveTools);
   const persistedToolCallIds = new Set();
 
   for (const [i, row] of orderedRows(visibleRows, liveByCallId).entries()) {
@@ -789,20 +796,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   flushGroup(false);
 
   // Deduplicated liveTools that have not yet appeared in persisted rows
-  const unmatchedLiveTools = [];
-  for (const t of [...liveByCallId.values(), ...anonymous]) {
-    const cid = safeString(t.call_id || t.callId);
-    if (cid && persistedToolCallIds.has(cid)) continue;
-    unmatchedLiveTools.push({
-      callId: cid,
-      name: safeString(t.name) || 'Tool',
-      phase: safeString(t.phase),
-      status: safeString(t.status) || (t.phase === 'tool_execution_end' ? 'completed' : 'running'),
-      durationMs: (t.duration_ms ?? t.durationMs) != null && Number.isFinite(Number(t.duration_ms ?? t.durationMs))
-        ? Number(t.duration_ms ?? t.durationMs)
-        : null,
-    });
-  }
+  const unmatchedLiveTools = [...liveByCallId.values(), ...anonymous].filter(t => !persistedToolCallIds.has(t.callId));
 
   return { segments, diagnosticsGaps, unmatchedLiveTools };
 }

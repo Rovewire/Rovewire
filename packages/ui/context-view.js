@@ -1,6 +1,6 @@
 import { el, reveal } from './dom.js';
 import { attachmentDetails } from './attachments.js';
-import { stepStatus, toolKind } from './timeline-model.js';
+import { indexLiveTools, isTerminalTool, stepStatus, toolKind } from './timeline-model.js';
 import { formatFileReference } from './markdown.js';
 import { modeLabel } from './execution-mode.js';
 import { featureEnabled, occupancyLabels } from './session-stream.js';
@@ -11,7 +11,6 @@ import {
 } from './icons.js';
 
 const records = new WeakMap();
-const terminal = new Set(['failed', 'cancelled', 'error', 'completed', 'interrupted']);
 const toolLists = new WeakMap();
 const neat = value => typeof value === 'string' ? value.trim() : '';
 const preview = value => neat(value).slice(0, 240).replace(/\s+/g, ' ');
@@ -37,8 +36,19 @@ export function indexContext(rows) {
       const seq = row.value?.seq ?? cursor;
       if (seq != null && !changes.has(String(seq))) changes.set(String(seq), { cursor, seq });
     }
-    if (row.kind === 'tool' && row.callId && !tools.has(row.callId)) {
-      tools.set(row.callId, { cursor, callId: row.callId, name: neat(row.name), status: row.status });
+    if (row.kind === 'tool' && row.callId) {
+      const latest = tools.get(row.callId);
+      const name = neat(row.name);
+      if (!latest) {
+        tools.set(row.callId, { cursor, callId: row.callId, name, status: row.status });
+      } else {
+        // A proposal on another page can supply the name, never reopen a result.
+        if (name && name !== 'tool') latest.name = name;
+        if (isTerminalTool(row) && !isTerminalTool(latest)) {
+          latest.cursor = cursor;
+          latest.status = row.status;
+        }
+      }
     }
     if (row.kind !== 'user' && row.kind !== 'assistant') continue;
     for (const item of row.media || []) {
@@ -133,10 +143,10 @@ const operations = { read: '读取', edit: '编辑', search: '搜索', command: 
 // thousands of tool targets on every status poll or editor update.
 function executions({ index, session }) {
   const live = new Map();
-  for (const tool of session.liveTools || []) {
-    const id = tool.callId || tool.call_id;
-    if (!id || terminal.has(index.tools.get(id)?.status)) continue;
-    live.set(id, { callId: id, name: neat(tool.name) || index.tools.get(id)?.name, status: tool.status });
+  for (const [id, tool] of indexLiveTools(session.liveTools).byCallId) {
+    const saved = index.tools.get(id);
+    if (isTerminalTool(saved)) continue;
+    live.set(id, { callId: id, name: saved?.name || neat(tool.name), status: tool.status });
   }
   const version = JSON.stringify([...live.values()]);
   const cached = toolLists.get(index);
