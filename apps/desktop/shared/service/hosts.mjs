@@ -200,6 +200,18 @@ const fence = ({generation,host_ref}) => ({generation,host_ref});
 const sameSlot = (a,b) => a.generation===b.generation && a.host_ref===b.host_ref &&
   a.installation_id===b.installation_id;
 
+function sameInstallation(saved,fresh) {
+  if (saved.agent_id!==fresh.agent_id || saved.installation_id!==fresh.installation_id) return false;
+  const pin=saved.file_identity;
+  if (pin && (pin.volume!==fresh.file_identity?.volume || pin.file!==fresh.file_identity?.file)) return false;
+  if (saved.entry_path===fresh.entry_path) return true;
+  // Older Windows discovery joined npm package and bin names with mixed
+  // separators. Keep case and every component, including on WSL shares.
+  return !!pin?.volume && !!pin.file && saved.platform==='windows' && fresh.platform==='windows' &&
+    typeof saved.entry_path==='string' && typeof fresh.entry_path==='string' &&
+    saved.entry_path.replaceAll('/','\\')===fresh.entry_path.replaceAll('/','\\');
+}
+
 // Connections are the commit record. After a process loss the old owner pipes
 // are gone. Recreate only committed selections, never replay an unfinished B.
 export class ManagedConnections {
@@ -214,8 +226,15 @@ export class ManagedConnections {
   deferred = new Set();
   applied = new Map();
   restarted = new Set();
-  constructor({dir,desktop,command,identity,changed,busy}) {
-    Object.assign(this,{dir,desktop,command,identity,changed,busy});
+  constructor({dir,desktop,command,identity,changed,busy,hub}) {
+    Object.assign(this,{dir,desktop,command,identity,changed,hub});
+    this.busy=busy??(agent=>{
+      const ref=this.live.get(agent)?.host_ref;
+      // Unwatched sessions retain their last snapshot indefinitely. Let the
+      // owner's drain and the adapter's stop veto decide if work is still live.
+      return !!ref && [...hub.sessions.values()].some(s=>s.host===agent && s.hostRef===ref &&
+        (s.flight || s.reopening || (s.running && s.controller && !s.controller.signal.aborted)));
+    });
     desktop.socket?.once('close',()=>clearTimeout(this.monitor));
     const prefs=settings();
     // Migrate explicit legacy picker grants only, never development roots.
@@ -404,6 +423,22 @@ export class ManagedConnections {
     this.applied.delete(agent);
     this.deferred.delete(agent);
   }
+  // Recovery has no successful HTTP action to refresh the discovery manifest.
+  // Query only this generation so serial startup does not probe every earlier
+  // host again or replace another host's capabilities with an older snapshot.
+  async describeRecovered(agent) {
+    const slot=this.live.get(agent);
+    if (!this.hub || slot?.state!=='connected') return;
+    const ref=slot.host_ref;
+    const result=await this.hub.call('host.describe',{},{host_refs:[ref]}).catch(()=>null);
+    // A failed read cannot undo a committed restart or mask a switch failure.
+    if (!result || this.live.get(agent)!==slot) return;
+    const manifest=result.hosts.find(h=>h.host_ref===ref);
+    if (manifest) this.hub.manifests.set(ref,manifest);
+    else this.hub.manifests.delete(ref);
+    this.hub.failures=(this.hub.failures??[]).filter(f=>f.host_ref!==ref)
+      .concat(result.failures.filter(f=>f.host_ref===ref));
+  }
   // A read can outlive route withdrawal. Keep the committed generation and
   // its bindings until the owner can resume it, without restarting the host.
   async resumeDrained(agent,slot) {
@@ -509,6 +544,7 @@ export class ManagedConnections {
             if (['session_busy','wait_confirmation','release_pending','recovery_required',
               'timeout','gateway_unavailable','disconnected'].includes(this.errors.get(id))) this.errors.delete(id);
           }
+          await this.describeRecovered(agent);
         } catch {
           if (this.pendingReleases.has(agent)) continue;
           // A failed probe must not trigger repeated validation or retire
@@ -543,6 +579,10 @@ export class ManagedConnections {
     return items.filter(d=>!d.offline).map(({workspace_id,path})=>({
       workspace_id,path,read:[this.identity],write:[this.identity],create:[this.identity],
     }));
+  }
+  requireWorkspace(target) {
+    if (target?.workspace_id && !this.grants().some(g=>g.workspace_id===target.workspace_id))
+      throw problem('grant_denied');
   }
   async register(row,asset,job) {
     const {agent_id,installation_id,kind,entry_path,package_root}=row;
@@ -640,11 +680,9 @@ export class ManagedConnections {
     return {asset,first};
   }
   async revalidate(row,signal) {
-    const {agent_id,installation_id,entry_path}=row;
     const candidates=await this.updates.runLimited(()=>this.desktop.invoke('discovery.scan',
-      {entries:[entry_path],only:true},{signal}),signal);
-    const candidate=candidates.find(r=>r.agent_id===agent_id &&
-      r.installation_id===installation_id && r.entry_path===entry_path);
+      {entries:[row.entry_path],only:true},{signal}),signal);
+    const candidate=candidates.find(r=>sameInstallation(row,r));
     if (!candidate) throw problem('invalid_host_binary');
     // Use the freshly qualified package root, never one copied from settings.
     return candidate;
@@ -802,6 +840,7 @@ export class ManagedConnections {
       }
       throw error;
     } finally {
+      if (recovering || (touched && !committed)) await this.describeRecovered(agent);
       this.jobs.delete(agent);
       if(this.live.get(agent)?.state==='connected' && this.applied.get(agent)!==this.directories)
         this.reconcile(agent).catch(()=>{});

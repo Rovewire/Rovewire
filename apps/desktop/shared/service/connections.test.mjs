@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, existsSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { layout, atomicJson } from './layout.mjs';
+import { AdapterUpdates } from './adapter-updates.mjs';
 
 function scratch(prefix) {
   // On Windows os.tmpdir() may sit inside the user profile, which directory() rejects.
@@ -16,8 +17,10 @@ function scratch(prefix) {
 }
 const root=scratch('rw-connections-');
 mkdirSync(join(root,'config'));
-Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
+Object.assign(layout,{root,settingsFile:join(root,'config/settings.json'),
+  uiPackageDir:join(import.meta.dirname,'../../../../packages/ui')});
 const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
+const {SessionHub}=await import('./session-hub.mjs');
 const {settings}=await import('./workspaces.mjs');
 const builtinVersion=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
 test.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -142,8 +145,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   slots={};
   atomicJson(join(root,'config/switches.json'),{schema_version:1,switches:{dsh:{from:'a',to:'b',phase:'release'}}});
   manager=new ManagedConnections(options);
-  const Updates=manager.updates.constructor;
-  manager.updates=new Updates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
+  manager.updates=new AdapterUpdates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
   await manager.recover();
   assert.equal(manager.connections.dsh.adapter_version,'0.0.2.26.1225.1');
   assert.deepEqual(manager.directories,grants);
@@ -274,8 +276,20 @@ const {legacy,session_host:additional}=JSON.parse(readFileSync(
   new URL('../../../../scripts/distribution/adapter-ids.json',import.meta.url)));
 const supported=['dsh','pi','antigravity','codex','claude-code',...additional];
 
+// The fixture launcher supplies a built-in archive for every supported agent,
+// independently of which archives shipped in the frozen production catalog.
+function fixtureUpdates(manager) {
+  const {known,keys,download}=manager.updates;
+  return new AdapterUpdates(manager,known,keys,download,supported);
+}
+function fixtureManager(options) {
+  const manager=new ManagedConnections(options);
+  manager.updates=fixtureUpdates(manager);
+  return manager;
+}
+
 // Exercise the production launcher and owner boundaries without starting a CLI.
-function managedFixture(t,agents=additional) {
+function managedFixture(t,agents=additional,hub) {
   const dir=scratch('rw-plugins-');
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   mkdirSync(join(dir,'config'));
@@ -287,8 +301,8 @@ function managedFixture(t,agents=additional) {
   const slots=new Map(),grants=new Map(),launches=[],commands=[],invocations=[],phases=new Set();
   const fixture={dir,rows,slots,grants,launches,commands,invocations,phases,busy:new Set(),roots:[]};
   let generation=0;
-  const manager=new ManagedConnections({dir,identity:'a'.repeat(64),
-    busy:agent=>fixture.busy.has(agent),
+  const manager=fixtureManager({dir,identity:'a'.repeat(64),
+    hub,busy:hub?undefined:agent=>fixture.busy.has(agent),
     changed(){ for (const job of manager.jobs.values()) phases.add(job.phase); },
     desktop:{async invoke(method,params){
       invocations.push({method,params});
@@ -624,7 +638,7 @@ test('a saved offline grant can return on sync without importing a different roo
   await manager.scan();
   const {workspaceId}=await act('workspace');
   renameSync(project,away);
-  const restored=new ManagedConnections({dir:f.dir,identity:manager.identity,desktop:manager.desktop,
+  const restored=fixtureManager({dir:f.dir,identity:manager.identity,desktop:manager.desktop,
     command:manager.command,busy:manager.busy,changed(){}});
   await restored.recover();
   await restored.action({action:'connect',id:'cursor-1'});
@@ -758,7 +772,7 @@ test('restore waits for a late volume lookup and shares one fresh check and publ
   await f.manager.scan();
   await f.act('workspace');
   const saved=settings().directories;
-  const manager=new ManagedConnections({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
+  const manager=fixtureManager({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
     command:f.manager.command,busy:f.manager.busy,changed(){}});
   assert.deepEqual(manager.directories,[{...saved[0],offline:true}]);
   assert.deepEqual(manager.grants(),[]);
@@ -868,7 +882,7 @@ test('legacy picker records are pinned asynchronously, deduplicated and kept sep
   mkdirSync(project);
   atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[f.dir],scopes:{},
     grants:{kilo:[{workspace_id:'saved',path:project}],cline:[{workspace_id:'duplicate',path:project}]}});
-  const manager=new ManagedConnections({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
+  const manager=fixtureManager({dir:f.dir,identity:f.manager.identity,desktop:f.manager.desktop,
     command:f.manager.command,busy:f.manager.busy,changed(){}});
   assert.deepEqual(manager.grants(),[]);
   await manager.recover();
@@ -964,6 +978,53 @@ test('disable, re-enable and removal settle only the selected installation and p
   assert.deepEqual(f.grants.get('cline'),[]);
   assert.equal(manager.live.has('kilo'),false);
   assert.ok(existsSync(f.project));
+});
+
+test('an unwatched busy snapshot defers to the fenced owner and a native stop veto keeps the same host',async t=>{
+  const hub=new SessionHub({async call(op){
+    assert.equal(op,'host.describe');
+    return {hosts:[manifest],failures:[]};
+  }});
+  const f=managedFixture(t,['cline'],hub);
+  const {manager,act,slots,commands}=f;
+  await manager.scan();
+  f.project=join(f.dir,'project');
+  mkdirSync(f.project);
+  const {workspaceId}=await act('workspace');
+  await act('connect','cline-1');
+  const original=slots.get('cline');
+  const host_ref=hub.refs.cline=original.host_ref;
+  const manifest={host_ref,profile_epoch:'epoch',operations:{}};
+  await hub.describe();
+  const entry=hub.register({host_ref,workspace_id:workspaceId},{manifest,mode:'continue',persisted:true,
+    binding_id:'binding',session_id:'session',session:{workspace_id:workspaceId,native_handle:'native'}});
+  entry.controller=new AbortController();
+  entry.running=true;
+  await assert.rejects(act('disable','cline'),{code:'session_busy'});
+  hub.unwatch(entry.key);
+  assert.equal(entry.running,true);
+  entry.flight=Promise.resolve();
+  await assert.rejects(act('disable','cline'),{code:'session_busy'});
+  entry.flight=null;
+  entry.reopening=1;
+  await assert.rejects(act('disable','cline'),{code:'session_busy'});
+  entry.reopening=0;
+  assert.equal(commands.some(([,op])=>op==='host.drain'),false);
+  const boundary=commands.length;
+  f.onCommand=({op})=>{
+    if(op==='host.unregister')throw Object.assign(Error(),{code:'wait_confirmation'});
+  };
+  await assert.rejects(act('disable','cline'),{code:'wait_confirmation'});
+  assert.deepEqual(commands.slice(boundary).map(([,op])=>op),
+    ['host.status','host.drain','host.unregister','host.status','host.resume']);
+  assert.deepEqual(manager.live.get('cline'),original);
+  assert.equal(manager.connections.cline.enabled,true);
+  assert.equal(hub.requireSession(entry.key),entry);
+  f.onCommand=undefined;
+  await act('disable','cline');
+  assert.equal(slots.size,0);
+  assert.equal(manager.connections.cline.enabled,false);
+  assert.equal(f.launches.length,1);
 });
 
 for (const code of ['wait_confirmation','release_pending']) {
@@ -1080,8 +1141,90 @@ test('an aborted switch retains the replacement fence for explicit release and r
   assert.deepEqual(f.launches.map(r=>r.launch.installation_id),['kilo-1','cursor-1','kilo-2','kilo-1']);
 });
 
+test('startup, exit and failed replacement publish a usable discovery manifest before catalog access',async t=>{
+  const described=[],published=[];
+  const hub=new SessionHub({getTargets:()=>({dsh:workspaceId}),async call(op,target,body,id,match){
+    manager.requireWorkspace(target);
+    const {host_ref,generation}=f.slots.get('dsh');
+    const manifest={host_ref,profile_epoch:'epoch-'+generation,native_version:'version-'+generation,
+      operations:{'message.submit':{enabled:false},'model.select':{enabled:false,scopes:[]}}};
+    if(op==='host.describe'){
+      assert.deepEqual(body,{host_refs:[host_ref]});
+      described.push(host_ref);
+      return {hosts:[manifest],failures:[]};
+    }
+    if(op==='session.bind'){
+      assert.deepEqual(target,{host_ref,workspace_id:workspaceId});
+      assert.deepEqual(match,{profile_epoch:manifest.profile_epoch});
+      return {manifest,mode:body.mode,session_id:'session-'+generation,binding_id:'binding-'+generation,
+        session:{workspace_id:workspaceId,native_handle:body.native_handle},persisted:true};
+    }
+    assert.deepEqual(target,{binding_id:'binding-'+generation,session_id:'session-'+generation});
+    if(op==='state.read')return {state:'idle',profile_epoch:manifest.profile_epoch,capabilities:manifest,
+      controls:{},pending_interactions_summary:{count:0,kinds:[]}};
+    assert.equal(op,'history.page');
+    return {view_id:'view',cut:'0',records:[],has_more:false};
+  }});
+  const f=managedFixture(t,['dsh']);
+  f.rows.push({...f.rows[0],installation_id:'dsh-2'});
+  await f.manager.scan();
+  f.project=join(f.dir,'revoked');
+  mkdirSync(f.project);
+  const {workspaceId:revoked}=await f.act('workspace');
+  await f.act('remove',revoked);
+  f.project=join(f.dir,'project');
+  mkdirSync(f.project);
+  const {workspaceId}=await f.act('workspace');
+  await f.act('connect','dsh-1');
+  f.slots.clear();
+  const manager=fixtureManager({dir:f.dir,desktop:f.manager.desktop,identity:f.manager.identity,
+    command:f.manager.command,hub,changed(refresh){
+      const slot=manager.live.get('dsh');
+      if(!refresh||slot?.state!=='connected')return;
+      hub.refs.dsh=slot.host_ref;
+      hub.state.dsh={status:slot.state};
+      published.push(hub.statusPayload().hosts.dsh);
+    }});
+  const other={host_ref:'pi:unrelated',profile_epoch:'unchanged'};
+  hub.manifests.set(other.host_ref,other);
+  const bind=async()=>{
+    const {host_ref,generation}=f.slots.get('dsh');
+    assert.equal(described.at(-1),host_ref);
+    assert.equal(published.at(-1).connected,true);
+    assert.equal(published.at(-1).version,'version-'+generation);
+    assert.equal(hub.manifests.get(other.host_ref),other);
+    const request={host:'dsh',workspaceId,nativeHandle:'same-handle',mode:'read',
+      requestId:'00000000-0000-4000-8000-'+String(generation).padStart(12,'0')};
+    const session=await hub.bindSession(request);
+    assert.equal(session.hostRef,host_ref);
+    assert.equal(session.epoch,'epoch-'+generation);
+    const original=hub.requireSession(session.key);
+    // Even replaying the request ID must reach the workspace grant check.
+    await assert.rejects(hub.bindSession({...request,workspaceId:revoked}),{code:'grant_denied'});
+    assert.equal(hub.requireSession(session.key),original);
+    assert.equal(original.workspaceId,workspaceId);
+    assert.equal(original.reopening,undefined);
+  };
+  await manager.recover();
+  await bind();
+  f.slots.delete('dsh');
+  await manager.recoverExits();
+  await bind();
+  f.onCommand=({launch})=>{
+    if(launch?.installation_id==='dsh-2')throw Object.assign(Error(),{code:'bad_ready'});
+  };
+  await assert.rejects(manager.action({action:'connect',id:'dsh-2'}),{code:'bad_ready'});
+  assert.equal(f.slots.get('dsh').installation_id,'dsh-1');
+  await bind();
+  assert.equal(new Set(described).size,3);
+});
+
 test('failed switch commit restores the last selection only after the replacement has exited',async t=>{
-  const f=managedFixture(t,['opencode']);
+  const hub=new SessionHub({async call(op){
+    assert.equal(op,'host.describe');
+    return {hosts:[{host_ref:slots.get('opencode').host_ref}],failures:[]};
+  }});
+  const f=managedFixture(t,['opencode'],hub);
   const {manager,act,slots,launches}=f;
   f.rows.push({...f.rows[0],installation_id:'opencode-2'});
   await manager.scan();
@@ -1105,6 +1248,7 @@ test('failed switch commit restores the last selection only after the replacemen
   await manager.recoverExits();
   await manager.recoverExits();
   assert.equal(manager.live.get('opencode').installation_id,'opencode-1');
+  assert.ok(hub.manifests.has(slots.get('opencode').host_ref));
   assert.equal(manager.read('connections').opencode.generation,slots.get('opencode').generation);
   assert.deepEqual(launches.map(r=>r.launch.installation_id),['opencode-1','opencode-2','opencode-1']);
   assert.equal(manager.jobs.size,0);
@@ -1185,6 +1329,37 @@ test('a stale status reply cannot tear down a replacement or undo a failed grant
   assert.deepEqual(f.grants.get('qoder'),[]);
   await manager.recoverExits();
   assert.equal(f.launches.length,3);
+});
+
+test('Windows npm revalidation accepts only separator changes under the original file identity',async t=>{
+  const f=managedFixture(t,['dsh']);
+  const {manager,act,rows}=f;
+  const file_identity={volume:'1'.repeat(16),file:'2'.repeat(32)};
+  const id='dsh-'+file_identity.volume+'-'+file_identity.file;
+  const root='C:\\npm\\node_modules\\@deepseek-ai/dsh';
+  const entry=root+'\\lib/bin.js';
+  Object.assign(rows[0],{installation_id:id,platform:'windows',file_identity,entry_path:entry,package_root:root});
+  await manager.scan();
+  const fresh={...rows[0],entry_path:entry.replaceAll('/','\\'),package_root:root.replaceAll('/','\\')};
+  rows[0]=fresh;
+  await act('connect',id);
+  assert.deepEqual(f.launches[0].launch.installation,
+    {kind:'npm',entry_path:fresh.entry_path,package_root:fresh.package_root});
+  const original=f.slots.get('dsh');
+  for(const change of [
+    {agent_id:'pi'}, {installation_id:id+'-other'}, {file_identity:undefined},
+    {file_identity:{...file_identity,file:'3'.repeat(32)}},
+    {file_identity:{...file_identity,volume:'4'.repeat(16)},entry_path:entry},
+    {entry_path:fresh.entry_path.replace('lib','Lib')},
+    {entry_path:fresh.entry_path.replace('lib','other\\..\\lib')},
+    {platform:'linux'},
+  ]){
+    rows[0]={...fresh,...change};
+    await assert.rejects(act('connect',id),{code:'invalid_host_binary'});
+    assert.equal(f.slots.get('dsh'),original);
+  }
+  assert.equal(f.commands.some(([,op])=>op==='host.drain'),false);
+  assert.equal(f.launches.length,1);
 });
 
 test('revalidation rejects a different agent and keeps the existing workspace boundary',async t=>{
@@ -1451,8 +1626,7 @@ test('failed receipt cleanup cannot resurrect an uninstalled release after a fre
     if (method==='adapter.install') return {adapter:process.execPath,adapter_version:builtinVersion};
   };
   await act('offline','pi-1');
-  const Updates=manager.updates.constructor;
-  const restarted=new Updates(manager,manager.updates.known,manager.updates.keys);
+  const restarted=fixtureUpdates(manager);
   assert.equal(restarted.current('pi'),builtinVersion);
   assert.equal(restarted.selectedAsset('pi'),undefined);
   assert.equal(restarted.prior.has('pi'),false);

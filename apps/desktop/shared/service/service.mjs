@@ -88,8 +88,7 @@ async function exchange(op, target, body, request_id, if_match) {
 async function dispatch(op, target, body, request_id, if_match) {
   if (!transport) throw Object.assign(Error('Gateway not connected'), { code: 'gateway_unavailable' });
   try {
-    if(manager&&target?.workspace_id&&!manager.grants().some(g=>g.workspace_id===target.workspace_id))
-      throw Object.assign(Error(),{code:'grant_denied'});
+    manager?.requireWorkspace(target);
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
     return (await hostExchange(req)).result;
   } catch (err) {
@@ -225,13 +224,12 @@ async function start(prepared) {
     await connect(true);
   }
   if (desktop?.invoke) {
-    manager=new ManagedConnections({dir:root,desktop,identity,
+    manager=new ManagedConnections({dir:root,desktop,identity,hub,
       command:async input=>{
         promotion??=promote().catch(e=>{gatewayError(e); throw e;});
         await promotion;
         return owner.command(input);
       },
-      busy:agent=>[...hub.sessions.values()].some(s=>s.host===agent&&(s.running||s.flight||s.reopening)),
       changed:publishConnections,
     });
     hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
@@ -260,6 +258,8 @@ function publishConnections(refresh=false) {
         s.controller?.abort();
         hub.sessions.delete(key);
       }
+      hub.manifests.delete(ref);
+      if (hub.failures) hub.failures=hub.failures.filter(f=>f.host_ref!==ref);
       delete refs[host];
       delete targets[host];
       delete mounts[host];
@@ -479,8 +479,7 @@ const web = http.createServer(async (req, res) => {
       const {method, revision, ...request} = x;
       try {
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
-        if(manager&&x.target.workspace_id&&!manager.grants().some(g=>g.workspace_id===x.target.workspace_id))
-          throw Object.assign(Error(),{code:'grant_denied'});
+        manager?.requireWorkspace(x.target);
         if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
           throw Object.assign(Error(),{code:'grant_denied'});
         const exchange = () => hostExchange(request);
