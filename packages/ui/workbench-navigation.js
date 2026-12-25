@@ -59,7 +59,7 @@ export function bindBackGesture(root, target, back) {
   let drag;
   root.addEventListener('pointerdown', event => {
     if (event.pointerType !== 'touch' || !event.isPrimary || event.clientX > 28 ||
-        event.target.closest('button, input, textarea, select, summary, [role="separator"], dialog, [popover]')) return;
+        event.target.closest('input, textarea, select, summary, [contenteditable], [role="separator"], dialog, [popover]')) return;
     const page = target();
     if (!page || !page.contains(event.target)) return;
     drag = { page, id: event.pointerId, x: event.clientX, y: event.clientY,
@@ -73,23 +73,46 @@ export function bindBackGesture(root, target, back) {
       if (dx < Math.abs(dy) * 1.3 || target() !== drag.page) { drag = null; return; }
       root.setPointerCapture(drag.id);
       drag.tracking = true;
+      drag.origin = drag.page.getBoundingClientRect().left;
       drag.page.classList.add('is-dragging-back');
+      drag.page.getAnimations().find(animation => animation.id === 'rw-page')?.finish();
+      const underneath = drag.page.matches('.workbench-stage') ? '.sidebar'
+        : drag.page.matches('.settings-detail-pane') ? '.settings-nav' : null;
+      if (underneath && !reducedMotion()) {
+        const previous = root.querySelector(underneath);
+        drag.under = { previous, left: previous.getBoundingClientRect().left };
+        previous.classList.add('is-revealing');
+      }
     }
-    drag.delta = Math.max(0, Math.min(drag.width, dx));
-    if (!reducedMotion()) drag.page.style.translate = drag.delta + 'px 0';
+    drag.delta = Math.max(0, Math.min(drag.width, drag.origin + dx));
+    if (!reducedMotion()) {
+      drag.page.style.translate = drag.delta + 'px 0';
+      if (drag.under) {
+        const { previous, left } = drag.under;
+        previous.style.translate = left * (1 - drag.delta / drag.width) + 'px 0';
+      }
+    }
   });
   function finish(event) {
     if (!drag || event.pointerId !== drag.id) return;
-    const { page, delta, width, time, tracking } = drag;
+    const { page, delta, width, time, tracking, under } = drag;
     drag = null;
     if (!tracking) return;
     const accepted = event.type === 'pointerup' && target() === page &&
       (delta > width * .32 || (delta > 48 && delta / Math.max(1, event.timeStamp - time) > .55));
     page.classList.remove('is-dragging-back');
     page.style.translate = '';
+    if (under) {
+      under.previous.classList.remove('is-revealing');
+      under.previous.style.translate = '';
+    }
     if (accepted) back();
   }
   root.addEventListener('pointerup', finish);
   root.addEventListener('pointercancel', finish);
-  root.addEventListener('lostpointercapture', finish);
+  // Transferring implicit touch capture from the inner scroller to the
+  // shell also bubbles a loss event. Only the shell's own loss ends a drag.
+  root.addEventListener('lostpointercapture', event => {
+    if (event.target === root) finish(event);
+  });
 }

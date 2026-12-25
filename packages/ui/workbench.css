@@ -22,9 +22,9 @@
 .sidebar {
   inset-inline-start: 0;
   width: var(--sidebar-width);
-  transition: transform var(--dur-tier2) var(--ease-tier2);
+  transition: translate var(--dur-tier2) var(--ease-tier2);
 }
-.app-shell[data-sidebar="collapsed"]:not([data-layout="compact"]) .sidebar { transform: translateX(-100%); }
+.app-shell[data-sidebar="collapsed"]:not([data-layout="compact"]) .sidebar { translate: -100% 0; }
 .workbench-stage {
   container: stage / inline-size;
   inset-inline: var(--left-space) var(--right-space);
@@ -96,23 +96,23 @@
 }
 @keyframes rw-fade-in { from { opacity: 0; } }
 [data-layout="compact"] :is(.sidebar, .workbench-stage) { width: 100%; inset-inline: 0; }
-[data-layout="compact"] .workbench-stage {
-  transition: transform var(--dur-page) var(--ease-tier2);
-  touch-action: pan-y pinch-zoom;
-}
-[data-layout="compact"][data-view="list"] .workbench-stage { transform: translateX(100%); }
-[data-layout="compact"][data-view="conversation"] .sidebar { transform: translateX(-7%); }
+[data-layout="compact"][data-view="list"] .workbench-stage { translate: 100% 0; }
+[data-layout="compact"][data-view="conversation"] .sidebar { translate: -6% 0; }
 [data-layout="compact"] .mobile-back-btn { display: inline-flex; }
 .app-shell[data-layout="compact"] .diagnostics-drawer-host {
   width: 100%;
   border-inline-start: 0;
-  touch-action: pan-y pinch-zoom;
 }
-[data-layout="compact"] .settings-page { touch-action: pan-y pinch-zoom; }
-.is-dragging-back { transition: none !important; }
+/* Browsers resolve touch-action up to the closest scrolling ancestor.
+   Keep horizontal overflow in code blocks, tables and inputs native. */
+.app-shell[data-layout="compact"] :is(
+  .workbench-stage, .settings-page, .diagnostics-drawer-host,
+  .timeline-scroll, .drawer-body, .settings-scroll, .settings-menu
+) { touch-action: pan-y pinch-zoom; }
+.is-dragging-back, .is-revealing { transition: none !important; }
 .is-dragging-back:not(.settings-detail-pane) { box-shadow: var(--shadow-l3); }
 #app-shell[data-layout="compact"] :is(.workbench-stage, .settings-page, .diagnostics-drawer-host) {
-  transition: transform var(--dur-page) var(--ease-tier2), translate var(--dur-tier2) var(--ease-tier2);
+  transition: translate var(--dur-page) var(--ease-tier2);
 }
 [data-layout="rail"] .drawer-toolbar:not([hidden]) {
   padding: max(8px, env(safe-area-inset-top)) 10px 8px 12px;

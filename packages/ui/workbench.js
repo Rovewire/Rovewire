@@ -36,7 +36,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
     store.diagnosticsOpen = Boolean(page || hasRail);
     store.diagnosticsTab = page || contextTab;
-    present(settingsRoot, store.settingsOpen, compact ? 'translateX(100%)' : 'translateX(16px)');
+    present(settingsRoot, store.settingsOpen, compact ? '100% 0' : '16px 0');
     settingsRoot.inert = !store.settingsOpen || Boolean(page);
     const toggle = chat.querySelector('#chat-tools-btn');
     if (toggle) {
@@ -229,6 +229,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (page) return inspector;
     if (store.settingsOpen) return settings.page ? settingsRoot.querySelector('.settings-detail-pane') : settingsRoot;
     if (overlay) return inspector;
+    if (store.mainTab !== 'chat') return root.querySelector('#conversation-inspection');
     if (store.narrowView === 'conversation') return root.querySelector('.workbench-stage');
   }
   bindBackGesture(root, gesturePage, back);

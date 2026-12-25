@@ -437,7 +437,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     if (!store.diagnosticsOpen) {
       if (!lastView) return;
       rootEl.setAttribute('aria-hidden', 'true');
-      present(rootEl, false, 'translateX(100%)', () => {
+      present(rootEl, false, '100% 0', () => {
         rootEl.replaceChildren();
         content.replaceChildren();
       });
@@ -454,7 +454,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       rootEl.dataset.context = context;
       rootEl.setAttribute('aria-label', view.title);
       rootEl.setAttribute('aria-hidden', 'false');
-      present(rootEl, true, 'translateX(100%)');
+      present(rootEl, true, '100% 0');
       heading.textContent = view.title;
       close.hidden = store.settingsOpen;
       close.setAttribute('aria-label', '关闭' + view.title);

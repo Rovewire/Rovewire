@@ -197,10 +197,9 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   };
 }
 
-// Settings and the inspector stay mounted while sliding out. Reverse an
-// in-progress transition instead of queuing a second animation behind it.
+// Keep exiting surfaces mounted until the current animation finishes.
 const transitions = new WeakMap();
-export function present(node, visible, from = 'translateX(20px)', afterClose) {
+export function present(node, visible, from = '20px 0', afterClose) {
   const previous = transitions.get(node);
   if (previous?.visible === visible || (!previous && node.hidden === !visible)) return;
   node.inert = !visible;
@@ -212,16 +211,17 @@ export function present(node, visible, from = 'translateX(20px)', afterClose) {
     if (!visible) afterClose?.();
     return;
   }
-  let animation = previous?.animation;
-  if (animation) animation.reverse();
-  else {
-    const style = getComputedStyle(node);
-    animation = node.animate([{ transform: from, opacity: from.includes('100%') ? 1 : .35 },
-      { transform: 'none', opacity: 1 }], {
-      duration: parseFloat(style.getPropertyValue('--dur-page')) || 0,
-      direction: visible ? 'normal' : 'reverse', easing: style.getPropertyValue('--ease-tier2').trim(),
-    });
-  }
+  // Start at the displayed position, including a partially completed gesture.
+  // Both directions ease out, even when a previous transition is interrupted.
+  const style = getComputedStyle(node);
+  const offscreen = { translate: from, opacity: from.includes('100%') ? 1 : .35 };
+  const resting = { translate: '0px 0px', opacity: 1 };
+  const origin = !previous && visible ? offscreen : { translate: style.translate, opacity: style.opacity };
+  previous?.animation.cancel();
+  const animation = node.animate([origin, visible ? resting : offscreen], {
+    id: 'rw-page', duration: parseFloat(style.getPropertyValue('--dur-page')) || 0,
+    easing: style.getPropertyValue('--ease-tier2').trim(),
+  });
   transitions.set(node, { animation, visible });
   animation.onfinish = () => {
     transitions.delete(node);
