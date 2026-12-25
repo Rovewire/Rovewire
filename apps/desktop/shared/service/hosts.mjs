@@ -415,7 +415,10 @@ export class ManagedConnections {
     try {
       resumed=await this.command({op:'host.resume',agent_id:agent,...fence(slot)});
     } catch (e) {
-      if (e.code==='wait_confirmation' || e.code==='release_pending') return false;
+      // A lost resume reply can leave the same generation already connected.
+      // Re-read its state before deciding whether to send another resume.
+      if (['wait_confirmation','release_pending','timeout','gateway_unavailable','disconnected'].includes(e.code))
+        return false;
       throw e;
     }
     if (this.live.get(agent)!==slot || !sameSlot(resumed,slot) || resumed.state!=='connected')
@@ -425,34 +428,54 @@ export class ManagedConnections {
   }
   // Release only the generation observed by this owner. The committed
   // selection may still name a different installation.
+  queueRelease(agent,slot,old) {
+    const active=this.live.get(agent);
+    if (active && !sameSlot(active,slot)) throw problem('stale_generation');
+    const pending={slot,old};
+    this.pendingReleases.set(agent,pending);
+    if (active) this.retire(agent);
+    return pending;
+  }
   async finishRelease(agent,status) {
     const pending=this.pendingReleases.get(agent);
+    if (!pending || this.live.has(agent)) throw problem('stale_generation');
     if (status.state!=='stopped') {
-      if (!sameSlot(status,pending.slot)) throw problem('stale_generation');
+      if (pending.waitForStop || !sameSlot(status,pending.slot) ||
+          (pending.slot.state==='releasing' && status.state!=='releasing')) throw problem('stale_generation');
       const result=await this.command({op:'host.unregister',agent_id:agent,...fence(pending.slot)});
       if (result.state!=='stopped') throw problem('release_pending');
     }
     this.pendingReleases.delete(agent);
-    if (this.errors.get(pending.slot.installation_id)==='release_pending')
-      this.errors.delete(pending.slot.installation_id);
+    const id=pending.errorId??pending.slot.installation_id;
+    if (this.errors.get(id)==='release_pending') this.errors.delete(id);
+    return pending.old;
   }
   async restorePrevious(agent,old) {
     const previous=this.connections[agent];
     const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===old.installation_id);
-    if (!previous?.enabled || previous.installation_id!==old.installation_id || !row || row.ignored)
+    if (!previous?.enabled || previous.installation_id!==old.installation_id ||
+        (old.generation!==undefined && previous.generation!==old.generation) || !row || row.ignored)
       throw problem('recovery_required');
     const params={agent_id:agent,asset:this.updates.previous(agent,previous.adapter_version)};
     const asset=await this.updates.runLimited(()=>this.desktop.invoke('adapter.verify',params));
     if (asset.adapter_version!==previous.adapter_version) throw problem('invalid_package');
     const verified=await this.revalidate(row);
-    const restored=await this.updates.runLimited(()=>this.register(verified,asset));
-    previous.generation=restored.generation;
+    const attempt={controller:new AbortController()};
+    try {
+      const restored=await this.updates.runLimited(()=>this.register(verified,asset,attempt));
+      previous.generation=restored.generation;
+    } catch (error) {
+      // A successful registration can be followed by a failed grant refresh.
+      // Keep its exact fence for cleanup without scheduling a restore loop.
+      if (attempt.registered) this.queueRelease(agent,attempt.registered);
+      throw error;
+    }
     this.save('connections',this.connections);
     this.errors.delete(row.installation_id);
   }
   async recoverExits(agents=[...this.live.keys(),...this.pendingReleases.keys()]) {
     for (const agent of agents) {
-      const pending=this.pendingReleases.get(agent);
+      let pending=this.pendingReleases.get(agent);
       const slot=pending?.slot??this.live.get(agent);
       const available=()=>slot && !this.revoking &&
         (pending ? this.pendingReleases.get(agent)===pending : this.live.get(agent)===slot) &&
@@ -462,22 +485,30 @@ export class ManagedConnections {
       let status;
       try { status=await this.command({op:'host.status',agent_id:agent}); }
       catch { continue; } // A timeout or a busy pipe does not prove process exit.
-      if (!status || !available() || (status.state!=='stopped' && !sameSlot(status,slot))) continue;
+      if (!status || !available() ||
+          (status.state!=='stopped' && (pending?.waitForStop || !sameSlot(status,slot)))) continue;
       const id=slot.installation_id;
+      // An unregister whose reply was lost can still reach the irreversible
+      // releasing phase. Only that exact generation may finish its release.
+      if (!pending && slot.state==='draining' && status.state==='releasing') {
+        pending=this.queueRelease(agent,status,slot);
+        this.changed(true);
+      }
       if (pending || (slot.state==='draining' && ['draining','connected'].includes(status.state))) {
         this.jobs.set(agent,{id,phase:pending?'release':'resume'});
         try {
           if (pending) {
-            await this.finishRelease(agent,status);
-            if (pending.old) await this.restorePrevious(agent,pending.old);
+            const old=await this.finishRelease(agent,status);
+            if (old) await this.restorePrevious(agent,old);
           } else {
             if (!await this.resumeDrained(agent,status)) continue;
-            if (['session_busy','release_pending'].includes(this.errors.get(id))) this.errors.delete(id);
+            if (['session_busy','wait_confirmation','release_pending','recovery_required',
+              'timeout','gateway_unavailable','disconnected'].includes(this.errors.get(id))) this.errors.delete(id);
           }
         } catch {
           if (this.pendingReleases.has(agent)) continue;
-          // Only lease contention is resumable. A failed probe must not
-          // trigger repeated validation or retire a newer generation.
+          // A failed probe must not trigger repeated validation or retire
+          // a newer generation.
           if (!pending && this.live.get(agent)===status) this.retire(agent);
           this.errors.set(pending?.old?.installation_id??id,'recovery_required');
         } finally {
@@ -532,12 +563,14 @@ export class ManagedConnections {
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
     const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
-    if (status.state==='waiting_for_desktop_exit') throw problem('external_locked');
-    if (status.state!=='connected' || status.installation_id!==installation_id ||
+    const waiting=agent_id==='codex' && status.state==='waiting_for_desktop_exit';
+    if ((!waiting && (status.state!=='connected' || status.grants_revision!==0)) ||
+        status.installation_id!==installation_id ||
         !Number.isSafeInteger(status.generation) || status.generation<1 ||
-        typeof status.host_ref!=='string' || !status.host_ref || status.grants_revision!==0) throw problem('bad_ready');
+        typeof status.host_ref!=='string' || !status.host_ref) throw problem('bad_ready');
     // A concurrent grant refresh can still fail after a successful register.
     if (job) job.registered=status;
+    if (waiting) throw problem('external_locked');
     this.live.set(agent_id,status);
     this.applied.set(agent_id,snapshot);
     this.deferred.delete(agent_id);
@@ -628,13 +661,14 @@ export class ManagedConnections {
     this.jobs.set(agent,job);
     this.errors.delete(id);
     const send=(op,slot)=>this.command({op:'host.'+op,agent_id:agent,...(slot&&fence(slot))});
-    let before,old,touched=false,registering=false,committed=false;
+    let before,old,touched=false,committed=false;
     try {
       phase('prepare');
       await this.grantTasks.get(agent)?.catch(()=>{});
       check();
       if (this.pendingReleases.has(agent)) {
-        await this.finishRelease(agent,await send('status'));
+        old=await this.finishRelease(agent,await send('status'));
+        touched=!!old;
         check();
       }
       let prepared,candidate;
@@ -655,8 +689,7 @@ export class ManagedConnections {
             (!active && (before.installation_id!==selection?.installation_id ||
               before.generation!==selection?.generation)))
           throw problem('stale_generation');
-        if (active && ['connected','draining'].includes(before.state))
-          old=this.rows.find(r=>r.agent_id===agent && r.installation_id===before.installation_id);
+        if (active && ['connected','draining','releasing'].includes(before.state)) old=before;
         phase('drain');
         try {
           if (this.busy(agent)) throw problem('wait_confirmation');
@@ -700,10 +733,7 @@ export class ManagedConnections {
       phase('start');
       touched=true;
       const {asset,first}=prepared;
-      const status=await this.updates.runLimited(()=>{
-        registering=true;
-        return this.register(candidate,asset,job);
-      },signal);
+      const status=await this.updates.runLimited(()=>this.register(candidate,asset,job),signal);
       check();
       const next={...this.connections,[agent]:{enabled:true,installation_id:id,runtime_env:'native',
         adapter_id:agent,adapter_version:asset.adapter_version,generation:status.generation}};
@@ -720,29 +750,41 @@ export class ManagedConnections {
     } catch(error) {
       const {registered}=job;
       if (touched&&!committed) {
-        if (registered) {
-          this.pendingReleases.set(agent,{slot:registered,old});
-          const active=this.live.get(agent);
-          if (active && sameSlot(active,registered)) this.retire(agent);
-        }
+        let slot;
         try {
-          const slot=await send('status');
-          if (!registered && old && sameSlot(slot,before)) {
+          if (registered) this.queueRelease(agent,registered,old);
+          slot=await send('status');
+          if (!registered && old && before?.host_ref && sameSlot(slot,before)) {
+            if (slot.state==='releasing') {
+              this.queueRelease(agent,slot,old);
+              throw problem('release_pending');
+            }
             await this.resumeDrained(agent,slot);
           } else {
-            if (!registered && slot.state!=='stopped') {
-              if (!registering || slot.installation_id!==id || sameSlot(slot,before)) throw problem('recovery_required');
-              this.pendingReleases.set(agent,{slot,old});
-            }
-            if (this.pendingReleases.has(agent)) await this.finishRelease(agent,slot);
+            // A matching installation ID alone cannot identify an unacknowledged start.
+            if (registered) await this.finishRelease(agent,slot);
+            else if (slot.state!=='stopped') throw problem('stale_generation');
             this.retire(agent);
             if (old) await this.restorePrevious(agent,old);
           }
         } catch (cleanup) {
           const active=this.live.get(agent);
-          if (active && sameSlot(active,registered??before)) this.retire(agent);
-          error=problem(this.pendingReleases.has(agent) && cleanup.code!=='stale_generation'
-            ? 'release_pending' : 'recovery_required');
+          if (!registered && old && before && active && sameSlot(active,before)) {
+            // Keep the committed fence and bindings under observation. Until
+            // status confirms the drain, neither resume nor unregister is safe.
+            if (!slot || !sameSlot(slot,before) || slot.state==='recovery_required')
+              this.live.set(agent,{...active,state:'draining'});
+            else this.retire(agent);
+          } else if (!registered && old && !active && slot?.state!=='stopped' && !this.pendingReleases.has(agent)) {
+            // The previous host already stopped. A missing start reply gives
+            // us no replacement fence. Wait for an empty slot before restoring.
+            this.pendingReleases.set(agent,{slot:old,old,waitForStop:true});
+          }
+          const pending=this.pendingReleases.get(agent);
+          if (pending && cleanup.code!=='stale_generation') {
+            pending.errorId=id;
+            error=problem('release_pending');
+          } else error=problem('recovery_required');
         }
       }
       if (error.code!=='cancelled') {

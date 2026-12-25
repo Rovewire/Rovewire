@@ -270,7 +270,8 @@ test('a pending Codex registration cannot block other agents or lose a concurren
   assert.deepEqual(grants.get('pi'),manager.grants());
 });
 
-const additional=['zcode','kimi-code','opencode','copilot','hermes','minimax-code','cline','kilo','qoder','cursor'];
+const {legacy,session_host:additional}=JSON.parse(readFileSync(
+  new URL('../../../../scripts/distribution/adapter-ids.json',import.meta.url)));
 const supported=['dsh','pi','antigravity','codex','claude-code',...additional];
 
 // Exercise the production launcher and owner boundaries without starting a CLI.
@@ -338,6 +339,224 @@ function managedFixture(t,agents=additional) {
     }});
   return Object.assign(fixture,{manager,act:(action,id)=>manager.action({action,id})});
 }
+
+for (const drained of [false,true]) {
+  test('lost drain and status replies preserve the committed generation (drained='+drained+')',async t=>{
+    const f=managedFixture(t,['kilo']);
+    const {manager,act,slots,commands}=f;
+    f.rows.push({...f.rows[0],installation_id:'kilo-2'});
+    await manager.scan();
+    await act('connect','kilo-1');
+    const original=slots.get('kilo');
+    const applied=manager.applied.get('kilo');
+    let interrupted=false;
+    f.onCommand=({op})=>{
+      if (op==='host.drain') {
+        interrupted=true;
+        if (drained) slots.set('kilo',{...original,state:'draining'});
+        throw Object.assign(Error(),{code:'timeout'});
+      }
+      if (interrupted && op==='host.status') throw Object.assign(Error(),{code:'gateway_unavailable'});
+    };
+    const switching=drained ? act('connect','kilo-2') : act('disable','kilo');
+    await assert.rejects(switching,{code:'recovery_required'});
+    assert.equal(manager.read('connections').kilo.enabled,true);
+    assert.equal(manager.read('connections').kilo.generation,original.generation);
+    assert.equal(manager.snapshot().installations[0].connected,false);
+    assert.equal(manager.pendingReleases.size,0);
+    assert.equal(manager.applied.get('kilo'),applied);
+    await manager.recoverExits();
+    const actual=slots.get('kilo');
+    slots.set('kilo',{...actual,host_ref:'kilo:other'});
+    f.onCommand=({op})=>{
+      if (op==='host.resume') {
+        // The resume reached the owner but its acknowledgement did not.
+        slots.set('kilo',original);
+        throw Object.assign(Error(),{code:'timeout'});
+      }
+    };
+    const boundary=commands.length;
+    await manager.recoverExits();
+    assert.deepEqual(commands.slice(boundary),[['kilo','host.status']]);
+    slots.set('kilo',actual);
+    await manager.recoverExits();
+    await manager.recoverExits();
+    assert.deepEqual(manager.live.get('kilo'),original);
+    assert.equal(manager.applied.get('kilo'),applied);
+    assert.equal(manager.errors.has('kilo-1'),false);
+    assert.equal(commands.filter(([,op])=>op==='host.resume').length,Number(drained));
+    assert.ok(!commands.some(([,op])=>op==='host.unregister'));
+    assert.equal(f.launches.length,1);
+    f.onCommand=undefined;
+    await act('disable','kilo');
+    assert.equal(slots.size,0);
+  });
+}
+
+test('a lost unregister reply only finishes release after the same owner confirms it',async t=>{
+  const f=managedFixture(t,['hermes']);
+  const {manager,act,slots,launches}=f;
+  await manager.scan();
+  await act('connect','hermes-1');
+  const original=slots.get('hermes');
+  const releasing={...original,state:'releasing'};
+  let attempts=0;
+  f.onCommand=({op})=>{
+    if (op==='host.unregister') {
+      slots.set('hermes',releasing);
+      attempts++;
+      throw Object.assign(Error(),{code:'timeout'});
+    }
+    if (attempts===1 && op==='host.status') throw Object.assign(Error(),{code:'timeout'});
+  };
+  await assert.rejects(act('disable','hermes'),{code:'recovery_required'});
+  assert.equal(manager.pendingReleases.size,0);
+  f.onCommand=({op})=>{
+    if (op==='host.unregister' && ++attempts===2) throw Object.assign(Error(),{code:'release_pending'});
+  };
+  await manager.recoverExits();
+  assert.deepEqual(manager.pendingReleases.get('hermes').slot,releasing);
+  assert.equal(manager.live.has('hermes'),false);
+  slots.set('hermes',{...releasing,generation:original.generation+1});
+  await manager.recoverExits();
+  slots.set('hermes',original);
+  await manager.recoverExits();
+  assert.equal(attempts,2);
+  slots.set('hermes',releasing);
+  await manager.recoverExits();
+  await manager.recoverExits();
+  assert.equal(attempts,3);
+  assert.equal(manager.pendingReleases.size,0);
+  assert.equal(launches.length,2);
+  assert.equal(manager.read('connections').hermes.generation,slots.get('hermes').generation);
+  assert.equal(manager.live.get('hermes').state,'connected');
+});
+
+test('cancelling a switch after a pending release restores the committed selection once',async t=>{
+  const f=managedFixture(t,['cline']);
+  const {manager,act,slots,launches}=f;
+  f.rows.push({...f.rows[0],installation_id:'cline-2'});
+  await manager.scan();
+  await act('connect','cline-1');
+  f.onCommand=({op})=>{
+    if (op==='host.unregister') {
+      slots.set('cline',{...slots.get('cline'),state:'releasing'});
+      throw Object.assign(Error(),{code:'release_pending'});
+    }
+  };
+  await assert.rejects(act('disable','cline'),{code:'release_pending'});
+  f.onCommand=async({op})=>{
+    if (op==='host.unregister') await act('cancel','cline-2');
+  };
+  await assert.rejects(act('connect','cline-2'),{code:'cancelled'});
+  await manager.recoverExits();
+  assert.deepEqual(launches.map(r=>r.launch.installation_id),['cline-1','cline-1']);
+  assert.equal(manager.pendingReleases.size,0);
+  assert.equal(manager.live.get('cline'),slots.get('cline'));
+  assert.equal(manager.read('connections').cline.generation,slots.get('cline').generation);
+});
+
+test('failed start with a lost status reply waits for a confirmed empty slot before restoring',async t=>{
+  const f=managedFixture(t,['qoder']);
+  const {manager,act,commands,slots}=f;
+  f.rows.push({...f.rows[0],installation_id:'qoder-2'});
+  await manager.scan();
+  await act('connect','qoder-1');
+  const previous=slots.get('qoder');
+  let failed=false;
+  f.onCommand=({op,launch})=>{
+    if (launch?.installation_id==='qoder-2') {
+      failed=true;
+      throw Object.assign(Error(),{code:'bad_ready'});
+    }
+    if (failed && op==='host.status') throw Object.assign(Error(),{code:'timeout'});
+  };
+  await assert.rejects(act('connect','qoder-2'),{code:'release_pending'});
+  assert.equal(manager.live.size,0);
+  const boundary=commands.length;
+  f.onCommand=({op})=>op==='host.status' ? previous : undefined;
+  await manager.recoverExits();
+  assert.deepEqual(commands.slice(boundary),[['qoder','host.status']]);
+  f.onCommand=undefined;
+  await manager.recoverExits();
+  await manager.recoverExits();
+  assert.deepEqual(f.launches.map(r=>r.launch.installation_id),['qoder-1','qoder-1']);
+  assert.equal(manager.errors.has('qoder-2'),false);
+  assert.equal(manager.read('connections').qoder.generation,slots.get('qoder').generation);
+  assert.equal(manager.pendingReleases.size,0);
+});
+
+test('an installation ID without a registration receipt cannot authorize cleanup of a live owner',async t=>{
+  const f=managedFixture(t,['cursor']);
+  await f.manager.scan();
+  const other={state:'connected',installation_id:'cursor-1',generation:7,host_ref:'cursor:other',grants_revision:0};
+  f.onCommand=({op})=>{
+    if (op==='host.register') {
+      f.slots.set('cursor',other);
+      throw Object.assign(Error(),{code:'timeout'});
+    }
+  };
+  await assert.rejects(f.act('connect','cursor-1'),{code:'recovery_required'});
+  await f.manager.recoverExits();
+  assert.equal(f.slots.get('cursor'),other);
+  assert.equal(f.manager.pendingReleases.size,0);
+  assert.ok(!f.commands.some(([,op])=>op==='host.unregister'));
+});
+
+test('a confirmed Codex waiting registration remains cancellable after a lost status reply',async t=>{
+  const f=managedFixture(t,['codex']);
+  await f.manager.scan();
+  const waiting={state:'waiting_for_desktop_exit',installation_id:'codex-1',generation:1,host_ref:'codex:waiting'};
+  f.onCommand=({op})=>{
+    if (op==='host.register') {
+      f.slots.set('codex',waiting);
+      return waiting;
+    }
+    if (op==='host.status' && f.slots.has('codex')) throw Object.assign(Error(),{code:'timeout'});
+  };
+  await assert.rejects(f.act('connect','codex-1'),{code:'release_pending'});
+  assert.deepEqual(f.manager.pendingReleases.get('codex').slot,waiting);
+  f.onCommand=undefined;
+  await f.manager.recoverExits();
+  assert.equal(f.slots.size,0);
+  assert.equal(f.manager.pendingReleases.size,0);
+  assert.equal(f.manager.connections.codex,undefined);
+  assert.equal(f.commands.filter(([,op])=>op==='host.unregister').length,1);
+});
+
+test('a restore that fails after registration retains its own release fence without a restart loop',async t=>{
+  const f=managedFixture(t,['opencode']);
+  const {manager,act,slots,launches}=f;
+  f.rows.push({...f.rows[0],installation_id:'opencode-2'});
+  f.project=join(f.dir,'added-during-restore');
+  mkdirSync(f.project);
+  await manager.scan();
+  await act('connect','opencode-1');
+  f.onCommand=async({op,launch})=>{
+    if (launch?.installation_id==='opencode-2') throw Object.assign(Error(),{code:'bad_ready'});
+    if (launch?.installation_id==='opencode-1') await act('workspace');
+    if (op==='host.update_grants') {
+      slots.set('opencode',{...slots.get('opencode'),state:'recovery_required'});
+      throw Object.assign(Error(),{code:'timeout'});
+    }
+  };
+  await assert.rejects(act('connect','opencode-2'),{code:'release_pending'});
+  const restored=slots.get('opencode');
+  assert.equal(manager.pendingReleases.get('opencode').slot.host_ref,restored.host_ref);
+  assert.notEqual(manager.read('connections').opencode.generation,restored.generation);
+  await manager.recoverExits();
+  await manager.recoverExits();
+  assert.equal(manager.pendingReleases.size,0);
+  assert.equal(slots.size,0);
+  assert.equal(launches.length,2);
+  await act('disable','opencode');
+  assert.equal(manager.read('connections').opencode.enabled,false);
+});
+
+test('the connection manager accepts exactly the packaged agent IDs',t=>{
+  const {manager}=managedFixture(t);
+  assert.deepEqual(manager.updates.known,new Set([...legacy,...additional]));
+});
 
 test('a missing volume is isolated at registration and returns to all agents on reconnect',async t=>{
   const f=managedFixture(t,['kilo','cline']);
