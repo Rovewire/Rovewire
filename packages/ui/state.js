@@ -551,6 +551,18 @@ export function sameModel(a, b) {
     (a.provider_id || a.provider) === (b.provider_id || b.provider));
 }
 
+// Acknowledged next-turn settings are distinct from the observed model,
+// permissions and mode. A generic receipt or notice does not identify a target.
+export function nextTurnSettings(session) {
+  const intent = session?.mode === 'continue' && session.pendingSettings;
+  const id = value => typeof value === 'string' && value.trim() ? value : undefined;
+  const model = id(intent?.model?.provider_id) && id(intent.model.model_id) ? intent.model : undefined;
+  return {
+    model, effort: model && id(intent.effort),
+    presetId: id(intent?.presetId), modeId: id(intent?.modeId),
+  };
+}
+
 // Report negotiated grants separately from temporary UI locks such as running turns.
 export function modelGrants(session) {
   return {
@@ -565,7 +577,8 @@ export function modelPickerState(session, models = []) {
   const editable = session.mode === 'continue' && !session.running && grants.list;
   const canSwitch = editable && grants.select;
   const canSetEffort = editable && grants.reasoning;
-  const current = models.find(model => sameModel(model, session.model));
+  const pending = nextTurnSettings(session);
+  const current = models.find(model => sameModel(model, pending.model ?? session.model));
   const available = canSwitch ? models : current ? [current] : [];
   const offersLevels = model => canSetEffort && model.available !== false &&
     Array.isArray(model.efforts) && model.efforts.length > 0;
@@ -580,7 +593,7 @@ export function modelPickerState(session, models = []) {
   } else if (canSetEffort && !current && available.length && !hasLevels) {
     effortNote = '这些模型未提供可选的思考等级。';
   }
-  return { current, available, canSwitch, canSetEffort, hasLevels, offersLevels, effortNote };
+  return { current, pending, available, canSwitch, canSetEffort, hasLevels, offersLevels, effortNote };
 }
 
 /**
@@ -653,8 +666,7 @@ export function resolveModelDisplay(session, modelState, hostStatus) {
   if (!resolved) return null;
   const models = Array.isArray(modelState?.models) ? modelState.models : [];
   const matching = models.filter(m => m?.model_id === resolved.modelId);
-  const current = matching.find(m => !resolved.provider || (m.provider_id || m.provider) === resolved.provider)
-    || matching[0] || null;
+  const current = matching.find(m => !resolved.provider || (m.provider_id || m.provider) === resolved.provider) || null;
   const provider = current?.provider || current?.provider_id || resolved.provider || '';
   const name = current?.name || current?.label || resolved.modelId;
   const ambiguous = Boolean(provider) && models.some(m => {

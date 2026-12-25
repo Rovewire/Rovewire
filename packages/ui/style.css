@@ -3236,6 +3236,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 
 .session-ownership {
   display: flex;
+  overflow-wrap: anywhere;
   align-self: flex-end;
   max-width: 100%;
   background: var(--surface-l1);

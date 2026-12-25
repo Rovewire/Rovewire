@@ -25,7 +25,7 @@ import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles }
 import { applyTheme, bindGlobalRipple, setThemePreference } from '../../packages/ui/dom.js';
 import {
   addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
-  hasUserEcho, hostLabel, launchTarget, modelPickerState,
+  hasUserEcho, hostLabel, launchTarget, modelPickerState, nextTurnSettings,
   reconcileCancelNotice, resolveWorkspaceGroupKey, sameModel, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSettingsView } from '../../packages/ui/settings-view.js';
@@ -1249,15 +1249,18 @@ function cancelModelConfirmation() {
 }
 
 const changingModels = new Set();
-async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort, current }) {
+async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort, current, expected }) {
   if (changingModels.has(key) || store.activeKey !== key) return;
   closeAllPopovers();
   if (current && !effort) return;
   const session = store.sessions.get(key);
   if (!session || !store.bindingReady || store.selectingSession) return;
   const generation = store.selectionGen;
-  const { canSwitch, canSetEffort } = modelPickerState(session);
-  if ((!current && !canSwitch) || (effort && !canSetEffort)) {
+  const catalog = store.modelCatalog.get(key);
+  const picker = modelPickerState(session, catalog?.models);
+  if (!sameScope(expected, session) || expected.head !== session.head || session.scopeEffect !== scopeEffect ||
+      !picker.available.includes(model) || model.available === false || current !== (picker.current === model) ||
+      (!current && !picker.canSwitch) || (effort && (!picker.offersLevels(model) || !model.efforts.includes(effort)))) {
     setNotice('warn', '当前会话无法调整此设置，请同步后再查看。');
     return;
   }
@@ -1266,6 +1269,7 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
   };
   changingModels.add(key);
   let switched = false;
+  let deferred = false;
   try {
     if (!current) {
       const res = await transport.selectModel(key, {
@@ -1274,24 +1278,32 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
       });
       if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
       if (res.snapshot) installSnapshot(res.snapshot);
-      const confirmed = res.snapshot ?? await syncActiveSession();
+      if (!res.snapshot) await syncActiveSession();
       if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
+      const confirmed = store.sessions.get(key);
+      const pending = nextTurnSettings(confirmed);
       if (res.result?.receipt?.state === 'accepted') {
-        notify('info', effort ? '模型将在下次发送时生效，生效后请再选择思考等级。' : '模型将在下次发送时生效。');
-        return;
-      }
-      if (!sameModel(confirmed?.model, model)) {
+        // Older services only acknowledge the request. A chained write
+        // requires the acknowledged target on the same binding and head.
+        if (!sameModel(pending.model, model) || confirmed.head !== session.head ||
+            !sameScope(session, confirmed) || (res.snapshot && res.snapshot.generation < confirmed.generation)) {
+          notify('info', effort ? '模型请求已受理，请核对生效模型后再选思考等级。' : '模型请求已受理，请核对生效模型。');
+          return;
+        }
+        deferred = true;
+      } else if (!sameModel(confirmed?.model, model)) {
         notify('warn', '模型切换结果待确认，请同步会话查看。');
         return;
+      } else {
+        switched = true;
       }
-      switched = true;
     }
     if (effort) {
-      // Only update reasoning on the confirmed model. Some hosts defer
-      // model changes until the next turn or return a stale snapshot.
       const target = store.sessions.get(key);
       if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (!sameModel(target?.model, model) || !modelPickerState(target).canSetEffort) {
+      const latest = target && modelPickerState(target, store.modelCatalog.get(key)?.models);
+      if (!latest || !sameScope(session, target) || target.head !== session.head ||
+          !sameModel(latest.current, model) || !latest.offersLevels(latest.current) || !latest.current.efforts.includes(effort)) {
         notify('warn', '当前未能确认目标模型或调档权限，思考等级未更改。');
         return;
       }
@@ -1301,14 +1313,17 @@ async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort,
       });
       if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
       if (res.snapshot) installSnapshot(res.snapshot);
-      if (res.result?.receipt?.state === 'accepted') {
-        notify('info', '思考等级将在下次发送时生效。');
+      const selected = store.sessions.get(key);
+      const pending = nextTurnSettings(selected);
+      if (res.result?.receipt?.state === 'accepted' && !(sameModel(pending.model, model) && pending.effort === effort)) {
+        notify('info', '思考等级请求已受理，请核对实际设置。');
         return;
       }
     }
     notify(null, '');
   } catch (err) {
-    const action = switched ? '模型已切换，思考等级设置' : current ? '思考等级设置' : '模型切换';
+    const action = deferred ? '下次发送的模型已选定，思考等级设置'
+      : switched ? '模型已切换，思考等级设置' : current ? '思考等级设置' : '模型切换';
     if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
       notify('warn', action + '结果待确认，请同步会话查看。');
     } else {
@@ -1353,8 +1368,10 @@ async function handleSelectPermission(key, permItem) {
         });
       }
     }
-    if (res.result?.receipt?.state === 'accepted') setNotice('info','权限设置待下次发送生效');
-    else if (store.sessions.get(key)?.permissions?.current === permItem.id) {
+    if (res.result?.receipt?.state === 'accepted') {
+      if (nextTurnSettings(store.sessions.get(key)).presetId === permItem.id) setNotice(null, '');
+      else setNotice('info', '权限设置已受理，请核对实际权限。');
+    } else if (store.sessions.get(key)?.permissions?.current === permItem.id) {
       setNotice('good', `当前会话权限已切换为 ${permItem.label || permItem.id}`);
     } else setNotice('warn', '权限变更尚未确认，请同步会话查看。');
     renderAll();
@@ -1757,7 +1774,7 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onShowEfforts: showEfforts,
   onRequestSelectModel: (sessionKey, model, scopeEffect, effort, current) => {
-    const choice = { sessionKey, model, scopeEffect, effort, current };
+    const choice = { sessionKey, model, scopeEffect, effort, current, expected: store.sessions.get(sessionKey) };
     const reasoningScope = store.sessions.get(sessionKey)?.capabilities?.operations?.['reasoning.select']?.scopes?.[0];
     if ((!current && scopeEffect === 'session_and_host_default') ||
         (effort && reasoningScope === 'session_and_host_default')) {

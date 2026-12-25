@@ -2,6 +2,7 @@ import { el, reveal } from './dom.js';
 import { checkIcon, closeIcon, modeIcon } from './icons.js';
 import { featureEnabled } from './session-stream.js';
 import { sameScope } from './session-refresh.js';
+import { nextTurnSettings } from './state.js';
 
 const text = v => typeof v === 'string' && v.trim() ? v.trim() : '';
 
@@ -60,7 +61,9 @@ export function createModePicker({ store, control, install, notify, sync }) {
       !store.selectingSession && instance === store.status?.instance && selection === store.selectionGen &&
       sameScope(current(), session);
     if (!bound() || pending.has(key)) return;
-    const valid = () => bound() && !store.settingsOpen && canSelectMode(current()) && matchesMode(current().executionMode, executionMode);
+    const pendingMode = nextTurnSettings(session).modeId;
+    const valid = () => bound() && !store.settingsOpen && canSelectMode(current()) &&
+      nextTurnSettings(current()).modeId === pendingMode && matchesMode(current().executionMode, executionMode);
     const items = new Map(), cursors = new Set();
     const list = el('div', { class: 'mode-list' });
     const status = el('div', { class: 'mode-note', role: 'status' });
@@ -106,14 +109,14 @@ export function createModePicker({ store, control, install, notify, sync }) {
         const count = list.childElementCount;
         for (const item of result.items || []) {
           if (!text(item?.id) || items.has(item.id)) continue;
-          const chosen = item.id === executionMode.mode_id;
+          const chosen = item.id === (pendingMode || executionMode.mode_id);
           items.set(item.id, item);
           list.append(el('button', {
             type: 'button', class: 'popover-option', disabled: chosen || item.selectable !== true,
             dataset: { mode: item.id }, 'aria-pressed': 'false', onclick: () => choose(item),
           }, el('span', {}, el('bdi', { text: text(item.label) || item.id }),
             text(item.description) && el('small', { text: item.description })),
-          chosen ? '当前' : !item.selectable ? '不可选' : checkIcon(16)));
+          item.id === pendingMode ? '下次发送' : item.id === executionMode.mode_id ? '当前' : !item.selectable ? '不可选' : checkIcon(16)));
         }
         if (page) cursors.add(page);
         next = result.has_more && text(result.next) && !cursors.has(result.next) ? result.next : null;
@@ -136,7 +139,8 @@ export function createModePicker({ store, control, install, notify, sync }) {
         const { result, snapshot } = await control(key, { action: 'select', scope: 'session', id: selected.id, confirm: true });
         if (!bound()) return;
         if (snapshot && sameScope(snapshot, session)) install(snapshot);
-        if (confirmedMode(result, current(), selected.id)) notify(null, '');
+        if (confirmedMode(result, current(), selected.id) ||
+          (result?.receipt?.state === 'accepted' && nextTurnSettings(current()).modeId === selected.id)) notify(null, '');
         else notify('warn', '未确认当前执行模式，请同步会话查看。');
       } catch (error) {
         if (bound()) notify('warn', '执行模式切换未确认，请同步会话查看。');

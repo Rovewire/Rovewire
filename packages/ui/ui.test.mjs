@@ -50,6 +50,7 @@ import {
   launchTarget,
   modelGrants,
   modelPickerState,
+  nextTurnSettings,
   sameModel,
   sessionTitle,
   workspaceChoices,
@@ -1452,6 +1453,43 @@ test('model grants distinguish an unsupported operation from a disabled or missi
   assert.match(picker.effortNote, /不支持/);
   assert.match(modelPickerState({ ...session, capabilities: {} }, [model]).effortNote, /未开放/);
   assert.equal(modelPickerState({ ...session, running: true }, [model]).effortNote, '');
+});
+
+test('next-turn selections never relabel the observed model or another provider with the same model ID', () => {
+  const active = { provider_id: 'one', model_id: 'base', name: 'Currently running', efforts: ['low'] };
+  const next = { provider_id: 'two', model_id: 'base', name: 'Next model', efforts: ['high'] };
+  const model = { provider_id: next.provider_id, model_id: next.model_id };
+  const session = {
+    mode: 'continue', model: active, thinkingLevel: 'low', features: ['model.list', 'reasoning.select'],
+    pendingSettings: { model, effort: 'high', presetId: 'read-only', modeId: 'plan' },
+  };
+  const picker = modelPickerState(session, [active, next]);
+  assert.equal(picker.current, next);
+  assert.deepEqual(picker.available, [next]);
+  assert.deepEqual(picker.pending, session.pendingSettings);
+  assert.equal(picker.canSwitch, false);
+  assert.equal(picker.offersLevels(next), true);
+  assert.equal(resolveModelDisplay(session, { models: [active, next] }).current, active);
+  const partial = resolveModelDisplay(session, { models: [next] });
+  assert.equal(partial.current, null);
+  assert.equal(partial.provider, 'one');
+  assert.equal(partial.name, 'base');
+  delete session.pendingSettings;
+  assert.equal(modelPickerState(session, [active, next]).current, active);
+});
+
+test('a notice, read-only binding or incomplete next-turn identity cannot grant a reasoning target', () => {
+  const model = { provider_id: 'one', model_id: 'base', efforts: ['low'] };
+  const session = { mode: 'continue', model, notice: '待下次发送生效' };
+  for (const other of [null, {}, { model_id: 'next' }, { provider_id: 'two' },
+    { model_id: [], provider_id: 'two' }, { model_id: '  ', provider_id: 'two' }]) {
+    const pendingSettings = { model: other, effort: 'high', presetId: false, modeId: {} };
+    const settings = nextTurnSettings({ ...session, pendingSettings });
+    assert.ok(Object.values(settings).every(value => value === undefined));
+    assert.equal(modelPickerState({ ...session, pendingSettings }, [model]).current, model);
+  }
+  const read = nextTurnSettings({ mode: 'read', pendingSettings: { model, effort: 'low', presetId: 'full' } });
+  assert.ok(Object.values(read).every(value => value === undefined));
 });
 
 test('reasoning choices depend on the individual available model and its advertised levels', () => {

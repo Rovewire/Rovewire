@@ -34,8 +34,26 @@ import { createConversationHeader } from './conversation-header.js';
 import { modeControl } from './execution-mode.js';
 import { createConversationTabs } from './diagnostics-drawer.js';
 import {
-  canListSessionModels, hostLabel, modelPickerState, resolveModelDisplay,
+  canListSessionModels, hostLabel, modelPickerState, nextTurnSettings, resolveModelDisplay, sameModel,
 } from './state.js';
+
+const effortNames = new Map([
+  ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'],
+  ['off', '关闭'], ['none', '关闭'], ['default', '默认'], ['auto', '自动'],
+]);
+const effortName = value => effortNames.get(value) || value;
+
+function settingsNotice(session, store) {
+  const { model, effort, presetId, modeId } = nextTurnSettings(session);
+  if (!model && !presetId && !modeId) return session.notice;
+  const target = model && resolveModelDisplay({ model }, store.modelCatalog.get(session.key));
+  const presets = store.permissionsCatalog.get(session.key)?.data?.items || session.permissions?.items;
+  const permission = presetId && (presets?.find(item => item.id === presetId)?.label || presetId);
+  const changes = [target?.label, effort && '思考 ' + effortName(effort),
+    permission && '权限 ' + permission, modeId && '模式 ' + modeId];
+  const next = '下次发送 · ' + changes.filter(Boolean).join(' · ');
+  return session.notice && session.notice !== '待下次发送生效' ? next + ' · ' + session.notice : next;
+}
 
 export function createConversationView(rootEl, callbacks) {
   const mediaView = createMessageMedia(rootEl, callbacks.mediaReader);
@@ -355,6 +373,7 @@ export function createConversationView(rootEl, callbacks) {
     const items = Array.isArray(perm.items) ? perm.items : [];
     const currentItem = items.find((i) => i.id === perm.current);
     const currentLabel = currentItem?.label || perm.current || '宿主管理';
+    const pending = nextTurnSettings(session).presetId;
 
     const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false;
     const isLive = perm.live === true && !disabled;
@@ -392,7 +411,8 @@ export function createConversationView(rootEl, callbacks) {
                     { class: 'model-option-list' },
                     ...items.map((item) => {
                       const isCurrent = item.id === perm.current;
-                      const canSelect = isLive && !catState?.loading && !isCurrent && item.selectable === true;
+                      const isPending = item.id === pending;
+                      const canSelect = isLive && !catState?.loading && !(pending ? isPending : isCurrent) && item.selectable === true;
                       return el(
                         'button',
                         {
@@ -412,7 +432,7 @@ export function createConversationView(rootEl, callbacks) {
                             ? el('span', { class: 'perm-option-desc', text: item.description })
                             : null
                         ),
-                        isCurrent
+                        isPending ? el('span', { class: 'model-level-label', text: '下次发送' }) : isCurrent
                           ? checkIcon(13)
                           : !canSelect && item.selectable === false
                             ? el('span', { class: 'option-disabled-tag', text: '不可选' })
@@ -454,7 +474,7 @@ export function createConversationView(rootEl, callbacks) {
     const resolved = resolveModelDisplay(session, modelState, hostStatus);
     const providerHint = [resolved?.name, resolved?.provider].filter(Boolean).join(' · ');
     const models = modelState?.models || [];
-    const { canSwitch, canSetEffort, current, available, hasLevels, offersLevels, effortNote } =
+    const { canSwitch, canSetEffort, current, pending, available, hasLevels, offersLevels, effortNote } =
       modelPickerState(session, models);
     const scopeEffect = session.scopeEffect;
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
@@ -465,13 +485,11 @@ export function createConversationView(rootEl, callbacks) {
     const label = resolved?.label || (canSwitch ? '选择模型' : '模型');
     const providerMark = provider => agentKind(provider) ? agentIcon(provider, 16) : null;
     const detail = hasLevels && available.find(m => m === store.effortModel && offersLevels(m));
-    const effortName = value => new Map([
-      ['minimal', '最低'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'],
-      ['off', '关闭'], ['none', '关闭'], ['default', '默认'], ['auto', '自动'],
-    ]).get(value) || value;
     const effortLabel = level ? '思考：' + effortName(level) : '';
+    const selectedLevel = pending.effort || (pending.model && !sameModel(pending.model, session.model) ? null : level);
+    const selectedLabel = pending.model ? ['下次发送', effortName(selectedLevel)].filter(Boolean).join(' · ') : effortLabel || '当前';
     const effortChip = level === 'off' || level === 'none'
-      ? current?.efforts?.length > 1 && '思考关闭'
+      ? resolved?.current?.efforts?.length > 1 && '思考关闭'
       : level && effortName(level);
     const confirmTarget = store.pendingModelConfirm?.sessionKey === session.key
       ? store.pendingModelConfirm
@@ -521,7 +539,7 @@ export function createConversationView(rootEl, callbacks) {
         );
       } else {
         if (detail) {
-          const selected = detail === current ? level : null;
+          const selected = detail === current ? selectedLevel : null;
           const choose = effort => callbacks.onRequestSelectModel?.(session.key, detail, scopeEffect, effort, detail === current);
           effortPanel = el('div', {
             id: 'effort-panel', class: 'model-levels',
@@ -595,7 +613,8 @@ export function createConversationView(rootEl, callbacks) {
                     (other.model_id === m.model_id || (m.name && other.name === m.name))) &&
                     el('span', { class: 'model-option-provider', text: m.provider || m.provider_id })),
                 m.available === false ? el('span', { class: 'option-disabled-tag', text: '不可用' })
-                  : selected && el('span', { class: 'model-level-label' }, effortLabel || '当前', checkIcon(13))),
+                  : selected ? el('span', { class: 'model-level-label' }, selectedLabel, checkIcon(13))
+                  : pending.model && sameModel(m, session.model) && el('span', { class: 'model-level-label', text: '当前' })),
               !disabled && levels && chevronIcon(13));
             }),
             canLoadMore && el('button', {
@@ -978,7 +997,7 @@ export function createConversationView(rootEl, callbacks) {
       session.occupancy === 'detached_idle' || session.occupancy === 'managed_cooling' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
     const ownershipNode = el('div',{class:'session-ownership'},
-        el('span',{role:'status',text:[ownership,session.notice].filter(Boolean).join(' · ')}),
+        el('span',{role:'status',text:[ownership,settingsNotice(session, store)].filter(Boolean).join(' · ')}),
         canReleaseSession(session) &&
           el('button',{class:'btn-secondary',type:'button',text:'释放会话',
             title:'释放本机占用，便于在外部应用中继续',onclick:() => control('release')}),
