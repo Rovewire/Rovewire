@@ -150,7 +150,7 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
             descendant: RefCell::new(None),
         };
         let layout = Layout::resolve(&harness, &exe)?;
-        let result = lifecycle::run(&harness, &layout);
+        let result = lifecycle::run_with_removal(&harness, &layout, Some(cache_file));
         match mode {
             "wrong-pid" | "wrong-token" => {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
@@ -243,9 +243,24 @@ fn network_installation_identity_is_stable_across_rescans() -> io::Result<()> {
 mod adapter_installation {
     use super::*;
     use rovewire_desktop_launcher::{
-        adapters::{acquire, acquire_selected},
+        adapters::{acquire, acquire_selected, remove_selected},
         platform::Metadata,
     };
+    use std::sync::atomic::AtomicBool;
+
+    fn remove(
+        platform: &impl DesktopPlatform,
+        data: &Path,
+        agent: &str,
+        selected: Option<&Metadata>,
+    ) -> Result<Metadata, &'static str> {
+        let mut params: Metadata = "{}".parse().unwrap();
+        params["agent_id"] = agent.into();
+        if let Some(asset) = selected {
+            params["asset"] = asset.clone();
+        }
+        remove_selected(platform, data, &params, cache_file, &AtomicBool::new(false))
+    }
 
     fn catalog() -> Metadata {
         include_str!("../../../shared/launcher/rules/catalog.json")
@@ -261,6 +276,85 @@ mod adapter_installation {
 
     fn archive(dir: &Path, agent: &str, version: &str) -> PathBuf {
         dir.join(format!("{agent}-windows-x64-v{version}.zip"))
+    }
+
+    #[test]
+    fn native_removal_requires_an_unshared_readonly_file() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir()?;
+        for name in ["plain", "linked", "stream", "writable"] {
+            let path = tmp.path().join(name);
+            fs::write(&path, b"module")?;
+            if name == "linked" {
+                fs::hard_link(&path, tmp.path().join("external"))?;
+            } else if name == "stream" {
+                fs::write(tmp.path().join("stream:extra"), b"keep")?;
+            }
+            if name != "writable" {
+                let mut mode = path.metadata()?.permissions();
+                mode.set_readonly(true);
+                fs::set_permissions(&path, mode)?;
+            }
+            let file = fs::File::options()
+                .access_mode(FILE_GENERIC_READ | DELETE)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&path)?;
+            if name == "plain" {
+                cache_file(&file, CacheAction::Inspect)?;
+                cache_file(&file, CacheAction::Remove)?;
+            } else {
+                assert!(cache_file(&file, CacheAction::Inspect).is_err());
+                assert!(cache_file(&file, CacheAction::Remove).is_err());
+            }
+            drop(file);
+            assert_eq!(path.exists(), name != "plain");
+        }
+        assert_eq!(fs::read(tmp.path().join("stream:extra"))?, b"keep");
+        let external = tmp.path().join("external");
+        assert!(external.metadata()?.permissions().readonly());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Windows Developer Mode or symbolic-link privilege"]
+    fn removal_rejects_a_redirected_cache_before_looking_up_the_pin() -> io::Result<()> {
+        let os = isolated()?;
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("profile");
+        fs::create_dir(&profile)?;
+        let keep = profile.join("untouched");
+        fs::write(&keep, b"keep")?;
+        std::os::windows::fs::symlink_dir(&profile, tmp.path().join("adapters"))?;
+        assert_eq!(remove(&os, tmp.path(), "pi", None), Err("invalid_package"));
+        assert_eq!(fs::read(keep)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn removal_distinguishes_a_missing_pin_from_a_corrupt_cache() -> io::Result<()> {
+        let os = isolated()?;
+        let tmp = tempfile::tempdir()?;
+        let data = tmp.path();
+        let cache = data.join("adapters");
+        let catalog = catalog();
+        let pin = &catalog["adapters"]["pi"]["artifacts"][0];
+        let dest = cache.join(pin["sha256"].as_str().unwrap());
+        let purge = || remove(&os, data, "pi", None);
+        assert_eq!(purge().unwrap()["removed"], false);
+        assert!(!cache.exists());
+        fs::create_dir_all(&dest)?;
+        assert_eq!(purge(), Err("invalid_package"));
+        let zip = dest.join("package.zip");
+        let corrupt = vec![0u8; pin["size_bytes"].as_u64().unwrap() as usize];
+        fs::write(&zip, &corrupt)?;
+        let mut mode = zip.metadata()?.permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(&zip, mode)?;
+        assert_eq!(purge(), Err("invalid_package"));
+        assert_eq!(fs::read(&zip)?, corrupt);
+        assert!(zip.metadata()?.permissions().readonly());
+        Ok(())
     }
 
     #[test]
@@ -319,9 +413,16 @@ mod adapter_installation {
             let extra = entry.with_file_name("extra.js");
             fs::write(&extra, "unexpected")?;
             assert_eq!(run(None), Err("invalid_package"));
+            assert_eq!(remove(&os, tmp.path(), agent, None), Err("invalid_package"));
+            assert_eq!(fs::read_to_string(&extra)?, "unexpected");
             assert_eq!(result, run(Some(&zip)).unwrap());
             assert!(!extra.exists());
             assert_eq!(result, run(None).unwrap());
+            let purge = || remove(&os, tmp.path(), agent, None).unwrap();
+            assert_eq!(purge()["removed"], true);
+            assert_eq!(purge()["removed"], false);
+            assert!(!entry.parent().unwrap().exists());
+            assert!(zip.is_file());
         }
         Ok(())
     }
@@ -643,15 +744,44 @@ process.stdout.write(JSON.stringify({ selected, restored, rejected }));
             assert_eq!(entry, dest.join("launch.mjs"));
             assert!(entry.is_file());
             assert_eq!(verify(data).unwrap(), online);
-            if let Some(old) = old {
+            if let Some(ref old) = old {
                 if pin["sha256"] != asset["sha256"] {
                     assert_ne!(old["adapter"], online["adapter"]);
                 }
-                assert_eq!(builtin(None).unwrap(), old);
+                assert_eq!(&builtin(None).unwrap(), old);
             } else if kind == "published" {
                 assert_eq!(builtin(None).unwrap(), online);
             } else if !pins.contains_key(agent) {
                 assert_eq!(builtin(None), Err("not_installed"), "{agent}");
+            }
+            let receipt = &release["restored"][agent];
+            let other = if agent == "pi" { "codex" } else { "pi" };
+            let purge = |id: &str| remove(&http, data, id, Some(receipt));
+            assert_eq!(purge(other), Err("invalid_package"));
+            let empty = dest.join("empty");
+            fs::create_dir(&empty)?;
+            assert_eq!(purge(agent), Err("invalid_package"));
+            fs::remove_dir(&empty)?;
+            assert_eq!(verify(data).unwrap(), online);
+            assert_eq!(purge(agent).unwrap()["removed"], true);
+            assert!(!dest.exists());
+            assert_eq!(purge(agent).unwrap()["removed"], false);
+            assert_eq!(verify(offline.path()).unwrap(), imported);
+            if let Some(old) = old
+                && pin["sha256"] != asset["sha256"]
+            {
+                assert_eq!(builtin(None).unwrap(), old);
+            }
+            if agent == "dsh" {
+                let imported = Path::new(imported["adapter"].as_str().unwrap());
+                let external = offline.path().join("outside.mjs");
+                fs::hard_link(imported, &external)?;
+                assert_eq!(
+                    remove(&http, offline.path(), agent, Some(receipt)),
+                    Err("invalid_package")
+                );
+                assert!(external.metadata()?.permissions().readonly());
+                assert_eq!(fs::read(&external)?, fs::read(imported)?);
             }
         }
         Ok(())

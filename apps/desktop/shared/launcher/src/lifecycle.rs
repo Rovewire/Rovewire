@@ -1,4 +1,5 @@
 use crate::{
+    adapters::CacheFileOp,
     ipc::{self, Frame, Session},
     layout::Layout,
     platform::{DesktopPlatform, Instance, OwnedService},
@@ -20,12 +21,29 @@ pub fn launch(platform: &(impl DesktopPlatform + 'static)) -> io::Result<()> {
     run(platform, &Layout::current(platform)?)
 }
 
+/// Only shells able to check link counts and unlink the validated handles
+/// should opt in to the private cache-removal capability.
+pub fn launch_with_removal(
+    platform: &(impl DesktopPlatform + 'static),
+    operation: CacheFileOp,
+) -> io::Result<()> {
+    run_with_removal(platform, &Layout::current(platform)?, Some(operation))
+}
+
 pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::Result<()> {
+    run_with_removal(platform, layout, None)
+}
+
+pub fn run_with_removal<P: DesktopPlatform + 'static>(
+    platform: &P,
+    layout: &Layout,
+    removal: Option<CacheFileOp>,
+) -> io::Result<()> {
     let Instance::Primary(guard) = platform.acquire_instance()? else {
         return Ok(());
     };
     layout.prepare(platform)?;
-    let mut session = Session::new()?;
+    let mut session = Session::with_removal(removal.is_some())?;
     let mut child =
         platform.spawn_owned(guard, layout, &ipc::random_hex()?, session.credential())?;
     let mut browser = Browser::default();
@@ -79,7 +97,7 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
         }
         let (reply, shutdown) = match frame {
             Frame::Request { id, method, params } => {
-                if browser.url.is_some() && ipc::CAPABILITIES[3..].contains(&method.as_str()) {
+                if browser.url.is_some() && session.supports_worker(&method) {
                     if workers.len() >= 12 {
                         let reply = Frame::Error {
                             id,
@@ -155,6 +173,13 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                                 &mut progress,
                                             )
                                         }
+                                        ipc::REMOVE_ADAPTER => crate::adapters::remove_selected(
+                                            &platform,
+                                            &data,
+                                            &params,
+                                            removal.ok_or("unsupported_capability")?,
+                                            &cancel,
+                                        ),
                                         _ => match platform.picker(&method) {
                                             Ok(Some(file)) => match method.as_str() {
                                                 "picker.workspace" => Ok(json!({"path":file})),

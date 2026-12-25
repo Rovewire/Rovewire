@@ -3,6 +3,7 @@ mod pipe;
 mod process;
 
 use rovewire_desktop_launcher::{
+    adapters::CacheAction,
     layout::Layout,
     lifecycle,
     platform::{DesktopPlatform, FileIdentity, Instance},
@@ -224,13 +225,65 @@ impl DesktopPlatform for Windows {
     }
 }
 
+fn cache_file(file: &std::fs::File, action: CacheAction) -> io::Result<()> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // Only use the live handle held by the launcher. Never clear attributes
+    // through a path shared with another file name.
+    unsafe {
+        check(GetFileInformationByHandle(file.as_raw_handle(), &mut info))?;
+    }
+    let directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (!directory
+            && (info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_READONLY == 0))
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // Directory enumeration misses named data streams. A fresh extraction
+    // has only the unnamed data stream on files and none on directories.
+    let mut streams = [FILE_STREAM_INFO::default(); 2];
+    let query = unsafe {
+        check(GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            streams.as_mut_ptr().cast(),
+            size_of::<[FILE_STREAM_INFO; 2]>() as u32,
+        ))
+    };
+    let only_default = streams[0].NextEntryOffset == 0
+        && (!directory || streams[0].StreamNameLength == 0);
+    match query {
+        Err(e) if directory && e.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) => {}
+        Err(e) => return Err(e),
+        Ok(()) if only_default => {}
+        Ok(()) => return Err(io::ErrorKind::InvalidData.into()),
+    }
+    if let CacheAction::Remove = action {
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        unsafe {
+            check(SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&disposition as *const FILE_DISPOSITION_INFO_EX).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> io::Result<()> {
     unsafe {
         let hr = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
         if hr < 0 {
             return Err(io::Error::from_raw_os_error(hr));
         }
-        let result = Windows::new().and_then(|platform| lifecycle::launch(&platform));
+        let result = Windows::new()
+            .and_then(|platform| lifecycle::launch_with_removal(&platform, cache_file));
         CoUninitialize();
         result
     }
