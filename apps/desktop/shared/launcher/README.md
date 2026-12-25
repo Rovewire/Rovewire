@@ -73,7 +73,7 @@ closes the job on all exit paths, including unexpected disconnection.
 Use these methods only after readiness. The launcher embeds the Windows x64
 rules and trusted catalog from the adapter release. Update the files in
 [the rules directory](rules/) together before changing release versions.
-The v1 packager's empty resource catalog is not an installation authority.
+Online installs require a signed selection from the Local Service.
 
 | Method | Parameters and result |
 | --- | --- |
@@ -81,7 +81,7 @@ The v1 packager's empty resource catalog is not an installation authority.
 | picker.installation | Returns facts for the selected file. Discovery reads metadata only |
 | picker.workspace | Returns path for the selected directory |
 | picker.adapter | Retains the selected ZIP for the next offline install |
-| adapter.install | Pass agent_id and optional offline flag. Streams received and total bytes. Returns adapter entry path and adapter_version after publication |
+| adapter.install | Pass agent_id and a verified asset for online downloads or an offline flag for imports. Streams received and total bytes. Returns adapter entry path and adapter_version after publication |
 | adapter.verify | Pass agent_id. Rehashes the cached ZIP and compares the installed files before returning the same descriptor |
 
 Both sources use a pinned size and SHA-256 before reading ZIP headers. Only
@@ -109,9 +109,13 @@ on restart. No in-flight prompt or incomplete switch is replayed.
 
 ## Independent adapter updates
 
-The desktop release stays at 0.0.1. The frozen catalog supplies first installs
-and the integration lock still pins the shared runtime. Only installed, known
-agents can update. No application version check runs.
+On the first online connection the signed latest index selects the adapter before
+any cached package is checked. The bundled version is the minimum accepted version
+and supplies the offline catalog. The integration lock pins the shared runtime.
+The launcher checks the Windows x64 R3 manifest, launch contract 1 and minimum
+Node version before publishing files. A missing or untrusted offer stops the
+online install. Explicit offline imports remain available. Successful connections
+persist the signed selection for offline recovery and later explicit updates.
 
 For Windows portable assembly and verification, set ROVEWIRE_UPDATE_PUBLIC_KEYS
 to a JSON array of absolute paths to Ed25519 SPKI public PEM files. Supply the

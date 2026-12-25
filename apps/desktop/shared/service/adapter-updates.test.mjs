@@ -154,3 +154,22 @@ test('latest signed release is cleared on offline or invalid version responses',
   }
   assert.deepEqual(calls,[]);
 });
+
+test('first installs share an in-flight signed offer without requiring an installed adapter',async()=>{
+  const {updates}=setup();
+  const gate=Promise.withResolvers();
+  let requests=0;
+  updates.download=()=>{ requests++; return gate.promise; };
+  const startup=updates.refresh();
+  const first=updates.firstInstall('dsh');
+  assert.equal(updates.current('dsh'),undefined);
+  gate.resolve(index());
+  await startup;
+  const selected=await first;
+  assert.equal(requests,1);
+  assert.deepEqual(selected.asset,asset);
+  assert.deepEqual(decodeIndex(selected.receipt,keys,known).get('dsh'),asset);
+  updates.download=async()=>index({...asset,version:'0.0.0.0.0.1'});
+  await assert.rejects(updates.firstInstall('pi'),/invalid_index/);
+  await assert.rejects(updates.firstInstall('unknown'),/invalid_index/);
+});

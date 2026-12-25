@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "0.0.1.26.1224.1",
+  "catalog_version": "0.0.1.26.1225.1",
   "protocol_revision": 3,
   "adapters": {
     "codex": {
@@ -15,9 +15,9 @@
           "runtime_env": "native",
           "format": "zip",
           "entry": "launch.mjs",
-          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1224.1/codex-windows-x64-v0.0.1.26.1224.1.zip",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1225.1/codex-windows-x64-v0.0.1.26.1225.1.zip",
           "size_bytes": 404361,
-          "sha256": "33c09c8bf8242ea38a8a151f578b0eb1cd0870751133ad98226f6442c84685df"
+          "sha256": "9f7a958c27a69ff6cde0a60abd77a675a5bbc23c9d5e493107ffcd93cced2382"
         }
       ]
     },
@@ -33,9 +33,9 @@
           "runtime_env": "native",
           "format": "zip",
           "entry": "launch.mjs",
-          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1224.1/claude-code-windows-x64-v0.0.1.26.1224.1.zip",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1225.1/claude-code-windows-x64-v0.0.1.26.1225.1.zip",
           "size_bytes": 350114,
-          "sha256": "b043745fe2c539815f862e2c38e6f75f4ddb78d60d63868d4e8bc952a7124333"
+          "sha256": "59c5f621bab13f57348cd7c0225f7b1d8d10b9a9cd02260d6f3b54b3edc305a1"
         }
       ]
     },
@@ -51,9 +51,9 @@
           "runtime_env": "native",
           "format": "zip",
           "entry": "launch.mjs",
-          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1224.1/antigravity-windows-x64-v0.0.1.26.1224.1.zip",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1225.1/antigravity-windows-x64-v0.0.1.26.1225.1.zip",
           "size_bytes": 349507,
-          "sha256": "ff00902608a1ee1bad54ee94a6e4575c3a37df378af6d93b9a854b5e78dbb75c"
+          "sha256": "484f137de22d868728a0c77985ee1033ab170033d35d7062a19a37ce5cc5f6d9"
         }
       ]
     },
@@ -69,9 +69,9 @@
           "runtime_env": "native",
           "format": "zip",
           "entry": "launch.mjs",
-          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1224.1/dsh-windows-x64-v0.0.1.26.1224.1.zip",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1225.1/dsh-windows-x64-v0.0.1.26.1225.1.zip",
           "size_bytes": 832170,
-          "sha256": "4712be0e1d6106da457603a15e5900dea9beb73a294088cb0142933c943b19db"
+          "sha256": "dca7ebb841cfbdd23d320bbf67e1e47e5be2c3e612715fbbc0780b723a77a8c1"
         }
       ]
     },
@@ -87,9 +87,9 @@
           "runtime_env": "native",
           "format": "zip",
           "entry": "launch.mjs",
-          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1224.1/pi-windows-x64-v0.0.1.26.1224.1.zip",
+          "url": "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v0.0.1.26.1225.1/pi-windows-x64-v0.0.1.26.1225.1.zip",
           "size_bytes": 549455,
-          "sha256": "082b29fcd851dc431b8103c72cbe397857790960217f252a4050cf1ac68adb0c"
+          "sha256": "2e126efbc75b6376bc984712b517802165a3fa58daed184bd4e15c767e76dc88"
         }
       ]
     }

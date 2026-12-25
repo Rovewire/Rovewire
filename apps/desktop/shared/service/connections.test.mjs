@@ -27,6 +27,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
     entry_path:process.execPath,kind:'native',presence:'present'}));
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+    pi:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
     dsh:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   const trust=manager=>{
@@ -42,6 +43,10 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
       if (method==='picker.adapter') return {selected:true};
       if (method==='adapter.verify'&&!downloaded) throw Object.assign(Error(),{code:'not_installed'});
       if (method==='adapter.install') {
+        if (!params.offline) {
+          assert.equal(params.asset.version,'0.0.2.26.1225.1');
+          assert.equal(params.asset.sha256,(params.agent_id==='pi'?'c':'b').repeat(64));
+        }
         progress({received:4,total:8});
         if (fault) throw Object.assign(Error(),{code:fault});
         downloaded=true;
@@ -79,9 +84,17 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   await manager.scan();
   assert.equal(manager.snapshot().installations[0].ignored,true);
   await act('restore','a');
+  trust(manager);
+  manager.updates.download=async()=>{throw Error('offline')};
+  await assert.rejects(act('connect','a'),{code:'download_failed'});
+  manager.updates.download=async()=>signed.replace('Update','tampered');
+  await assert.rejects(act('connect','a'),{code:'invalid_index'});
+  assert.deepEqual(slots,{});
+  trust(manager);
   for (fault of ['download_failed','invalid_package']) {
     await assert.rejects(act('connect','a'),{code:fault});
     assert.deepEqual(manager.connections,{});
+    assert.equal(manager.read('update-dsh',null),null);
   }
   fault=null;
   await act('offline','a');
@@ -89,7 +102,10 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   assert.equal(slots.dsh.chat_ready,false);
   await manager.workspace('dsh');
   assert.equal(slots.dsh.chat_ready,true);
+  downloaded=false;
   await act('connect','c');
+  assert.equal(manager.connections.pi.adapter_version,'0.0.2.26.1225.1');
+  assert.equal(manager.read('update-pi',null).payload,payload);
   const other=slots.pi;
   assert.equal(other.chat_ready,true);
   busy=true;

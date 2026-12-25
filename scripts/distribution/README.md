@@ -130,8 +130,8 @@ save. Configure the reviewers before running with `dry_run=false`.
 ### Adapter pairing rules and pairing PRs
 
 A desktop build pins its Adapter integration bundle in
-`apps/desktop/shared/adapter-assets.lock.json` and its initial adapter catalog
-and discovery rules in `apps/desktop/shared/launcher/rules/`. For a given
+`apps/desktop/shared/adapter-assets.lock.json` and its offline adapter catalog
+and discovery rules in `apps/desktop/shared/launcher/rules/`. First online installs fetch the latest signed index and verify the same versioned ZIPs as updates. The bundled catalog sets the minimum version for first installs. For a given
 six-part `release_version`, used as both the desktop and Adapter version (for
 example `0.0.1.26.1224.1`), all of the following must hold:
 
@@ -139,8 +139,7 @@ example `0.0.1.26.1224.1`), all of the following must hold:
   `lock.asset` equals `rovewire-integration-v<release_version>.zip` (for example
   `rovewire-integration-v0.0.1.26.1224.1.zip`). `verify-adapter-pairing.mjs` also
   accepts the legacy pre-pairing format (`lock.tag` = `adapters-v<adapter_version>`
-  with a three-part `rovewire-integration-v0.0.1.zip` asset name) so the lock
-  currently committed on `main` still passes verification.
+  with a three-part `rovewire-integration-v0.0.1.zip` asset name).
 - `lock.bytes` and `lock.sha256` equal the byte length and SHA-256 of the
   downloaded integration zip, and `lock.commit` equals `meta.commit` inside the
   zip's `integration.json` (along with matching `r3_contract_sha256`).
@@ -181,8 +180,7 @@ Follow this order strictly for the first automated release and for new
 Adapter version pairings:
 
 1. **Publish the Adapter release first.** Run the Adapter repository's release
-   workflow so the public `v<release_version>` summary release (and the update
-   index) exist and can be downloaded anonymously.
+   workflow so the public `v<release_version>` release and its signed index.json exist and can be downloaded anonymously.
 2. **Merge pairing into `main`.** In this repository, run
    `node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>`
    on a branch, commit the updated lock and rules files, open a pairing PR,

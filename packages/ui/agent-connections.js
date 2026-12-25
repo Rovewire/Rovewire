@@ -36,6 +36,7 @@ const remedies = {
   installation_io:'无法写入适配器，请检查磁盘空间和目录权限。',
   no_file_selected:'未选择文件，请选择官方适配器 ZIP。',
   picker_required:'未选择文件，请重新选择适配器 ZIP。',
+  invalid_index:'无法验证兼容的适配器版本，请重试或导入官方离线包。',
   invalid_package:'安装包校验失败，文件可能已损坏或与当前版本不匹配。请下载对应版本的官方 ZIP。',
   invalid_host_binary:'无法识别这个安装，请重新扫描或选择正确的程序文件。',
   incompatible_kernel:'版本不兼容，请更新 Agent 后重新扫描。',
@@ -158,7 +159,7 @@ export class AgentConnectionsView {
           el('p',{text:'更新后将在下次连接时生效，当前会话可继续使用。'}))),
         el('div',{class:'agent-tools'},
           updates.builtin&&el('span',{role:'status',class:'agent-state',
-            text:updates.invalid?'当前使用内置清单 · 索引校验失败':updates.offline?'当前使用内置清单 · 无法下载更新索引':'当前使用内置清单'}),
+            text:updates.invalid?'索引校验失败':updates.offline?'无法下载更新索引':'当前使用内置清单'}),
           updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all),
         list,footer);
     } else {

@@ -96,8 +96,23 @@ export class AdapterUpdates {
     });
     return {rows,configured:this.keys.length>0,builtin:!this.catalog,checking:!!this.checking,invalid:this.invalid,offline:this.offline};
   }
+  async firstInstall(id) {
+    if (!this.keys.length) invalid();
+    const offer=await this.refresh();
+    if (!offer) throw Error(this.offline?'download_failed':'invalid_index');
+    const asset=offer.catalog.get(id);
+    if (!asset || rank(asset.version)<rank(builtinBaseline())) invalid();
+    return {asset,receipt:offer.receipt};
+  }
   async refresh() {
-    if (!this.keys.length || this.checking || this.jobs.size) return;
+    if (!this.keys.length) return;
+    if (this.pending) return this.pending;
+    if (this.jobs.size) return {catalog:this.catalog,receipt:this.receipt};
+    this.pending=this.loadIndex();
+    try { return await this.pending; }
+    finally { this.pending=undefined; }
+  }
+  async loadIndex() {
     this.checking=true;
     let received=false;
     this.manager.changed();
@@ -115,6 +130,7 @@ export class AdapterUpdates {
       this.offline=false;
       this.receipt={payload:receipt.payload,signature:receipt.signature};
       this.invalid=false;
+      return {catalog,receipt:this.receipt};
     } catch(e) {
       this.catalog=undefined;
       this.receipt=undefined;
