@@ -251,15 +251,21 @@ export function formatToolArguments(rawArgs) {
   };
 }
 
+// Whitespace-only output should not open an empty disclosure. Otherwise
+// indentation, trailing spaces and line endings belong to the source.
+function toolText(value) {
+  return typeof value === 'string' && /\S/.test(value) ? value : '';
+}
+
 export function formatToolError(rawErr) {
   if (!rawErr) return '';
-  if (typeof rawErr === 'string') return rawErr.trim();
+  if (typeof rawErr === 'string') return toolText(rawErr);
   if (typeof rawErr === 'object') {
     const parts = [];
     if (rawErr.code) parts.push(`[${rawErr.code}]`);
     if (rawErr.name) parts.push(String(rawErr.name));
     const head = parts.join(' ');
-    const reason = safeString(rawErr.reason || rawErr.message).trim();
+    const reason = toolText(rawErr.reason || rawErr.message);
     if (head && reason) return `${head}: ${reason}`;
     return head || reason || JSON.stringify(rawErr);
   }
@@ -268,8 +274,7 @@ export function formatToolError(rawErr) {
 
 function extractPiDetails(details) {
   if (!details || typeof details !== 'object') return null;
-  const diff = safeString(details.diff || details.patch).trim();
-  const patch = safeString(details.patch).trim();
+  const diff = toolText(details.diff) || toolText(details.patch);
   const firstChangedLine = Number.isFinite(Number(details.firstChangedLine))
     ? Number(details.firstChangedLine)
     : null;
@@ -283,12 +288,8 @@ function extractPiDetails(details) {
   if (details.entryLimitReached) metaNotes.push('条目数达到上限');
   if (details.imageUnsupportedByModel) metaNotes.push('当前模型不支持图像内容');
 
-  if (!diff && !patch && !metaNotes.length) return null;
-  return {
-    diff: diff || patch,
-    firstChangedLine,
-    metaNotes,
-  };
+  if (!diff && !metaNotes.length) return null;
+  return { diff, firstChangedLine, metaNotes };
 }
 
 const activeStatuses = new Set(['running', 'accepted', 'queued', 'pending', 'proposed', 'awaiting', 'awaiting_approval']);
@@ -411,7 +412,7 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   const status = Object.hasOwn(stepLabels, rawStatus) ? rawStatus : 'unknown';
 
   const mayShowResult = row.availability === 'available' || (!row.availability && !row.restricted);
-  const output = mayShowResult ? safeString(row.output).trim() : '';
+  const output = mayShowResult ? toolText(row.output) : '';
   const errorText = mayShowResult ? formatToolError(row.error) : '';
   const piDetails = mayShowResult ? extractPiDetails(row.details) : null;
   const duration = row.durationMs ?? live?.duration_ms ?? live?.durationMs;
