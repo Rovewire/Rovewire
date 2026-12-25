@@ -227,3 +227,35 @@ test('a delayed scan cannot resurrect a selection after the removal response', a
   assert.equal(model.data, after);
   assert.deepEqual(calls, [['scan', undefined], ['remove-adapter', 'one']]);
 });
+
+test('a delayed update check cannot undo a newer rollback target from the connection stream', async t => {
+  const before = snapshot();
+  before.adapters.configured = true;
+  const { model, sync, pending, last, button, dialog, accept, calls } = setup(t, before, true);
+  const checking = last();
+  assert.deepEqual(calls, [['check-updates', undefined]]);
+  button('rollback').click();
+  const staleConfirm = accept();
+  const fresh = snapshot({}, { current: '3.0', rollback: '2.0' });
+  sync(fresh);
+  assert.equal(dialog(), null);
+  pending[0].resolve({ connections: before });
+  assert.equal(await checking, false);
+  sync(fresh);
+  assert.equal(model.data, fresh);
+  staleConfirm.click();
+  assert.equal(calls.length, 1);
+  button('rollback').click();
+  assert.match(dialog().textContent, /从 3\.0 回滚到 2\.0/);
+  dialog().dispatchEvent({ type: 'cancel' });
+});
+
+test('a change during confirmation focus restoration cannot retarget a removal', t => {
+  const { sync, button, accept, calls, dialog } = setup(t, snapshot(), true);
+  const trigger = button('remove-adapter');
+  trigger.click();
+  trigger.focus = () => sync(snapshot({ id: 'replacement' }));
+  accept().click();
+  assert.equal(dialog(), null);
+  assert.deepEqual(calls, []);
+});

@@ -115,7 +115,7 @@ export class AgentConnectionStore {
     this.transport = transport;
     this.refresh = refresh;
     this.pendingAdapters = new Map();
-    this.selectionChange = 0;
+    this.snapshotRevision = 0;
   }
   update(data, instance = this.instance) {
     if (instance !== this.instance) {
@@ -123,6 +123,10 @@ export class AgentConnectionStore {
       this.removal = null;
       this.pendingAdapters.clear();
     }
+    // A status read or connections.changed event can replace the selected
+    // installation and its rollback version while a discovery POST is in
+    // flight. Its response is a full snapshot, not just a list of updates.
+    this.snapshotRevision++;
     this.instance = instance;
     this.data = data;
     this.render?.();
@@ -133,7 +137,7 @@ export class AgentConnectionStore {
     const instance = this.instance;
     const lifecycle = Object.hasOwn(adapterLabels, action);
     const discovery = action === 'scan' || action === 'check-updates';
-    const revision = this.selectionChange;
+    const revision = this.snapshotRevision;
     let target = id;
     if (lifecycle) {
       const selected = adapterSelection(this.data, id);
@@ -148,14 +152,13 @@ export class AgentConnectionStore {
     if (lifecycle) this.render?.();
     try {
       const result = await this.transport.connections(action, target);
-      if (instance !== this.instance || (discovery && revision !== this.selectionChange)) return false;
-      if (lifecycle) this.selectionChange++;
+      if (instance !== this.instance || (discovery && revision !== this.snapshotRevision)) return false;
       if (action === 'remove-adapter') this.removal = { id, text: removalResult(result) };
       this.update(result.connections);
       if (lifecycle || ['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
       return instance === this.instance;
     } catch (e) {
-      if (instance !== this.instance || (discovery && revision !== this.selectionChange)) return false;
+      if (instance !== this.instance || (discovery && revision !== this.snapshotRevision)) return false;
       if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
         this.error=remedy(e.code);
       this.render?.();
@@ -234,15 +237,18 @@ export class AgentConnectionsView {
         current?.actions.includes(action) && !current.busy && !pending() &&
         current.identity === selection.identity;
     };
-    const run = () => this.model.act(action, agent);
+    // Closing the dialog restores focus synchronously. Check the target
+    // again after that handoff, immediately before submitting the action.
+    const run = () => valid() && this.model.act(action, agent);
     return el('button', {
       type: 'button', class: action === 'enable' ? 'btn-secondary' : 'btn-ghost',
       text: label, disabled: selection.busy || pending(), dataset: { focus: action + agent },
       'aria-label': label + ' · ' + name, 'aria-haspopup': action === 'enable' ? null : 'dialog',
       title: action === 'rollback' ? '回滚到 ' + adapter.rollback : null,
       onclick: event => {
-        if (!panel?.contains(event.currentTarget) || this.confirmation || !valid()) return;
+        if (!panel?.contains(event.currentTarget) || this.confirmation) return;
         if (action === 'enable') return run();
+        if (!valid()) return;
         const description = action === 'rollback'
           ? '将适配器从 ' + adapter.current + ' 回滚到 ' + adapter.rollback + '。下次连接时生效，当前会话继续使用原版本。'
           : action === 'disable'
@@ -267,7 +273,7 @@ export class AgentConnectionsView {
       type: 'button', class: action === 'rollback' ? 'btn-primary' : 'btn-secondary is-danger-text',
       text: '确认' + adapterLabels[action],
       onclick: () => {
-        if (!dialog.open || !valid()) return dismiss();
+        if (!dialog.open) return dismiss();
         dismiss();
         void run();
       },
