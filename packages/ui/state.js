@@ -264,9 +264,23 @@ export function sessionTitle(session, snapshot) {
 // Resolve duplicate labels against the unfiltered catalog. Never expose a
 // native handle (which can be a path), or use the current activity sort order.
 function sessionLabels(sessions, workspaces, boundSessions) {
+  // A catalog can contain thousands of sessions for the same few directories.
+  // Resolve each host-local ID once, keeping the shared-workspace fallback.
+  const workspacesById = new Map();
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    const id = workspace.workspaceId;
+    if (!workspacesById.has(id)) workspacesById.set(id, { entries: [], resolved: new Map() });
+    workspacesById.get(id).entries.push(workspace);
+  }
   const duplicates = new Map();
   const rows = sessions.map(item => {
-    const groupInfo = resolveWorkspaceGroupKey(item.workspaceId, item.host, workspaces);
+    const id = typeof item.workspaceId === 'string' ? item.workspaceId.trim() : '';
+    const directory = workspacesById.get(id);
+    let groupInfo = directory?.resolved.get(item.host);
+    if (!groupInfo) {
+      groupInfo = resolveWorkspaceGroupKey(id, item.host, directory?.entries);
+      directory?.resolved.set(item.host, groupInfo);
+    }
     const displayTitle = sessionTitle(item, item.boundKey && boundSessions.get(item.boundKey));
     const row = { item, groupInfo, displayTitle, displayHint: '' };
     if (displayTitle === untitled) {
