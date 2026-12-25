@@ -2449,8 +2449,31 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 /* ==========================================================================
    Contextual diagnostics and full-page inspection
    ========================================================================== */
+.diagnostics-drawer-host[data-layout="page"] {
+  --inspection-width: 960px;
+  --inspection-inset: 20px;
+  --tab-inset: 10px;
+}
+.diagnostics-drawer-host[data-layout="page"]:has(.file-inbox) {
+  --inspection-width: min(960px, var(--reading-width) + 2 * var(--inspection-inset));
+}
+.diagnostics-drawer-host[data-layout="page"] .page-heading {
+  width: min(100%, var(--inspection-width));
+  margin-inline: auto;
+  padding-inline: var(--inspection-inset);
+}
+.page-heading .settings-back { align-self: center; justify-content: center; padding: 0; }
+@media (min-width: 1030px) and (min-height: 481px) {
+  .diagnostics-drawer-host[data-layout="page"] .page-heading {
+    height: auto;
+    padding-block: clamp(18px, 3vh, 28px) 8px;
+  }
+  .page-heading .chat-topbar-left { position: relative; min-height: 36px; }
+  .page-heading .settings-back { position: absolute; inset-inline-end: calc(100% + 7px); }
+  .page-heading .chat-title { font-size: calc(var(--ui-heading) + 6px); font-weight: var(--weight-heading); }
+}
 .drawer-panel {
-  width: min(100%, 960px);
+  width: min(100%, var(--inspection-width, 960px));
   margin: 0 auto;
   flex: 1;
   min-width: 0;
@@ -2472,7 +2495,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   min-width: 0;
   flex: 1;
   gap: 6px;
-  padding: 0 14px;
+  padding: 0 calc(var(--inspection-inset, 20px) - var(--tab-inset, 10px));
   overflow-x: auto;
   scrollbar-width: thin;
 }
@@ -2480,7 +2503,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   position: relative;
   flex: none;
   height: 40px;
-  padding: 0 10px;
+  padding: 0 var(--tab-inset, 10px);
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -2495,7 +2518,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .drawer-tab[aria-selected="true"]::after {
   content: "";
   position: absolute;
-  inset: auto 8px 0;
+  inset: auto var(--tab-inset, 10px) 0;
   height: 2px;
   background: var(--accent-bright);
 }
@@ -2504,7 +2527,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 18px 20px max(16px, env(safe-area-inset-bottom));
+  padding: 18px var(--inspection-inset, 20px) max(16px, env(safe-area-inset-bottom));
   container-type: inline-size;
 }
 .drawer-body:focus-visible { outline-offset: -3px; }
@@ -2529,7 +2552,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 @media (max-height: 480px) {
   .conversation-tabs .drawer-tab { height: 30px; }
 }
-.drawer-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.drawer-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px clamp(24px, 4cqw, 44px); }
 @container (min-width: 680px) {
   .drawer-body[aria-labelledby$="tab-overview"] .drawer-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .drawer-body[aria-labelledby$="tab-overview"] .diag-card:first-child { grid-column: 1 / -1; }
@@ -2544,19 +2567,23 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .diag-card {
   min-width: 0;
   overflow-wrap: anywhere;
-  background: var(--surface-l1);
-  border: 1px solid var(--border-l1);
-  border-radius: var(--radius-md);
-  padding: 11px 12px;
-  font-size: var(--ui-caption);
+  font-size: var(--ui-small);
+  line-height: 1.55;
+}
+.diag-card + .diag-card {
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--border-l1);
 }
 .diag-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 4px 10px;
+  margin: 0 0 10px;
+  font-size: var(--ui-text);
 }
+.diag-card-head, .diag-card-head strong { font-weight: var(--weight-heading); }
 .diag-host-title {
   min-width: 0;
   display: inline-flex;
@@ -2567,35 +2594,42 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: var(--ui-caption);
   font-weight: var(--weight-label);
 }
-.diag-state.is-good { color: var(--good); }
+.diag-state.is-good { color: var(--text-secondary); }
+.diag-state.is-good::before {
+  content: "";
+  display: inline-block;
+  vertical-align: .15em;
+  width: .4em;
+  height: .4em;
+  border-radius: 50%;
+  margin-inline-end: .5em;
+  background: var(--good);
+}
 .diag-state.is-danger { color: var(--danger); }
 .diag-state.is-muted { color: var(--text-muted); }
 
 .diag-kv {
   margin: 0;
   display: grid;
-  grid-template-columns: min(34%, 8.2em) minmax(0, 1fr);
-  gap: 5px 8px;
+  grid-template-columns: min(34%, 7.8em) minmax(0, 1fr);
+  gap: 6px 12px;
 }
 .diag-kv dt {
   color: var(--text-secondary);
 }
 .diag-kv dd {
   margin: 0;
-  font-family: var(--font-mono);
-  font-size: var(--ui-caption);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
-.diag-capabilities {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 1.5ch;
+.diag-protocol dd, .diag-kv .diag-id {
+  font-family: var(--font-mono);
+  font-size: var(--ui-caption);
+  white-space: pre-wrap;
 }
-.diag-capabilities span { max-width: 100%; }
-@container (max-width: 300px) {
-  .diag-kv { grid-template-columns: minmax(0, 1fr); row-gap: 1px; }
-  .diag-kv dt:not(:first-child) { margin-top: 6px; }
+@container (max-width: 360px) {
+  .diag-protocol .diag-kv { grid-template-columns: minmax(0, 1fr); row-gap: 1px; }
+  .diag-protocol dt:not(:first-child) { margin-top: 8px; }
 }
 
 .diag-note {
@@ -2608,18 +2642,14 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .diag-feature-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 5px 1.5em;
 }
 .diag-feature-tag {
   max-width: 100%;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: var(--ui-caption);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-l2);
-  border: 1px solid var(--border-l1);
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .diag-gap-list {
@@ -2644,6 +2674,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .diag-table-wrap {
   overflow-wrap: normal;
   overflow-x: auto;
+  white-space: nowrap;
 }
 .diag-table {
   width: 100%;
@@ -2662,7 +2693,8 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 
 /* The same inbox fits the session rail and the full settings page. */
-.file-inbox { max-width: var(--reading-width); margin-inline: auto; padding-inline: 6px; }
+.file-inbox { max-width: var(--reading-width); margin-inline: auto; }
+[data-layout="rail"] .file-inbox { padding-inline: 6px; }
 .file-inbox-head {
   display: flex;
   flex-wrap: wrap;
@@ -3336,9 +3368,10 @@ button, input, select, textarea { accent-color: var(--accent); }
   .composer-dock-cards .interaction-actions button { padding-inline: 8px; }
 }
 @media (max-width: 480px) {
-  .drawer-tabs { padding-inline: 8px; gap: 2px; }
-  .drawer-body { padding: 12px; }
-  .drawer-tab { padding-inline: 7px; }
+  .diagnostics-drawer-host[data-layout="page"] { --inspection-inset: 12px; --tab-inset: 7px; }
+  .drawer-tabs { gap: 2px; }
+  .drawer-body { padding: 12px 12px max(12px, env(safe-area-inset-bottom)); }
+  .conversation-tabs .drawer-tab { padding-inline: 7px; }
 }
 @media (max-width: 359px) {
   .chat-topbar-left { gap: 4px; }

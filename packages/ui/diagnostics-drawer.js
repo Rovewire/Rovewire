@@ -7,9 +7,9 @@
 import { el, reveal } from './dom.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
-import { partitionTimelineRows } from './timeline-model.js';
+import { featureEnabled } from './session-stream.js';
 import { environmentLabel, getHostEntries, hostLabel, hostModelLabel, modelGrants } from './state.js';
-import { createContextView } from './context-view.js';
+import { createContextView, indexContext } from './context-view.js';
 import { present } from './workbench-layout.js';
 
 // A tab group never moves when the host catalog or inbox changes.
@@ -31,7 +31,7 @@ function verificationLabel({ credentials, proof }) {
 }
 
 function createInspectionPanels() {
-  function renderOverviewTab(store) {
+  function renderOverviewTab(store, previous) {
     const s = store.status;
     if (!s) {
       return el('div', { class: 'drawer-empty', text: '正在连接本机服务…' });
@@ -43,12 +43,12 @@ function createInspectionPanels() {
     const gwOk = s.gateway?.state === 'ready' || s.gateway === 'connected';
     const gatewayText = gwOk ? 'Gateway 已连接'
       : s.gateway?.state === 'starting' ? 'Gateway 正在启动'
-      : String(s.gateway?.error || s.gateway?.state || s.gateway || '状态未知');
+      : String(s.gateway?.error || s.gateway?.state || (typeof s.gateway === 'string' && s.gateway) || '状态未知');
     const summaryCard = el(
       'div',
       { class: 'diag-card' },
       el(
-        'div',
+        'h2',
         { class: 'diag-card-head' },
         el('strong', { text: '运行环境' }),
         el('span', { class: `diag-state ${gwOk ? 'is-good' : 'is-danger'}`, text: gatewayText })
@@ -90,9 +90,9 @@ function createInspectionPanels() {
         'div',
         { class: 'diag-card' },
         el(
-          'div',
+          'h2',
           { class: 'diag-card-head' },
-          el('span', { class: 'diag-host-title' }, agentIcon(label, 16), el('strong', { text: `${label} ${h.version || ''}`.trim() })),
+          el('span', { class: 'diag-host-title' }, agentIcon(label, 18), el('strong', { text: `${label} ${h.version || ''}`.trim() })),
           el('span', {
             class: `diag-state ${h.connected ? 'is-good' : 'is-danger'}`,
             text: h.connected ? '已连接' : (h.status || '离线'),
@@ -101,147 +101,135 @@ function createInspectionPanels() {
         el(
           'dl',
           { class: 'diag-kv' },
-          el('dt', { text: 'Host Ref' }), el('dd', { text: h.hostRef || '-' }),
+          el('dt', { text: '宿主标识' }), el('dd', { class: 'diag-id', text: h.hostRef || '—' }),
           el('dt', { text: '目录模型' }), el('dd', { text: hostModelLabel(h, s) || (managed ? '由宿主管理' : '未报告') }),
           el('dt', { text: '凭据状态' }), el('dd', { text: credentialText }),
-          el('dt', { text: '实测模型' }), el('dd', { text: proof?.providerModel || '无' }),
+          ...(proof?.providerModel ? [el('dt', { text: '实测模型' }), el('dd', { text: proof.providerModel })] : []),
           el('dt', { text: '标记验证' }), el('dd', { text: verificationLabel(h) })
         )
       );
     });
 
-    return el('div', { class: 'drawer-stack' }, summaryCard, ...hostCards);
+    const next = el('div', { class: 'drawer-stack' }, summaryCard, ...hostCards);
+    return previous?.isEqualNode(next) ? previous : next;
   }
 
-  function renderSessionTab(store) {
+  // A mounted tab owns its own cells. Only replace changed values so that
+  // reading, copying an ID and horizontal scrolling survive a live update.
+  const protocolViews = new WeakMap();
+
+  function createProtocolView(key) {
+    const list = el('dl', { class: 'diag-kv' });
+    const values = new Map();
+    const table = el('tbody');
+    const timing = el('section', { class: 'diag-card' },
+      el('h2', { class: 'diag-card-head', text: '流式时序记录' }),
+      el('div', { class: 'diag-table-wrap' },
+        el('table', { class: 'diag-table' },
+          el('thead', {}, el('tr', {}, ...['请求', '模式', '首段', '帧数', '字符', '状态']
+            .map(text => el('th', { scope: 'col', text })))),
+          table)));
+    const count = el('span', { class: 'diag-state is-muted' });
+    const records = el('ul', { class: 'diag-gap-list' });
+    const gaps = el('section', { class: 'diag-card' },
+      el('h2', { class: 'diag-card-head' }, '已隔离适配记录 (gap.recorded)', count), records);
+    const featureHeading = el('h2', { class: 'diag-card-head' });
+    const tags = el('div', { class: 'diag-feature-list' });
+    const features = el('section', { class: 'diag-card' }, featureHeading, tags,
+      el('p', { class: 'diag-note', text: '具体操作还受工作区授权和宿主当前状态限制。' }));
+    const root = el('div', { class: 'drawer-stack diag-protocol' },
+      el('section', { class: 'diag-card' },
+        el('h2', { class: 'diag-card-head', text: '会话协议标识 (R3)' }), list),
+      gaps, timing, features);
+    let lastGaps;
+    let lastFeatures = [];
+
+    function field(label, value) {
+      let cell = values.get(label);
+      if (!cell) {
+        cell = el('dd');
+        values.set(label, cell);
+        list.append(el('dt', { text: label }), cell);
+      }
+      const text = String(value ?? '—');
+      if (cell.textContent !== text) cell.textContent = text;
+    }
+
+    function updateRecords(session) {
+      const entries = indexContext(session.rows || []).gaps;
+      if (entries !== lastGaps) {
+        lastGaps = entries;
+        gaps.hidden = !entries.count;
+        count.textContent = entries.count > entries.recent.length
+          ? `共 ${entries.count} 条，显示最近 ${entries.recent.length} 条` : `${entries.count} 条`;
+        records.replaceChildren(...entries.recent.map(g =>
+          el('li', {}, el('code', { text: g.code }), el('span', { text: `cursor ${g.cursor ?? '—'}` }))));
+      }
+      const items = session.features || [];
+      if (items.length !== lastFeatures.length || items.some((name, i) => lastFeatures[i] !== name)) {
+        lastFeatures = [...items];
+        featureHeading.textContent = `已协商能力 (${items.length})`;
+        tags.replaceChildren(...items.map(text => el('code', { class: 'diag-feature-tag', text })));
+      }
+      features.hidden = !items.length;
+    }
+
+    function updateTiming(telemetry) {
+      const recent = [...(telemetry?.recent || [])].reverse();
+      if (telemetry?.active) recent.unshift({ ...telemetry.active, settledBy: 'streaming' });
+      timing.hidden = !recent.length;
+      for (const [i, entry] of recent.entries()) {
+        const { firstDeltaAt: first, submitAt: start } = entry;
+        const delta = Number.isFinite(first) && Number.isFinite(start) && first >= start ? `${first - start} ms` : '—';
+        const columns = [entry.requestId?.slice(0, 8) || '—', entry.mode || '—', delta,
+          String(entry.deltaCount ?? 0), String(entry.totalChars ?? 0), entry.settledBy || '—'];
+        const row = table.children[i];
+        if (!row) table.append(el('tr', {}, ...columns.map(text => el('td', { text }))));
+        else columns.forEach((text, j) => {
+          if (row.children[j].textContent !== text) row.children[j].textContent = text;
+        });
+      }
+      while (table.children.length > recent.length) table.children[recent.length].remove();
+    }
+
+    const view = { key, root, field, updateRecords, updateTiming };
+    protocolViews.set(root, view);
+    return view;
+  }
+
+  function renderSessionTab(store, previous) {
     const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
     if (!session) {
       return el('div', { class: 'drawer-empty', text: '请先打开一个会话，以查看协议详情、流式时序与适配记录。' });
     }
-
-    const { diagnosticsGaps } = partitionTimelineRows(session.rows || []);
-    const recent = [...(session.telemetry?.recent || [])];
-    if (session.telemetry?.active) recent.push({ ...session.telemetry.active, settledBy: 'streaming' });
-
+    const mounted = protocolViews.get(previous);
+    const view = mounted?.key === store.activeKey ? mounted : createProtocolView(store.activeKey);
+    const { field } = view;
     const caps = session.capabilities || {};
     const grants = modelGrants(session);
-    const capsSummary = [
-      `commands=${Boolean(caps.commands)}`,
-      `files=${Boolean(caps.files)}`,
-      `changes=${Boolean(caps.changes)}`,
-      `modelSelect=${grants.select}`,
-      `reasoningSelect=${grants.reasoning}`,
-    ];
-
-    const modelText = session.model?.model_id
-      ? `${session.model.provider ? `${session.model.provider} / ` : ''}${session.model.model_id} (${session.model.source || 'effective'})`
-      : '—';
-
-    const permText = session.permissions
-      ? `${session.permissions.current || '-'} (live=${Boolean(session.permissions.live)})`
-      : '宿主不支持';
-
-    const metaCard = el(
-      'div',
-      { class: 'diag-card' },
-      el('div', { class: 'diag-card-head' }, el('strong', { text: '会话协议标识 (R3)' })),
-      el(
-        'dl',
-        { class: 'diag-kv' },
-        el('dt', { text: 'Host' }), el('dd', { text: `${hostLabel(session.host, store.status)} (${session.hostRef || '-'})` }),
-        el('dt', { text: 'Session ID' }), el('dd', { text: session.sessionId || '-' }),
-        el('dt', { text: 'Binding ID' }), el('dd', { text: session.bindingId || '-' }),
-        el('dt', { text: 'Workspace ID' }), el('dd', { text: session.workspaceId || '-' }),
-        el('dt', { text: 'Mode / Source' }), el('dd', { text: `${session.mode || '-'} / ${session.source || 'unknown'}` }),
-        el('dt', { text: 'Model' }), el('dd', { text: modelText }),
-        el('dt', { text: 'Model Scope' }), el('dd', { text: session.scopeEffect || '-' }),
-        el('dt', { text: 'Thinking' }), el('dd', { text: session.thinkingLevel ?? '—' }),
-        el('dt', { text: 'Permissions' }), el('dd', { text: permText }),
-        el('dt', { text: 'Capabilities' }),
-        el('dd', { class: 'diag-capabilities' }, ...capsSummary.map(text => el('span', { text }))),
-        el('dt', { text: 'Queue State' }), el('dd', { text: `${session.queueStatus || '-'} · active=${(session.queue || []).length} · expired=${(session.expiredQueue || []).length}` }),
-        el('dt', { text: 'Active Attempt' }), el('dd', { text: session.activeAttemptId || '(none)' }),
-        el('dt', { text: 'History Cut' }), el('dd', { text: String(session.cut ?? '0') })
-      )
-    );
-
-    const featuresCard = el(
-      'div',
-      { class: 'diag-card' },
-      el(
-        'div',
-        { class: 'diag-card-head' },
-        el('strong', { text: `Negotiated Features (${(session.features || []).length})` })
-      ),
-      el(
-        'div',
-        { class: 'diag-feature-list' },
-        ...(session.features || []).map((f) => el('code', { class: 'diag-feature-tag', text: f }))
-      ),
-      el('p', {
-        class: 'diag-note',
-        text: '此处列出会话协商的能力。具体操作还受工作区授权和宿主当前状态限制。',
-      })
-    );
-
-    const gapCard = el(
-      'div',
-      { class: 'diag-card' },
-      el(
-        'div',
-        { class: 'diag-card-head' },
-        el('strong', { text: '已隔离适配记录 (gap.recorded)' }),
-        el('span', { class: 'diag-state is-muted', text: `${diagnosticsGaps.length} 条` })
-      ),
-      diagnosticsGaps.length
-        ? el(
-            'ul',
-            { class: 'diag-gap-list' },
-            ...diagnosticsGaps.slice(-20).map((g) =>
-              el('li', {}, el('code', { text: g.code }), el('span', { text: `cursor ${g.cursor || '-'}` }))
-            )
-          )
-        : el('p', { class: 'diag-note', text: '当前会话无 gap.recorded 记录。' })
-    );
-
-    const telemetryCard = el(
-      'div',
-      { class: 'diag-card' },
-      el('div', { class: 'diag-card-head' }, el('strong', { text: '流式时序记录' })),
-      el(
-        'div',
-        { class: 'diag-table-wrap' },
-        el(
-          'table',
-          { class: 'diag-table' },
-          el(
-            'thead',
-            {},
-            el('tr', {}, el('th', { text: 'Req' }), el('th', { text: 'Mode' }), el('th', { text: '首段' }), el('th', { text: '帧数' }), el('th', { text: '字符' }), el('th', { text: '状态' }))
-          ),
-          el(
-            'tbody',
-            {},
-            ...(recent.length
-              ? recent.reverse().map((t) =>
-                  el(
-                    'tr',
-                    {},
-                    el('td', { text: t.requestId?.slice(0, 8) || '-' }),
-                    el('td', { text: t.mode || '-' }),
-                    el('td', { text: t.firstDeltaAt ? `${t.firstDeltaAt - t.submitAt}ms` : '-' }),
-                    el('td', { text: String(t.deltaCount ?? 0) }),
-                    el('td', { text: String(t.totalChars ?? 0) }),
-                    el('td', { text: t.settledBy || '-' })
-                  )
-                )
-              : [el('tr', {}, el('td', { colspan: 6, text: '尚未采集到流式记录' }))])
-          )
-        )
-      )
-    );
-
-    return el('div', { class: 'drawer-stack' }, metaCard, gapCard, telemetryCard, featuresCard);
+    const model = session.model;
+    const modelName = [model?.provider_id || model?.provider, model?.model_id].filter(Boolean).join(' / ');
+    field('Host', `${hostLabel(session.host, store.status)} (${session.hostRef || '—'})`);
+    field('Session ID', session.sessionId);
+    field('Binding ID', session.bindingId);
+    field('Workspace ID', session.workspaceId);
+    field('Mode / Source', `${session.mode || '—'} / ${session.source || 'unknown'}`);
+    field('Model', model?.source ? `${modelName} (${model.source})` : modelName || '—');
+    field('Model Scope', session.scopeEffect);
+    field('Thinking', session.thinkingLevel);
+    field('Permissions', session.permissions
+      ? `${session.permissions.current || '—'} (live=${Boolean(session.permissions.live)})` : '宿主不支持');
+    field('Capabilities', [
+      `commands=${Boolean(caps.commands)}`, `files=${Boolean(caps.files)}`,
+      `changes=${caps.changes ?? featureEnabled(session, 'changes.summary')}`,
+      `modelSelect=${grants.select}`, `reasoningSelect=${grants.reasoning}`,
+    ].join('  '));
+    field('Queue State', `${session.queueStatus || '—'} · active=${session.queue?.length ?? 0} · expired=${session.expiredQueue?.length ?? 0}`);
+    field('Active Attempt', session.activeAttemptId);
+    field('History Cut', session.cut);
+    view.updateRecords(session);
+    view.updateTiming(session.telemetry);
+    return view.root;
   }
 
   return {
@@ -405,11 +393,13 @@ export function createConversationTabs(timeline, select) {
     if (details.hidden) {
       if (changed) details.replaceChildren();
     } else {
-      const scroll = changed ? 0 : details.scrollTop;
-      details.setAttribute('aria-labelledby', 'main-tab-' + tab);
-      details.replaceChildren(inspectionPanels[tab].body(store));
-      details.scrollTop = scroll;
-      if (changed) reveal(details, 'translateY(4px)', true);
+      const next = inspectionPanels[tab].body(store, details.firstElementChild);
+      if (next !== details.firstElementChild) details.replaceChildren(next);
+      if (changed) {
+        details.setAttribute('aria-labelledby', 'main-tab-' + tab);
+        details.scrollTop = 0;
+        reveal(details, 'translateY(4px)', true);
+      }
     }
     lastTab = tab;
     lastKey = store.activeKey;
@@ -486,7 +476,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       if (tabbed) content.setAttribute('aria-labelledby', 'tab-' + tab);
       else content.removeAttribute('aria-labelledby');
     }
-    const body = tabs[tab].body(store);
+    const body = tabs[tab].body(store, content.firstElementChild);
     if (body !== content.firstElementChild) content.replaceChildren(body);
     if (changed) {
       if (lastTab) content.scrollTop = 0;

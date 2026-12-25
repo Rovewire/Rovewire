@@ -63,6 +63,68 @@ test('explicit credentials retain their legacy meaning, and invalid or absent fi
   assert.doesNotMatch(root.textContent, /unexpected-field-value/);
 });
 
+test('protocol inspection updates cells in place and only reports known timing and model information', t => {
+  const { root, store, drawer } = inspection(t, { hosts: { local: { connected: true } } });
+  store.diagnosticsTab = 'session';
+  store.activeKey = 'a';
+  const session = {
+    host: 'local', sessionId: 'stable-id', rows: [], features: ['changes.summary'],
+    model: { provider_id: 'sample', model_id: 'model' },
+    telemetry: { active: { requestId: 'request', firstDeltaAt: 140, deltaCount: 1 } },
+  };
+  store.sessions.set('a', session);
+  drawer.render(store);
+  const identity = root.querySelectorAll('dd')[1];
+  const row = root.querySelector('tbody').children[0];
+  assert.equal(identity.textContent, 'stable-id');
+  assert.match(root.textContent, /sample \/ model/);
+  assert.match(root.textContent, /changes=true/);
+  assert.doesNotMatch(root.textContent, /effective|NaN/);
+  assert.equal(row.children[2].textContent, '—');
+  session.telemetry.active.submitAt = 0;
+  session.telemetry.active.deltaCount = 8;
+  session.capabilities = { operations: { 'changes.summary': { enabled: false } } };
+  session.queue = [{ id: 'next' }];
+  drawer.render(store);
+  assert.equal(identity, root.querySelectorAll('dd')[1]);
+  assert.equal(row, root.querySelector('tbody').children[0]);
+  assert.equal(row.children[2].textContent, '140 ms');
+  assert.equal(row.children[3].textContent, '8');
+  assert.match(root.textContent, /changes=false/);
+  assert.match(root.textContent, /active=1/);
+  session.telemetry.active.submitAt = 141;
+  drawer.render(store);
+  assert.equal(row.children[2].textContent, '—');
+  session.telemetry = { recent: [] };
+  drawer.render(store);
+  assert.equal(root.querySelector('tbody').children.length, 0);
+  assert.equal(root.querySelector('.diag-table-wrap').parentNode.hidden, true);
+});
+
+test('gap inspection reports the total, bounds recent details and clears them on session changes', t => {
+  const { root, store, drawer } = inspection(t, { hosts: {} });
+  store.diagnosticsTab = 'session';
+  store.activeKey = 'one';
+  const rows = Array.from({ length: 104 }, (_, i) => ({ kind: 'gap', cursor: String(i), code: 'missing-' + i }));
+  store.sessions.set('one', { sessionId: 'id-one', rows });
+  drawer.render(store);
+  assert.equal(root.querySelector('.diag-gap-list').children.length, 20);
+  assert.match(root.textContent, /共 104 条，显示最近 20 条/);
+  assert.match(root.querySelector('.diag-gap-list').firstElementChild.textContent, /missing-103/);
+  assert.doesNotMatch(root.textContent, /missing-83/);
+  const list = root.querySelector('.diag-gap-list');
+  store.sessions.get('one').rows = [{ kind: 'gap', code: 'unavailable' }];
+  drawer.render(store);
+  assert.equal(list.children.length, 1);
+  assert.match(list.textContent, /unavailable/);
+  store.activeKey = 'two';
+  store.sessions.set('two', { sessionId: 'id-two', rows: [] });
+  drawer.render(store);
+  assert.match(root.textContent, /id-two/);
+  assert.doesNotMatch(root.textContent, /id-one|unavailable/);
+  assert.equal(root.querySelector('.diag-gap-list').parentNode.hidden, true);
+});
+
 test('launcher only falls back to a local default for hosts that report local credential status', t => {
   const { root } = useFakeDom(t);
   const store = createStore();

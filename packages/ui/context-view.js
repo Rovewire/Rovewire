@@ -21,10 +21,16 @@ const preview = value => neat(value).slice(0, 240).replace(/\s+/g, ' ');
 export function indexContext(rows) {
   if (records.has(rows)) return records.get(rows);
   const changes = new Map(), media = new Map(), references = new Map(), tools = new Map();
+  const gaps = { count: 0, recent: [] };
   let prompt, outcome;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
+    if (!row) continue;
     const cursor = row.cursor;
+    if (row.kind === 'gap') {
+      gaps.count++;
+      if (gaps.recent.length < 20) gaps.recent.push({ cursor, code: neat(row.code) || 'gap' });
+    }
     if (row.kind === 'user' && !prompt) prompt = { cursor, text: preview(row.text) };
     if (row.kind === 'turn' && !prompt && !outcome) outcome = stepStatus(row.status);
     if (row.kind === 'event' && row.eventKey === 'workspace.changes') {
@@ -46,7 +52,7 @@ export function indexContext(rows) {
       }
     }
   }
-  const index = { prompt, outcome, changes, media, references, tools };
+  const index = { prompt, outcome, changes, media, references, tools, gaps };
   records.set(rows, index);
   return index;
 }
