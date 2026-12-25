@@ -1,26 +1,22 @@
 import { el, reveal } from './dom.js';
 import {
-  agentIcon, backIcon, chevronIcon, closeIcon, fileTypeIcon, folderIcon, modelIcon, plusIcon,
-  pulseIcon, refreshIcon, settingsIcon, themeIcon,
+  agentIcon, backIcon, chevronIcon, closeIcon, folderIcon, modelIcon, pulseIcon, refreshIcon,
+  searchIcon, settingsIcon, terminalIcon, themeIcon,
 } from './icons.js';
-import { getHostEntries } from './state.js';
-
-function themeControl(name, choose) {
-  return el('fieldset', { class: 'theme-options' },
-    el('legend', { class: 'sr-only', text: '主题' }),
-    ...[['system', '跟随系统'], ['light', '亮色'], ['dark', '暗色']].map(([value, label]) =>
-      el('label', { class: 'theme-option' },
-        el('input', { class: 'sr-only', type: 'radio', name, value,
-          onchange: () => choose(value) }),
-        themeIcon(value, 17), label)));
-}
-
-function syncTheme(control, theme) {
-  for (const input of control.elements) input.checked = input.value === theme;
-}
+import { gatewayReady, getHostEntries } from './state.js';
+import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sidebar-model.js';
+import { modes } from './theme.js';
+import { createAppearancePage } from './settings-appearance.js';
+import { createSettingsPage, searchSettings, settingsButton, settingsSelect } from './settings-page.js';
 
 export function createQuickSettings(callbacks) {
-  const theme = themeControl('quick-theme', callbacks.onThemeChange);
+  const theme = el('fieldset', { class: 'quick-theme' },
+    el('legend', { class: 'sr-only', text: '颜色模式' }),
+    ...modes.map(([value, label]) =>
+      el('label', { class: 'quick-theme-option', title: label },
+        el('input', { class: 'sr-only', type: 'radio', name: 'quick-theme', value,
+          onchange: () => callbacks.onThemeChange(value) }),
+        themeIcon(value, 16), label)));
   const trigger = el('button', {
     class: 'btn-ghost quick-settings-trigger', id: 'quick-settings-btn', type: 'button',
     title: '快捷设置', 'aria-label': '快捷设置', 'aria-controls': 'quick-settings',
@@ -28,7 +24,7 @@ export function createQuickSettings(callbacks) {
   }, chevronIcon(15));
   function shortcut(icon, label, run) {
     return el('button', {
-      class: 'btn-ghost settings-row', type: 'button',
+      class: 'btn-ghost quick-setting', type: 'button',
       onclick: () => { panel.hidePopover(); run(); },
     }, icon, label);
   }
@@ -36,7 +32,7 @@ export function createQuickSettings(callbacks) {
   const updates = shortcut(refreshIcon(17), '适配器更新', callbacks.onAdapterUpdates);
   const panel = el('div', {
     id: 'quick-settings', class: 'popover-panel quick-settings', popover: 'auto', role: 'group',
-    'aria-label': '快捷设置', onclick: e => e.stopPropagation(),
+    'aria-label': '快捷设置', onclick: event => event.stopPropagation(),
     onkeydown: event => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -44,7 +40,7 @@ export function createQuickSettings(callbacks) {
       panel.hidePopover();
       trigger.focus({ preventScroll: true });
     },
-  }, el('div', { class: 'popover-label', text: '外观' }), theme, agents, updates,
+  }, theme, agents, updates,
     shortcut(pulseIcon(17), '连接与诊断', callbacks.onSettingsDiagnostics),
     shortcut(settingsIcon(17), '全部设置', callbacks.onOpenSettings));
   function position() {
@@ -67,110 +63,358 @@ export function createQuickSettings(callbacks) {
   });
   window.addEventListener('resize', position);
   function render(store) {
-    syncTheme(theme, store.theme);
+    for (const input of theme.elements) input.checked = input.value === store.theme;
     agents.hidden = !store.status?.connections;
     updates.hidden = !store.status?.connections?.adapters;
     agents.disabled = updates.disabled = !store.sseConnected || !store.status?.ready;
-    if (store.newSessionDialogOpen || store.filterPopoverOpen) panel.hidePopover();
-    position();
+    if (store.settingsOpen || store.newSessionDialogOpen || store.filterPopoverOpen) panel.hidePopover();
   }
   return { trigger, panel, render };
 }
 
-export function createSettingsView(root, callbacks) {
-  const back = el('button', {
-    class: 'btn-ghost icon-only compact settings-back', type: 'button', title: '返回工作台', 'aria-label': '返回工作台',
-    onclick: callbacks.onBack,
-  }, backIcon(19));
-  const themes = themeControl('theme', callbacks.onThemeChange);
-  const environment = el('span', { class: 'settings-detail' });
-  const hosts = el('div', { class: 'settings-hosts' });
-  const count = el('span', { class: 'settings-detail' });
-  const openTab = (tab, icon, title, detail) => el('button', {
-    id: tab === 'overview' ? 'sidebar-diag-btn' : 'settings-files-btn',
-    type: 'button', class: 'btn-ghost settings-row', onclick: event => callbacks.onDiagnostics(tab, event.currentTarget.id),
-  }, icon, title, detail, chevronIcon(15));
+export function connectionSummary(store) {
+  if (!store.status) return '正在连接';
+  if (store.status.gateway?.state === 'starting') return '正在启动';
+  if (!gatewayReady(store.status)) return '网关不可用';
+  if (!store.sseConnected) return '正在重连';
+  const entries = getHostEntries(store.status, store.catalog);
+  if (!entries.length) return store.catalogError ? '无法读取接入信息' : '暂无 Agent';
+  return entries.filter(host => host.connected).length + '/' + entries.length + ' 已连接';
+}
 
-  const agents = el('button', {
-    type: 'button', class: 'btn-ghost settings-row', onclick: callbacks.onConnections,
-  }, modelIcon(18), 'Agent 与连接', el('span', { class: 'settings-detail', text: '管理接入和同步' }), chevronIcon(15));
-  const updates = el('button', {
-    type: 'button', class: 'btn-ghost settings-row', onclick: callbacks.onAdapterUpdates,
-  }, refreshIcon(18), '适配器更新', el('span', { class: 'settings-detail' }), chevronIcon(15));
-  const directoryList = el('div', { class: 'authorized-directories' });
-  const addDirectory = el('button', {
-    type: 'button', class: 'btn-ghost settings-row', onclick: () => callbacks.onDirectory('workspace'),
-  }, plusIcon(18), '添加工作区');
-  const directoryNotice = el('div', { class: 'workspace-feedback', role: 'status' });
-  const directories = el('section', {}, el('h2', { text: '已授权工作区' }), directoryList, addDirectory, directoryNotice);
-  const shutdown = el('button', {
-    id: 'shutdown-btn', type: 'button', class: 'btn-ghost settings-row', text: '退出 Rovewire',
-    onclick: callbacks.onShutdown,
+function createGeneralPage(callbacks) {
+  const page = createSettingsPage({
+    id: 'general', title: '常规', category: '应用', icon: () => settingsIcon(18),
+    description: '管理工作台偏好和本机服务',
   });
-  const service = el('section', {}, shutdown);
-  let directoryState;
-
-  root.append(el('header', { class: 'chat-topbar page-heading' },
-    el('div', { class: 'chat-topbar-left' }, back, el('h1', { class: 'chat-title', text: '设置' }))),
-    el('div', { class: 'settings-content' },
-      el('section', {}, el('h2', { text: '外观' }), themes),
-      el('section', {}, el('h2', { text: '本机工作台' }),
-        agents, updates,
-        openTab('overview', pulseIcon(18), '连接与诊断', environment),
-        hosts,
-        openTab('files', fileTypeIcon('generic', 18), '文件收发箱', count)),
-      directories,
-      el('section', {}, el('h2', { text: '跨设备' }),
-        ...['设备管理', '任务委派'].map(title => el('button', {
-          class: 'btn-ghost settings-row', type: 'button', disabled: true,
-        }, title, el('span', { class: 'settings-detail', text: '暂不可用' })))),
-      service));
-
-  function render(store) {
-    const opening = root.hidden && store.settingsOpen;
-    root.hidden = !store.settingsOpen;
-    root.inert = store.diagnosticsOpen;
-    if (root.hidden || root.inert) return;
-    syncTheme(themes, store.theme);
-    const managed = store.status?.connections;
-    const offline = !store.sseConnected || !store.status?.ready;
-    agents.hidden = !managed;
-    agents.disabled = updates.disabled = offline;
-    updates.hidden = !managed?.adapters;
-    const updateCount = managed?.adapters?.rows?.filter(row => row.available).length;
-    updates.querySelector('.settings-detail').textContent = updateCount ? updateCount + ' 项可更新' : '';
-    directories.hidden = !managed;
-    service.hidden = !callbacks.onShutdown || !store.status;
+  const workbench = page.section('工作台');
+  const grouping = settingsSelect('会话列表分组',
+    SIDEBAR_GROUPS.map(({ value, label }) => [value, label]), setSidebarGrouping);
+  workbench.row('grouping', '会话列表分组', '选择侧栏中工作区和 Agent 的排列方式。', grouping, '排序 导航');
+  function link(tab, id, title) {
+    const label = el('span');
+    const button = el('button', {
+      type: 'button', id, class: 'btn-ghost setting-link', 'aria-label': title,
+      onclick: () => callbacks.onDiagnostics(tab, id),
+    }, label, chevronIcon(16));
+    return { label, button };
+  }
+  const files = link('files', 'settings-files-btn', '文件收发箱');
+  workbench.row('files', '文件收发箱', '查看、上传或另存本地文件。', files.button, '附件 下载');
+  const service = page.section('本机服务');
+  const diagnostic = link('overview', 'sidebar-diag-btn', '连接与诊断');
+  const connection = service.row('diagnostics', '连接与诊断', '检查运行环境和会话状态。',
+    diagnostic.button, '协议 日志 网关 Agent');
+  const shutdown = settingsButton('退出', callbacks.onShutdown, 'btn-secondary is-danger-text');
+  shutdown.id = 'shutdown-btn';
+  const exit = service.row('shutdown', '退出 Rovewire', '停止本机服务和正在运行的任务。', shutdown, '关闭');
+  page.sync = store => {
+    grouping.querySelector('select').value = getSidebarGrouping();
+    files.label.textContent = store.inbox.length + ' 个文件';
+    diagnostic.label.textContent = connectionSummary(store);
+    const environment = store.catalog?.environment || store.status?.environment;
+    connection.querySelector('.setting-note').textContent = environment
+      ? '当前环境为 ' + environment : '检查运行环境和会话状态。';
+    exit.hidden = !callbacks.onShutdown || !store.status;
     shutdown.disabled = !store.sseConnected;
-    if (managed) {
-      const disabled = Boolean(store.updatingWorkspaces || store.selectingSession || managed.updating || offline);
-      addDirectory.disabled = disabled;
-      const state = JSON.stringify([managed.directories, disabled]);
-      if (state !== directoryState) {
-        directoryState = state;
-        directoryList.replaceChildren(...(managed.directories ?? []).map(directory =>
-          el('div', { class: 'settings-row' }, folderIcon(17),
-            el('span', { class: 'settings-host-label', text: directory.path }),
-            directory.offline && el('span', { class: 'settings-detail', text: '离线' }),
-            el('button', {
-              class: 'btn-ghost icon-only compact', type: 'button', disabled, title: '撤销授权并移除工作区',
-              'aria-label': '移除工作区 ' + directory.path, onclick: () => callbacks.onDirectory('remove', directory.id),
-            }, closeIcon(15)))));
-      }
-      directoryNotice.textContent = store.workspaceNotice?.text || '';
-      directoryNotice.setAttribute('role', store.workspaceNotice?.kind === 'error' ? 'alert' : 'status');
+  };
+  return page;
+}
+
+function createShortcutPage() {
+  const page = createSettingsPage({
+    id: 'shortcuts', title: '快捷键', category: '应用', icon: () => terminalIcon(18),
+    description: '使用键盘浏览工作台和编辑消息',
+  });
+  const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  function key(group, id, name, ...keys) {
+    group.row(id, name, '', el('div', { class: 'setting-keys' },
+      ...keys.map(text => el('kbd', { text }))), keys.join(' '));
+  }
+  const app = page.section('导航');
+  key(app, 'settings', '打开设置', modifier, ',');
+  key(app, 'search', '搜索会话或设置', modifier, 'K');
+  key(app, 'sidebar', '展开或收起桌面侧栏', modifier, 'B');
+  key(app, 'back', '关闭当前菜单或返回上一级', 'Esc');
+  const editing = page.section('消息');
+  key(editing, 'send', '发送消息', 'Enter');
+  key(editing, 'newline', '换行', 'Shift', 'Enter');
+  key(editing, 'commands', '选择命令', '/');
+  key(editing, 'mention', '查找可引用的文件或会话', '@');
+  return page;
+}
+
+function createWorkspacePage(callbacks) {
+  const page = createSettingsPage({
+    id: 'workspaces', title: '工作区', category: '工作台', icon: () => folderIcon(18),
+    description: '管理本机 Agent 可访问的目录',
+  });
+  const grants = page.section('已授权工作区');
+  const add = settingsButton('添加工作区', () => callbacks.onDirectory('workspace'));
+  grants.row('add', '目录授权', '移除授权后会保留原文件和会话。', add, '添加工作区 文件夹 撤销 移除');
+  const list = el('div', { class: 'authorized-directories' });
+  const notice = el('p', { class: 'setting-feedback', role: 'status' });
+  grants.group.append(list, notice);
+  let lastDirectories;
+  page.sync = store => {
+    const managed = store.status?.connections;
+    page.available = Boolean(managed && callbacks.onDirectory);
+    if (!page.available) return;
+    const disabled = Boolean(store.updatingWorkspaces || store.selectingSession || managed.updating ||
+      !store.sseConnected || !store.status.ready);
+    add.disabled = disabled;
+    const state = JSON.stringify(managed.directories);
+    if (state !== lastDirectories) {
+      lastDirectories = state;
+      list.replaceChildren(...(managed.directories ?? []).map(directory =>
+        el('div', { class: 'setting-directory' }, folderIcon(17),
+          el('span', { class: 'setting-path', text: directory.path }),
+          directory.offline && el('span', { class: 'setting-state', text: '离线' }),
+          el('button', {
+            class: 'btn-ghost icon-only', type: 'button', title: '撤销授权并移除工作区',
+            'aria-label': '移除工作区 ' + directory.path, onclick: () => callbacks.onDirectory('remove', directory.id),
+          }, closeIcon(16)))));
     }
-    environment.textContent = store.catalog?.environment || store.status?.environment || '本机';
-    count.textContent = store.inbox.length + ' 个文件';
+    for (const button of list.querySelectorAll('button')) button.disabled = disabled;
+    notice.setAttribute('role', store.workspaceNotice?.kind === 'error' ? 'alert' : 'status');
+    notice.textContent = store.workspaceNotice?.text || '';
+  };
+  return page;
+}
+
+function createAgentPage(callbacks) {
+  const page = createSettingsPage({
+    id: 'agents', title: 'Agent 与连接', category: '工作台', icon: () => modelIcon(18),
+    description: '管理本机安装、工作区同步和适配器更新',
+  });
+  const tools = page.section('管理');
+  const manage = settingsButton('管理连接', callbacks.onConnections);
+  tools.row('connect', '连接管理', '查找本机安装，连接 Agent 或同步工作区。', manage, '离线导入 扫描 手动添加');
+  const updates = settingsButton('检查更新', callbacks.onAdapterUpdates);
+  const versions = tools.row('updates', '适配器更新', '查看版本和可用更新。', updates, '安装 下载 重试');
+  const agents = page.section('接入状态');
+  const hosts = el('div', { class: 'settings-hosts' });
+  agents.group.append(hosts);
+  let lastHosts;
+  page.sync = store => {
+    const managed = store.status?.connections;
     const entries = getHostEntries(store.status, store.catalog);
-    hosts.replaceChildren(...entries.map(host => el('div', { class: 'settings-row' },
-      agentIcon(host.label, 18), el('span', { class: 'settings-host-label', text: host.label }),
-      el('span', { class: 'settings-detail' },
-        el('span', { class: 'status-dot ' + (host.connected && store.sseConnected ? 'is-good' : 'is-warn') }),
-        !store.sseConnected ? '正在重连' : host.connected ? '已连接' : '未连接'))));
-    if (!entries.length) hosts.append(store.catalogError ? '无法加载接入信息' : '暂无接入信息');
-    if (opening) back.focus({ preventScroll: true });
+    page.available = Boolean(managed || entries.length);
+    tools.group.hidden = !managed;
+    manage.disabled = updates.disabled = !store.sseConnected || !store.status?.ready;
+    versions.hidden = !managed?.adapters;
+    const count = managed?.adapters?.rows?.filter(row => row.available).length;
+    versions.querySelector('.setting-note').textContent = count ? count + ' 项可更新' : '查看版本和可用更新。';
+    agents.group.hidden = !entries.length;
+    const key = JSON.stringify([store.sseConnected, entries.map(h => [h.host, h.label, h.version, h.connected])]);
+    if (key === lastHosts) return;
+    lastHosts = key;
+    hosts.replaceChildren(...entries.map(host => el('div', { class: 'setting-agent' },
+      agentIcon(host.label, 19),
+      el('span', { class: 'setting-path', text: host.label }),
+      host.version && el('span', { class: 'setting-state', text: host.version }),
+      el('span', { class: 'status-dot ' + (host.connected && store.sseConnected ? 'is-good' : 'is-warn') }),
+      !store.sseConnected ? '正在重连' : host.connected ? '已连接' : '未连接')));
+  };
+  return page;
+}
+
+// Keep the group list, search results and each detail's scroll container alive
+// independently. Only the shell owns browser history and exits from this view.
+export function createSettingsView(root, callbacks) {
+  const shell = root.closest('#app-shell');
+  const compact = () => shell.dataset.layout === 'compact';
+  const back = el('button', {
+    type: 'button', class: 'btn-ghost settings-back', onclick: () => callbacks.onBack({ exit: true }),
+  }, backIcon(18), '返回应用');
+  const input = el('input', {
+    type: 'search', placeholder: '搜索设置', 'aria-label': '搜索设置', autocomplete: 'off', maxlength: '120',
+  });
+  const menu = el('div', { class: 'settings-menu' });
+  const results = el('div', { class: 'settings-menu', 'aria-label': '搜索结果', hidden: true });
+  const searchStatus = el('span', { class: 'sr-only', role: 'status' });
+  const nav = el('nav', { class: 'settings-nav', 'aria-label': '设置导航' },
+    back, el('label', { class: 'settings-search' }, searchIcon(17), input), searchStatus, menu, results);
+  const up = el('button', {
+    type: 'button', class: 'btn-ghost settings-up', 'aria-label': '返回设置菜单', onclick: () => callbacks.onBack(),
+  }, backIcon(18), '设置');
+  const detail = el('div', { class: 'settings-detail-pane' }, el('header', { class: 'settings-mobile-bar' }, up));
+  let pages, selected, layer = null, wasOpen = false, returnTo, searchOnBack = false;
+  let query = '', resultIds = '';
+
+  function mount() {
+    pages = [createGeneralPage, createAppearancePage, createShortcutPage, createWorkspacePage, createAgentPage]
+      .map(create => create(callbacks));
+    const groups = new Map();
+    for (const page of pages) {
+      if (!groups.has(page.category)) {
+        const group = el('section', { class: 'settings-nav-group' }, el('h2', { text: page.category }));
+        groups.set(page.category, group);
+        menu.append(group);
+      }
+      page.button = el('button', {
+        type: 'button', class: 'btn-ghost settings-nav-link', 'aria-controls': page.element.id,
+        dataset: { page: page.id }, onclick: event => activate(page, null, event.currentTarget),
+      }, page.icon(), page.title, chevronIcon(15));
+      groups.get(page.category).append(page.button);
+      detail.append(page.element);
+    }
+    root.append(nav, detail);
+    selected = pages[0];
+    new MutationObserver(syncLayers).observe(shell, { attributes: true, attributeFilter: ['data-layout'] });
   }
 
-  return { render };
+  function syncLayers() {
+    const narrow = compact();
+    root.dataset.detail = String(Boolean(layer));
+    nav.inert = narrow && Boolean(layer);
+    detail.inert = narrow && !layer;
+  }
+
+  function select(page, animate) {
+    const changed = page !== selected;
+    selected = page;
+    for (const item of pages) {
+      item.element.hidden = item !== page;
+      if (item === page) item.button.setAttribute('aria-current', 'page');
+      else item.button.removeAttribute('aria-current');
+    }
+    syncLayers();
+    if (changed && animate && !compact()) reveal(page.element, 'translateY(5px)', true);
+  }
+
+  function activate(page, row, button) {
+    const push = layer !== page.id;
+    returnTo = button;
+    layer = page.id;
+    select(page, true);
+    if (push) callbacks.onSettingsNavigate?.(page.id);
+    if (row) {
+      row.node.focus({ preventScroll: true });
+      const box = row.node.getBoundingClientRect();
+      const viewport = page.element.getBoundingClientRect();
+      page.element.scrollTop += box.top - viewport.top - (viewport.height - box.height) / 2;
+    } else if (compact() || results.contains(button)) {
+      page.heading.focus({ preventScroll: true });
+    }
+  }
+
+  function updateSearch() {
+    const next = input.value.trim();
+    const hits = next ? searchSettings(pages, next) : [];
+    const ids = hits.map(({ page, row }) => row?.id || page.id).join(' ');
+    if (next === query && ids === resultIds) return;
+    query = next;
+    resultIds = ids;
+    results.hidden = !query;
+    menu.hidden = Boolean(query);
+    if (!query) {
+      results.replaceChildren();
+      searchStatus.textContent = '';
+      return;
+    }
+    results.replaceChildren(...hits.map(({ page, row }) => el('button', {
+      type: 'button', class: 'btn-ghost settings-result',
+      onclick: event => activate(page, row, event.currentTarget),
+    }, page.icon(), el('span', { class: 'settings-result-label' },
+      row?.label || page.title, row && el('small', { text: page.title })))));
+    searchStatus.textContent = hits.length + ' 项结果';
+    if (!hits.length) results.append(el('p', { class: 'settings-no-results', text: '没有匹配的设置' }));
+    results.scrollTop = 0;
+  }
+  input.addEventListener('input', event => { if (!event.isComposing) updateSearch(); });
+  input.addEventListener('compositionend', () => updateSearch());
+  nav.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape' && input.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = '';
+      updateSearch();
+      input.focus({ preventScroll: true });
+      return;
+    }
+    const first = (query ? results : menu).querySelector('button:not([hidden])');
+    if (event.target === input && first && ['Enter', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === 'Enter' && query) first.click();
+      else first.focus();
+    } else if (event.key === 'ArrowUp' && event.target === first) {
+      event.preventDefault();
+      input.focus({ preventScroll: true });
+    }
+  });
+
+  function render(store) {
+    if (!store.settingsOpen) {
+      if (wasOpen) {
+        layer = null;
+        selected = pages[0];
+        searchOnBack = false;
+        input.value = '';
+        updateSearch();
+      }
+      wasOpen = false;
+      return;
+    }
+    if (!pages) mount();
+    const opening = !wasOpen;
+    wasOpen = true;
+    let changed = false;
+    for (const page of pages) {
+      page.sync?.(store);
+      if (page.button.hidden !== !page.available) {
+        page.button.hidden = !page.available;
+        changed = true;
+      }
+    }
+    if (opening || changed) {
+      for (const group of menu.children) group.hidden = !group.querySelector('button:not([hidden])');
+    }
+    if (query) updateSearch();
+    const target = pages.find(page => page.available && page.id === layer);
+    if (!selected.available || (layer && !target)) layer = null;
+    select(target || (selected.available ? selected : pages[0]), false);
+    if (opening && !store.diagnosticsOpen) {
+      (compact() && layer ? selected.heading : back).focus({ preventScroll: true });
+    }
+  }
+
+  function navigate(id) {
+    layer = id || null;
+    if (!wasOpen) return;
+    const target = pages.find(page => page.available && page.id === layer);
+    if (!target) layer = null;
+    select(target || (compact() ? selected : pages[0]), true);
+    if (searchOnBack && !layer) {
+      searchOnBack = false;
+      input.focus({ preventScroll: true });
+      input.select();
+    } else if (compact() && layer) {
+      selected.heading.focus({ preventScroll: true });
+    } else {
+      const fallback = query ? results.querySelector('button') || back : selected.button;
+      const previous = !layer && returnTo?.isConnected && !returnTo.closest('[hidden]') && returnTo;
+      (previous || fallback).focus({ preventScroll: true });
+    }
+  }
+
+  return {
+    render, navigate,
+    get page() { return layer; },
+    back() {
+      if (!layer) return false;
+      navigate(null);
+      return true;
+    },
+    focusSearch() {
+      if (compact() && layer) {
+        searchOnBack = true;
+        callbacks.onBack();
+      } else {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+    },
+  };
 }
