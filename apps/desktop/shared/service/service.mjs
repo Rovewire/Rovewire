@@ -11,6 +11,7 @@ import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
 import { openOwner } from './desktop-ipc.mjs';
 import { layout } from './layout.mjs';
+import { requestValidator } from './request-validation.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
@@ -188,9 +189,10 @@ async function start(prepared) {
   const hosts = names.filter((_, i) => results[i]);
   if (closing) return;
   targets = configure(identity, hosts);
-  const { GatewayTransport, validRequest:validate } = await bridge();
+  const api = await bridge();
   if (closing) return;
-  validRequest = validate;
+  const { GatewayTransport } = api;
+  validRequest = requestValidator(api, development);
   async function connect(attached) {
     const link = new GatewayTransport({
       gatewayCommand: gateway,
