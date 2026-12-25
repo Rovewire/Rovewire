@@ -11,6 +11,7 @@ import {
  */
 import { commandPrefix, dispatchHostCommand, queueConfirmationValid, receiptDisposition } from '../../packages/ui/session-actions.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
+import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createRefreshQueue, onlyLiveText, sameScope } from '../../packages/ui/session-refresh.js';
 import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
@@ -51,7 +52,10 @@ const conversationRoot = document.querySelector('#conversation-root');
 const diagnosticsRoot = document.querySelector('#diagnostics-root');
 const filePicker = document.querySelector('#file-picker');
 
-let triggerReqId = 0;
+const candidates = createComposerCandidates({
+  store, transport, localCommands: getLocalCommands, render: () => conversationView.renderTrigger(store),
+});
+const { update: updateTriggerMenu, close: closeTriggerMenu } = candidates;
 const catalogPages = createCatalogPages({ store, transport, commit: applyCatalog, render: renderCatalog });
 
 applyTheme(store.theme);
@@ -152,14 +156,6 @@ function selectMainTab(tab) {
 
 function toggleDiagnostics(tab, trigger) {
   workbench.toggleDiagnostics(tab, trigger);
-}
-
-function closeTriggerMenu() {
-  triggerReqId++;
-  if (!store.trigger.open) return;
-  store.trigger.open = false;
-  store.trigger.items = [];
-  conversationView.renderTrigger(store);
 }
 
 function applyCatalog(catalog) {
@@ -395,6 +391,8 @@ function installSnapshot(session) {
   }
   store.sessions.delete(session.key);
   store.sessions.set(session.key, session);
+  if (store.queueConfirm?.sessionKey === session.key && !queueConfirmationValid(store)) store.queueConfirm = null;
+  if (current && session.key === store.activeKey && !sameScope(current, session)) closeTriggerMenu();
   if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
     void promoteSessionLink(session);
   }
@@ -480,7 +478,7 @@ async function updateSessionLink(session, push, tab) {
 function activateSession(session, view = 'conversation', push = false, tab) {
   liveRefresh.reset();
   installSnapshot(session);
-  triggerReqId++;
+  closeTriggerMenu();
   store.activeKey = session.key;
   if (push) store.mainTab = 'chat';
   store.narrowView = view;
@@ -493,7 +491,6 @@ function activateSession(session, view = 'conversation', push = false, tab) {
   store.queueConfirm = null;
   store.newSessionDialogOpen = false;
   store.filterPopoverOpen = false;
-  store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
   store.saveActivePointer(session);
   renderAll();
   if (!push && store.mainTab !== 'chat' && document.activeElement === document.body) {
@@ -985,8 +982,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     store.selectedFiles[key] = [];
     store.saveFiles();
   }
-  triggerReqId++;
-  store.trigger.open = false;
+  closeTriggerMenu();
   store.sendPopoverOpen = false;
   store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
   conversationView.render(store);
@@ -1375,126 +1371,10 @@ async function handleSelectPermission(key, permItem) {
   }
 }
 
-// --- @ and / Trigger Menu (Capability-Gated for R3) ---
-async function updateTriggerMenu(text, cursorPos) {
-  const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || store.claimedCommand || session.mode === 'read') return closeTriggerMenu();
-
-  const pos = cursorPos ?? text.length;
-  const before = text.slice(0, pos);
-
-  if (/^\/[^\s]*$/.test(before)) {
-    const query = before.slice(1).toLowerCase();
-    const myReq = ++triggerReqId;
-    const localItems = getLocalCommands()
-      .filter((c) => c.id.includes(query))
-      .map((c) => ({ group: 'local', id: c.id, label: c.label, description: c.description, host: c.host }));
-
-    let backendItems = [];
-    let note = '';
-
-    if (session.capabilities?.commands === false) {
-      note = '当前会话仅提供本地命令';
-    } else {
-      try {
-        const res = await transport.getCandidates(session.key, { kind: 'command', query });
-        if (myReq !== triggerReqId) return;
-        if (!res.supported) {
-          note = res.message || '当前宿主未暴露后端命令候选。';
-        } else {
-          backendItems = (res.candidates || []).map((c) => ({
-            group: 'backend',
-            id: c.id,
-            label: '/' + (c.label || c.id),
-            description: c.description || '宿主命令',
-          }));
-          if (!backendItems.length) {
-            note = '当前宿主无匹配的扩展命令。';
-          }
-        }
-      } catch (err) {
-        if (myReq !== triggerReqId) return;
-        note = `查询宿主命令失败：${err.message}`;
-      }
-    }
-
-    store.trigger = {
-      open: true,
-      kind: 'slash',
-      query,
-      start: 0,
-      end: pos,
-      items: [...backendItems, ...localItems],
-      index: 0,
-      note,
-    };
-    conversationView.renderTrigger(store);
-    return;
-  }
-
-  const atMatch = /(^|\s)@([^\s]*)$/.exec(before);
-  if (atMatch) {
-    const query = atMatch[2] || '';
-    const start = pos - query.length - 1;
-    const myReq = ++triggerReqId;
-    let items = [];
-    let note = '';
-
-    if (session.capabilities?.files === false) {
-      note = '当前会话不支持 @ 文件候选';
-    } else {
-      try {
-        const calls = [transport.getCandidates(session.key, { kind: 'file', query })];
-        if (session.capabilities?.candidateKinds?.includes('session')) {
-          calls.push(transport.getCandidates(session.key, { kind: 'session', query }));
-        }
-        const [fileRes, sesRes] = await Promise.all(calls);
-        if (myReq !== triggerReqId) return;
-        if (!fileRes.supported) {
-          note = fileRes.message || '当前宿主未暴露 @ 候选接口，可直接输入工作区相对路径。';
-        } else {
-          items = [
-            ...(fileRes.candidates || []).map((c) => ({
-              group: 'file',
-              id: c.id,
-              label: '@' + (c.label || c.id),
-              description: '工作区文件',
-            })),
-            ...(sesRes?.candidates || []).map((c) => ({
-              group: 'session',
-              id: c.id,
-              label: '@' + (c.label || c.id),
-              description: '工作区会话',
-            })),
-          ];
-          if (!items.length) note = '未匹配到工作区文件。';
-        }
-      } catch (err) {
-        if (myReq !== triggerReqId) return;
-        note = `查询 @ 候选失败：${err.message}`;
-      }
-    }
-
-    store.trigger = {
-      open: true,
-      kind: 'at',
-      query,
-      start,
-      end: pos,
-      items,
-      index: 0,
-      note,
-    };
-    conversationView.renderTrigger(store);
-    return;
-  }
-
-  closeTriggerMenu();
-}
-
 function pickTriggerItem(item) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session) return;
+  if (!session || !store.bindingReady || store.selectingSession || !store.trigger.open ||
+      !store.trigger.items.includes(item)) return;
 
   if (store.trigger.kind === 'slash') {
     if (item.group === 'local') {
@@ -1504,6 +1384,7 @@ function pickTriggerItem(item) {
       void runLocalCommand(item);
       return;
     }
+    store.queueConfirm = null;
     store.claimedCommand = { id: item.id, description: item.description };
     store.saveDraft(session.key, commandPrefix(store.claimedCommand));
     closeTriggerMenu();
@@ -1549,6 +1430,7 @@ function toggleAttachment(key, resourceId, attach) {
   try {
     if (attach) checkAttachments(store.sessions.get(key), selectedAttachments(next));
     store.selectedFiles[key] = next;
+    if (store.queueConfirm?.sessionKey === key) store.queueConfirm = null;
     store.saveFiles();
     store.deliveryStatus = '';
   } catch (err) {
@@ -1558,7 +1440,10 @@ function toggleAttachment(key, resourceId, attach) {
 }
 
 async function handleFilesPicked(files, key) {
-  if (key && key === store.activeKey) clearSuccess();
+  if (key && key === store.activeKey) {
+    clearSuccess();
+    store.queueConfirm = null;
+  }
   const instance = store.status?.instance;
   const session = key ? store.sessions.get(key) : null;
   const report = (kind, text) => {
@@ -1788,6 +1673,10 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onComposerKeyDown: (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (candidates.pending && ['Enter', 'Tab'].includes(e.key) && !e.shiftKey) {
+      e.preventDefault();
+      return;
+    }
     if (store.trigger.open && store.trigger.items.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1812,7 +1701,7 @@ const conversationView = createConversationView(conversationRoot, {
         return;
       }
     }
-    if (e.key === 'Escape' && store.trigger.open) {
+    if (e.key === 'Escape' && (store.trigger.open || candidates.pending)) {
       e.preventDefault();
       closeTriggerMenu();
       return;
@@ -1912,7 +1801,7 @@ function dismissTransient() {
     else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
     return true;
   }
-  if (store.trigger.open) closeTriggerMenu();
+  if (store.trigger.open || candidates.pending) closeTriggerMenu();
   else if (store.pendingModelConfirm) cancelModelConfirmation();
   else if (store.modelPopoverOpen && store.effortModel) showEfforts(null);
   else {
@@ -1961,7 +1850,7 @@ const recovery = createSessionRecovery({
     catalogPages.invalidate();
     linkRevision++;
     mediaReader.clear();
-    triggerReqId++;
+    closeTriggerMenu();
   },
 });
 

@@ -128,9 +128,9 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return get(`/api/sessions/${encodeURIComponent(sessionKey)}/history?${params.toString()}`);
     },
 
-    getCandidates(sessionKey, { kind = 'file', query = '' } = {}) {
+    getCandidates(sessionKey, { kind = 'file', query = '', signal } = {}) {
       const params = new URLSearchParams({ kind, query });
-      return get(`/api/sessions/${encodeURIComponent(sessionKey)}/candidates?${params.toString()}`);
+      return requestJson('GET', `/api/sessions/${encodeURIComponent(sessionKey)}/candidates?${params.toString()}`, undefined, signal);
     },
 
     submitMessage(sessionKey, payload) {

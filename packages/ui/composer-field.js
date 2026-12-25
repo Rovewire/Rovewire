@@ -24,6 +24,11 @@ export function createComposerField(callbacks) {
     onkeydown: event => {
       if (!composing && !event.isComposing && event.keyCode !== 229) callbacks.onComposerKeyDown?.(event);
     },
+    onkeyup: event => {
+      if (!composing && !event.isComposing && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+        callbacks.onCursorMove?.(input.selectionStart);
+      }
+    },
   });
   const box = el('div', { class: 'composer-box' }, input);
   const shell = el('div', { class: 'composer-shell' }, box);
