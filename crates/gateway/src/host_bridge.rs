@@ -146,20 +146,12 @@ impl LocalRequest<'_> {
     fn response_start_timeout(&self) -> Duration {
         match self {
             Self::Submit { .. } | Self::Open { .. } | Self::Read { .. } => SUBMIT_TIMEOUT,
-            Self::HostExchange { exchange, .. }
-                if matches!(
-                    exchange["op"].as_str(),
-                    Some(
-                        "session.bind"
-                            | "history.page"
-                            | "sync.pull"
-                            | "sync.snapshot"
-                            | "state.read"
-                    )
-                ) =>
-            {
-                SUBMIT_TIMEOUT
-            }
+            Self::HostExchange { exchange, .. } => match exchange["op"].as_str() {
+                Some(op) if crate::transport::loads_session(op) => SUBMIT_TIMEOUT,
+                // R3 permits a long poll of up to 25 seconds.
+                Some("state.wait" | "live.pull") => Duration::from_secs(28),
+                _ => RPC_TIMEOUT,
+            },
             _ => RPC_TIMEOUT,
         }
     }
@@ -984,6 +976,41 @@ mod tests {
             max_entries: 128,
         };
         assert_eq!(read.response_start_timeout(), SUBMIT_TIMEOUT);
+    }
+
+    #[test]
+    fn local_host_deadline_covers_cold_start_and_protocol_long_polls() {
+        let deadline = |op: &str| {
+            LocalRequest::HostExchange {
+                gateway_composed: true,
+                exchange: &serde_json::json!({"op":op}),
+            }
+            .response_start_timeout()
+        };
+        for op in [
+            "session.create",
+            "session.bind",
+            "session.resume",
+            "session.fork_latest",
+            "model.select",
+            "permission.select",
+            "mode.select",
+            "reasoning.select",
+            "session.rename",
+        ] {
+            assert_eq!(deadline(op), SUBMIT_TIMEOUT, "{op}");
+        }
+        for op in ["live.pull", "state.wait"] {
+            assert!(deadline(op) > Duration::from_secs(25));
+        }
+        for op in [
+            "host.describe",
+            "interaction.respond",
+            "attempt.cancel",
+            "model.list",
+        ] {
+            assert_eq!(deadline(op), RPC_TIMEOUT);
+        }
     }
 
     #[test]
