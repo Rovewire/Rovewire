@@ -298,16 +298,22 @@ export function isStepActiveOrAttention(step) {
   return activeStatuses.has(step.status) || ['failed', 'error', 'unknown'].includes(step.status);
 }
 
-// Count the operations the host reported, without inferring file counts,
-// success or targets from shell commands and potentially restricted arguments.
+// Classification is shared by the transcript and the session inspector.
+// Do not infer targets or success from potentially restricted arguments.
+export function toolKind(name) {
+  if (/^(?:bash|shell|exec|sh|terminal|run_command|exec_command|shell_command)$/i.test(name)) return 'command';
+  if (/^(?:read|read_file|view_file)$/i.test(name)) return 'read';
+  if (/^(?:edit|write|write_file|edit_file|apply_patch|multiedit)$/i.test(name)) return 'edit';
+  if (/^(?:search|grep|glob|search_files)$/i.test(name)) return 'search';
+  return 'tool';
+}
+
+const actionLabels = { command: '条命令', read: '次读取', edit: '次编辑', search: '次搜索', tool: '次工具调用' };
+
 function actionLabel(step) {
   if (step.kind === 'thinking') return '段思考';
-  if (step.isShell || step.kind === 'command' || step.eventKey === 'command') return '条命令';
-  if (step.kind !== 'tool') return '条记录';
-  if (/^(?:read|read_file|view_file)$/i.test(step.name)) return '次读取';
-  if (/^(?:edit|write|write_file|edit_file|apply_patch|multiedit)$/i.test(step.name)) return '次编辑';
-  if (/^(?:search|grep|glob|search_files)$/i.test(step.name)) return '次搜索';
-  return '次工具调用';
+  if (step.kind === 'command' || step.eventKey === 'command') return actionLabels.command;
+  return step.kind === 'tool' ? actionLabels[step.toolKind] : '条记录';
 }
 
 function summarizeProcessGroup(steps) {
@@ -372,12 +378,14 @@ function buildToolStep(row, index, liveByCallId = new Map()) {
   if (isRestricted) stateNote = '权限受限';
   else if (isNotRecorded) stateNote = '未记录详情';
 
-  const isShell = /^(?:bash|shell|exec|sh|terminal|run_command|exec_command|shell_command)$/i.test(name);
+  const operation = toolKind(name);
+  const isShell = operation === 'command';
   return {
     id: `tool:${callId || safeString(row.cursor) || index}`,
     cursor: safeString(row.cursor),
     callId,
     kind: 'tool',
+    toolKind: operation,
     name,
     status,
     statusLabel: stepStatus(status),
