@@ -465,13 +465,14 @@ function highlightCode(node, lang, code) {
 }
 
 const linesPerChunk = 80;
+const plainCodeLines = linesPerChunk * 2;
 
 function codeContent({ lang, code, closed }) {
   const node = el('code');
   const lines = code.split('\n');
-  if (lines.length <= linesPerChunk * 2) {
+  if (lines.length <= plainCodeLines) {
     if (closed && code.length <= 8192 && highlightCode(node, lang, code)) return node;
-    node.textContent = code;
+    node.append(document.createTextNode(code));
     return node;
   }
   node.className = 'md-code-source';
@@ -479,14 +480,57 @@ function codeContent({ lang, code, closed }) {
   return node;
 }
 
-function appendCodeChunks(node, lines) {
-  for (let i = 0; i < lines.length; i += linesPerChunk) {
+function appendCodeChunks(node, lines, start = 0) {
+  for (let i = start; i < lines.length; i += linesPerChunk) {
     const end = Math.min(i + linesPerChunk, lines.length);
     const text = lines.slice(i, end).join('\n') + (end < lines.length ? '\n' : '');
-    const chunk = el('span', { class: 'md-code-lines', text });
+    const chunk = el('span', { class: 'md-code-lines' }, document.createTextNode(text));
     chunk.style.setProperty('--line-count', end - i);
     node.append(chunk);
   }
+}
+
+function selected(node) {
+  const selection = document.getSelection?.();
+  return selection && !selection.isCollapsed && selection.containsNode(node, true);
+}
+
+// Preserve the text node under the user's selection, even if a code fence
+// closes or crosses the threshold for highlighting or line-based chunks.
+function patchOpenCode(code, previous, block) {
+  if (previous.closed) return false;
+  const chunked = code.classList.contains('md-code-source');
+  if (!chunked && (block.closed || block.code.split('\n', plainCodeLines + 1).length > plainCodeLines) &&
+      !selected(code)) return false;
+  let tail = chunked ? code.children[code.children.length - 1] : code;
+  if (!block.code.startsWith(previous.code)) {
+    // A closing fence may arrive one character at a time. Remove just its
+    // provisional line and the preceding newline, possibly in the prior chunk.
+    if (!block.closed || !previous.code.startsWith(block.code)) return false;
+    let drop = previous.code.length - block.code.length;
+    if (chunked && drop >= tail.textContent.length) {
+      drop -= tail.textContent.length;
+      tail.remove();
+      tail = code.children[code.children.length - 1];
+    }
+    tail.firstChild.deleteData(tail.textContent.length - drop, drop);
+    if (chunked) tail.style.setProperty('--line-count', tail.textContent.split('\n').length);
+    return true;
+  }
+  const delta = block.code.slice(previous.code.length);
+  if (!delta) return true;
+  if (!chunked) {
+    tail.firstChild.appendData(delta);
+    return true;
+  }
+  const current = tail.textContent;
+  const lines = (current + delta).split('\n');
+  const full = lines.length > linesPerChunk;
+  const extra = full ? lines.slice(0, linesPerChunk).join('\n').slice(current.length) + '\n' : delta;
+  tail.firstChild.appendData(extra);
+  tail.style.setProperty('--line-count', Math.min(lines.length, linesPerChunk));
+  if (full) appendCodeChunks(code, lines, linesPerChunk);
+  return true;
 }
 
 function renderCodeBlock(block) {
@@ -537,7 +581,7 @@ export const shortProse = text => text.length <= 160;
 const runSize = 2048;
 function settleSentences(tail) {
   const text = tail.textContent;
-  if (text.length <= runSize) return;
+  if (text.length <= runSize || selected(tail)) return;
   const boundary = /[。！？][」』”’]?(?=[\p{L}\p{N}「『“])/gu;
   let start = 0;
   const settled = [];
@@ -607,10 +651,25 @@ export function renderMarkdown(source) {
 // paragraph. Parse that paragraph, retaining equivalent nodes (including
 // focused links and text ranges) and appending to growing text in place.
 function patchRichParagraph(node, text) {
-  const parts = renderInlineNodes(parseInlineTokens(text));
+  const tokens = parseInlineTokens(text);
   const children = node.childNodes;
+  // A late link or emphasis marker does not invalidate earlier settled runs.
+  // Compare the parsed text so newly meaningful markup still wins.
+  let keep = 0;
+  const first = tokens[0];
+  if (first?.type === 'text') {
+    let offset = 0;
+    while (children[keep]?.classList?.contains('md-run')) {
+      const run = children[keep].textContent;
+      if (!first.value.startsWith(run, offset)) break;
+      offset += run.length;
+      keep++;
+    }
+    if (offset) first.value = first.value.slice(offset);
+  }
+  const parts = renderInlineNodes(tokens);
   for (const [i, part] of parts.entries()) {
-    const old = children[i];
+    const old = children[keep + i];
     if (!old) node.append(part);
     else if (old.isEqualNode(part)) continue;
     else if (old.nodeType === 3 && part.nodeType === 3) {
@@ -620,7 +679,7 @@ function patchRichParagraph(node, text) {
       else old.replaceWith(part);
     } else old.replaceWith(part);
   }
-  while (children.length > parts.length) children[children.length - 1].remove();
+  while (children.length > keep + parts.length) children[children.length - 1].remove();
 }
 
 // Preserve scroll positions, selection and the copy affordance while the
@@ -631,23 +690,7 @@ function patchBlock(node, previous, block) {
     if (previous.code === block.code && previous.closed === block.closed) return true;
     const pre = node.querySelector('pre');
     const code = pre.firstElementChild;
-    const growing = !previous.closed && block.code.startsWith(previous.code);
-    if (growing && code.classList.contains('md-code-source')) {
-      const last = code.children[code.children.length - 1];
-      const delta = block.code.slice(previous.code.length);
-      if (delta) {
-        const lines = (last.textContent + delta).split('\n');
-        if (lines.length <= linesPerChunk && last.firstChild?.nodeType === 3) {
-          last.firstChild.appendData(delta);
-          last.style.setProperty('--line-count', lines.length);
-        } else {
-          last.remove();
-          appendCodeChunks(code, lines);
-        }
-      }
-    } else {
-      pre.replaceChildren(codeContent(block));
-    }
+    if (!patchOpenCode(code, previous, block)) pre.replaceChildren(codeContent(block));
     node.classList.toggle('is-streaming', !block.closed);
     return true;
   }

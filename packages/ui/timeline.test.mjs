@@ -179,6 +179,44 @@ test('large code keeps its prefix and exact text while the last block grows', t 
   assert.equal(root.querySelector('.md-code-lines'), firstChunk);
 });
 
+test('a growing fence retains the selected text through the chunk threshold and closing marker', t => {
+  const { root } = useFakeDom(t);
+  const render = createStreamingMarkdown(root);
+  const fence = '```js\n';
+  render(fence + 'const key');
+  const source = root.querySelector('code');
+  const first = source.firstChild;
+  render(fence + 'const key = 1;');
+  assert.equal(source.firstChild, first);
+  assert.equal(root.querySelector('code'), source);
+  document.getSelection = () => ({ isCollapsed: false, containsNode: node => node.contains(first) });
+  const code = 'const key = 1;' + '\nconsole.log(key);'.repeat(180);
+  render(fence + code);
+  render(fence + code + '\n``');
+  render(fence + code + '\n```');
+  assert.equal(root.querySelector('code').firstChild, first);
+  assert.equal(first.textContent, code);
+  assert.equal(root.querySelector('pre').textContent, code);
+  assert.ok(!root.querySelector('.md-code-block').classList.contains('is-streaming'));
+});
+
+test('an open code chunk stays in place when a split closing fence falls on the next chunk', t => {
+  const { root } = useFakeDom(t);
+  const render = createStreamingMarkdown(root);
+  const fence = '~~~text\n';
+  const code = 'first\n'.repeat(239) + 'last';
+  render(fence + code);
+  const chunk = root.querySelectorAll('.md-code-lines').at(-1);
+  const tail = chunk.firstChild;
+  render(fence + code + '\n~~');
+  assert.equal(root.querySelectorAll('.md-code-lines').length, 4);
+  assert.equal(root.querySelector('pre').textContent, code + '\n~~');
+  render(fence + code + '\n~~~');
+  assert.equal(root.querySelectorAll('.md-code-lines').at(-1), chunk);
+  assert.equal(chunk.firstChild, tail);
+  assert.equal(root.querySelector('pre').textContent, code);
+});
+
 test('adding Markdown in the current paragraph preserves existing emphasis, text, links and list items', t => {
   const { root } = useFakeDom(t);
   const render = createStreamingMarkdown(root);
@@ -217,12 +255,36 @@ test('long CJK prose keeps exact sentences and extends only the trailing run', t
   assert.equal(root.querySelector('.md-run'), run);
   assert.equal(root.textContent, text + more);
   render(text + more + '尾部 **已完成**');
+  assert.equal(root.querySelector('.md-run'), run);
   assert.equal(root.querySelector('strong').textContent, '已完成');
   assert.equal(root.textContent, text + more + '尾部 已完成');
   const unbroken = '𠮷'.repeat(5000);
   render(unbroken);
   assert.equal(root.querySelector('.md-run'), null);
   assert.equal(root.textContent, unbroken);
+});
+
+test('an active text selection defers splitting and settled CJK runs survive later inline markup', t => {
+  const { root } = useFakeDom(t);
+  const render = createStreamingMarkdown(root);
+  const prefix = '句'.repeat(2047);
+  render(prefix);
+  const original = root.querySelector('.md-p').firstChild;
+  document.getSelection = () => ({ isCollapsed: false, containsNode: node => node === original });
+  render(prefix + '。下一句');
+  assert.equal(root.querySelector('.md-p').firstChild, original);
+  assert.equal(original.textContent, prefix + '。下一句');
+  document.getSelection = () => ({ isCollapsed: true });
+  render(prefix + '。下一句。');
+  const settled = root.querySelector('.md-run');
+  assert.equal(settled.textContent, prefix + '。');
+  const text = prefix + '。下一句。';
+  render(text + ' **加粗**');
+  render(text + ' **加粗** [资料](https://example.test)');
+  assert.equal(root.querySelector('.md-run'), settled);
+  assert.equal(root.querySelector('.md-p').childNodes[1], original);
+  assert.equal(root.textContent, text + ' 加粗 资料');
+  assert.equal(root.querySelector('a').textContent, '资料');
 });
 
 test('unclosed delimiters and extremely nested quotes preserve their content', () => {
