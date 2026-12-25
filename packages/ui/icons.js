@@ -178,6 +178,13 @@ export function terminalIcon(size = 13) {
   );
 }
 
+export function toolIcon(kind, size = 16) {
+  if (kind === 'read') return fileTypeIcon('file', size);
+  if (kind === 'edit') return diffIcon(size);
+  if (kind === 'search') return searchIcon(size);
+  return terminalIcon(size);
+}
+
 export function sparkIcon(size = 13) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M10 3.2L11.6 8.4L16.8 10L11.6 11.6L10 16.8L8.4 11.6L3.2 10L8.4 8.4L10 3.2Z' })
