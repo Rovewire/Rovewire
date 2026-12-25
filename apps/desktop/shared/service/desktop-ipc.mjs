@@ -133,23 +133,67 @@ const failure = code => Object.assign(Error(code),{code});
 
 // The bridge handles public exchanges. Only this private pair of pipes can
 // mutate managed hosts. A lost frame invalidates the entire owner connection.
-export async function openOwner(gateway, config, cwd, env, lost) {
-  const child = spawn(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
-  let buffer = Buffer.alloc(0), serial = 0, closed = false;
+export async function openOwner(gateway, config, cwd, env, lost, spawnChild = spawn) {
+  const child = spawnChild(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  let buffer = Buffer.alloc(0), serial = 0, ready = false, closed = false;
   const pending = new Map();
-  function disconnected() {
-    if (closed) return;
+  const stopped = Promise.withResolvers();
+  let reapTimer, released = false;
+
+  // On Windows a pipe can outlive the process. Exit alone ends ownership.
+  function release() {
+    if (released) return;
+    released = true;
+    clearTimeout(reapTimer);
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    stopped.resolve();
+  }
+  function signal(name, next) {
+    // Arm the deadline first so even a synchronous exit can cancel it.
+    reapTimer = setTimeout(next, 2000);
+    try { child.kill(name); } catch { /* A failed signal is not proof of exit. */ }
+  }
+  function terminate() {
+    signal('SIGTERM', () => {
+      signal('SIGKILL', () => {
+        child.unref();
+        release();
+      });
+    });
+  }
+  function stop(unexpected) {
+    if (closed) return stopped.promise;
     closed = true;
     for (const waiter of pending.values()) waiter.reject(failure('gateway_unavailable'));
     pending.clear();
-    child.stdin.destroy();
-    lost();
+    buffer = Buffer.alloc(0);
+    if (child.pid == null) release(); // Spawn failed before creating a process.
+    if (!released) {
+      // EOF lets a running gateway drain its managed hosts. Before readiness
+      // there is no control loop to consume EOF and no caller to close us.
+      if (ready) reapTimer = setTimeout(terminate, 15000);
+      else terminate();
+      if (unexpected || !ready) child.stdin?.destroy();
+      else {
+        try { child.stdin.end(); } catch { child.stdin.destroy(); }
+      }
+    }
+    if (unexpected) lost();
+    return stopped.promise;
   }
+  function disconnected() { stop(true); }
+  function exited() { release(); disconnected(); }
   child.on('error',disconnected);
-  child.stdin.on('error',disconnected);
-  child.stdout.on('error',disconnected);
-  child.on('close',disconnected);
-  child.stdout.on('data', chunk => {
+  child.once('exit',exited);
+  child.once('close',exited);
+  child.stdin?.on('error',disconnected);
+  child.stdin?.once('close',disconnected);
+  child.stdout?.on('error',disconnected);
+  child.stdout?.once('end',disconnected);
+  child.stdout?.once('close',disconnected);
+  child.stdout?.on('data', chunk => {
+    if (closed) return;
     try {
       buffer = Buffer.concat([buffer,chunk]);
       while (buffer.length >= 4) {
@@ -189,23 +233,25 @@ export async function openOwner(gateway, config, cwd, env, lost) {
         const bytes = Buffer.from(JSON.stringify({...command,control_id:id}));
         const size = Buffer.alloc(4);
         size.writeUInt32BE(bytes.length);
-        child.stdin.write(Buffer.concat([size,bytes]));
+        const frame = Buffer.concat([size,bytes]);
+        try {
+          child.stdin.write(frame, error => { if (error) disconnected(); });
+        } catch { disconnected(); }
       }
       return await waiter.promise;
-    } finally { clearTimeout(deadline); }
+    } finally {
+      pending.delete(id);
+      clearTimeout(deadline);
+    }
   }
-  await exchange();
-  return {
-    command: exchange,
-    async close() {
-      if (closed) return;
-      closed = true;
-      for (const waiter of pending.values()) waiter.reject(failure('gateway_unavailable'));
-      pending.clear();
-      const exit = once(child,'close');
-      child.stdin.end();
-      const deadline = setTimeout(()=>child.kill(),15000);
-      try { await exit; } finally { clearTimeout(deadline); }
-    },
-  };
+  if (!child.stdin || !child.stdout) disconnected();
+  try {
+    await exchange();
+    if (closed) throw failure('gateway_unavailable');
+    ready = true;
+  } catch (error) {
+    stop(false);
+    throw error;
+  }
+  return {command:exchange, close:() => stop(false)};
 }
