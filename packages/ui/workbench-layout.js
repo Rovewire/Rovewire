@@ -76,19 +76,20 @@ function resizer(handle, side, get, resize) {
 
 // Use the visual viewport when an on-screen keyboard resizes only the visible
 // area. Do not reinterpret pinch zoom as a keyboard.
-function bindViewport(root) {
+function bindViewport() {
   const viewport = window.visualViewport;
   if (!viewport) return;
+  const root = document.documentElement;
   let frame;
   function update() {
     frame = null;
     const keyboard = Math.abs(viewport.scale - 1) < .01 && viewport.height < innerHeight - 1;
     if (keyboard) {
       root.style.setProperty('--window-height', Math.floor(viewport.height) + 'px');
-      root.style.top = Math.round(viewport.offsetTop) + 'px';
+      root.style.setProperty('--window-offset-top', Math.round(viewport.offsetTop) + 'px');
     } else {
       root.style.removeProperty('--window-height');
-      root.style.top = '';
+      root.style.removeProperty('--window-offset-top');
     }
   }
   function schedule() {
@@ -173,7 +174,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   }
 
   apply();
-  bindViewport(root);
+  bindViewport();
   const observer = new ResizeObserver(entries => {
     const size = Math.floor(entries[0].contentRect.width);
     if (width === size || size <= 0) return;

@@ -2,11 +2,10 @@
   --left-space: var(--sidebar-width);
   --right-space: 0px;
   --heading-inset: 20px;
-  --window-height: 100dvh;
   position: fixed;
-  inset: 0 0 auto;
+  inset: var(--window-offset-top, 0px) 0 auto;
   height: 100vh;
-  height: var(--window-height);
+  height: var(--window-height, 100dvh);
   background: var(--surface-l0);
   isolation: isolate;
   overflow: hidden;

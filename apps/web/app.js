@@ -1688,6 +1688,7 @@ const settingsActions = {
 };
 const settingsView = createSettingsView(settingsRoot, {
   ...settingsActions,
+  connectionView,
   onBack: options => workbench.backSettings(options),
   onSettingsNavigate: () => workbench.onSettingsNavigate(),
   onDiagnostics: toggleDiagnostics,

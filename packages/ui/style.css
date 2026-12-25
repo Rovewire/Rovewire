@@ -1393,6 +1393,8 @@ button.media-tile.is-video { cursor: pointer; }
 }
 .process-step-label {
   color: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .process-step-note {
   font-size: 12px;
@@ -1678,12 +1680,17 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-bottom: 1px solid var(--border-l1);
 }
 .md-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
   text-transform: lowercase;
 }
 .md-copy-btn {
+  flex: none;
   height: 24px;
   padding: 0 7px;
   font-size: 11.5px;
@@ -1700,6 +1707,16 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   line-height: 1.55;
   color: var(--text-primary);
 }
+
+.md-code-source, .md-code-lines { display: block; }
+.md-code-lines, .diff-line.is-chunk {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--line-count) * 1lh);
+}
+.md-token-keyword { color: var(--accent-bright); }
+.md-token-string { color: var(--good); }
+.md-token-comment { color: var(--text-muted); }
+.md-token-number { color: var(--warn); }
 
 /* GFM Tables */
 .md-table-wrap {
