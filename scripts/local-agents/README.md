@@ -31,11 +31,15 @@ Use `scripts/local-agents/run.sh serve --adapter-integration <zip>` or `launch.p
 
 ## Using the workbench
 
-Open the launcher URL to use the workbench. On a narrow screen, open a conversation from the list and use the back arrow to return. On wider screens, drag the divider between the list and conversation to resize the sidebar.
+Open the launcher URL. Select **设置 → Agent 与连接** to connect an installation and **工作区** to review directory access. Under **常规** you can inspect the connection, open the file inbox or stop the service. **外观** changes colors, fonts, spacing, reading width and motion on this device.
 
-Use the search button or Ctrl+K (⌘K on macOS) to search. The filter button groups the host and activity filters. Settings contains the theme and diagnostics.
+Choose a workspace and an Agent to start a conversation. Use **搜索** or Ctrl+K (⌘K on macOS) to search the loaded sessions. The filter menu lets you group the list by workspace, by Agent or by both. When more history is available, load another page to include it in the search.
 
-Press Enter to send and Shift+Enter to insert a line break. For Codex during a run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. For other hosts, Enter queues a follow-up when available. Ctrl+Enter or ⌘Enter sends an interruption when the host allows it. The send menu offers the same choices on touch screens. Choose a model to see its supported reasoning levels. If a model change is deferred, wait until it takes effect before changing the level.
+On a wide screen, drag the dividers to resize the sidebars. Use Ctrl+B (⌘B on macOS) to toggle the session list. The session panel can show tools, changes, requests and files when the host provides them. On a narrow screen, open it from the conversation header. Back or Esc returns to the previous view. Ctrl+, (⌘, on macOS) opens settings. Search there to jump directly to a control.
+
+Press Enter to send and Shift+Enter to insert a line break. During a Codex run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. Other hosts can offer follow-up, queue or steering actions in the send menu. Choose a model to see its reasoning levels. **下次发送** identifies choices the host has acknowledged for the next message. If the host cannot confirm the target model, check the model before choosing a reasoning level again.
+
+If the connection drops while submitting an answer, use **查答复回执** to check the original request. Check the native application before choosing **重新作答**. This unlocks the form and lets you review the answer before sending it.
 
 ## Configuration
 

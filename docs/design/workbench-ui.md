@@ -51,6 +51,31 @@ A live Markdown append reconsiders the unfinished block and its predecessor.
 Preserve literal text, copy behavior, selection and horizontal scrolling when
 changing how large paragraphs or fenced blocks are split.
 
+## Pending work and recovery
+
+Keep observed model, mode and permission values separate from the optional
+`pendingSettings` in a session snapshot. Only a provider and model ID together
+identify a reasoning target. When a host defers a model change, recheck the
+binding, scope, head, catalog and acknowledged target before sending a
+requested reasoning level. A generic acknowledgement alone cannot authorize
+the follow-up operation. Derive the pending label anew from each snapshot.
+
+A start receipt can precede the user's history row. `accepted-message.js`
+keeps a display copy in tab session storage when available. It retains up to
+eight entries, one per binding, with a 30-minute validity window. A copy
+contains text and matching metadata, including attachment kinds. It cannot
+restore file access or send a message. Validate instance, workspace, host,
+binding and profile on restore. Drop copies that have a matching echo, have
+expired or have lost access. Keep rejected text separate from a newer draft
+and its attachments.
+
+An uncertain interaction response has a different lifecycle. The current
+page keeps the request and interaction identifiers in memory, with the
+original form disabled. Check the original receipt or read the current
+snapshot. Require the same interaction revision and current grant for manual
+re-entry. Never persist answers, retry on a timer or infer failure from a
+missing receipt. A reload returns to the host's current pending state.
+
 ## Adding a context section
 
 1. Check the host [operation table](../schemas/host-session-r3/operations.json)
