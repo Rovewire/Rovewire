@@ -1331,6 +1331,207 @@ test('a stale status reply cannot tear down a replacement or undo a failed grant
   assert.equal(f.launches.length,3);
 });
 
+function activationFixture(t) {
+  const f=managedFixture(t,['kilo']);
+  const [first]=f.rows;
+  first.file_identity={volume:'1'.repeat(16),file:'1'.repeat(32)};
+  f.rows.push({...first,installation_id:'kilo-2',entry_path:join(f.dir,'second','cli.js'),
+    file_identity:{...first.file_identity,file:'2'.repeat(32)}});
+  // Keep the path and reported ID unchanged. A concurrent discovery can
+  // publish a new row, but it cannot change the selection of a pending job.
+  f.replace=index=>{
+    f.rows[index].file_identity={...first.file_identity,file:'3'.repeat(32)};
+    return f.manager.scan();
+  };
+  return f;
+}
+
+for (const stage of ['busy','withdrawn','confirmed drain']) {
+  test('a replaced target cannot disrupt the original session during confirmation ('+stage+')',async t=>{
+    const f=activationFixture(t);
+    const {manager,act,slots,commands}=f;
+    await manager.scan();
+    await act('connect','kilo-1');
+    const original=slots.get('kilo'),applied=manager.applied.get('kilo');
+    const waiting=Promise.withResolvers(),changed=manager.changed;
+    manager.changed=()=>{
+      changed();
+      if (manager.jobs.get('kilo')?.phase==='wait_confirmation') waiting.resolve();
+    };
+    if (stage==='withdrawn') {
+      f.onCommand=({op})=>{
+        if (op==='host.drain') {
+          slots.set('kilo',{...original,state:'draining'});
+          throw Object.assign(Error(),{code:'wait_confirmation'});
+        }
+      };
+    } else f.busy.add('kilo');
+    const switching=act('connect','kilo-2');
+    await waiting.promise;
+    const boundary=commands.length;
+    f.busy.clear();
+    if (stage==='confirmed drain') {
+      f.onCommand=async({op})=>{
+        if (op==='host.drain') await f.replace(1);
+      };
+    } else {
+      f.onCommand=undefined;
+      await f.replace(1);
+    }
+    await act('confirm','kilo-2');
+    await assert.rejects(switching,{code:'invalid_host_binary'});
+    const expected=stage==='busy'?[]:['host.status','host.resume'];
+    if (stage==='confirmed drain') expected.unshift('host.drain');
+    assert.deepEqual(commands.slice(boundary).map(([,op])=>op),expected);
+    assert.deepEqual(slots.get('kilo'),original);
+    assert.equal(manager.live.get('kilo'),slots.get('kilo'));
+    assert.equal(manager.applied.get('kilo'),applied);
+    assert.equal(manager.read('connections').kilo.generation,original.generation);
+    assert.equal(manager.jobs.size,0);
+  });
+}
+
+test('replacement during unregister restores the committed host without launching the new entry',async t=>{
+  const f=activationFixture(t);
+  const {manager,act,slots,launches}=f;
+  await manager.scan();
+  await act('connect','kilo-1');
+  const original=slots.get('kilo');
+  const releasing=Promise.withResolvers(),finish=Promise.withResolvers();
+  f.onCommand=({op})=>{
+    if (op==='host.unregister') {
+      releasing.resolve();
+      return finish.promise;
+    }
+  };
+  const switching=act('connect','kilo-2');
+  await releasing.promise;
+  await f.replace(1);
+  finish.resolve();
+  await assert.rejects(switching,{code:'invalid_host_binary'});
+  assert.deepEqual(launches.map(r=>r.launch.installation_id),['kilo-1','kilo-1']);
+  assert.equal(existsSync(join(f.dir,'hosts','kilo-2')),false);
+  assert.notEqual(slots.get('kilo').generation,original.generation);
+  assert.equal(manager.read('connections').kilo.generation,slots.get('kilo').generation);
+  assert.equal(manager.live.get('kilo'),slots.get('kilo'));
+  assert.equal(manager.pendingReleases.size,0);
+});
+
+test('reactivation cannot roll back to a replacement discovered under the same ID during release',async t=>{
+  const f=activationFixture(t);
+  const {manager,act,slots}=f;
+  await manager.scan();
+  await act('connect','kilo-1');
+  const committed=manager.read('connections');
+  f.onCommand=async({op})=>{
+    if (op==='host.unregister') await f.replace(0);
+  };
+  await assert.rejects(act('connect','kilo-1'),{code:'recovery_required'});
+  await manager.recoverExits();
+  assert.equal(f.commands.filter(([,op])=>op==='host.register').length,1);
+  assert.equal(slots.size,0);
+  assert.equal(manager.live.size,0);
+  assert.deepEqual(manager.read('connections'),committed);
+});
+
+test('a switch uses the final package root and exit recovery retains the launched file identity',async t=>{
+  const f=activationFixture(t);
+  const {manager,act,slots,launches}=f;
+  await manager.scan();
+  await act('connect','kilo-1');
+  const qualified=join(f.dir,'second');
+  f.onCommand=({op})=>{
+    if (op==='host.unregister') f.rows[1].package_root=qualified;
+  };
+  await act('connect','kilo-2');
+  assert.equal(launches.at(-1).launch.installation.package_root,qualified);
+  await f.replace(1);
+  slots.delete('kilo');
+  await manager.recoverExits();
+  assert.equal(manager.errors.get('kilo-2'),'invalid_host_binary');
+  assert.equal(launches.length,2);
+  assert.equal(manager.live.size,0);
+});
+
+test('cancellation during the final discovery prevents launch and leaves rollback independent',async t=>{
+  const f=activationFixture(t);
+  const {manager,act,slots}=f;
+  await manager.scan();
+  await act('connect','kilo-1');
+  f.onInvoke=async(method,params)=>{
+    if (method==='discovery.scan' && params.only && params.entries[0]===f.rows[1].entry_path && !slots.has('kilo'))
+      await act('cancel','kilo-2');
+  };
+  await assert.rejects(act('connect','kilo-2'),{code:'cancelled'});
+  assert.deepEqual(f.launches.map(r=>r.launch.installation_id),['kilo-1','kilo-1']);
+  assert.equal(existsSync(join(f.dir,'hosts','kilo-2')),false);
+  assert.equal(manager.live.get('kilo'),slots.get('kilo'));
+  assert.equal(manager.errors.has('kilo-2'),false);
+});
+
+for (const recovering of [false,true]) {
+  test('a queued registration validates once inside its launch slot (recovery='+recovering+')',async t=>{
+    const f=activationFixture(t);
+    const {manager,act,invocations}=f;
+    await manager.scan();
+    if (recovering) manager.connections.kilo={installation_id:'kilo-1',enabled:true,adapter_version:builtinVersion};
+    const queued=Promise.withResolvers(),release=Promise.withResolvers();
+    const changed=manager.changed;
+    let blockers;
+    manager.changed=()=>{
+      changed();
+      // Occupy both real permits after adapter verification and just before
+      // the service submits the registration to the limiter.
+      if (!blockers && manager.jobs.get('kilo')?.phase==='start') {
+        blockers=[0,1].map(()=>manager.updates.runLimited(()=>release.promise));
+        queued.resolve();
+      }
+    };
+    const pending=recovering ? manager.recover() : assert.rejects(act('connect','kilo-1'),{code:'invalid_host_binary'});
+    await queued.promise;
+    await assert.rejects(act('connect','kilo-2'),{code:'session_busy'});
+    await f.replace(0);
+    release.resolve();
+    await Promise.all([...blockers,pending]);
+    assert.equal(invocations.filter(i=>i.method==='discovery.scan' && i.params.only).length,1);
+    assert.equal(manager.errors.get('kilo-1'),'invalid_host_binary');
+    assert.equal(f.commands.some(([,op])=>op==='host.register'),false);
+    assert.equal(existsSync(join(f.dir,'hosts','kilo-1')),false);
+    assert.equal(manager.jobs.size,0);
+  });
+}
+
+test('rollback revalidates the old installation after the workspace refresh',async t=>{
+  const f=activationFixture(t);
+  const {manager,act,slots}=f;
+  await manager.scan();
+  await act('connect','kilo-1');
+  const committed=manager.read('connections');
+  const refreshing=Promise.withResolvers(),finish=Promise.withResolvers();
+  const availability=manager.availability.bind(manager);
+  f.onCommand=({launch})=>{
+    if (launch?.installation_id==='kilo-2') {
+      manager.availability=async(...args)=>{
+        refreshing.resolve();
+        await finish.promise;
+        return availability(...args);
+      };
+      throw Object.assign(Error(),{code:'bad_ready'});
+    }
+  };
+  const switching=act('connect','kilo-2');
+  await refreshing.promise;
+  await f.replace(0);
+  finish.resolve();
+  await assert.rejects(switching,{code:'recovery_required'});
+  await manager.recoverExits();
+  assert.equal(f.commands.filter(([,op])=>op==='host.register').length,2);
+  assert.equal(slots.size,0);
+  assert.equal(manager.live.size,0);
+  assert.equal(manager.pendingReleases.size,0);
+  assert.deepEqual(manager.read('connections'),committed);
+});
+
 test('Windows npm revalidation accepts only separator changes under the original file identity',async t=>{
   const f=managedFixture(t,['dsh']);
   const {manager,act,rows}=f;

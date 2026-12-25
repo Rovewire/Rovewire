@@ -217,6 +217,7 @@ function sameInstallation(saved,fresh) {
 export class ManagedConnections {
   jobs = new Map();
   live = new Map();
+  liveRows = new Map();
   pendingReleases = new Map();
   errors = new Map();
   counts = new Map();
@@ -420,8 +421,14 @@ export class ManagedConnections {
   }
   retire(agent) {
     this.live.delete(agent);
+    this.liveRows.delete(agent);
     this.applied.delete(agent);
     this.deferred.delete(agent);
+  }
+  // A scan can replace the catalog row while the owner is releasing the
+  // current generation. Rollback must still verify the entry it actually ran.
+  rollbackSlot(agent,slot) {
+    return {...slot,row:this.liveRows.get(agent)};
   }
   // Recovery has no successful HTTP action to refresh the discovery manifest.
   // Query only this generation so serial startup does not probe every earlier
@@ -491,17 +498,17 @@ export class ManagedConnections {
   }
   async restorePrevious(agent,old) {
     const previous=this.connections[agent];
-    const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===old.installation_id);
+    const current=this.rows.find(r=>r.agent_id===agent && r.installation_id===old.installation_id);
+    const {row}=old;
     if (!previous?.enabled || previous.installation_id!==old.installation_id ||
-        (old.generation!==undefined && previous.generation!==old.generation) || !row || row.ignored)
+        previous.generation!==old.generation || !current || current.ignored || !row)
       throw problem('recovery_required');
     const params={agent_id:agent,asset:this.updates.previous(agent,previous.adapter_version)};
     const asset=await this.updates.runLimited(()=>this.desktop.invoke('adapter.verify',params));
     if (asset.adapter_version!==previous.adapter_version) throw problem('invalid_package');
-    const verified=await this.revalidate(row);
     const attempt={controller:new AbortController()};
     try {
-      const restored=await this.updates.runLimited(()=>this.register(verified,asset,attempt));
+      const restored=await this.updates.runLimited(()=>this.register(row,asset,attempt));
       previous.generation=restored.generation;
     } catch (error) {
       // A successful registration can be followed by a failed grant refresh.
@@ -530,7 +537,7 @@ export class ManagedConnections {
       // An unregister whose reply was lost can still reach the irreversible
       // releasing phase. Only that exact generation may finish its release.
       if (!pending && slot.state==='draining' && status.state==='releasing') {
-        pending=this.queueRelease(agent,status,slot);
+        pending=this.queueRelease(agent,status,this.rollbackSlot(agent,slot));
         this.changed(true);
       }
       if (pending || (slot.state==='draining' && ['draining','connected'].includes(status.state))) {
@@ -561,9 +568,10 @@ export class ManagedConnections {
       }
       if (!['stopped','recovery_required'].includes(status.state)) continue;
       const selected=this.connections[agent];
-      const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===id);
+      const current=this.rows.find(r=>r.agent_id===agent && r.installation_id===id);
+      const row=this.liveRows.get(agent);
       const restart=selected?.enabled===true && selected.installation_id===id &&
-        selected.generation===slot.generation && row && !row.ignored &&
+        selected.generation===slot.generation && current && !current.ignored && row &&
         !this.busy(agent) && !this.restarted.has(agent);
       this.retire(agent);
       this.errors.set(id,'recovery_required');
@@ -585,11 +593,18 @@ export class ManagedConnections {
       throw problem('grant_denied');
   }
   async register(row,asset,job) {
-    const {agent_id,installation_id,kind,entry_path,package_root}=row;
+    const {agent_id,installation_id}=row;
     if (!agentNames.has(agent_id) || typeof installation_id!=='string' ||
         !/^[a-z0-9-]{1,120}$/.test(installation_id)) throw problem('invalid_request');
     await this.refreshDirectories(agent_id,this.recovering);
-    if(job?.controller.signal.aborted)throw problem('cancelled');
+    const signal=job?.controller.signal;
+    if (signal?.aborted) throw problem('cancelled');
+    // The launch permit and workspace refresh can both take time. Check the
+    // original selection now, before rotating its token, with no further await
+    // between discovery and dispatching host.register.
+    const candidate=await this.revalidate(row,signal);
+    if (signal?.aborted) throw problem('cancelled');
+    const {kind,entry_path,package_root}=candidate;
     const snapshot=this.directories;
     const workspaces=this.grants(snapshot);
     // Compare canonical paths: Windows realpath may expand an 8.3 or differently-cased temp root.
@@ -606,6 +621,7 @@ export class ManagedConnections {
     renameSync(temporary,token_file);
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
+    if (job) job.touched=true;
     const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
     const waiting=agent_id==='codex' && status.state==='waiting_for_desktop_exit';
     if ((!waiting && (status.state!=='connected' || status.grants_revision!==0)) ||
@@ -616,6 +632,7 @@ export class ManagedConnections {
     if (job) job.registered=status;
     if (waiting) throw problem('external_locked');
     this.live.set(agent_id,status);
+    this.liveRows.set(agent_id,candidate);
     this.applied.set(agent_id,snapshot);
     this.deferred.delete(agent_id);
     if (snapshot!==this.directories) await this.reconcile(agent_id);
@@ -680,8 +697,8 @@ export class ManagedConnections {
     return {asset,first};
   }
   async revalidate(row,signal) {
-    const candidates=await this.updates.runLimited(()=>this.desktop.invoke('discovery.scan',
-      {entries:[row.entry_path],only:true},{signal}),signal);
+    // The caller holds a permit. Queuing a second one here can deadlock two starts.
+    const candidates=await this.desktop.invoke('discovery.scan',{entries:[row.entry_path],only:true},{signal});
     const candidate=candidates.find(r=>sameInstallation(row,r));
     if (!candidate) throw problem('invalid_host_binary');
     // Use the freshly qualified package root, never one copied from settings.
@@ -704,21 +721,17 @@ export class ManagedConnections {
     this.jobs.set(agent,job);
     this.errors.delete(id);
     const send=(op,slot)=>this.command({op:'host.'+op,agent_id:agent,...(slot&&fence(slot))});
-    let before,old,touched=false,committed=false;
+    let before,old,committed=false;
     try {
       phase('prepare');
       await this.grantTasks.get(agent)?.catch(()=>{});
       check();
       if (this.pendingReleases.has(agent)) {
         old=await this.finishRelease(agent,await send('status'));
-        touched=!!old;
+        job.touched=!!old;
         check();
       }
-      let prepared,candidate;
-      if (!disable) {
-        prepared=await this.resolveAdapter(agent,job,options,phase);
-        candidate=await this.revalidate(row,signal);
-      }
+      const prepared=disable ? undefined : await this.resolveAdapter(agent,job,options,phase);
       check();
       before=disable && !this.connections[agent]?.enabled && !this.live.has(agent)
         ? {state:'stopped'} : await send('status');
@@ -732,12 +745,23 @@ export class ManagedConnections {
             (!active && (before.installation_id!==selection?.installation_id ||
               before.generation!==selection?.generation)))
           throw problem('stale_generation');
-        if (active && ['connected','draining','releasing'].includes(before.state)) old=before;
+        if (active && ['connected','draining','releasing'].includes(before.state)) old=this.rollbackSlot(agent,before);
+        // A stopped slot only needs the launch check. A busy session can
+        // wait for confirmation without spending a permit on a stale scan.
+        const verifyTarget=()=>this.updates.runLimited(()=>this.revalidate(row,signal),signal);
+        const drain=async busyError=>{
+          if (this.busy(agent)) throw problem(busyError);
+          if (!disable) {
+            await verifyTarget();
+            check();
+            if (this.busy(agent)) throw problem(busyError);
+          }
+          job.touched=true;
+          await send('drain',before);
+        };
         phase('drain');
         try {
-          if (this.busy(agent)) throw problem('wait_confirmation');
-          touched=true;
-          await send('drain',before);
+          await drain('wait_confirmation');
         } catch(e) {
           if (e.code!=='wait_confirmation') throw e;
           if (recovering || disable) throw problem('session_busy');
@@ -746,12 +770,16 @@ export class ManagedConnections {
           phase('wait_confirmation');
           if (!await job.decision.promise) throw problem('cancelled');
           check();
-          if (this.busy(agent)) throw problem('session_busy');
-          touched=true;
-          await send('drain',before);
+          await drain('session_busy');
         }
         check();
         phase('settle');
+        // A confirmed drain can itself wait on the owner. Until unregister,
+        // the same generation can still be resumed if the target changed.
+        if (job.decision) {
+          await verifyTarget();
+          check();
+        }
         if (this.busy(agent)) throw problem('session_busy');
         phase('release');
         if ((await send('unregister',before)).state!=='stopped') throw problem('release_pending');
@@ -774,9 +802,8 @@ export class ManagedConnections {
         return;
       }
       phase('start');
-      touched=true;
       const {asset,first}=prepared;
-      const status=await this.updates.runLimited(()=>this.register(candidate,asset,job),signal);
+      const status=await this.updates.runLimited(()=>this.register(row,asset,job),signal);
       check();
       const next={...this.connections,[agent]:{enabled:true,installation_id:id,runtime_env:'native',
         adapter_id:agent,adapter_version:asset.adapter_version,generation:status.generation}};
@@ -792,7 +819,7 @@ export class ManagedConnections {
       await this.updates.runLimited(()=>this.inventory(agent)).catch(()=>this.counts.delete(id));
     } catch(error) {
       const {registered}=job;
-      if (touched&&!committed) {
+      if (job.touched&&!committed) {
         let slot;
         try {
           if (registered) this.queueRelease(agent,registered,old);
@@ -840,7 +867,7 @@ export class ManagedConnections {
       }
       throw error;
     } finally {
-      if (recovering || (touched && !committed)) await this.describeRecovered(agent);
+      if (recovering || (job.touched && !committed)) await this.describeRecovered(agent);
       this.jobs.delete(agent);
       if(this.live.get(agent)?.state==='connected' && this.applied.get(agent)!==this.directories)
         this.reconcile(agent).catch(()=>{});
@@ -996,7 +1023,7 @@ export class ManagedConnections {
         // A drained route still has its old snapshot. Release it before
         // restoring a selection whose access was revoked in the meantime.
         if(withdrawing){
-          const old=this.rows.find(r=>r.agent_id===h && r.installation_id===slot.installation_id);
+          const old=this.rollbackSlot(h,slot);
           this.pendingReleases.set(h,{slot,old});
           this.retire(h);
         }
