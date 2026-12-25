@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "agent_id": "zcode",
+  "adapter_id": "zcode",
+  "display_name": "ZCode",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {
+          "type": "desktop",
+          "name": "ZCode.exe",
+          "entry": "resources/glm/zcode.cjs",
+          "roots": [
+            "${LOCALAPPDATA}/Programs/ZCode",
+            "${LOCALAPPDATA}/ZCode",
+            "${ProgramFiles}/ZCode"
+          ]
+        },
+        {"type": "known_path", "path": "~/.local/bin/zcode.exe"},
+        {"type": "path", "names": ["zcode.exe", "zcode-windows-x64.exe"]}
+      ],
+      "identity": {"executable": "zcode.exe"}
+    }
+  ]
+}

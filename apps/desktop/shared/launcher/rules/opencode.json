@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "agent_id": "opencode",
+  "adapter_id": "opencode",
+  "display_name": "OpenCode",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "~/.opencode/bin/opencode.exe"},
+        {
+          "type": "desktop",
+          "name": "OpenCode.exe",
+          "entry": "resources/opencode-cli.exe",
+          "roots": [
+            "${LOCALAPPDATA}/Programs/OpenCode",
+            "${ProgramFiles}/OpenCode"
+          ]
+        },
+        {
+          "type": "desktop",
+          "name": "opencode-desktop.exe",
+          "entry": "opencode-cli.exe",
+          "roots": [
+            "${LOCALAPPDATA}/OpenCode",
+            "${LOCALAPPDATA}/Programs/OpenCode",
+            "${ProgramFiles}/OpenCode"
+          ]
+        },
+        {"type": "winget", "package_id": "Anomaly.OpenCode", "entry": "opencode.exe"},
+        {
+          "type": "npm",
+          "package": "@opencode/cli",
+          "bin_key": "opencode",
+          "entries": [
+            "bin/opencode.exe",
+            "bin/opencode.cjs"
+          ],
+          "platform_package": "@opencode/cli-windows-x64",
+          "entry": "bin/opencode.exe",
+          "baseline_package": "@opencode/cli-windows-x64-baseline"
+        },
+        {
+          "type": "npm",
+          "package": "opencode-ai",
+          "bin_key": "opencode",
+          "entries": [
+            "bin/opencode.exe",
+            "bin/opencode"
+          ],
+          "platform_package": "opencode-windows-x64",
+          "entry": "bin/opencode.exe",
+          "baseline_package": "opencode-windows-x64-baseline"
+        },
+        {"type": "path", "names": ["opencode.exe", "opencode-cli.exe", "opencode.cmd", "opencode.ps1"]}
+      ],
+      "identity": {"executable": "opencode.exe", "package": "@opencode/cli"}
+    }
+  ]
+}

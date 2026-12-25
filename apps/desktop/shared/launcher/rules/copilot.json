@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "agent_id": "copilot",
+  "adapter_id": "copilot",
+  "display_name": "GitHub Copilot",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "~/.local/bin/copilot.exe"},
+        {"type": "winget", "package_id": "GitHub.Copilot", "entry": "copilot.exe"},
+        {
+          "type": "npm",
+          "package": "@github/copilot",
+          "bin_key": "copilot",
+          "entries": [
+            "npm-loader.js"
+          ],
+          "platform_package": "@github/copilot-win32-x64",
+          "entry": "copilot.exe"
+        },
+        {"type": "path", "names": ["copilot.exe", "copilot.cmd", "copilot.ps1"]}
+      ],
+      "identity": {"executable": "copilot.exe", "package": "@github/copilot"}
+    }
+  ]
+}

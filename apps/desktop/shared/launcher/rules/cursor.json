@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "agent_id": "cursor",
+  "adapter_id": "cursor",
+  "display_name": "Cursor",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${LOCALAPPDATA}/cursor-agent/versions", "version_depth": 1, "entry": "index.js"},
+        {"type": "known_path", "path": "${LOCALAPPDATA}/cursor-agent/cursor-agent.exe"},
+        {"type": "path", "names": ["cursor-agent.exe", "cursor-agent.cmd", "cursor-agent.ps1", "agent.cmd", "agent.ps1"]}
+      ],
+      "identity": {"executable": "cursor-agent.exe"}
+    }
+  ]
+}

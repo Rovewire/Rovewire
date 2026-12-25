@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "agent_id": "hermes",
+  "adapter_id": "hermes",
+  "display_name": "Hermes Agent",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${LOCALAPPDATA}/hermes/bin/hermes.exe"},
+        {"type": "known_path", "path": "${HERMES_HOME}/bin/hermes.exe"},
+        {"type": "known_path", "path": "~/.hermes/bin/hermes.exe"},
+        {"type": "known_path", "path": "${LOCALAPPDATA}/hermes/hermes-agent/venv/Scripts/hermes.exe"},
+        {"type": "known_path", "path": "${HERMES_HOME}/hermes-agent/venv/Scripts/hermes.exe"},
+        {"type": "known_path", "path": "~/.hermes/hermes-agent/venv/Scripts/hermes.exe"},
+        {"type": "path", "names": ["hermes.exe"]}
+      ],
+      "identity": {"executable": "hermes.exe"}
+    }
+  ]
+}

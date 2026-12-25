@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "agent_id": "minimax-code",
+  "adapter_id": "minimax-code",
+  "display_name": "MiniMax Code",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {
+          "type": "managed_package",
+          "package": "@minimax-ai/code",
+          "version_file": "~/.minimax-code/current",
+          "package_root": "~/.minimax-code/releases/${version}/node_modules/@minimax-ai/code",
+          "bin_key": "mcode",
+          "entries": [
+            "cli.js"
+          ]
+        },
+        {"type": "npm", "package": "@minimax-ai/code", "bin_key": "mcode", "entries": ["cli.js"]},
+        {"type": "path", "names": ["mcode.cmd", "mcode.ps1"]}
+      ],
+      "identity": {"require_package": true, "package": "@minimax-ai/code", "bin_key": "mcode"}
+    }
+  ]
+}
