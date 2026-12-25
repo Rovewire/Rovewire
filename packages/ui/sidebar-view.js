@@ -210,7 +210,7 @@ export function createSidebarView(rootEl, callbacks) {
     const rows = groups === searchGroups ? searchList.rows : flattenGroups(groups, new Set());
     searchList.update(rows, listVersion, reset ? 0 : null);
     if (groups !== searchGroups || reset || pageVersion !== searchPageVersion) {
-      searchMore.replaceChildren(...renderLoadMore(store, ''));
+      renderLoadMore(searchMore, store, '');
       searchPageVersion = pageVersion;
     }
     searchGroups = groups;
@@ -544,7 +544,9 @@ export function createSidebarView(rootEl, callbacks) {
 
   function enabled(item) {
     const store = currentStore;
-    return store.sseConnected && gatewayReady(store.status) && hosts.get(item.host)?.connected === true;
+    const agent = hosts.get(item.host);
+    return store.sseConnected && gatewayReady(store.status) && agent?.connected === true &&
+      (!item.hostRef || item.hostRef === agent.hostRef);
   }
 
   function rowStatus(item, active) {
@@ -573,9 +575,17 @@ export function createSidebarView(rootEl, callbacks) {
     return time && el('span', { class: 'session-time', text: time, dataset: { time: item.lastActivity } });
   }
 
+  function activeRow(item) {
+    if (item.boundKey) return item.boundKey === currentStore.activeKey;
+    // Binding may finish before a catalog refresh provides the new boundKey.
+    const session = currentStore.sessions.get(currentStore.activeKey);
+    return Boolean(session && item.nativeHandle && item.nativeHandle === session.nativeHandle &&
+      item.host === session.host && item.hostRef === session.hostRef && item.workspaceId === session.workspaceId);
+  }
+
   function renderSessionRow(item, search = false, nested = false) {
     const store = currentStore;
-    const isActive = Boolean(item.boundKey && item.boundKey === store.activeKey);
+    const isActive = activeRow(item);
     const trailing = rowStatus(item, isActive);
     const label = hostLabel(item.host, store.status);
     const name = [item.displayTitle, item.displayHint].filter(Boolean).join(' ');
@@ -665,17 +675,39 @@ export function createSidebarView(rootEl, callbacks) {
     quick.render(store);
   }
 
-  function renderLoadMore(store, hostFilter) {
+  function renderLoadMore(target, store, hostFilter) {
+    const focused = target.contains(document.activeElement) && document.activeElement.dataset.pageHost;
     const buttons = [];
+    const blocked = !store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing;
+    if (target === searchMore && store.catalogError) {
+      buttons.push(el('button', { class: 'btn-ghost sidebar-more-btn', type: 'button',
+        text: '重新加载目录', disabled: Boolean(blocked), onclick: callbacks.onRefresh }));
+    }
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
-      if ((hostFilter && hostFilter !== host) || !info?.hasMore || !info.next) continue;
+      if (hostFilter && hostFilter !== host) continue;
+      const state = store.catalogPages?.get(host);
+      const refresh = info?.state === 'error' || state === 'expired';
+      if (!refresh && (!info?.hasMore || !info.next)) continue;
+      const disabled = Boolean(blocked || state === 'loading');
+      const label = hostLabel(host, store.status);
+      const text = refresh ? '重新加载 ' + label + ' 目录'
+        : state === 'error' ? '加载失败，重试 ' + label
+        : state === 'loading' ? '正在加载 ' + label + ' 会话…' : '加载更多 ' + label + ' 会话';
       buttons.push(el('button', {
-        class: 'btn-ghost sidebar-more-btn', type: 'button',
-        text: '加载更多 ' + hostLabel(host, store.status) + ' 会话',
-        onclick: () => callbacks.onLoadMore?.(host, info.next),
+        class: 'btn-ghost sidebar-more-btn', type: 'button', text, dataset: { pageHost: host },
+        'aria-disabled': String(disabled),
+        onclick: () => {
+          if (disabled) return;
+          if (refresh) callbacks.onRefresh?.();
+          else callbacks.onLoadMore?.(host, info.next);
+        },
       }));
     }
-    return buttons;
+    target.replaceChildren(...buttons);
+    if (focused) {
+      const fallback = target === searchMore ? searchInput : filterButton;
+      (buttons.find(button => button.dataset.pageHost === focused) || fallback).focus({ preventScroll: true });
+    }
   }
 
   function renderActivity(store, counts, mode) {
@@ -748,6 +780,20 @@ export function createSidebarView(rootEl, callbacks) {
   let previousNotice;
   let previousNarrowView;
   let previousSelection;
+  let locateSelection;
+
+  function revealSelection(store, rows, restored) {
+    if (store.activeKey !== previousSelection) {
+      previousSelection = store.activeKey;
+      locateSelection = Boolean(store.activeKey && !restored);
+    }
+    if (!locateSelection || !rows.length) return;
+    const index = rows.findIndex(row => row.item && activeRow(row.item));
+    if (index < 0) return;
+    locateSelection = false;
+    reveal(list.reveal(index)?.querySelector('.session-row'), 'none', true);
+  }
+
   let lastMinute;
 
   function render(store) {
@@ -759,8 +805,9 @@ export function createSidebarView(rootEl, callbacks) {
     const projection = project(store, mode);
     const { groups, counts } = projection;
     directories = projection.directories;
-    const pages = JSON.stringify(Object.entries(store.catalog?.hosts || {}).map(([host, info]) =>
-      [host, info?.state, info?.hasMore, info?.next]));
+    const pages = JSON.stringify([store.sseConnected, gatewayReady(store.status), store.catalogRefreshing, store.catalogError,
+      Object.entries(store.catalog?.hosts || {}).map(([host, info]) =>
+        [host, info?.state, info?.hasMore, info?.next, store.catalogPages?.get(host)])]);
     const scope = store.catalog && groups.length && (store.hostFilter || store.statusFilter !== 'all'
       ? JSON.stringify([mode, store.hostFilter, store.statusFilter]) : mode);
     if (scope !== scrollScope) saveScroll();
@@ -769,7 +816,7 @@ export function createSidebarView(rootEl, callbacks) {
     const outcome = store.sessions.get(store.activeKey)?.rows?.at(-1);
     const version = JSON.stringify([
       store.sseConnected, gatewayReady(store.status), canCreate(), store.bindingReady, store.catalogError,
-      outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => host.connected),
+      outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.connected, host.hostRef]),
     ]);
     const controls = JSON.stringify([
       counts, mode, store.filterPopoverOpen, store.statusFilter, store.hostFilter,
@@ -788,7 +835,7 @@ export function createSidebarView(rootEl, callbacks) {
     }
     if (groups !== visibleGroups || pages !== pageVersion) {
       pageVersion = pages;
-      pagination.replaceChildren(...renderLoadMore(store, store.hostFilter));
+      renderLoadMore(pagination, store, store.hostFilter);
     }
     const rows = groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups);
     const changed = rows !== list.rows || listVersion !== version;
@@ -805,10 +852,8 @@ export function createSidebarView(rootEl, callbacks) {
         }
       }
     }
-    if (store.activeKey !== previousSelection) {
-      previousSelection = store.activeKey;
-      const selected = list.root.querySelector('.session-row.is-active');
-      if (selected) reveal(selected, 'none', true);
+    if (changed || store.activeKey !== previousSelection) {
+      revealSelection(store, rows, scroll != null && positions.has(scope));
     }
     renderFooter(store, hostEntries);
     renderNewSessionDialog(store);

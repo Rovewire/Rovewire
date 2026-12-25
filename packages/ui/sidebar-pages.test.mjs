@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createCatalogPages } from './catalog-pages.js';
+import { createSidebarView } from './sidebar-view.js';
+import { createStore } from './state.js';
+import { useFakeDom } from './test-dom.mjs';
+
+// Like SessionHub.catalog, each host has a distinct opaque token and a full
+// workspace list on each page. Only previously opened sessions have boundKey.
+function fixture(names = ['pi'], total = 600) {
+  const store = createStore();
+  const agents = Object.fromEntries(names.map(host => [host, { host, hostRef: 'ref-' + host, connected: true }]));
+  store.status = { instance: 'one', ready: true, agents, connections: { directories: [{ id: 'w', path: '/project' }] } };
+  store.sseConnected = store.bindingReady = true;
+  const calls = [], commits = [];
+  function page({ host: filter, page, limit = 50 } = {}) {
+    const data = { hosts: {}, workspaces: [], sessions: [] };
+    for (const host of filter ? [filter] : names) {
+      const hostRef = agents[host].hostRef;
+      const offset = page ? Number(page.split('/')[1]) : 0;
+      const end = Math.min(total, offset + limit);
+      data.hosts[host] = { host, hostRef, state: 'ready', count: end - offset, hasMore: end < total,
+        next: end < total ? host + '/' + end : undefined };
+      data.workspaces.push({ host, hostRef, workspaceId: 'w', path: '/project', groupId: 'w',
+        canCreate: true, canContinue: true, canRead: true });
+      for (let i = offset; i < end; i++) {
+        data.sessions.push({ host, hostRef, workspaceId: 'w', nativeHandle: 'n' + i,
+          title: '会话 ' + i, lastActivity: total - i, mode: 'continue', catalogState: 'idle' });
+      }
+    }
+    return data;
+  }
+  const transport = { async getCatalog(options) { calls.push(options); return page(options); } };
+  store.catalog = page();
+  const pages = createCatalogPages({ store, transport,
+    commit(data) { store.catalog = data; store.catalogError = false; commits.push(data); },
+    render() {},
+  });
+  const more = (host = 'pi') => pages.more(host, store.catalog.hosts[host].next);
+  return { pages, store, transport, page, more, calls, commits };
+}
+
+function pending() {
+  let resolve;
+  const result = new Promise(accept => { resolve = accept; });
+  return { result, resolve };
+}
+
+test('a post-bind refresh retains page 2 without issuing an oversized R3 request or publishing intermediate rows', async () => {
+  const { pages, store, more, calls, commits } = fixture();
+  await more();
+  assert.equal(store.catalog.sessions.length, 100);
+  store.activeKey = 'opened';
+  store.sessions.set('opened', { ...store.catalog.sessions[50], key: 'opened' });
+  await pages.refresh();
+  assert.deepEqual(commits.map(data => data.sessions.length), [100, 100]);
+  assert.equal(store.catalog.sessions[50].nativeHandle, 'n50');
+  for (let n = 0; n < 5; n++) await more();
+  await pages.refresh();
+  assert.deepEqual(commits.slice(-2).map(data => data.sessions.length), [350, 350]);
+  assert.ok(calls.every(request => request.limit <= 256));
+  assert.equal(store.catalog.hosts.pi.next, 'pi/350');
+});
+
+test('two simultaneous hosts append in either order while repeated clicks and superseded cursors are ignored', async () => {
+  const { pages, store, transport, page, more } = fixture(['pi', 'codex']);
+  const pi = pending(), codex = pending();
+  const calls = [];
+  transport.getCatalog = request => {
+    calls.push(request);
+    return request.host === 'pi' ? pi.result : codex.result;
+  };
+  const a = more(), b = more('codex');
+  await more();
+  codex.resolve(page(calls[1]));
+  await b;
+  pi.resolve(page(calls[0]));
+  await a;
+  await pages.more('pi', 'pi/50');
+  assert.equal(calls.length, 2);
+  assert.equal(store.catalog.sessions.length, 200);
+  for (const host of ['pi', 'codex']) assert.equal(store.catalog.hosts[host].next, host + '/100');
+});
+
+test('a replaced catalog rejects slow page reads and a newer refresh wins even if cancellation is ignored', async () => {
+  const { pages, store, transport, page, more } = fixture();
+  const delayed = pending(), older = pending(), newer = pending();
+  const queue = [delayed, older, newer];
+  transport.getCatalog = () => queue.shift().result;
+  const loading = more();
+  const old = pages.refresh();
+  const fresh = pages.refresh();
+  const latest = page();
+  latest.sessions[0].title = '最新';
+  newer.resolve(latest);
+  await fresh;
+  older.resolve(page());
+  delayed.resolve(page({ host: 'pi', page: 'pi/50' }));
+  await Promise.all([old, loading]);
+  assert.equal(store.catalog.sessions.length, 50);
+  assert.equal(store.catalog.sessions[0].title, '最新');
+  assert.equal(store.catalogPages.size, 0);
+  assert.equal(store.catalogRefreshing, false);
+});
+
+test('revocation, installation replacement and downgraded workspace grants cannot restore stale titles or bindings', async () => {
+  for (const change of ['directory', 'host']) {
+    const { pages, store, transport, page, more } = fixture();
+    const gate = pending();
+    const response = page({ host: 'pi', page: 'pi/50' });
+    transport.getCatalog = () => gate.result;
+    const load = more();
+    if (change === 'directory') store.status.connections.directories[0].offline = true;
+    else store.status.agents.pi.hostRef = 'another';
+    pages.checkAccess(store.status);
+    gate.resolve(response);
+    await load;
+    assert.equal(store.catalog, null);
+    assert.equal(store.catalogPages.size, 0);
+  }
+  const { store, transport, page, more } = fixture();
+  const first = page();
+  first.workspaces[0].canContinue = false;
+  first.sessions[0].mode = 'read';
+  transport.getCatalog = async request => {
+    if (!request.page) return first;
+    const changed = page(request);
+    changed.workspaces[0].canContinue = false;
+    return changed;
+  };
+  await more();
+  assert.equal(store.catalog, first);
+  assert.equal(store.catalog.sessions.length, 50);
+  assert.equal(store.catalog.sessions[0].mode, 'read');
+});
+
+test('ephemeral rows repeated on host pages stay unique when they receive native handles', async () => {
+  const { store, transport, page, more } = fixture();
+  const tmp = { host: 'pi', hostRef: 'ref-pi', workspaceId: 'w', ephemeral: true, boundKey: 'temp', mode: 'continue' };
+  store.catalog.sessions.unshift(tmp);
+  transport.getCatalog = async request => {
+    const result = page(request);
+    if (request.page === 'pi/50') result.sessions.unshift(tmp);
+    else result.sessions[0].boundKey = tmp.boundKey;
+    return result;
+  };
+  await more();
+  assert.equal(store.catalog.sessions.length, 101);
+  await more();
+  assert.equal(store.catalog.sessions.length, 150);
+  assert.deepEqual(store.catalog.sessions.filter(row => row.boundKey === 'temp').map(row => row.nativeHandle), ['n100']);
+});
+
+test('a host page failure stays local and the unchanged token can be retried', async () => {
+  const { store, transport, page, more } = fixture(['pi', 'codex']);
+  const first = store.catalog;
+  transport.getCatalog = async () => ({ hosts: { pi: { state: 'error', code: 'backpressure' } }, sessions: [], workspaces: [] });
+  await more();
+  assert.equal(store.catalog, first);
+  assert.equal(store.catalogPages.get('pi'), 'error');
+  assert.equal(store.catalogPages.has('codex'), false);
+  transport.getCatalog = async request => page(request);
+  await more();
+  assert.equal(store.catalog.sessions.length, 150);
+  assert.equal(store.catalogPages.size, 0);
+});
+
+test('a search selection outside the virtual window is shown once without stealing focus or pulling later scrolls back', t => {
+  const { root, doc } = useFakeDom(t);
+  const { store, page } = fixture();
+  store.catalog = page({ limit: 550 });
+  const sidebar = createSidebarView(root, {});
+  const scroll = root.querySelector('.sidebar-scroll');
+  scroll.clientHeight = 380;
+  sidebar.render(store);
+  const focus = root.querySelector('#search-btn');
+  focus.focus();
+  store.activeKey = 'new-binding';
+  store.sessions.set(store.activeKey, { ...store.catalog.sessions[502], key: store.activeKey });
+  sidebar.render(store);
+  assert.match(root.querySelector('.session-row.is-active').textContent, /会话 502/);
+  assert.ok(root.querySelectorAll('.session-row').length < 45);
+  assert.equal(doc.activeElement, focus);
+  scroll.scrollTop = 430;
+  store.catalog = page({ limit: 550 });
+  store.catalog.sessions[502].boundKey = store.activeKey;
+  sidebar.render(store);
+  assert.equal(scroll.scrollTop, 430);
+  assert.equal(doc.activeElement, focus);
+});
+
+test('both pagination controls announce retry and keep focus through background updates', t => {
+  const { root, doc } = useFakeDom(t);
+  const { store } = fixture();
+  let requests = 0;
+  const sidebar = createSidebarView(root, { onLoadMore: () => requests++ });
+  const dialog = doc.getElementById('session-search');
+  dialog.open = true;
+  sidebar.render(store);
+  dialog.querySelector('.sidebar-more-btn').focus();
+  store.catalogPages.set('pi', 'loading');
+  sidebar.render(store);
+  doc.activeElement.click();
+  assert.equal(requests, 0);
+  assert.match(doc.activeElement.textContent, /正在加载/);
+  store.catalogPages.set('pi', 'error');
+  sidebar.render(store);
+  assert.match(root.querySelector('.sidebar-more-btn').textContent, /重试/);
+  assert.match(dialog.querySelector('.sidebar-more-btn').textContent, /重试/);
+  assert.equal(doc.activeElement, dialog.querySelector('.sidebar-more-btn'));
+  doc.activeElement.click();
+  assert.equal(requests, 1);
+});
+
+test('a row inserted ahead of the selection can push it one page beyond the previous boundary', async () => {
+  const { pages, store, transport, page, more } = fixture(['pi', 'codex']);
+  await more();
+  const current = store.catalog.sessions.find(row => row.host === 'pi' && row.nativeHandle === 'n99');
+  store.activeKey = 'opened';
+  store.sessions.set(store.activeKey, { ...current, key: store.activeKey });
+  const requested = [];
+  transport.getCatalog = async request => {
+    const data = page(request);
+    requested.push([request.host, request.page]);
+    for (const row of data.sessions.filter(row => row.host === 'pi')) {
+      const index = Number(row.nativeHandle.slice(1));
+      row.nativeHandle = index === 0 ? 'added' : 'n' + (index - 1);
+      if (row.nativeHandle === 'n99') row.boundKey = 'opened';
+    }
+    return data;
+  };
+  await pages.refresh();
+  assert.deepEqual(requested, [[undefined, undefined], ['pi', 'pi/50'], ['pi', 'pi/100']]);
+  assert.equal(store.catalog.sessions.find(row => row.boundKey === 'opened').nativeHandle, 'n99');
+  assert.equal(store.catalog.hosts.codex.next, 'codex/50');
+});
+
+test('an expired or repeated token offers a fresh catalog read instead of retrying the same request', async t => {
+  const { root } = useFakeDom(t);
+  const { pages, store, transport, page, more } = fixture();
+  let reloads = 0;
+  const sidebar = createSidebarView(root, { onRefresh: () => reloads++ });
+  transport.getCatalog = async request => {
+    const data = page(request);
+    data.hosts.pi.next = request.page;
+    return data;
+  };
+  await more();
+  sidebar.render(store);
+  assert.equal(store.catalogPages.get('pi'), 'expired');
+  assert.equal(store.catalog.sessions.length, 50);
+  const retry = root.querySelector('.sidebar-more-btn');
+  assert.match(retry.textContent, /重新加载/);
+  retry.click();
+  assert.equal(reloads, 1);
+  transport.getCatalog = async request => page(request);
+  await pages.refresh();
+  assert.equal(store.catalogPages.size, 0);
+  assert.equal(store.catalog.sessions.length, 50);
+});
+
+test('a failed refresh keeps only authorized data and a service replacement cancels an outstanding read', async () => {
+  const { pages, store, transport, page } = fixture();
+  const previous = store.catalog;
+  transport.getCatalog = async () => { throw Error('unreachable'); };
+  await pages.refresh();
+  assert.equal(store.catalog, previous);
+  assert.equal(store.catalogError, true);
+  const gate = pending();
+  transport.getCatalog = () => gate.result;
+  const refresh = pages.refresh();
+  pages.checkAccess({ ...store.status, instance: 'two' });
+  gate.resolve(page());
+  await refresh;
+  assert.equal(store.catalog, null);
+  assert.equal(store.catalogRefreshing, false);
+});
+
+test('a denied host page clears the previous grant even if refreshing the directory also fails', async () => {
+  const { store, transport, more } = fixture();
+  transport.getCatalog = async request => {
+    if (request.page) return { hosts: { pi: { state: 'error', code: 'grant_denied' } }, sessions: [], workspaces: [] };
+    throw Error('unreachable');
+  };
+  await more();
+  assert.equal(store.catalog, null);
+  assert.equal(store.catalogError, true);
+  assert.equal(store.catalogPages.size, 0);
+});

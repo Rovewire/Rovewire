@@ -7,10 +7,22 @@ const maxLimit = 256;
 const count = (data, host) => data.sessions.reduce((n, row) =>
   n + Number(row.host === host && !row.ephemeral), 0);
 
+function containsSession(data, session) {
+  return data.sessions.some(row => row.host === session.host && row.hostRef === session.hostRef &&
+    row.workspaceId === session.workspaceId && ((session.key && row.boundKey === session.key) ||
+      (session.nativeHandle && row.nativeHandle === session.nativeHandle)));
+}
+
 function scope(data, host) {
   const grants = data.workspaces.filter(row => row.host === host).map(row =>
     JSON.stringify([row.hostRef, row.workspaceId, row.groupId, row.path, row.canRead, row.canContinue, row.canCreate]));
   return JSON.stringify([data.hosts[host]?.hostRef, grants.sort()]);
+}
+
+function pageFailure(error) {
+  const code = error.code || error.message;
+  if (code === 'scope_changed' || code === 'grant_denied') return 'revoked';
+  return code === 'stale_cursor' ? 'expired' : 'error';
 }
 
 function authorized(data, status) {
@@ -19,15 +31,16 @@ function authorized(data, status) {
     info.hostRef && agents[host]?.hostRef !== info.hostRef)) return false;
   const directories = status?.connections?.directories;
   if (!directories) return true;
-  const visible = new Set(directories.filter(item => !item.offline).map(item => item.id));
-  return data.workspaces.every(row => visible.has(row.workspaceId)) &&
+  const visible = new Map(directories.filter(item => !item.offline).map(item => [item.id, item.path]));
+  return data.workspaces.every(row => visible.has(row.workspaceId) &&
+    (!row.path || !visible.get(row.workspaceId) || visible.get(row.workspaceId) === row.path)) &&
     data.sessions.every(row => visible.has(row.workspaceId));
 }
 
 // A temporary binding is repeated on every page until the host persists it.
 // If it acquires a native handle mid-page, replace the temporary row in place.
-function append(data, next, host) {
-  const info = next.hosts[host];
+function append(data, slices, host) {
+  const info = slices.at(-1).hosts[host];
   const sessions = [...data.sessions];
   const positions = new Map();
   const identities = row => [row.nativeHandle && ['native', row.nativeHandle], row.boundKey && ['bound', row.boundKey]]
@@ -35,11 +48,13 @@ function append(data, next, host) {
   sessions.forEach((row, index) => {
     if (row.host === host) for (const key of identities(row)) positions.set(key, index);
   });
-  for (const row of next.sessions) {
-    const keys = identities(row);
-    const index = positions.get(keys.find(key => positions.has(key))) ?? sessions.length;
-    sessions[index] = row;
-    for (const key of keys) positions.set(key, index);
+  for (const slice of slices) {
+    for (const row of slice.sessions) {
+      const keys = identities(row);
+      const index = positions.get(keys.find(key => positions.has(key))) ?? sessions.length;
+      sessions[index] = row;
+      for (const key of keys) positions.set(key, index);
+    }
   }
   return { ...data, sessions, hosts: { ...data.hosts, [host]: info } };
 }
@@ -57,13 +72,17 @@ export function createCatalogPages({ store, transport, commit, render }) {
 
   function replace(data) {
     invalidate();
+    if (!authorized(data, store.status)) {
+      store.catalog = null;
+      throw Error('scope_changed');
+    }
     commit(data);
   }
 
   // Revoke the obsolete view before any subsequent request can fail. The
   // status event and a slow directory reply may arrive in either order.
   function checkAccess(status) {
-    if (!store.catalog || authorized(store.catalog, status)) return;
+    if (status?.instance === store.status?.instance && (!store.catalog || authorized(store.catalog, status))) return;
     invalidate();
     store.catalog = null;
     render();
@@ -74,12 +93,12 @@ export function createCatalogPages({ store, transport, commit, render }) {
     const next = await transport.getCatalog({ host, page: prior.next, limit, signal });
     signal.throwIfAborted();
     const info = next.hosts[host];
-    if (info?.state !== 'ready') throw Error('host_unavailable');
+    if (info?.state !== 'ready') throw Error(info?.code || 'host_unavailable');
     if (!info.hostRef || scope(data, host) !== scope(next, host) || !authorized(next, store.status) ||
         next.sessions.some(row => row.host !== host || row.hostRef !== info.hostRef)) {
       throw Error('scope_changed');
     }
-    if (info.hasMore && (!info.next || info.next === prior.next)) throw Error('stale_cursor');
+    if (info.hasMore && (!info.next || info.next === prior.next || !count(next, host))) throw Error('stale_cursor');
     return next;
   }
 
@@ -104,29 +123,37 @@ export function createCatalogPages({ store, transport, commit, render }) {
       for (const [host, wanted] of depth) {
         if (!data.hosts[host]?.hasMore || scope(data, host) !== scope(before, host)) continue;
         let remaining = wanted - count(data, host);
+        const active = store.sessions.get(store.activeKey);
+        // A newly inserted row may push the selected session just past the
+        // prior boundary. Probe one additional page, never the entire history.
+        let seek = active?.host === host && containsSession(before, active) && !containsSession(data, active);
         const seen = new Set();
-        while (remaining > 0 && data.hosts[host].hasMore) {
-          const token = data.hosts[host].next;
+        const slices = [];
+        let cursor = data;
+        while ((remaining > 0 || seek) && cursor.hosts[host].hasMore) {
+          const token = cursor.hosts[host].next;
           try {
             if (!token || seen.has(token)) throw Error('stale_cursor');
             seen.add(token);
-            const next = await readPage(data, host, Math.min(remaining, maxLimit), signal);
+            cursor = await readPage(cursor, host, Math.min(Math.max(pageSize, remaining), maxLimit), signal);
             if (signal.aborted) return;
-            data = append(data, next, host);
-            remaining -= Math.max(1, count(next, host));
+            slices.push(cursor);
+            seek = seek && remaining > 0 && !containsSession(cursor, active);
+            remaining -= count(cursor, host);
           } catch (error) {
             if (signal.aborted) return;
-            if (error.message === 'scope_changed') throw error;
-            pages.set(host, 'error');
+            if (pageFailure(error) === 'revoked') throw error;
+            pages.set(host, pageFailure(error));
             break;
           }
         }
+        if (slices.length) data = append(data, slices, host);
       }
       store.catalogRefreshing = false;
       commit(data);
     } catch (error) {
       if (signal.aborted) return;
-      if (error.message === 'scope_changed') store.catalog = null;
+      if (pageFailure(error) === 'revoked') store.catalog = null;
       store.catalogRefreshing = false;
       store.catalogError = true;
       render();
@@ -137,7 +164,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
     checkAccess(store.status);
     const data = store.catalog;
     const info = data?.hosts?.[host];
-    if (!store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing ||
+    if (!store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing || pages.get(host) === 'expired' ||
         info?.state !== 'ready' || !info.hasMore || !token || token !== info.next || pages.get(host) === 'loading') return;
     const { signal } = controller;
     pages.set(host, 'loading');
@@ -147,15 +174,15 @@ export function createCatalogPages({ store, transport, commit, render }) {
       if (signal.aborted || store.catalog?.hosts[host] !== info) return;
       pages.delete(host);
       // Other hosts can finish in either order. Merge into the current view.
-      commit(append(store.catalog, next, host));
+      commit(append(store.catalog, [next], host));
     } catch (error) {
       if (signal.aborted) return;
-      if (error.message === 'scope_changed') {
+      if (pageFailure(error) === 'revoked') {
         store.catalog = null;
         render();
         return refresh();
       }
-      pages.set(host, 'error');
+      pages.set(host, pageFailure(error));
       render();
     }
   }

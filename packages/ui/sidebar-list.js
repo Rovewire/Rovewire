@@ -113,6 +113,21 @@ export function createSidebarList(scroller, label, renderRow) {
     draw(changed);
   }
 
+  // A result chosen in search can be outside the mounted window. Scroll
+  // only on selection, without taking keyboard focus from the conversation.
+  function reveal(index) {
+    if (!rows[index]) return;
+    const height = scroller.clientHeight;
+    const track = size();
+    const top = root.offsetTop + index * track;
+    const offset = top - scroller.scrollTop;
+    if (height && (offset < 0 || offset + track > height)) {
+      scroller.scrollTop = Math.max(0, top - (height - track) / 2);
+      draw();
+    }
+    return mounted.get(index)?.node;
+  }
+
   function focus(index) {
     if (!rows[index]) return;
     if (!mounted.has(index)) {
@@ -132,7 +147,7 @@ export function createSidebarList(scroller, label, renderRow) {
   }
 
   return {
-    root, update, focus, find, indexOf,
+    root, update, focus, find, indexOf, reveal,
     get rows() { return rows; },
     get position() { return scroller.scrollTop / size(); },
   };
