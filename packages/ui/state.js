@@ -917,8 +917,10 @@ export function waitingForAgent(status) {
 
 export function workbenchHint(status) {
   if (!waitingForAgent(status)) return '';
-  if (status.gateway?.state === 'error') return '本机网关不可用，请打开「设置」中的「连接与诊断」查看原因。';
+  if (status.gateway?.state === 'error') return '本机网关不可用，请查看连接诊断。';
   if (status.gateway?.state === 'starting') return '正在连接本机网关…';
-  if (status.agents && !Object.keys(status.agents).length) return '尚未配置 Agent。接入 Agent 后即可新建会话。';
+  if (status.agents && !Object.keys(status.agents).length) return status.connections
+    ? '连接本机 Agent 后，即可添加工作区并开始会话。'
+    : '当前服务尚未接入 Agent。接入后请刷新目录。';
   return '';
 }

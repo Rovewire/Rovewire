@@ -1490,8 +1490,8 @@ async function handleSaveFileCopy(resourceId) {
 
 // --- View Wiring ---
 const settingsActions = {
-  onConnections: () => connectionView.open(),
-  onAdapterUpdates: () => connectionView.open(false, true),
+  onConnections: opener => workbench.openSettings(
+    store.newSessionDialogOpen ? document.getElementById('new-session-btn') : opener, 'agents'),
   onThemeChange: pref => {
     store.theme = setThemePreference(pref);
     renderSidebarAndDrawer();

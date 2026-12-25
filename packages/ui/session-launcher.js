@@ -543,13 +543,20 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
   const hostsList = el('div', { class: 'launch-hosts' });
   let hostVersion;
   const connect = el('button', {
-    type: 'button', class: 'btn-secondary', text: 'Agent 与连接', onclick: () => callbacks.onConnections(),
+    type: 'button', class: 'btn-secondary', text: 'Agent 与连接', onclick: () => callbacks.onConnections(connect),
   });
   function addFolder() {
     if (currentStore.status?.connections) callbacks.onDirectory('workspace');
     else showStep('add');
   }
-  const message = el('div', { class: 'launch-message', role: 'status' });
+  const hintText = el('span');
+  const reload = el('button', { type: 'button', class: 'btn-secondary', text: '刷新目录', onclick: callbacks.onRefresh });
+  const diagnose = el('button', {
+    type: 'button', id: startPage ? 'launch-diagnose-btn' : null, class: 'btn-ghost', text: '查看诊断',
+    onclick: () => callbacks.onToggleDiagnostics('overview', diagnose.id),
+  });
+  const message = el('div', { class: 'launch-message launch-guidance', role: 'status' },
+    hintText, el('div', { class: 'launch-guidance-actions' }, connect, reload, diagnose));
   const folder = createPicker('工作目录', key => {
     currentStore.newWorkspaceKey = key;
     clearNotice();
@@ -696,12 +703,13 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
       folder.update([], '', true);
       const loading = !store.catalog && !store.catalogError;
       const hint = workbenchHint(store.status);
-      message.replaceChildren(hint || (store.catalogError ? '无法获取工作目录' : loading
-        ? '正在加载工作目录…' : managed ? '暂无可用的 Agent' : '尚未发现工作目录'));
-      if (managed && callbacks.onConnections && !store.catalogError) message.append(connect);
-      else if (!loading) message.append(el('button', {
-        type: 'button', class: 'btn-secondary', text: '重新加载', onclick: callbacks.onRefresh,
-      }));
+      const text = hint || (store.catalogError ? '无法获取工作目录' : loading
+        ? '正在加载工作目录…' : managed ? '暂无可用的 Agent' : '尚未发现工作目录');
+      if (hintText.textContent !== text) hintText.textContent = text;
+      connect.hidden = !managed || !callbacks.onConnections || store.catalogError || !gatewayReady(store.status);
+      reload.hidden = !connect.hidden || loading || !gatewayReady(store.status);
+      diagnose.hidden = !startPage || !callbacks.onToggleDiagnostics || !connect.hidden ||
+        !(hint || store.catalogError) || store.status?.gateway?.state === 'starting';
       if (hostVersion) {
         hostVersion = null;
         hostsList.replaceChildren();

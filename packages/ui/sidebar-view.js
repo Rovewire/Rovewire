@@ -12,12 +12,14 @@ import {
   checkIcon,
   chevronIcon,
   closeIcon,
+  connectionsIcon,
   conversationIcon,
   filterIcon,
   fileTypeIcon,
   folderIcon,
   moreIcon,
   plusIcon,
+  pulseIcon,
   refreshIcon,
   searchIcon,
   settingsIcon,
@@ -140,6 +142,10 @@ export function createSidebarView(rootEl, callbacks) {
     title: '搜索会话 (Ctrl / ⌘ K)', 'aria-label': '搜索会话', 'aria-haspopup': 'dialog',
     'aria-controls': 'session-search', 'aria-keyshortcuts': 'Control+k Meta+k', onclick: () => toggleSearch(true),
   }, searchIcon(17), '搜索');
+  const reloadButton = el('button', {
+    id: 'reload-sessions-btn', class: 'btn-ghost sidebar-search-btn', type: 'button', hidden: true,
+    title: '刷新会话目录', onclick: () => callbacks.onRefresh?.(),
+  }, refreshIcon(16), '刷新');
   const collapse = callbacks.onToggleSidebar && el('button', {
     id: 'sidebar-collapse-btn', class: 'btn-ghost icon-only compact', type: 'button',
     title: '收起侧栏 (Ctrl / ⌘ B)', 'aria-label': '收起侧栏', 'aria-keyshortcuts': 'Control+b Meta+b',
@@ -226,21 +232,26 @@ export function createSidebarView(rootEl, callbacks) {
     searchInput.select();
   }
 
+  const startActions = {
+    new: { label: '新建会话', icon: plusIcon, run: () => callbacks.onNewSession() },
+    connect: { label: '连接 Agent', icon: connectionsIcon, run: () => callbacks.onConnections(newButton) },
+    diagnose: { label: '查看诊断', icon: pulseIcon, run: () => callbacks.onToggleDiagnostics('overview', newButton.id) },
+  };
+  let startAction = startActions.new;
   const newButton = el('button', {
     id: 'new-session-btn', class: 'btn-ghost sidebar-new-btn', type: 'button',
     'aria-haspopup': 'dialog', 'aria-controls': 'new-session-dialog',
     onclick: event => {
       event.stopPropagation();
-      callbacks.onNewSession();
+      startAction.run();
     },
-  }, plusIcon(17), el('span', { text: '新建会话' }));
+  }, startAction.icon(17), el('span', { text: startAction.label }));
 
   const shortcuts = el('div', { class: 'activity-shortcuts' });
   const collectionTitle = el('span', { class: 'sidebar-collection-title' });
+  const collection = el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts);
 
-  header.append(
-    el('div', { class: 'sidebar-commands' }, newButton, searchButton),
-    el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts));
+  header.append(el('div', { class: 'sidebar-commands' }, newButton, searchButton, reloadButton), collection);
 
   let launchGroupId;
   const launcher = createSessionLauncher(callbacks);
@@ -267,11 +278,25 @@ export function createSidebarView(rootEl, callbacks) {
   document.body.append(launchDialog);
 
   function renderNewSessionDialog(store) {
-    newButton.disabled = store.selectingSession || waitingForAgent(store.status);
+    const waiting = waitingForAgent(store.status);
+    const empty = waiting && !store.catalog?.sessions?.length && !store.catalog?.workspaces?.length;
+    searchButton.hidden = filterWrap.hidden = collection.hidden = empty;
+    reloadButton.hidden = !empty || !gatewayReady(store.status) || !callbacks.onRefresh;
+    reloadButton.disabled = Boolean(store.catalogRefreshing);
+    const setup = waiting && store.status.gateway?.state !== 'starting';
+    const action = setup && gatewayReady(store.status) && store.status.connections && callbacks.onConnections
+      ? startActions.connect : setup && callbacks.onToggleDiagnostics ? startActions.diagnose : startActions.new;
+    if (action !== startAction) {
+      startAction = action;
+      newButton.replaceChildren(action.icon(17), el('span', { text: action.label }));
+    }
+    newButton.disabled = store.selectingSession || (waiting && action === startActions.new);
     const direct = !store.activeKey && !store.catalog?.workspaces?.length && !store.catalogError;
-    newButton.setAttribute('aria-controls', direct ? 'conversation-root' : 'new-session-dialog');
-    newButton.setAttribute('aria-haspopup', direct ? 'false' : 'dialog');
-    if (direct) newButton.removeAttribute('aria-expanded');
+    const dialog = action === startActions.new && !direct;
+    newButton.setAttribute('aria-controls', action === startActions.connect ? 'settings-root'
+      : action === startActions.diagnose ? 'diagnostics-root' : dialog ? 'new-session-dialog' : 'conversation-root');
+    newButton.setAttribute('aria-haspopup', dialog ? 'dialog' : 'false');
+    if (!dialog) newButton.removeAttribute('aria-expanded');
     else newButton.setAttribute('aria-expanded', String(store.newSessionDialogOpen));
     if (!store.newSessionDialogOpen) {
       if (launchDialog.open) {
@@ -428,7 +453,7 @@ export function createSidebarView(rootEl, callbacks) {
     const { group } = actionAnchor;
     if (!group) {
       showActions('侧栏操作', [
-        actionButton(plusIcon(17), '新建会话', () => newButton.click(), newButton.disabled),
+        actionButton(startAction.icon(17), startAction.label, () => newButton.click(), newButton.disabled),
         actionButton(searchIcon(17), '搜索会话', () => {
           // A modal opened from a dismissed popover needs a durable return target.
           searchButton.focus({ preventScroll: true });
@@ -786,7 +811,9 @@ export function createSidebarView(rootEl, callbacks) {
       const message = workbenchHint(store.status) || (store.statusFilter === 'awaiting' ? '暂无待处理会话'
         : store.statusFilter === 'running' ? '当前没有运行中的对话'
         : noDirectory ? '选择工作目录后，会话会显示在这里。' : '暂无会话');
-      items.push(el('div', { class: 'sidebar-empty', text: message }));
+      items.push(el('div', {
+        class: 'sidebar-empty' + (waitingForAgent(store.status) ? ' is-setup' : ''), text: message,
+      }));
     }
     notices.replaceChildren(...items);
   }
@@ -851,7 +878,7 @@ export function createSidebarView(rootEl, callbacks) {
     scrollScope = scope;
     const outcome = store.sessions.get(store.activeKey)?.rows?.at(-1);
     const version = JSON.stringify([
-      store.sseConnected, gatewayReady(store.status), canCreate(), store.bindingReady, store.catalogError,
+      store.sseConnected, gatewayReady(store.status), workbenchHint(store.status), canCreate(), store.bindingReady, store.catalogError,
       outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.connected, host.hostRef]),
     ]);
     const controls = JSON.stringify([

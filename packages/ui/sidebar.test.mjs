@@ -243,6 +243,43 @@ test('sidebar controls group new and search actions while offline status stays r
   assert.match(root.querySelector('.sidebar-status').textContent, /部分 Agent 离线/);
 });
 
+test('first run offers available setup actions and restores controls when sessions appear', t => {
+  const { root } = useFakeDom(t);
+  const calls = [];
+  const sidebar = createSidebarView(root, {
+    onConnections: opener => calls.push(opener.id),
+    onToggleDiagnostics: page => calls.push(page),
+    onRefresh: () => calls.push('refresh'),
+    onNewSession: () => calls.push('new'),
+  });
+  const store = catalogStore();
+  store.status = { workbench: { state: 'ready' }, gateway: { state: 'ready' }, agents: {}, connections: {} };
+  store.catalog = { hosts: {}, sessions: [], workspaces: [] };
+  sidebar.render(store);
+  const start = root.querySelector('#new-session-btn');
+  const refresh = root.querySelector('#reload-sessions-btn');
+  const search = root.querySelector('#search-btn');
+  assert.match(start.textContent, /连接 Agent/);
+  assert.equal(start.getAttribute('aria-controls'), 'settings-root');
+  assert.ok(!start.disabled && search.hidden && !refresh.hidden);
+  assert.ok(root.querySelector('.sidebar-collection').hidden);
+  start.click();
+  delete store.status.connections;
+  sidebar.render(store);
+  assert.match(root.querySelector('.sidebar-empty').textContent, /刷新目录/);
+  assert.equal(start.getAttribute('aria-controls'), 'diagnostics-root');
+  start.click();
+  refresh.click();
+  store.status.gateway.state = 'error';
+  sidebar.render(store);
+  assert.ok(refresh.hidden);
+  assert.match(root.querySelector('.sidebar-empty').textContent, /网关不可用/);
+  sidebar.render(catalogStore());
+  assert.ok(!search.hidden && refresh.hidden && !root.querySelector('.sidebar-collection').hidden);
+  start.click();
+  assert.deepEqual(calls, ['new-session-btn', 'overview', 'refresh', 'new']);
+});
+
 test('a large live catalog bounds mounted rows while keyboard navigation can reach both ends', t => {
   const { root, doc } = useFakeDom(t);
   const store = catalogStore();

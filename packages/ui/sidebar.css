@@ -67,6 +67,7 @@
   background: color-mix(in srgb, var(--accent-bright) 18%, transparent);
   color: var(--accent-bright);
 }
+.sidebar-commands:not(:has(.sidebar-search-btn:not([hidden]))) .sidebar-new-btn { grid-column: 1 / -1; }
 .sidebar-search-btn { font-weight: 400; }
 .sidebar-collection-title, .dir-group-count, .session-time, .session-readonly-tag,
 .search-summary, .search-host, .sidebar-notice, .filter-count {
@@ -127,6 +128,9 @@
   line-height: 1.6;
 }
 .sidebar-empty .btn-secondary { display: flex; margin: 10px auto 0; }
+/* An empty workspace on a wide screen already has setup guidance in the
+   main pane. Keep the additional help for the standalone list on phones. */
+.app-shell:not([data-layout="compact"]) .sidebar-empty.is-setup { display: none; }
 
 /* A row track grows with density, type size and touch affordances. */
 .sidebar-list {

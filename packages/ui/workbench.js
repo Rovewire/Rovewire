@@ -130,7 +130,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     next?.();
   }
 
-  function openSettings(opener = document.activeElement) {
+  function openSettings(opener = document.activeElement, detail) {
     if (store.settingsOpen) return;
     // Pointer activation does not focus buttons on every platform.
     returnFromSettings = opener === document.body ? null : opener;
@@ -139,6 +139,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     page = null;
     render();
     nav.enter('settings');
+    if (detail) {
+      settings.navigate(detail);
+      if (settings.page) nav.enter('detail');
+    }
   }
 
   function backSettings({ exit = false } = {}) {

@@ -947,6 +947,16 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 .launch-message button {
   margin-left: 8px;
 }
+.launch-guidance { line-height: 1.6; font-size: var(--ui-text); text-wrap: balance; }
+.launch-guidance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.launch-guidance-actions:not(:has(button:not([hidden]))) { display: none; }
+.launch-guidance-actions button { margin-left: 0; min-height: var(--menu-row); }
 .launch-message[role="alert"] {
   color: var(--danger);
 }
