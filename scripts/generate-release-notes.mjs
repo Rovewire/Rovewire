@@ -4,19 +4,6 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 export const DEFAULT_REPOSITORY = 'Rovewire/Rovewire';
-export const DEFAULT_MODEL_URL = 'https://models.github.ai/inference/chat/completions';
-export const PLATFORM_EN = 'Platform: Windows AMD64 (x64)';
-export const PLATFORM_ZH = '适用平台：Windows AMD64（x64）';
-
-const SYSTEM_PROMPT = [
-  '你是 Rovewire 桌面应用的发布说明撰写助手。请把输入的英文 commit 与 PR 列表整理成面向终端用户的简体中文更新说明。',
-  '要求：',
-  '1. 使用 Markdown 三级标题，小节为「### 新功能」「### 问题修复」「### 改进与维护」（没有内容的小节可以省略）。',
-  '2. 将琐碎的 chore、格式化、依赖微调或测试调整类提交合并为一条概括性说明，不要逐条罗列。',
-  '3. 保留关键条目对应的 PR 编号引用（如 #123），不要编造输入列表中不存在的新功能或修复。',
-  '4. 只输出 Markdown 正文，不要任何开场白、寒暄或额外解释。',
-].join('\n');
-
 export function isReleaseTag(tag) {
   const name = String(tag || '').trim();
   if (!name || name.startsWith('adapter-')) return false;
@@ -86,95 +73,6 @@ export function buildEnglishNotes({ commits, releaseVersion, repository = DEFAUL
   return sections.length ? sections.join('\n\n') : '_No changes since the previous release._';
 }
 
-export function buildFallbackChineseNotes(commits, repository = DEFAULT_REPOSITORY) {
-  const grouped = groupCommits(commits);
-  const sections = [
-    ['### 新功能', grouped.Features],
-    ['### 问题修复', grouped['Bug Fixes']],
-    ['### 其他改动', [...grouped.Performance, ...grouped.Documentation, ...grouped['Other Changes']]],
-  ];
-  return sections.map(([heading, entries]) => {
-    const lines = entries.map(e => formatLine(e, repository));
-    return heading + '\n\n' + (lines.length ? lines.join('\n') : '- 无');
-  }).join('\n\n');
-}
-
-export function buildReleaseSections({ enBody, zhBody, platformEn = PLATFORM_EN, platformZh = PLATFORM_ZH } = {}) {
-  const enText = platformEn ? platformEn + '\n\n' + enBody : enBody;
-  const zhText = platformZh ? platformZh + '\n\n' + zhBody : zhBody;
-  return [
-    { id: 'release-notes-en', label: 'English', heading: 'English release notes', body: enText },
-    { id: 'release-notes-zh', label: '简体中文', heading: '简体中文更新说明', body: zhText },
-  ];
-}
-
-export function formatReleaseBody({ zhBody, enBody, sections } = {}) {
-  const list = sections || buildReleaseSections({ enBody, zhBody });
-  if (!Array.isArray(list) || !list.length) throw new Error('formatReleaseBody requires at least one section');
-  const indexLine = '**Languages / 语言：** ' + list.map(s => `[${s.label}](#${s.id})`).join(' · ');
-  const blocks = list.map(s => {
-    const headingLine = s.heading.startsWith('#') ? s.heading : '## ' + s.heading;
-    return `<a id="${s.id}"></a>\n${headingLine}\n\n${String(s.body || '').trim()}`;
-  });
-  return indexLine + '\n\n' + blocks.join('\n\n') + '\n';
-}
-
-export async function generateReleaseNotes({
-  commits,
-  releaseVersion,
-  repository = DEFAULT_REPOSITORY,
-  token = process.env.GITHUB_TOKEN,
-  fetchImpl = globalThis.fetch,
-  model = process.env.RELEASE_NOTES_MODEL || 'openai/gpt-4o-mini',
-  modelUrl = process.env.RELEASE_NOTES_MODEL_URL || DEFAULT_MODEL_URL,
-  warn = console.warn,
-}) {
-  const enBody = buildEnglishNotes({ commits, releaseVersion, repository });
-  const fallback = () => ({ zhBody: buildFallbackChineseNotes(commits, repository), enBody, source: 'fallback' });
-  const safeWarn = err => {
-    let message = String(err && err.message ? err.message : err);
-    if (token) message = message.split(token).join('[redacted]');
-    warn('Release notes model unavailable, falling back to rule-based Chinese notes: ' + message);
-  };
-  if (!token) {
-    safeWarn('GITHUB_TOKEN is not set');
-    return fallback();
-  }
-  try {
-    const response = await fetchImpl(modelUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + token,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: enBody },
-        ],
-        temperature: 0.2,
-      }),
-      signal: AbortSignal.timeout(60000),
-    });
-    const raw = response ? await response.text() : '';
-    if (!response || !response.ok) throw new Error('HTTP ' + (response ? response.status : 'unknown'));
-    let data;
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      throw new Error('GitHub Models returned non-JSON body: ' + raw.slice(0, 200));
-    }
-    const content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-    if (typeof content !== 'string' || !content.trim()) throw new Error('Empty model response content');
-    return { zhBody: content.trim(), enBody, source: 'model' };
-  } catch (error) {
-    safeWarn(error);
-    return fallback();
-  }
-}
-
 export async function collectCommits({ prevTag, repository = DEFAULT_REPOSITORY, token = process.env.GITHUB_TOKEN } = {}) {
   let tag = prevTag;
   if (!tag && token) {
@@ -222,10 +120,10 @@ if (import.meta.main) {
   const commits = values['commits-json']
     ? JSON.parse(readFileSync(values['commits-json'], 'utf8'))
     : (await collectCommits({ prevTag: values['prev-tag'] })).commits;
-  const { zhBody, enBody, source } = await generateReleaseNotes({ commits, releaseVersion });
+  const enBody = buildEnglishNotes({ commits, releaseVersion });
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, 'CHANGELOG.md'), '# Rovewire ' + releaseVersion + '\n\n' + enBody + '\n');
-  writeFileSync(join(outDir, 'CHANGELOG.zh-CN.md'), zhBody + '\n');
-  writeFileSync(join(outDir, 'release-notes.md'), formatReleaseBody({ zhBody, enBody }));
-  process.stdout.write(JSON.stringify({ source, outDir }) + '\n');
+  const notes = 'Platform: Windows AMD64 (x64)\n\n' + enBody + '\n';
+  writeFileSync(join(outDir, 'CHANGELOG.md'), notes);
+  writeFileSync(join(outDir, 'release-notes.md'), notes);
+  console.log('Generated English release notes for ' + values['release-version']);
 }

@@ -12,7 +12,6 @@ function fixtureDir() {
   const dir = mkdtempSync(join(tmpdir(), 'rw-manifest-'));
   writeFileSync(join(dir, 'Rovewire-' + VERSION + '-windows-amd64.zip'), Buffer.from('zip-bytes'));
   writeFileSync(join(dir, 'CHANGELOG.md'), '# English\n');
-  writeFileSync(join(dir, 'CHANGELOG.zh-CN.md'), '# 中文\n');
   return dir;
 }
 
@@ -44,7 +43,6 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     const srcZip = join(srcDir, 'Rovewire-0.0.1-windows-x64.zip');
     writeFileSync(srcZip, Buffer.from('fake portable zip'));
     writeFileSync(join(assetsDir, 'CHANGELOG.md'), '# English notes\n');
-    writeFileSync(join(assetsDir, 'CHANGELOG.zh-CN.md'), '## 新功能\n');
     const catalogPath = join(srcDir, 'catalog.json');
     const adapters = {};
     for (const id of ['codex', 'claude-code', 'antigravity', 'dsh', 'pi']) {
@@ -58,7 +56,7 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     const m = result.manifest;
     assert.equal(m.adapter_version, VERSION);
     assert.equal(m.release_version, VERSION);
-    assert.deepEqual(m.packages.map(p => p.kind), ['desktop-portable', 'checksums', 'changelog', 'changelog']);
+    assert.deepEqual(m.packages.map(p => p.kind), ['desktop-portable', 'checksums', 'changelog']);
     assert.equal(m.packages[0].name, 'Rovewire-' + VERSION + '-windows-amd64.zip');
     assert.equal(result.zipName, 'Rovewire-' + VERSION + '-windows-amd64.zip');
     assert.equal(m.packages[0].os, 'windows');
@@ -70,12 +68,12 @@ test('prepareReleaseAssets writes manifest, SHA256SUMS.txt and verifies local as
     assert.ok(sums.includes('  Rovewire-' + VERSION + '-windows-amd64.zip\n'));
     assert.ok(sums.includes('  CHANGELOG.md\n'));
     assert.ok(!sums.includes('SHA256SUMS.txt'));
-    assert.deepEqual(verifyLocalAssets(m, assetsDir), { ok: true, verified: 4 });
+    assert.deepEqual(verifyLocalAssets(m, assetsDir), { ok: true, verified: 3 });
     // Verify-dir mode also validates copied files.
     const verifyDir = mkdtempSync(join(tmpdir(), 'rw-verify-'));
     try {
       for (const p of m.packages) writeFileSync(join(verifyDir, p.name), readFileSync(join(assetsDir, p.name)));
-      assert.deepEqual(verifyLocalAssets(m, verifyDir), { ok: true, verified: 4 });
+      assert.deepEqual(verifyLocalAssets(m, verifyDir), { ok: true, verified: 3 });
       writeFileSync(join(verifyDir, 'CHANGELOG.md'), 'tampered');
       assert.throws(() => verifyLocalAssets(m, verifyDir), /Size mismatch|SHA-256 mismatch/);
     } finally { rmSync(verifyDir, { recursive: true, force: true }); }

@@ -73,7 +73,7 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
 - `dry_run` (boolean, default `true`): when `true`, the workflow builds,
-  verifies, generates bilingual notes and manifest files, and uploads a single
+  verifies, generates English notes and manifest files, and uploads a single
   workflow artifact named `rovewire-portable-dry-run-<release_version>`. It
   creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
   only for a real production release.
@@ -97,8 +97,7 @@ save. Configure the reviewers before running with `dry_run=false`.
   standalone development use.
 - Desktop release tags use `v<release_version>` and release titles use the bare
   six-part `<release_version>` (for example `0.0.1.26.1224.1`, with no `v` or
-  `Rovewire` prefix). The release page body puts English above Simplified Chinese
-  with a top language index line. The portable archive is staged and attached as
+  `Rovewire` prefix). The release page body uses the English changelog. The portable archive is staged and attached as
   `Rovewire-<release_version>-windows-amd64.zip` (`portable.ps1` itself still
   produces the intermediate `Rovewire-0.0.1-windows-x64.zip`).
 - In `release-manifest.json`, top-level `release_version` and
@@ -108,8 +107,7 @@ save. Configure the reviewers before running with `dry_run=false`.
   `arch: "amd64"`, and records `bundled_adapters` (the six-part bundled
   version of each of the five agents).
 - Release assets are attached flat to the release page: the renamed portable
-  zip, `release-manifest.json`, `SHA256SUMS.txt`, `CHANGELOG.md`, and
-  `CHANGELOG.zh-CN.md`. Draft releases are downloaded back and checked against
+  zip, `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md`. Draft releases are downloaded back and checked against
   `release-manifest.json` before the release is switched from draft to public.
 
 ### Runtime pin and trusted update key

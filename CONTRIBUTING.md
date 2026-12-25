@@ -61,21 +61,13 @@ Rules:
 - Release tags are immutable once published. If a release has a defect, publish a new release with the next sequence number instead of overwriting an existing tag or release.
 - The Adapter release uses the same six-part version as the desktop release: `adapter_version` is the full `release_version` (for example `0.0.1.26.1224.1`), not a three-part suffix. The Adapter summary release tag is `v<release_version>`, and its integration archive is `rovewire-integration-v<release_version>.zip`.
 
-### Automated release notes (English commits to Chinese + English notes)
+### Automated release notes
 
-Release notes are generated automatically by GitHub Actions. You do not need to write release notes by hand, but commit messages and PR titles should follow **Conventional Commits** (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `chore:`, etc.) in English so commits can be grouped accurately.
-
-How the automation works:
-
-1. **Collect commits and PRs:** The workflow collects all commits since the previous published release tag and their associated pull request numbers and links.
-2. **Build English release notes:** Commits are grouped by Conventional Commits prefix (Features, Bug Fixes, Performance, Documentation, Maintenance) with short commit hashes and PR links preserved.
-3. **Produce the Chinese notes automatically:** The workflow calls **GitHub Models** (enabled via the built-in `models: read` workflow permission using `GITHUB_TOKEN`, so no separate paid API key secret is required) to translate and summarize the English notes into clear Simplified Chinese. Trivial maintenance commits (such as formatting or typo-only changes) are merged into one summary bullet, while user-facing features and fixes are highlighted with their PR references.
-4. **Release page layout and artifacts:** The release body starts with a language index line (`English` / `简体中文` anchor links), followed by **English release notes** on top (starting with `Platform: Windows AMD64 (x64)`) and **简体中文更新说明** below (starting with `适用平台：Windows AMD64（x64）`). The standalone files `CHANGELOG.md` (English) and `CHANGELOG.zh-CN.md` (Simplified Chinese) are also attached to the release for download. The workflow writes these as release artifacts and does not auto-commit changelogs back to `main` (avoiding recursive workflow triggers and branch-protection issues).
-5. **Non-blocking fallback:** Release notes generation never blocks a release. If the GitHub Models endpoint is rate-limited, times out, or is unavailable, the workflow automatically falls back to a rule-based Chinese template with the grouped English commit entries so the release still completes.
+Use English Conventional Commit subjects. GitHub Actions groups the changes since the previous release and publishes the same English body with short hashes and available PR links in CHANGELOG.md and on the release page.
 
 ### Desktop release workflow
 
 - Desktop release workflow: `.github/workflows/release.yml` (runs on `windows-2022` with MSVC to build the Rust launcher and Gateway and assemble the portable ZIP). Production publishing requires manual `workflow_dispatch` with `dry_run=false`; preflight runs use `dry_run=true`.
 - The release workflow downloads and verifies the locked Node.js runtime and license pinned in `scripts/distribution/node-windows-x64.json`, verifies the Adapter integration bundle against `apps/desktop/shared/adapter-assets.lock.json`, and runs `scripts/distribution/verify-package.mjs` before publishing.
 - Adapter update public keys are embedded during packaging through `ROVEWIRE_UPDATE_PUBLIC_KEYS` (configured from `apps/desktop/shared/update-public-keys/adapter-index-public.pem`). Private signing keys never enter this repository.
-- Desktop releases use tag `v<release_version>` and title `<release_version>` (bare six-part version, no prefix). Release assets are attached flat to the release page: `Rovewire-<release_version>-windows-amd64.zip` (manifest `os: "windows"`, `arch: "amd64"`), `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md` / `CHANGELOG.zh-CN.md`. Releases are created as drafts, downloaded back to verify SHA-256 digests, and published only after verification passes.
+- Desktop releases use tag `v<release_version>` and title `<release_version>` (bare six-part version, no prefix). Release assets are attached flat to the release page: `Rovewire-<release_version>-windows-amd64.zip` (manifest `os: "windows"`, `arch: "amd64"`), `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md`. Releases are created as drafts, downloaded back to verify SHA-256 digests, and published only after verification passes.

@@ -2,7 +2,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const trusted = []; // Replaced only during portable assembly.
-const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/download/adapter-index-v1/index.json';
+const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json';
 export const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){0,5}$/;
 let builtinCache;
 function builtinBaseline() {
@@ -94,22 +94,32 @@ export class AdapterUpdates {
       return {id,current,active,latest:candidate?.version,notes:candidate?.notes,
         available:!!available,percent:this.jobs.get(id),error:this.failures.get(id)};
     });
-    return {rows,configured:this.keys.length>0,builtin:!this.catalog,checking:!!this.checking,invalid:this.invalid};
+    return {rows,configured:this.keys.length>0,builtin:!this.catalog,checking:!!this.checking,invalid:this.invalid,offline:this.offline};
   }
   async refresh() {
     if (!this.keys.length || this.checking || this.jobs.size) return;
     this.checking=true;
+    let received=false;
     this.manager.changed();
     try {
       const raw=await this.download();
+      received=true;
       const receipt=JSON.parse(raw);
-      this.catalog=decodeIndex(receipt,this.keys,this.known);
+      const catalog=decodeIndex(receipt,this.keys,this.known);
+      // Historical receipts can have shorter versions. New downloads require a release tag.
+      if (!catalog.size) invalid();
+      for (const asset of catalog.values()) {
+        if (asset.version.split('.').length!==6) invalid();
+      }
+      this.catalog=catalog;
+      this.offline=false;
       this.receipt={payload:receipt.payload,signature:receipt.signature};
       this.invalid=false;
     } catch(e) {
       this.catalog=undefined;
       this.receipt=undefined;
-      this.invalid=e.message==='invalid_index'||e instanceof SyntaxError;
+      this.invalid=received||e.message==='invalid_index';
+      this.offline=!this.invalid;
     } finally {
       this.checking=false;
       this.manager.changed();
