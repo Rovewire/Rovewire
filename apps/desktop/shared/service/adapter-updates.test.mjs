@@ -10,8 +10,10 @@ const keys=[publicKey.export({format:'pem',type:'spki'})];
 const known=new Set(['pi','codex','dsh']);
 const asset={version:'0.0.10.26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)};
 function index(pi=asset) {
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',
-    adapters:{pi,codex:asset,dsh:asset,unknown:{}}});
+  return signedIndex({pi,codex:asset,dsh:asset,unknown:{}});
+}
+function signedIndex(adapters) {
+  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters});
   return JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
 }
 function setup() {
@@ -23,6 +25,7 @@ function setup() {
       calls.push([method,agent_id,asset.version]);
       progress({received:21,total:42});
       if (m.fail===agent_id) throw Object.assign(Error(),{code:'invalid_package'});
+      return {adapter:process.execPath,adapter_version:asset.version};
     }}};
   const updates=new AdapterUpdates(m,known,keys,async()=>index());
   return {updates,m,calls,data};
@@ -49,7 +52,7 @@ test('signed discovery is passive, hides unknown agents and isolates failures an
   await restart.refresh();
   assert.equal(restart.current('pi'),'0.0.10.26.1225.1');
   assert.equal(restart.snapshot().rows[0].available,false);
-  data.get('update-pi').payload+=' ';
+  data.get('update-pi').current.payload+=' ';
   assert.equal(new AdapterUpdates(m,known,keys).installed.has('pi'),false);
 });
 
@@ -77,6 +80,7 @@ test('parallel clicks cannot commit two releases or change the receipt during do
     count++;
     progress({received:1,total:4});
     await gate.promise;
+    return {adapter:process.execPath,adapter_version:_params.asset.version};
   };
   const pending=updates.install('pi');
   assert.equal(updates.snapshot().rows[0].percent,25);
@@ -94,7 +98,7 @@ test('initial install reports a six-part connection version, updates, and reject
   const m={jobs:new Map(),live:new Map(),
     connections:{pi:{adapter_version:'0.0.1.26.1224.1'},codex:{adapter_version:'0.0.1.26.1224.1'}},
     read:id=>data.get(id) ?? null,save:(id,value)=>data.set(id,value),changed(){},
-    desktop:{async invoke(){}}};
+    desktop:{async invoke(_method,{asset}){ return {adapter:process.execPath,adapter_version:asset.version}; }}};
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
     pi:{version:'0.0.1.26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)},
     codex:{version:'0.0.1.26.1224.1',notes:'保持版本',size_bytes:42,sha256:'b'.repeat(64)},
@@ -172,4 +176,182 @@ test('first installs share an in-flight signed offer without requiring an instal
   updates.download=async()=>index({...asset,version:'0.0.0.0.0.1'});
   await assert.rejects(updates.firstInstall('pi'),/invalid_index/);
   await assert.rejects(updates.firstInstall('unknown'),/invalid_index/);
+});
+
+test('signed five-agent and fifteen-agent catalogs retain the same verification boundary',async()=>{
+  const original=['dsh','pi','antigravity','codex','claude-code'];
+  const all=[...original,'zcode','kimi-code','opencode','copilot','hermes','minimax-code','cline','kilo','qoder','cursor'];
+  const names=new Set(all);
+  const {m}=setup();
+  const bundle=ids=>signedIndex(Object.fromEntries(ids.map(id=>[id,asset])));
+  const releases=new AdapterUpdates(m,names,keys,async()=>bundle(original));
+  await releases.refresh();
+  assert.deepEqual([...releases.catalog.keys()],original);
+  await assert.rejects(releases.firstInstall('kilo'),/invalid_index/);
+  releases.download=async()=>bundle(all);
+  assert.deepEqual((await releases.firstInstall('kilo')).asset,asset);
+  assert.deepEqual([...releases.catalog.keys()],all);
+  for (const raw of [
+    bundle(all).replace('kimi-code','other'),
+    signedIndex({pi:asset,hermes:{...asset,sha256:'untrusted'}}),
+    signedIndex({'qoder-cn':asset}),
+  ]) {
+    releases.download=async()=>raw;
+    await releases.refresh();
+    assert.equal(releases.catalog,undefined);
+    assert.equal(releases.snapshot().invalid,true);
+  }
+});
+
+test('update all stages one archive at a time and rejects a mismatched launcher version',async()=>{
+  const {updates,m,data}=setup();
+  await updates.refresh();
+  const release=Promise.withResolvers();
+  const calls=[];
+  m.desktop.invoke=async(method,{agent_id,asset})=>{
+    assert.equal(method,'adapter.install');
+    calls.push(agent_id);
+    if (agent_id==='pi') {
+      await release.promise;
+      return {adapter:process.execPath,adapter_version:'0.0.1'};
+    }
+    return {adapter:process.execPath,adapter_version:asset.version};
+  };
+  const pending=updates.install('all');
+  assert.deepEqual(calls,['pi']);
+  assert.equal(updates.jobs.size,1);
+  release.resolve();
+  await pending;
+  assert.deepEqual(calls,['pi','codex']);
+  assert.equal(updates.failures.get('pi'),'invalid_package');
+  assert.equal(data.has('update-pi'),false);
+  assert.equal(updates.current('codex'),asset.version);
+});
+
+test('rollback verifies the last committed selection without downloading or restarting any host',async()=>{
+  const {m,data}=setup();
+  const v1={...asset,version:'1.0.0.26.1225.1'};
+  const v2={...asset,version:'2.0.0.26.1225.1',sha256:'b'.repeat(64)};
+  const v3={...asset,version:'3.0.0.26.1225.1',sha256:'c'.repeat(64)};
+  m.connections.pi.adapter_version=v1.version;
+  data.set('update-pi',JSON.parse(index(v1)));
+  const updates=new AdapterUpdates(m,known,keys);
+  for (const next of [v2,v3]) {
+    updates.download=async()=>index(next);
+    await updates.refresh();
+    await updates.install('pi');
+    assert.equal(updates.snapshot().rows[0].rollback,v1.version);
+  }
+  m.connections.pi.adapter_version=v3.version;
+  const original=m.live.get('pi');
+  const offline=new AdapterUpdates(m,known,keys,()=>assert.fail('offline rollback downloaded an index'));
+  const pair=data.get('update-pi');
+  assert.equal(data.has('running-pi'),false);
+  data.set('update-pi',{...pair,previous:{...pair.previous,payload:pair.previous.payload+' '}});
+  await assert.rejects(offline.rollback('pi'),{code:'invalid_package'});
+  assert.equal(offline.current('pi'),v3.version);
+  data.set('update-pi',pair);
+  m.jobs.set('pi',{});
+  await assert.rejects(offline.rollback('pi'),{code:'session_busy'});
+  m.jobs.clear();
+  let invalid=true;
+  m.desktop.invoke=async(method,params)=>{
+    assert.equal(method,'adapter.verify');
+    assert.deepEqual(params,{agent_id:'pi',asset:v1});
+    return {adapter:process.execPath,adapter_version:invalid?v2.version:v1.version};
+  };
+  await assert.rejects(offline.rollback('pi'),{code:'invalid_package'});
+  assert.equal(offline.current('pi'),v3.version);
+  invalid=false;
+  await offline.rollback('pi');
+  assert.equal(m.live.get('pi'),original);
+  assert.equal(offline.snapshot().rows[0].active,v3.version);
+  assert.equal(offline.current('pi'),v1.version);
+  assert.deepEqual(offline.previous('pi',v3.version),v3);
+  const reopened=new AdapterUpdates(m,known,keys);
+  assert.equal(reopened.current('pi'),v1.version);
+  assert.deepEqual(reopened.previous('pi',v3.version),v3);
+  assert.equal(reopened.current('codex'),'0.0.1');
+  await assert.rejects(reopened.rollback('pi'),{code:'invalid_request'});
+});
+
+test('an offline bundled selection can be restored only through the built-in catalog',async()=>{
+  const {updates,m}=setup();
+  m.connections.pi.adapter_version=builtin;
+  await updates.refresh();
+  await updates.install('pi');
+  assert.equal(updates.current('pi'),asset.version);
+  m.desktop.invoke=async(method,params)=>{
+    assert.equal(method,'adapter.verify');
+    assert.deepEqual(params,{agent_id:'pi'});
+    return {adapter:process.execPath,adapter_version:builtin};
+  };
+  await updates.rollback('pi');
+  assert.equal(new AdapterUpdates(m,known,keys).current('pi'),builtin);
+});
+
+test('legacy rollback migrates both receipts atomically and a failed write survives restart and retry',async()=>{
+  const {m,data}=setup();
+  const old={...asset,version:'1.0.0.26.1225.1'};
+  const active={...asset,version:'2.0.0.26.1225.1',sha256:'b'.repeat(64)};
+  const selected=JSON.parse(index(active)),fallback=JSON.parse(index(old));
+  m.connections.pi.adapter_version=active.version;
+  data.set('update-pi',selected);
+  data.set('running-pi',fallback);
+  const writes=[];
+  let fail=true;
+  m.save=(name,value)=>{
+    writes.push(name);
+    if (fail) throw Object.assign(Error(),{code:'installation_io'});
+    data.set(name,value);
+  };
+  m.desktop.invoke=async(method,params)=>{
+    assert.equal(method,'adapter.verify');
+    assert.deepEqual(params,{agent_id:'pi',asset:old});
+    return {adapter:process.execPath,adapter_version:old.version};
+  };
+  const updates=new AdapterUpdates(m,known,keys);
+  assert.deepEqual(writes,[]);
+  await assert.rejects(updates.rollback('pi'),{code:'installation_io'});
+  assert.deepEqual(writes,['update-pi']);
+  assert.equal(updates.current('pi'),active.version);
+  assert.equal(updates.snapshot().rows[0].rollback,old.version);
+  assert.deepEqual(data.get('update-pi'),selected);
+  assert.deepEqual(data.get('running-pi'),fallback);
+  fail=false;
+  const retry=new AdapterUpdates(m,known,keys);
+  await retry.rollback('pi');
+  assert.deepEqual(writes,['update-pi','update-pi']);
+  assert.deepEqual(data.get('update-pi'),{current:fallback,previous:selected});
+  assert.deepEqual(data.get('running-pi'),fallback);
+  const reopened=new AdapterUpdates(m,known,keys);
+  assert.equal(reopened.current('pi'),old.version);
+  assert.deepEqual(reopened.previous('pi',active.version),active);
+  assert.equal(reopened.canRollback('pi'),false);
+  reopened.forget('pi');
+  assert.deepEqual(data.get('update-pi'),{current:null,previous:null});
+  assert.equal(new AdapterUpdates(m,known,keys).prior.has('pi'),false);
+});
+
+test('failed rotation of a paired selection keeps the prior release available for rollback',async()=>{
+  const {m,data}=setup();
+  const prior={...asset,version:'1.0.0.26.1225.1'};
+  const current={...asset,version:'2.0.0.26.1225.1',sha256:'b'.repeat(64)};
+  const next=index({...asset,version:'3.0.0.26.1225.1',sha256:'c'.repeat(64)});
+  const pair={current:JSON.parse(index(current)),previous:JSON.parse(index(prior))};
+  data.set('update-pi',pair);
+  m.connections.pi.adapter_version=current.version;
+  const updates=new AdapterUpdates(m,known,keys,async()=>next);
+  await updates.refresh();
+  const save=m.save;
+  m.save=()=>{ throw Object.assign(Error(),{code:'installation_io'}); };
+  await updates.install('pi');
+  assert.equal(updates.failures.get('pi'),'installation_io');
+  assert.equal(updates.current('pi'),current.version);
+  assert.deepEqual(updates.previous('pi',prior.version),prior);
+  assert.deepEqual(data.get('update-pi'),pair);
+  m.save=save;
+  await updates.install('pi');
+  assert.deepEqual(data.get('update-pi'),{current:JSON.parse(next),previous:pair.current});
+  assert.equal(updates.snapshot().rows[0].rollback,current.version);
 });

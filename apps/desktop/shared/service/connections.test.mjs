@@ -1,7 +1,7 @@
 import test from 'node:test';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { layout, atomicJson } from './layout.mjs';
@@ -17,7 +17,7 @@ function scratch(prefix) {
 const root=scratch('rw-connections-');
 mkdirSync(join(root,'config'));
 Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
-const {ManagedConnections}=await import('./hosts.mjs');
+const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
 const {settings}=await import('./workspaces.mjs');
 const builtinVersion=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
 test.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -105,7 +105,9 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   downloaded=false;
   await act('connect','c');
   assert.equal(manager.connections.pi.adapter_version,'0.0.2.26.1225.1');
-  assert.equal(manager.read('update-pi',null).payload,payload);
+  const receipt=manager.read('update-pi',null);
+  assert.equal(receipt.current.payload,payload);
+  assert.equal(receipt.previous,null);
   const other=slots.pi;
   assert.equal(other.chat_ready,true);
   busy=true;
@@ -172,7 +174,7 @@ test('private inventory, opt-in sync, alias deduplication, late join, additive r
       desktop:{invoke(method){
         if(method==='discovery.scan')return rows;
         if(method==='picker.workspace')return {path:pick};
-        return {adapter:process.execPath};
+        return {adapter:process.execPath,adapter_version:builtinVersion};
       }},
       command({op,agent_id:id,launch,workspaces,grants_revision}){
         if(op==='host.status')return {state:'stopped'};
@@ -220,7 +222,7 @@ test('a pending Codex registration cannot block other agents or lose a concurren
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   let first=true;
   const manager=new ManagedConnections({dir,identity:'a'.repeat(64),changed(){},busy:()=>active,
-    desktop:{invoke:method=>method==='discovery.scan'?rows:{adapter:process.execPath}},
+    desktop:{invoke:method=>method==='discovery.scan'?rows:{adapter:process.execPath,adapter_version:builtinVersion}},
     async command({agent_id:id,op,launch,workspaces,grants_revision}){
       if(op==='host.status')return slots.get(id)??{state:'stopped'};
       if(op==='host.inventory')return {roots:[{path:join(dir,id),count:1}]};
@@ -266,4 +268,658 @@ test('a pending Codex registration cannot block other agents or lose a concurren
   manager.resumeGrants('pi');
   await Promise.all(manager.grantTasks.values());
   assert.deepEqual(grants.get('pi'),manager.grants());
+});
+
+const additional=['zcode','kimi-code','opencode','copilot','hermes','minimax-code','cline','kilo','qoder','cursor'];
+const supported=['dsh','pi','antigravity','codex','claude-code',...additional];
+
+// Exercise the production launcher and owner boundaries without starting a CLI.
+function managedFixture(t,agents=additional) {
+  const dir=scratch('rw-plugins-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'config'));
+  atomicJson(join(root,'config/settings.json'),{schema_version:1,roots:[],scopes:{}});
+  const rows=agents.map(agent_id=>({
+    agent_id,installation_id:agent_id+'-1',entry_path:process.execPath,
+    kind:'npm',package_root:join(dir,'node_modules','@vendor',agent_id),presence:'present',
+  }));
+  const slots=new Map(),grants=new Map(),launches=[],commands=[],invocations=[],phases=new Set();
+  const fixture={dir,rows,slots,grants,launches,commands,invocations,phases,busy:new Set(),roots:[]};
+  let generation=0;
+  const manager=new ManagedConnections({dir,identity:'a'.repeat(64),
+    busy:agent=>fixture.busy.has(agent),
+    changed(){ for (const job of manager.jobs.values()) phases.add(job.phase); },
+    desktop:{async invoke(method,params){
+      invocations.push({method,params});
+      const response=await fixture.onInvoke?.(method,params);
+      if (response) return response;
+      if (method==='discovery.scan') return structuredClone(rows);
+      if (method==='picker.workspace') return {path:fixture.project};
+      assert.equal(method,'adapter.verify');
+      return {adapter:join(dir,'adapters',params.agent_id,'launch.mjs'),
+        adapter_version:params.asset?.version??builtinVersion};
+    }},
+    async command(request){
+      const {op,agent_id:id,launch}=request;
+      commands.push([id,op]);
+      const slot=slots.get(id);
+      const response=await fixture.onCommand?.(request);
+      if (response) return response;
+      if (op==='host.status') return slot??{state:'stopped'};
+      if (op==='host.register') {
+        assert.equal(slot,undefined);
+        launches.push(request);
+        grants.set(id,launch.workspaces);
+        const ready={host_ref:id+':managed-'+(++generation),generation,state:'connected',
+          installation_id:launch.installation_id,grants_revision:0,version:'1.0.0'};
+        slots.set(id,ready);
+        return ready;
+      }
+      assert.equal(request.generation,slot.generation);
+      assert.equal(request.host_ref,slot.host_ref);
+      if (op==='host.inventory') return {roots:fixture.roots};
+      if (op==='host.unregister') {
+        slots.delete(id);
+        grants.delete(id);
+        return {state:'stopped'};
+      }
+      let next;
+      if (op==='host.drain') next={...slot,state:'draining'};
+      else if (op==='host.resume') next={...slot,state:'connected'};
+      else {
+        assert.equal(op,'host.update_grants');
+        assert.equal(request.expected_grants_revision,slot.grants_revision);
+        assert.equal(request.grants_revision,slot.grants_revision+1);
+        grants.set(id,request.workspaces);
+        next={...slot,grants_revision:request.grants_revision};
+      }
+      slots.set(id,next);
+      return next;
+    }});
+  return Object.assign(fixture,{manager,act:(action,id)=>manager.action({action,id})});
+}
+
+test('a missing volume is isolated at registration and returns to all agents on reconnect',async t=>{
+  const f=managedFixture(t,['kilo','cline']);
+  const {manager,act,grants}=f;
+  const project=join(f.dir,'portable'),away=join(f.dir,'detached'),local=join(f.dir,'local');
+  mkdirSync(project);
+  mkdirSync(local);
+  await manager.scan();
+  await act('connect','kilo-1');
+  f.project=project;
+  const {workspaceId}=await act('workspace');
+  f.project=local;
+  const {workspaceId:localId}=await act('workspace');
+  const saved=settings().directories;
+  renameSync(project,away);
+  await act('connect','cline-1');
+  await Promise.all(manager.grantTasks.values());
+  assert.equal(manager.snapshot().directories.find(d=>d.id===workspaceId).offline,true);
+  for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id).map(g=>g.workspace_id),[localId]);
+  assert.deepEqual(settings().directories,saved);
+  await act('disable','cline');
+  renameSync(away,project);
+  await act('enable','cline');
+  await Promise.all(manager.grantTasks.values());
+  assert.deepEqual(manager.directories,saved);
+  assert.deepEqual(manager.grants().map(g=>g.workspace_id),[workspaceId,localId]);
+  for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id),manager.grants());
+});
+
+test('sync cannot silently repin a replacement and an explicit pick gives it a new ID',async t=>{
+  const f=managedFixture(t,['kilo','cline']);
+  const {manager,act,grants}=f;
+  const original=join(f.dir,'original'),project=join(f.dir,'work'),local=join(f.dir,'other');
+  mkdirSync(project);
+  mkdirSync(local);
+  await manager.scan();
+  await act('connect','kilo-1');
+  await act('connect','cline-1');
+  f.project=project;
+  const {workspaceId}=await act('workspace');
+  const [saved]=settings().directories;
+  renameSync(project,original);
+  mkdirSync(project);
+  f.roots=[{path:project,count:3},{path:local,count:2}];
+  await act('sync','kilo-1');
+  await Promise.all(manager.grantTasks.values());
+  assert.deepEqual(manager.directories[0],{...saved,offline:true});
+  assert.deepEqual(settings().directories[0],saved);
+  for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id).map(g=>g.path),[local]);
+  const {workspaceId:replacement}=await act('workspace');
+  assert.notEqual(replacement,workspaceId);
+  assert.equal(manager.directories.length,2);
+  assert.equal(manager.directories.some(d=>d.workspace_id===workspaceId),false);
+  assert.notEqual(manager.directories.find(d=>d.workspace_id===replacement).identity,saved.identity);
+  for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id),manager.grants());
+  assert.ok(existsSync(original));
+});
+
+test('a saved offline grant can return on sync without importing a different root under its ID',async t=>{
+  const f=managedFixture(t,['cursor']);
+  const {manager,act}=f;
+  const project=join(f.dir,'original'),away=join(f.dir,'moved');
+  mkdirSync(project);
+  f.project=project;
+  await manager.scan();
+  const {workspaceId}=await act('workspace');
+  renameSync(project,away);
+  const restored=new ManagedConnections({dir:f.dir,identity:manager.identity,desktop:manager.desktop,
+    command:manager.command,busy:manager.busy,changed(){}});
+  await restored.recover();
+  await restored.action({action:'connect',id:'cursor-1'});
+  assert.deepEqual(f.grants.get('cursor'),[]);
+  assert.equal(restored.snapshot().directories[0].offline,true);
+  renameSync(away,project);
+  await restored.action({action:'sync',id:'cursor-1'});
+  assert.deepEqual(f.grants.get('cursor').map(g=>g.workspace_id),[workspaceId]);
+  renameSync(project,away);
+  f.project=away;
+  const {workspaceId:movedId}=await restored.action({action:'workspace'});
+  assert.notEqual(movedId,workspaceId);
+  assert.deepEqual(f.grants.get('cursor').map(g=>[g.workspace_id,g.path]),[[movedId,away]]);
+  assert.deepEqual(settings().directories.map(g=>g.workspace_id),[movedId]);
+});
+
+test('removing an offline grant prevents its revival and leaves other workspaces usable',async t=>{
+  const f=managedFixture(t,['cursor']);
+  const {manager,act}=f;
+  const project=join(f.dir,'project'),away=join(f.dir,'offline');
+  mkdirSync(project);
+  await manager.scan();
+  f.project=project;
+  const {workspaceId}=await act('workspace');
+  renameSync(project,away);
+  f.project=join(f.dir,'local');
+  mkdirSync(f.project);
+  const {workspaceId:localId}=await act('workspace');
+  assert.equal(manager.directories.find(d=>d.workspace_id===workspaceId).offline,true);
+  await act('remove',workspaceId);
+  renameSync(away,project);
+  await act('connect','cursor-1');
+  assert.deepEqual(f.grants.get('cursor').map(d=>d.workspace_id),[localId]);
+  assert.deepEqual(settings().directories.map(d=>d.workspace_id),[localId]);
+  assert.ok(existsSync(project));
+});
+
+test('recovery serializes all fifteen trusted selections and respects changes while queued',async t=>{
+  const f=managedFixture(t,supported);
+  const {manager,act,launches}=f;
+  await manager.scan();
+  assert.deepEqual(manager.snapshot().adapters.rows.map(row=>row.id),supported);
+  for (const row of f.rows) manager.connections[row.agent_id]={installation_id:row.installation_id,
+    enabled:true,adapter_id:row.agent_id,adapter_version:builtinVersion};
+  manager.connections['qoder-cn']={installation_id:'untrusted',enabled:true};
+  manager.rows.push({agent_id:'qoder-cn',installation_id:'untrusted',entry_path:process.execPath});
+  await assert.rejects(act('connect','untrusted'),{code:'invalid_request'});
+  await act('ignore','cursor-1');
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let active=0,peak=0;
+  f.onCommand=async({op,agent_id})=>{
+    if (op!=='host.register') return;
+    peak=Math.max(peak,++active);
+    try {
+      if (agent_id==='dsh') { started.resolve(); await release.promise; }
+      if (agent_id==='hermes') throw Object.assign(Error(),{code:'authentication_required'});
+    } finally { active--; }
+  };
+  const recovering=manager.recover();
+  await started.promise;
+  assert.deepEqual([...manager.jobs.keys()],['dsh']);
+  await act('disable','qoder');
+  release.resolve();
+  await recovering;
+  assert.equal(peak,1);
+  assert.deepEqual(launches.map(l=>l.agent_id),supported.filter(id=>!['hermes','qoder','cursor'].includes(id)));
+  assert.equal(manager.errors.get('hermes-1'),'authentication_required');
+  assert.equal(f.phases.has('wait_confirmation'),false);
+  assert.ok(f.invocations.every(({method})=>['discovery.scan','adapter.verify'].includes(method)));
+  assert.ok(f.commands.every(([agent])=>supported.includes(agent)));
+  assert.equal(manager.read('connections').qoder.enabled,false);
+  assert.equal(manager.jobs.size,0);
+});
+
+test('foreground registrations share two slots and cancellation never launches a queued installation',async t=>{
+  const f=managedFixture(t);
+  await f.manager.scan();
+  const held=Promise.withResolvers(),release=Promise.withResolvers();
+  let active=0,peak=0;
+  f.onCommand=async({op})=>{
+    if (op!=='host.register') return;
+    peak=Math.max(peak,++active);
+    if (active===2) held.resolve();
+    await release.promise;
+    active--;
+  };
+  const pending=['zcode','kimi-code'].map(id=>f.act('connect',id+'-1'));
+  await held.promise;
+  const queued=f.act('connect','opencode-1');
+  const cancelled=assert.rejects(queued,{code:'cancelled'});
+  await f.act('cancel','opencode-1');
+  await cancelled;
+  const rest=additional.slice(3).map(id=>f.act('connect',id+'-1'));
+  release.resolve();
+  await Promise.all([...pending,...rest]);
+  assert.equal(peak,2);
+  assert.equal(f.manager.live.size,additional.length-1);
+  assert.equal(f.manager.jobs.size,0);
+  assert.equal(f.invocations.some(c=>c.params.agent_id==='opencode'),false);
+  for (const {agent_id,node,adapter,launch} of f.launches) {
+    assert.equal(node,process.execPath);
+    assert.equal(adapter,join(f.dir,'adapters',agent_id,'launch.mjs'));
+    assert.equal(launch.agent_id,agent_id);
+    assert.equal(launch.runtime_env,'native');
+    assert.equal(launch.installation.package_root,join(f.dir,'node_modules','@vendor',agent_id));
+    assert.equal(launch.state_dir,join(f.dir,'hosts',agent_id+'-1'));
+    assert.equal(launch.token_file,join(launch.state_dir,'access'));
+    assert.deepEqual(launch.listen,{host:'127.0.0.1',port:0});
+    assert.deepEqual(launch.workspaces,[]);
+  }
+});
+
+test('disable, re-enable and removal settle only the selected installation and preserve project data',async t=>{
+  const f=managedFixture(t,['kilo','cline']);
+  const {manager,act,slots}=f;
+  f.project=join(f.dir,'work');
+  mkdirSync(f.project);
+  await manager.scan();
+  await act('connect','kilo-1');
+  await act('connect','cline-1');
+  const other=slots.get('cline');
+  const initial=slots.get('kilo');
+  f.busy.add('kilo');
+  await assert.rejects(act('disable','kilo'),{code:'session_busy'});
+  assert.equal(slots.get('kilo'),initial);
+  f.busy.clear();
+  f.onCommand=({op})=>{
+    if (op==='host.unregister') throw Object.assign(Error(),{code:'release_pending'});
+  };
+  await assert.rejects(act('remove-adapter','kilo-1'),{code:'release_pending'});
+  assert.equal(manager.connections.kilo.enabled,true);
+  assert.deepEqual(slots.get('kilo'),initial);
+  assert.equal(slots.get('cline'),other);
+  assert.equal(f.phases.has('wait_confirmation'),false);
+  f.onCommand=undefined;
+  await act('disable','kilo');
+  assert.equal(slots.has('kilo'),false);
+  assert.equal(manager.read('connections').kilo.enabled,false);
+  assert.equal(manager.snapshot().installations[0].selected,true);
+  assert.equal(manager.snapshot().installations[0].enabled,false);
+  await manager.recover();
+  assert.equal(slots.has('kilo'),false);
+  const {workspaceId}=await act('workspace');
+  const grants=[{workspace_id:workspaceId,path:f.project,
+    read:[manager.identity],write:[manager.identity],create:[manager.identity]}];
+  assert.deepEqual(f.grants.get('cline'),grants);
+  await act('enable','kilo-1');
+  assert.notEqual(slots.get('kilo').generation,initial.generation);
+  assert.deepEqual(f.grants.get('kilo'),grants);
+  const unchanged=slots.get('cline');
+  await act('remove-adapter','kilo');
+  assert.equal(manager.read('connections').kilo,undefined);
+  assert.equal(manager.snapshot().installations[0].selected,false);
+  assert.equal(manager.updates.current('kilo'),undefined);
+  assert.equal(slots.get('cline'),unchanged);
+  assert.ok(existsSync(join(f.dir,'hosts','kilo-1')));
+  assert.ok(existsSync(f.project));
+  assert.deepEqual(manager.grants(),grants);
+  await act('remove',workspaceId);
+  assert.deepEqual(f.grants.get('cline'),[]);
+  assert.equal(manager.live.has('kilo'),false);
+  assert.ok(existsSync(f.project));
+});
+
+for (const code of ['wait_confirmation','release_pending']) {
+  test('disable preserves a withdrawn generation until its read lease clears ('+code+')',async t=>{
+    const {manager,act,slots,launches,commands,phases}=managedFixture(t,['cline']);
+    await manager.scan();
+    await act('connect','cline-1');
+    const original=slots.get('cline');
+    let busy=true;
+    const owner=manager.command;
+    manager.command=async request=>{
+      if (request.op==='host.drain' && busy) {
+        await owner(request);
+        throw Object.assign(Error(),{code:'wait_confirmation'});
+      }
+      if (request.op==='host.resume' && busy) throw Object.assign(Error(),{code});
+      return owner(request);
+    };
+    await assert.rejects(act('disable','cline'),{code:'session_busy'});
+    const withdrawn=slots.get('cline');
+    assert.deepEqual(withdrawn,{...original,state:'draining'});
+    assert.deepEqual(manager.live.get('cline'),withdrawn);
+    assert.equal(manager.snapshot().installations[0].connected,false);
+    assert.equal(manager.read('connections').cline.enabled,true);
+    await manager.recoverExits();
+    assert.deepEqual(manager.live.get('cline'),withdrawn);
+    busy=false;
+    slots.set('cline',{...withdrawn,host_ref:'cline:another-generation'});
+    await manager.recoverExits();
+    assert.equal(commands.at(-1)[1],'host.status');
+    assert.deepEqual(manager.live.get('cline'),withdrawn);
+    slots.set('cline',withdrawn);
+    if (code==='wait_confirmation') await act('enable','cline');
+    else await manager.recoverExits();
+    assert.deepEqual(manager.live.get('cline'),original);
+    assert.equal(manager.errors.has('cline-1'),false);
+    assert.equal(manager.snapshot().installations[0].connected,true);
+    assert.equal(launches.length,1);
+    assert.equal(phases.has('wait_confirmation'),false);
+    assert.equal(commands.some(([,op])=>op==='host.unregister'),false);
+    await act('disable','cline');
+    assert.equal(manager.read('connections').cline.enabled,false);
+    assert.equal(slots.size,0);
+  });
+}
+
+test('revoking access during a pending resume never republishes the old grants',async t=>{
+  const f=managedFixture(t,['hermes']);
+  const {manager,act,slots,launches}=f;
+  await manager.scan();
+  f.project=join(f.dir,'project');
+  mkdirSync(f.project);
+  const {workspaceId}=await act('workspace');
+  await act('connect','hermes-1');
+  let held=true;
+  f.onCommand=({op})=>{
+    if (held && op==='host.drain') slots.set('hermes',{...slots.get('hermes'),state:'draining'});
+    if (held && ['host.drain','host.resume','host.unregister'].includes(op))
+      throw Object.assign(Error(),{code:'wait_confirmation'});
+  };
+  await assert.rejects(act('disable','hermes'),{code:'session_busy'});
+  await act('remove',workspaceId);
+  await manager.recoverExits();
+  assert.equal(manager.live.has('hermes'),false);
+  assert.deepEqual(manager.grants(),[]);
+  held=false;
+  await manager.recoverExits();
+  assert.equal(f.commands.filter(([,op])=>op==='host.resume').length,1);
+  assert.deepEqual(launches[1].launch.workspaces,[]);
+  assert.equal(manager.live.get('hermes').state,'connected');
+});
+
+test('an aborted switch retains the replacement fence for explicit release and reconnect',async t=>{
+  const f=managedFixture(t,['kilo','cursor']);
+  const {manager,act,slots}=f;
+  f.rows.push({...f.rows[0],installation_id:'kilo-2'});
+  await manager.scan();
+  await act('connect','kilo-1');
+  await act('connect','cursor-1');
+  const original=slots.get('kilo'),other=slots.get('cursor');
+  const releases=[];
+  let busy=true;
+  f.onCommand=async request=>{
+    if (request.launch?.installation_id==='kilo-2') await act('cancel','kilo-2');
+    const slot=slots.get('kilo');
+    if (request.op==='host.unregister' && slot?.installation_id==='kilo-2') {
+      releases.push([request.host_ref,request.generation]);
+      if (busy) {
+        slots.set('kilo',{...slot,state:'releasing'});
+        throw Object.assign(Error(),{code:'release_pending'});
+      }
+    }
+  };
+  await assert.rejects(act('connect','kilo-2'),{code:'release_pending'});
+  const replacement=slots.get('kilo');
+  assert.equal(replacement.installation_id,'kilo-2');
+  assert.equal(manager.live.has('kilo'),false);
+  assert.equal(manager.read('connections').kilo.installation_id,'kilo-1');
+  assert.equal(manager.connections.kilo.generation,original.generation);
+  await assert.rejects(act('connect','kilo-1'),{code:'release_pending'});
+  const stale={...replacement,generation:replacement.generation+1};
+  slots.set('kilo',stale);
+  await assert.rejects(act('connect','kilo-1'),{code:'stale_generation'});
+  assert.equal(slots.get('kilo'),stale);
+  assert.equal(releases.length,2);
+  slots.set('kilo',replacement);
+  busy=false;
+  await act('connect','kilo-1');
+  assert.deepEqual(releases,Array(3).fill([replacement.host_ref,replacement.generation]));
+  assert.equal(slots.get('kilo').installation_id,'kilo-1');
+  assert.equal(manager.connections.kilo.generation,slots.get('kilo').generation);
+  assert.equal(manager.errors.has('kilo-2'),false);
+  assert.equal(slots.get('cursor'),other);
+  assert.deepEqual(f.launches.map(r=>r.launch.installation_id),['kilo-1','cursor-1','kilo-2','kilo-1']);
+});
+
+test('failed switch commit restores the last selection only after the replacement has exited',async t=>{
+  const f=managedFixture(t,['opencode']);
+  const {manager,act,slots,launches}=f;
+  f.rows.push({...f.rows[0],installation_id:'opencode-2'});
+  await manager.scan();
+  await act('connect','opencode-1');
+  const save=manager.save.bind(manager);
+  manager.save=(name,value)=>{
+    if (name==='connections' && value.opencode.installation_id==='opencode-2')
+      throw Object.assign(Error(),{code:'installation_io'});
+    save(name,value);
+  };
+  let pending=true;
+  f.onCommand=({op})=>{
+    if (op==='host.unregister' && slots.get('opencode')?.installation_id==='opencode-2' && pending)
+      return {state:'releasing'};
+  };
+  await assert.rejects(act('connect','opencode-2'),{code:'release_pending'});
+  await manager.recoverExits();
+  assert.equal(manager.live.size,0);
+  assert.equal(launches.length,2);
+  pending=false;
+  await manager.recoverExits();
+  await manager.recoverExits();
+  assert.equal(manager.live.get('opencode').installation_id,'opencode-1');
+  assert.equal(manager.read('connections').opencode.generation,slots.get('opencode').generation);
+  assert.deepEqual(launches.map(r=>r.launch.installation_id),['opencode-1','opencode-2','opencode-1']);
+  assert.equal(manager.jobs.size,0);
+});
+
+test('confirmed exits allow one fenced restart per activation and never replay pending work',async t=>{
+  const f=managedFixture(t,['opencode','copilot','hermes']);
+  const {manager,slots,act}=f;
+  await manager.scan();
+  for (const r of f.rows) await act('connect',r.installation_id);
+  const first=slots.get('opencode'),other=slots.get('copilot');
+  slots.set('opencode',{...first,state:'recovery_required'});
+  f.busy.add('hermes');
+  slots.delete('hermes');
+  await manager.recoverExits();
+  const second=slots.get('opencode');
+  assert.notEqual(second.generation,first.generation);
+  assert.equal(manager.read('connections').opencode.generation,second.generation);
+  assert.equal(manager.live.has('hermes'),false);
+  assert.equal(manager.errors.get('hermes-1'),'recovery_required');
+  slots.delete('opencode');
+  await manager.recoverExits();
+  await manager.recoverExits();
+  assert.equal(manager.errors.get('opencode-1'),'recovery_required');
+  assert.equal(manager.live.has('opencode'),false);
+  assert.equal(f.launches.length,4);
+  assert.equal(slots.get('copilot'),other);
+  await act('connect','opencode-1');
+  slots.delete('opencode');
+  f.onCommand=({agent_id,op})=>{
+    if (agent_id==='opencode' && op==='host.register')
+      throw Object.assign(Error(),{code:'authentication_required'});
+  };
+  await manager.recoverExits();
+  const attempts=f.commands.filter(([id,op])=>id==='opencode' && op==='host.register').length;
+  await manager.recoverExits();
+  assert.equal(manager.errors.get('opencode-1'),'authentication_required');
+  assert.equal(attempts,4);
+  assert.equal(f.commands.filter(([id,op])=>id==='opencode' && op==='host.register').length,attempts);
+  assert.equal(f.phases.has('wait_confirmation'),false);
+  assert.ok(f.commands.every(([,op])=>op.startsWith('host.')));
+  assert.ok(f.invocations.every(({method})=>['discovery.scan','adapter.verify'].includes(method)));
+});
+
+test('a stale status reply cannot tear down a replacement or undo a failed grant revocation',async t=>{
+  const f=managedFixture(t,['cursor','qoder']);
+  const {manager,act,slots}=f;
+  await manager.scan();
+  await act('connect','cursor-1');
+  await act('connect','qoder-1');
+  const waiting=Promise.withResolvers(),reply=Promise.withResolvers();
+  let first=true;
+  f.onCommand=({agent_id,op})=>{
+    if (first && agent_id==='cursor' && op==='host.status') {
+      first=false;
+      waiting.resolve();
+      return reply.promise;
+    }
+  };
+  const monitoring=manager.recoverExits();
+  await waiting.promise;
+  await act('connect','cursor-1');
+  const replacement=slots.get('cursor');
+  reply.resolve({state:'stopped'});
+  await monitoring;
+  assert.equal(manager.live.get('cursor'),replacement);
+  f.project=join(f.dir,'project');
+  mkdirSync(f.project);
+  const {workspaceId}=await act('workspace');
+  f.onCommand=({agent_id,op})=>{
+    if (op==='host.update_grants' && agent_id==='cursor')
+      throw Object.assign(Error(),{code:'wait_confirmation'});
+  };
+  await assert.rejects(act('remove',workspaceId),{code:'wait_confirmation'});
+  assert.equal(manager.live.has('cursor'),false);
+  assert.equal(manager.errors.get('cursor-1'),'recovery_required');
+  assert.deepEqual(manager.grants(),[]);
+  assert.deepEqual(f.grants.get('qoder'),[]);
+  await manager.recoverExits();
+  assert.equal(f.launches.length,3);
+});
+
+test('revalidation rejects a different agent and keeps the existing workspace boundary',async t=>{
+  const f=managedFixture(t,['qoder']);
+  const {manager,act}=f;
+  await manager.scan();
+  f.rows[0].agent_id='cursor';
+  await assert.rejects(act('connect','qoder-1'),{code:'invalid_host_binary'});
+  assert.equal(f.launches.length,0);
+  f.rows[0].agent_id='qoder';
+  for (const name of ['.codex','.claude','project']) {
+    const path=join(f.dir,name);
+    mkdirSync(path,{recursive:true});
+    f.roots.push({path,count:2});
+  }
+  await act('connect','qoder-1');
+  assert.deepEqual(manager.counts.get('qoder-1'),{workspaces:1,sessions:2});
+  await act('sync','qoder-1');
+  assert.deepEqual(manager.grants().map(g=>g.path),[join(f.dir,'project')]);
+  f.project=join(f.dir,'alias');
+  symlinkSync(join(f.dir,'.claude'),f.project,'junction');
+  await assert.rejects(act('workspace'),{code:'workspace_unavailable'});
+});
+
+test('workspace control grants distinguish session modes, permissions and interaction approvals',()=>{
+  const refs=Object.fromEntries(additional.map(id=>[id,id+':managed-instance']));
+  const targets=Object.fromEntries(additional.map(id=>[id,'project-'+id]));
+  delete targets.cursor;
+  const grants=JSON.parse(controlGrants('local-peer',refs,targets));
+  assert.equal(grants.length,additional.length-1);
+  for (const {peer,host,workspace,operations} of grants) {
+    const id=host.split(':')[0];
+    assert.equal(peer,'local-peer');
+    assert.equal(workspace,targets[id]);
+    for (const op of ['permission.list','permission.select','mode.list','mode.select',
+      'interaction.claim','interaction.read','interaction.respond','attempt.cancel'])
+      assert.ok(operations.includes(op),op);
+  }
+});
+
+test('startup waits for a staged release and an exit reuses the active version until explicit reactivation',async t=>{
+  const f=managedFixture(t,['cline']);
+  const {manager,act}=f;
+  await manager.scan();
+  manager.connections.cline={installation_id:'cline-1',enabled:true,adapter_version:builtinVersion};
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const asset={version:'2.0.0.26.1225.1',size_bytes:42,sha256:'a'.repeat(64),notes:'Upgrade'};
+  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{cline:asset}});
+  manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
+  manager.updates.download=async()=>JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
+  await act('check-updates');
+  const release=Promise.withResolvers();
+  f.onInvoke=async(method,params)=>{
+    if (method==='adapter.install') {
+      assert.deepEqual(params.asset,asset);
+      await release.promise;
+      return {adapter:join(f.dir,'adapters','cline','launch.mjs'),adapter_version:asset.version};
+    }
+  };
+  const updating=act('update','cline');
+  const recovering=manager.recover();
+  await assert.rejects(act('connect','cline-1'),{code:'session_busy'});
+  assert.equal(f.launches.length,0);
+  release.resolve();
+  await Promise.all([updating,recovering]);
+  assert.equal(manager.connections.cline.adapter_version,asset.version);
+  assert.equal(f.launches.length,1);
+  await act('rollback','cline');
+  assert.equal(manager.updates.current('cline'),builtinVersion);
+  assert.equal(f.launches.length,1);
+  f.slots.delete('cline');
+  await manager.recoverExits();
+  assert.equal(manager.connections.cline.adapter_version,asset.version);
+  assert.equal(manager.updates.current('cline'),builtinVersion);
+  assert.equal(f.launches.length,2);
+  await act('connect','cline-1');
+  assert.equal(manager.connections.cline.adapter_version,builtinVersion);
+  assert.equal(f.invocations.filter(i=>i.method==='adapter.install').length,1);
+});
+
+test('recovery never substitutes a bundled package for an unverified newer selection',async t=>{
+  const f=managedFixture(t,['zcode']);
+  await f.manager.scan();
+  f.manager.connections.zcode={installation_id:'zcode-1',enabled:true,adapter_version:'2.0.0.26.1225.1'};
+  await f.manager.recover();
+  assert.equal(f.manager.errors.get('zcode-1'),'invalid_package');
+  assert.deepEqual(f.invocations.map(i=>i.method),['discovery.scan']);
+  assert.deepEqual(f.commands,[]);
+});
+
+test('a redirected hosts directory cannot create state inside a native installation',async t=>{
+  const f=managedFixture(t,['minimax-code']);
+  await f.manager.scan();
+  const native=join(f.dir,'native');
+  mkdirSync(native);
+  symlinkSync(native,join(f.dir,'hosts'),'junction');
+  await assert.rejects(f.act('connect','minimax-code-1'),{code:'invalid_request'});
+  assert.equal(existsSync(join(native,'minimax-code-1')),false);
+  assert.equal(f.launches.length,0);
+  assert.deepEqual(f.manager.connections,{});
+});
+
+test('the first offline install verifies a signed sibling index before selection', async t => {
+  const f=managedFixture(t,['kimi-code']);
+  const {manager}=f;
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const asset={version:'0.0.2.26.1225.1',notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
+  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{'kimi-code':asset}});
+  const signature=sign(null,Buffer.from(payload),privateKey).toString('base64');
+  const envelope={payload,signature};
+  let index={payload:payload.replace('Candidate','Other'),signature}, installs=0;
+  manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
+  manager.updates.download=async()=>assert.fail('an offline import cannot fetch the index');
+  f.onInvoke=(method,params)=>{
+    if (method==='picker.adapter') return {selected:true,index};
+    if (method==='adapter.install') {
+      assert.equal(params.offline,true);
+      assert.deepEqual(params.asset,asset);
+      installs++;
+      return {adapter:join(f.dir,'adapters','kimi-code','launch.mjs'), adapter_version:asset.version};
+    }
+  };
+  await manager.scan();
+  await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
+  assert.equal(installs,0);
+  assert.equal(f.launches.length,0);
+  assert.equal(manager.read('update-kimi-code',null),null);
+  index=envelope;
+  await f.act('offline','kimi-code-1');
+  assert.equal(installs,1);
+  assert.equal(f.launches.length,1);
+  assert.deepEqual(manager.read('update-kimi-code',null),{current:envelope,previous:null});
+  assert.equal(manager.connections['kimi-code'].adapter_version,asset.version);
 });

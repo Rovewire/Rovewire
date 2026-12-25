@@ -416,7 +416,7 @@ const web = http.createServer(async (req, res) => {
       const input=await readJsonBody(req);
       try {
         const result=await manager.action(pick?{action:'workspace',agent:pick[1]}:{action:input.action,id:input.id});
-        if (pick || ['connect','offline','sync','workspace','remove'].includes(input.action)) await hub.describe();
+        if (pick || ['connect','offline','sync','workspace','remove','enable','disable','remove-adapter','rollback'].includes(input.action)) await hub.describe();
         if (pick) {
           const {workspaces}=await call('catalog.list',{host_ref:refs[pick[1]]});
           if (!workspaces.some(w=>w.workspace_id===result.workspaceId))
@@ -533,7 +533,8 @@ const web = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
         if (op === 'fork') return sendJson(res, 200, { status: 'ok', session: await hub.forkSession(sessionKey, body) });
-        if (['models', 'permissions', 'changes','pending','release','reasoning'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
+        if (['models', 'permissions', 'modes', 'changes', 'pending', 'release', 'resume', 'reasoning',
+          'rename', 'archive', 'compact'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
         if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
         if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));
         if (op === 'cancel') return sendJson(res, 200, await hub.cancelTurn(sessionKey, body));

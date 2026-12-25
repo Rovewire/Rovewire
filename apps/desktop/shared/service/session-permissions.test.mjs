@@ -27,3 +27,140 @@ for (const [host, id] of Object.entries({
       [entry,'permission.select',{scope:'session',selection:{preset_id:id}},'req',{entity_revision:'r1'}]);
   });
 }
+
+test('native execution modes have their own directory and revision, separate from permissions', async () => {
+  const current = { mode_id:'build', revision:'mode-1', source:'effective' };
+  const items = [{ id:'plan', label:'Plan', description:'Read and plan', selectable:true }];
+  const hub = new SessionHub({call:async (op, target, body) => {
+    assert.equal(op, 'mode.list');
+    assert.deepEqual(body, {});
+    return {current, items, has_more:false};
+  }});
+  const entry = { target:{}, features:new Set(['mode.list', 'mode.select']),
+    state:{ mode:current, permissions:{revision:'permission-1'} } };
+  hub.sessions.set('session', entry);
+  const choose = {action:'select', confirm:true, id:'plan', requestId:'request'};
+  assert.deepEqual((await hub.directory('session','modes',{})).result.items, items);
+  hub.write = (...args) => args;
+  assert.deepEqual(await hub.directory('session','modes',choose),
+    [entry,'mode.select',{scope:'session',mode_id:'plan'},'request',{entity_revision:'mode-1'}]);
+  await assert.rejects(hub.directory('session','modes',{...choose, confirm:false}), /invalid_request/);
+  await assert.rejects(hub.directory('session','modes',{...choose, scope:'host_default'}), /invalid_request/);
+  entry.running = true;
+  await assert.rejects(hub.directory('session','modes',choose), /session_busy/);
+  entry.running = false;
+  entry.features.clear();
+  await assert.rejects(hub.directory('session','modes',choose), /unsupported_capability/);
+});
+
+test('the current model supplies effort choices even on a later provider page', async () => {
+  const model = {revision:'a', provider_id:'first', model_id:'m', reasoning_effort:'low'};
+  const item = {provider_id:'first', model_id:'m', efforts:['low','high']};
+  const operations = {'reasoning.select':{scopes:['session']},'model.select':{scopes:['session']}};
+  const hub = new SessionHub({call:async (op, target, body) => {
+    assert.equal(op, 'model.list');
+    assert.equal(body.provider_id, model.provider_id);
+    if (body.page === 'next') return {models:[item], has_more:false};
+    return {models:[{...item, provider_id:'second', efforts:['wrong']}], has_more:true, next:'next'};
+  }});
+  const e = {target:{}, features:new Set(['model.list']), state:{model, capabilities:{operations}}};
+  hub.sessions.set('key',e);
+  assert.deepEqual((await hub.directory('key','reasoning',{})).result,
+    {current:'low', efforts:item.efforts, model:item});
+  hub.write = (...args) => args;
+  const action = {action:'select', requestId:'req', confirm:true};
+  assert.deepEqual(await hub.directory('key','reasoning',{...action,effort:'high'}),
+    [e,'reasoning.select',{scope:'session',provider_id:'first',model_id:'m',reasoning_effort:'high'},
+      'req',{entity_revision:'a'}]);
+  assert.deepEqual(await hub.directory('key','models',{...action,model:item}),
+    [e,'model.select',{scope:'session',provider_id:'first',model_id:'m'},'req',{entity_revision:'a'}]);
+  await assert.rejects(hub.directory('key','models',action), /invalid_request/);
+  await assert.rejects(hub.directory('key','reasoning',action), /invalid_request/);
+  await assert.rejects(hub.directory('key','reasoning',{action:'arbitrary'}), /invalid_request/);
+  hub.call = async () => ({models:[], has_more:true, next:'cycle'});
+  await assert.rejects(hub.directory('key','reasoning'), /stale_cursor/);
+});
+
+test('a transient failure and a new native revision invalidate the preset directory', async () => {
+  const operations = {'permission.list':{enabled:true}};
+  let current = {revision:'one', preset_id:'native-1', live:true};
+  let attempts = 0;
+  const hub = new SessionHub({call:async (op, target, body) => {
+    if (op === 'state.read') return {profile_epoch:'v', state:'idle', controls:{},
+      permissions:current, capabilities:{profile_epoch:'v', operations}, pending_interactions_summary:{count:0}};
+    if (op === 'history.page') return {records:[]};
+    assert.equal(op, 'permission.list');
+    if (++attempts === 1) throw Error('unavailable');
+    if (body.page === 'p') return {current,items:[{id:current.preset_id,selectable:true}],has_more:false};
+    return {current,items:[{id:'managed',selectable:false}],has_more:true,next:'p'};
+  }});
+  const e = {target:{},generation:0};
+  hub.sessions.set('key', e);
+  await hub.read(e);
+  assert.equal(e.presets, undefined);
+  await hub.read(e);
+  assert.deepEqual(e.presets,[{id:'managed',selectable:false},{id:'native-1',selectable:true}]);
+  await hub.read(e);
+  assert.equal(attempts,3);
+  current = {revision:'two',preset_id:'native-2', live:true};
+  await hub.read(e);
+  assert.equal(e.presets[1].id,'native-2');
+  assert.equal(attempts,5);
+  operations['permission.list'].enabled = false;
+  await hub.read(e);
+  assert.equal(e.presets,undefined);
+  assert.equal(attempts,5);
+});
+
+test('a binding that learns new capabilities refreshes discovery before creating the next session', async () => {
+  const host_ref = 'kimi-code:managed-test';
+  const hub = new SessionHub({refs:{'kimi-code':host_ref},call:async (op, target, body, requestId, match) => {
+    if (op === 'host.describe') return {hosts:[{host_ref,profile_epoch:'learned'}],failures:[]};
+    assert.equal(op,'session.create');
+    assert.equal(match.profile_epoch,'learned');
+    return {binding_id:'new', session:{}, manifest:{operations:{},profile_epoch:'writer'}};
+  }});
+  hub.manifests.set(host_ref,{host_ref,profile_epoch:'initial'});
+  hub.register({host_ref}, {binding_id:'read', session:{}, manifest:{operations:{}, profile_epoch:'reader'}});
+  hub.syncSession = async () => {};
+  hub.snapshot = e => e.key;
+  assert.equal(await hub.createSession({host:'kimi-code',workspaceId:'a',requestId:'req'}),'new');
+  assert.equal(hub.manifests.get(host_ref).profile_epoch,'learned');
+});
+
+test('session management forwards only the advertised operation with the native title and head', async () => {
+  const received = [];
+  const hub = new SessionHub({call:async (op,target,body,id,match) => {
+    received.push({op,body,id,match});
+    return {receipt:{state:'completed'}, ...(op === 'session.rename' && {title:'Stored title'})};
+  }});
+  const e = {key:'w',hostRef:'a',workspaceId:'p',nativeHandle:'n',target:{}, mode:'continue',
+    state:{head:'first',profile_epoch:'v1'},title:'original',
+    features:new Set(['session.rename','session.resume','session.archive','context.compact'])};
+  const reader = {...e,mode:'read',key:'r'};
+  hub.sessions.set(e.key,e);
+  hub.sessions.set(reader.key,reader);
+  hub.syncSession = async () => {};
+  hub.snapshot = entry => ({title:entry.title});
+  hub.hint = () => {};
+  const opts = {requestId:'1',confirm:true};
+  const rename = await hub.directory('w','rename',{...opts,title:'Stored title '});
+  assert.equal(rename.snapshot.title,'Stored title');
+  assert.equal(reader.title,'Stored title');
+  await hub.directory('w','compact',{...opts,requestId:'2',instructions:'Keep TODOs.'});
+  await hub.directory('w','archive',{...opts,requestId:'3',archived:false});
+  await hub.directory('w','resume',{requestId:'4'});
+  const match={profile_epoch:'v1'};
+  assert.deepEqual(received,[
+    {op:'session.rename',body:{title:'Stored title '},id:'1',match},
+    {op:'context.compact',body:{instructions:'Keep TODOs.'},id:'2',match:{...match,head:'first'}},
+    {op:'session.archive',body:{archived:false},id:'3',match},
+    {op:'session.resume',body:{},id:'4',match},
+  ]);
+  await assert.rejects(hub.directory('r','rename',{...opts,title:'Title'}),/unsupported_capability/);
+  await assert.rejects(hub.directory('w','archive',{...opts,archived:'yes'}),/invalid_request/);
+  await assert.rejects(hub.directory('w','compact',{...opts,confirm:false}),/invalid_request/);
+  e.features.delete('session.archive');
+  await assert.rejects(hub.directory('w','archive',{...opts,archived:true}),/unsupported_capability/);
+  assert.equal(received.length,4);
+});

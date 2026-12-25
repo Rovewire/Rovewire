@@ -167,6 +167,7 @@ export function renderHistoryRecords(records) {
 
 export class SessionHub {
   #reserved = 0;
+  #refreshHosts = new Set();
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
@@ -176,6 +177,7 @@ export class SessionHub {
 
   async describe() {
     const {hosts, failures} = await this.call('host.describe', {});
+    this.#refreshHosts.clear();
     this.manifests = new Map(hosts.map(h => [h.host_ref, h]));
     this.failures = failures;
   }
@@ -281,6 +283,10 @@ export class SessionHub {
   register(target, opened) {
     const host = Object.keys(this.refs).find(h => this.refs[h] === target.host_ref);
     if (!host) fail('grant_denied');
+    // A new CLI can report its first model or preset directory during open.
+    // Its binding manifest is scoped to one grant and cannot be reused for discovery.
+    if (opened.manifest.profile_epoch !== this.manifests.get(target.host_ref)?.profile_epoch)
+      this.#refreshHosts.add(target.host_ref);
     const key = opened.binding_id;
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
@@ -295,6 +301,7 @@ export class SessionHub {
 
   async open({host, workspaceId, requestId}, op, body) {
     const host_ref = this.refs[host];
+    if (this.#refreshHosts.has(host_ref)) await this.describe();
     const manifest = this.manifests.get(host_ref);
     if (!manifest || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
@@ -345,10 +352,22 @@ export class SessionHub {
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
-    if (features.has('permission.list') && state.permissions && !e.presets && e.mode !== 'read') {
-      // A catalog failure must not prevent opening history. The shield retries on demand.
-      try { e.presets = (await this.call('permission.list', e.target, {})).items; }
-      catch { e.presets = []; }
+    if (e.state && e.state.profile_epoch !== state.profile_epoch) this.#refreshHosts.add(e.hostRef);
+    const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
+    if (!canList || e.presetRevision !== state.permissions.revision ||
+        e.state?.profile_epoch !== state.profile_epoch) {
+      e.presets = undefined;
+      e.presetRevision = undefined;
+    }
+    if (canList && !e.presets) {
+      // Keep history usable during a transient directory failure. A later read can retry.
+      try {
+        const {current, items} = await this.permissionCatalog(e);
+        if (current.revision === state.permissions.revision) {
+          e.presets = items;
+          e.presetRevision = current.revision;
+        }
+      } catch {}
     }
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
@@ -404,6 +423,7 @@ export class SessionHub {
       scopeEffect:ops['model.select'].scopes[0], model:s.model && {...s.model, provider:s.model.provider_id},
       thinkingLevel:s.model?.thinking_level ?? s.model?.reasoning_effort,
       permissions:permissionView(s.permissions, e.presets ?? s.permissions?.items),
+      executionMode:s.mode, plan:s.plan,
       queue:(q?.items ?? []).map(i => ({...i, id:i.queue_id, text:i.content?.map(p => p.text).join('')})),
       queueStatus:q?.status, queueRevision:q?.queue_revision, expiredQueue:q?.expired_queue ?? [],
       summary:s.pending_interactions_summary, pendingKinds:s.pending_interactions_summary.kinds, pending:e.pending,
@@ -421,6 +441,12 @@ export class SessionHub {
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
     if (result.receipt?.state === 'accepted' && op.endsWith('.select')) {
       e.intent = {head:e.state.head, epoch:e.state.profile_epoch};
+    }
+    if (op === 'session.rename' && typeof result.title === 'string') {
+      for (const entry of this.sessions.values()) {
+        if (entry.hostRef === e.hostRef && entry.workspaceId === e.workspaceId &&
+            entry.nativeHandle === e.nativeHandle) entry.title = result.title;
+      }
     }
     if (op === 'session.release' && e.intent) {
       e.intent = null;
@@ -494,7 +520,38 @@ export class SessionHub {
     return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:e.state.head});
   }
 
-  async directory(key, op, body) {
+  async permissionCatalog(e) {
+    const first = await this.call('permission.list', e.target, {});
+    const items = [...first.items], seen = new Set();
+    let page = first;
+    while (page.has_more) {
+      if (!page.next || seen.has(page.next)) fail('stale_cursor');
+      seen.add(page.next);
+      page = await this.call('permission.list', e.target, {page:page.next});
+      if (page.current.revision !== first.current.revision) fail('stale_revision');
+      items.push(...page.items);
+    }
+    return {current:first.current, items};
+  }
+
+  async reasoningCatalog(e) {
+    // R3 publishes effort options on the current entry in model.list.
+    const model = e.state.model;
+    if (!model?.model_id || !model.provider_id || !e.features.has('model.list')) fail('unsupported_capability');
+    const seen = new Set();
+    let page;
+    do {
+      const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
+      const selected = data.models.find(item => item.provider_id === model.provider_id && item.model_id === model.model_id);
+      if (selected) return {current:model.thinking_level ?? model.reasoning_effort, efforts:selected.efforts, model:selected};
+      if (!data.has_more) fail('model_unavailable');
+      page = data.next;
+      if (!page || seen.has(page)) fail('stale_cursor');
+      seen.add(page);
+    } while (true);
+  }
+
+  async directory(key, op, body = {}) {
     const e = this.requireSession(key), s = e.state;
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
@@ -505,7 +562,22 @@ export class SessionHub {
       e.pending = data.pending;
       return {snapshot:this.snapshot(e)};
     }
-    if (op === 'release') return this.write(e, 'session.release', {}, body.requestId);
+    if (op === 'release' || op === 'resume') return this.write(e, 'session.'+op, {}, body.requestId);
+    if (op === 'rename' || op === 'archive' || op === 'compact') {
+      if (e.running) fail('session_busy');
+      if (body.confirm !== true || !body.requestId) fail('invalid_request');
+      if (op === 'rename') {
+        if (typeof body.title !== 'string' || !body.title.trim()) fail('invalid_request');
+        return this.write(e,'session.rename',{title:body.title},body.requestId);
+      }
+      if (op === 'archive') {
+        if (typeof body.archived !== 'boolean') fail('invalid_request');
+        return this.write(e,'session.archive',{archived:body.archived},body.requestId);
+      }
+      if (body.instructions !== undefined && typeof body.instructions !== 'string') fail('invalid_request');
+      return this.write(e,'context.compact',body.instructions === undefined ? {} : {instructions:body.instructions},
+        body.requestId,{head:s.head});
+    }
     if (op === 'changes') {
       const turn_id = String(body.seq);
       if (body.action === 'summary') {
@@ -520,22 +592,57 @@ export class SessionHub {
       const data = await this.call('changes.diff', e.target, {turn_id, file_id, change_id:summary.change_id});
       return {result:{value:{...data, data}}};
     }
+    if (body.action !== undefined && !['catalog', 'list', 'select'].includes(body.action)) fail('invalid_request');
+    if (op === 'modes') {
+      if (!e.features.has('mode.list')) fail('unsupported_capability');
+      if (body.action !== 'select') {
+        return {result:await this.call('mode.list', e.target, body.page ? {page:body.page} : {})};
+      }
+      if (e.running) fail('session_busy');
+      if (!s.mode || !e.features.has('mode.select')) fail('unsupported_capability');
+      if (body.confirm !== true || !body.requestId || typeof body.id !== 'string' || !body.id ||
+          (body.scope !== undefined && body.scope !== 'session')) fail('invalid_request');
+      return this.write(e, 'mode.select', {scope:'session', mode_id:body.id}, body.requestId,
+        {entity_revision:s.mode.revision});
+    }
     const name = {models:'model', permissions:'permission', reasoning:'reasoning'}[op];
     if (!name) fail('invalid_request');
     if (body.action === 'select') {
       if (e.running) fail('session_busy');
-      if (!body.confirm || !body.requestId) fail('invalid_request');
-      const scope = body.scope || s.capabilities.operations[name+'.select'].scopes[0];
-      const input = name === 'permission' ? {selection:{preset_id:body.id}} :
-        {provider_id:body.model.provider, model_id:body.model.model_id,
-          ...(name === 'reasoning' && {[s.model?.thinking_level != null ? 'thinking_level' : 'reasoning_effort']:body.effort})};
+      if (body.confirm !== true || !body.requestId) fail('invalid_request');
+      const scopes = s.capabilities.operations[name+'.select']?.scopes;
       const entity_revision = (name === 'permission' ? s.permissions : s.model)?.revision;
+      if (!scopes?.length || !entity_revision) fail('unsupported_capability');
+      const scope = body.scope ?? scopes[0];
+      if (!scopes.includes(scope)) fail('unsupported_semantics');
+      const validId = id => typeof id === 'string' && id.length > 0;
+      let input;
+      if (name === 'permission') {
+        if (!validId(body.id)) fail('invalid_request');
+        input = {selection:{preset_id:body.id}};
+      } else {
+        const model = body.model ?? (name === 'reasoning' ? s.model : undefined);
+        const provider_id = model?.provider_id ?? model?.provider, model_id = model?.model_id;
+        if (!validId(provider_id) || !validId(model_id)) fail('invalid_request');
+        input = {provider_id, model_id};
+        if (name === 'reasoning') {
+          if (!validId(body.effort)) fail('invalid_request');
+          input[s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
+        }
+      }
       return this.write(e, name+'.select', {scope,...input}, body.requestId, {entity_revision});
     }
-    const data = await this.call(name+'.list', e.target, body.page ? {page:body.page} : {});
-    if (op === 'models') return {result:{...data, models:data.models.map(m =>
-      ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
-    e.presets = data.items;
+    if (op === 'reasoning') return {result:await this.reasoningCatalog(e)};
+    if (op === 'models') {
+      const data = await this.call('model.list', e.target, body.page ? {page:body.page} : {});
+      return {result:{...data, models:data.models.map(m =>
+        ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
+    }
+    const data = await this.permissionCatalog(e);
+    if (data.current.revision === s.permissions?.revision) {
+      e.presets = data.items;
+      e.presetRevision = data.current.revision;
+    }
     return {result:{value:permissionView(data.current, data.items)}};
   }
 
