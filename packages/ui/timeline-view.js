@@ -657,6 +657,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   let stickyBottom = true;
   let restorePosition;
   let lastScrollTop = 0;
+  let indexFrame;
   let reading, columnWidth;
   const stepPages = new Map();
 
@@ -730,7 +731,16 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     stickyBottom = distance < 48;
     if (stickyBottom) reading = null;
     else if ((moved && !resized) || !reading?.node.isConnected) reading = readingBlock(scrollEl, column, reading?.node);
-    turnNavigation.sync(reading?.node);
+    // During a large jump, the scroll event and the page observer can
+    // both move the reading line. The rail needs only the final position.
+    if (moved && historyWindow.paged && typeof requestAnimationFrame === 'function') {
+      indexFrame ??= requestAnimationFrame(() => {
+        indexFrame = undefined;
+        turnNavigation.sync(reading?.node);
+      });
+    } else if (indexFrame == null) {
+      turnNavigation.sync(reading?.node);
+    }
     if (backToBottomEl.inert !== stickyBottom) {
       backToBottomEl.inert = stickyBottom;
       backToBottomEl.classList.toggle('is-visible', !stickyBottom);
@@ -1579,6 +1589,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
 
   function disconnect() {
     rememberPosition();
+    if (indexFrame != null) cancelAnimationFrame(indexFrame);
     timelineObserver.disconnect();
     historyWindow.disconnect();
   }

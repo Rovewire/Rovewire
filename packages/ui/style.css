@@ -1595,6 +1595,7 @@ button.media-tile.is-video { cursor: pointer; }
 }
 .turn-mark {
   position: absolute;
+  contain: strict;
   inset-inline: 0;
   top: calc(var(--mark-index) * var(--mark-step));
   height: var(--mark-step);
@@ -1618,6 +1619,10 @@ button.media-tile.is-video { cursor: pointer; }
   opacity: .48;
   transform-origin: right;
   transform: scaleX(.5);
+}
+/* Scrolling can pass several turns per frame. Only animate the marks
+   when the user is interacting with the index itself. */
+.turn-index:is(:hover, :focus-within) .turn-mark::before {
   transition: transform var(--dur-tier1-in) var(--ease-tier1), opacity var(--dur-tier1-in) var(--ease-tier1);
 }
 .turn-mark:is(:hover, :focus-visible)::before { transform: scaleX(.9); opacity: 1; }
