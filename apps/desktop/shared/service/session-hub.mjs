@@ -185,6 +185,7 @@ export function renderHistoryRecords(records) {
 
 export class SessionHub {
   #reserved = 0;
+  #titleRevision = 0;
   #refreshHosts = new Set();
   sessions = new Map();
   clients = new Map();
@@ -215,14 +216,17 @@ export class SessionHub {
       capability:'host_session_v1_r3'};
   }
 
-  #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false) {
+  #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false, revision = ++this.#titleRevision) {
     if (!nativeHandle) return;
     let first;
     for (const entry of this.sessions.values()) {
       if (entry.hostRef !== hostRef || entry.workspaceId !== workspaceId || entry.nativeHandle !== nativeHandle) continue;
       first ??= entry;
       if (persisted) entry.persisted = true;
-      if (typeof title === 'string' && title && title !== entry.title) {
+      // A catalog response can race a completed rename, resume or rebind.
+      if (revision < (entry.titleRevision ?? 0) || typeof title !== 'string' || !title) continue;
+      entry.titleRevision = revision;
+      if (title !== entry.title) {
         entry.title = title;
         this.hint(entry);
       }
@@ -238,6 +242,7 @@ export class SessionHub {
       const m = this.manifests.get(hostRef);
       if (!m) { hosts[host] = {state:'offline'}; continue; }
       try {
+        const revision = ++this.#titleRevision;
         const data = await this.call('catalog.list', {host_ref:hostRef}, {
           ...(page && {page}), ...(query && {query}), limit,
           ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
@@ -249,10 +254,10 @@ export class SessionHub {
           label:this.labels[host]?.cli ? `${w.label || w.workspace_id} · ${label}` : w.label,
           canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
         for (const item of data.sessions) {
-          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, item.title, true);
+          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, item.title, true, revision);
           const pending = item.pending_interactions_summary;
           sessions.push({host, hostRef, workspaceId:item.workspace_id, nativeHandle:item.native_handle,
-            title:item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
+            title:e?.title ?? item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
             lastActivity:Number(item.updated_at || 0)});
@@ -347,7 +352,7 @@ export class SessionHub {
       opened.session.title, opened.persisted);
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
-      title:opened.session.title || "新会话", nativeHandle:opened.session.native_handle, persisted:opened.persisted,
+      title:opened.session.title || "新会话", titleRevision:this.#titleRevision, nativeHandle:opened.session.native_handle, persisted:opened.persisted,
       forkedFrom:opened.session.forked_from ?? null,
       target:{binding_id:key, session_id:opened.session_id}, features:enabled(opened.manifest), pending:[],
       changes:new Map(), generation:0};
@@ -540,8 +545,10 @@ export class SessionHub {
       // Preserve their observed state and track only acknowledged choices.
       e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
     }
-    if (op === 'session.rename' && typeof result.title === 'string') {
-      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.title);
+    if (op === 'session.rename') this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.title);
+    if (op === 'session.resume' && e.nativeHandle && result.session?.native_handle === e.nativeHandle &&
+        result.session.workspace_id === e.workspaceId) {
+      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.session.title);
     }
     if (op === 'session.release' && e.intent) {
       e.intent = null;

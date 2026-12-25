@@ -165,6 +165,39 @@ test('session management forwards only the advertised operation with the native 
   assert.equal(received.length,4);
 });
 
+test('an old catalog cannot undo a rename and resume refreshes only the same native title', async () => {
+  const request = Promise.withResolvers(), reply = Promise.withResolvers();
+  let resumed = {workspace_id:'p',native_handle:'n',title:'Native title'};
+  const hub = new SessionHub({refs:{agent:'a'},call:async op => {
+    if (op === 'host.describe') return {hosts:[{host_ref:'a',operations:{'session.create':{enabled:true}}}]};
+    if (op === 'catalog.list') { request.resolve(); return reply.promise; }
+    if (op === 'session.rename') return {receipt:{state:'completed'},title:'Renamed'};
+    assert.equal(op,'session.resume');
+    return {receipt:{state:'completed'},session:resumed};
+  }});
+  const writer = {key:'w',hostRef:'a',workspaceId:'p',nativeHandle:'n',target:{},mode:'continue',
+    state:{head:'first',profile_epoch:'v1'},title:'Old',features:new Set(['session.rename','session.resume'])};
+  const reader = {...writer,key:'r',mode:'read'};
+  hub.sessions.set('w',writer);
+  hub.sessions.set('r',reader);
+  hub.syncSession = async () => {};
+  hub.snapshot = e => ({title:e.title});
+  hub.hint = () => {};
+  const reading = hub.catalog();
+  await request.promise;
+  await hub.directory('w','rename',{confirm:true,requestId:'1',title:'Renamed'});
+  reply.resolve({workspaces:[],sessions:[{native_handle:'n',workspace_id:'p',title:'Old',
+    pending_interactions_summary:{count:0}}]});
+  assert.equal((await reading).sessions[0].title,'Renamed');
+  assert.equal(reader.title,'Renamed');
+  const updated = await hub.directory('w','resume',{requestId:'2'});
+  assert.equal(updated.snapshot.title,'Native title');
+  assert.equal(reader.title,'Native title');
+  resumed = {...resumed,workspace_id:'other',title:'Unrelated'};
+  await hub.directory('w','resume',{requestId:'3'});
+  assert.equal(writer.title,'Native title');
+});
+
 function pendingFixture({explicit = false} = {}) {
   const operations = {'message.submit':{},'model.select':{scopes:[]},'interaction.claim':{enabled:explicit},
     'interaction.respond':{enabled:true},'interaction.read':{enabled:true}};
