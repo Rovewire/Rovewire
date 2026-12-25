@@ -13,7 +13,10 @@ The original reference workflow is a remote project test run. One peer offers it
 
 The Windows app checks the [latest signed index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json) on first connection.
 It verifies the selected archive before starting the adapter. If the index is unavailable,
-retry or import the matching official ZIP offline. Later updates require an explicit request.
+retry or import the matching official ZIP offline. If the desktop build does
+not include that adapter in its catalog, place the signed `index.json` from
+the same release beside the ZIP before selecting it. Later updates require
+an explicit request.
 
 ## Current status
 

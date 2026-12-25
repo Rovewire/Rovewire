@@ -16,7 +16,20 @@ Call `host.describe` and inspect `failures` even when `hosts` is nonempty. Selec
 
 Control directories and pending question details require a `continue` binding and workspace write access, even for list and read calls. A `read` binding or loss of write access leaves authorized history and summary reads available. The Gateway omits unauthorized `model`, `mode`, `permissions` and `pending` fields from `state.read` and `state.wait`. Requesting their state keys explicitly cannot bypass the corresponding directory or interaction grant. Revoking read access closes the workspace route for that peer.
 
-Managed activity and cooling describe execution owned by this instance. Release is possible only after work, interactions and queues settle. A successful handoff requires process exit evidence. External locks are read-only. Unknown occupancy permits explicit revalidation. Never infer an interruption from a cold read. Detached idle still requires continuation authority.
+Managed activity and cooling describe execution owned by this instance.
+Automatic retirement waits for work, interactions and queues to settle.
+A nonblocking Kimi background form may remain open between turns. The
+owning peer can send a follow-up or explicitly release the idle session,
+which closes the form. A successful handoff requires process exit evidence.
+External locks are read-only. Unknown occupancy permits explicit revalidation.
+Never infer an interruption from a cold read. Detached idle still requires
+continuation authority.
+
+Discovery presents the capabilities observed for the installation. A bound
+session can expose a narrower set based on its current native configuration.
+Read the manifest again when a selector changes. The write precondition uses
+the discovery epoch under the binding's grants. A mode selection only changes
+the permission revision if the agent also changes its permission state.
 
 ## Native controls and scope
 
