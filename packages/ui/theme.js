@@ -32,10 +32,12 @@ const fonts = {
   sans: '"Inter", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
   serif: 'Georgia, "Noto Serif SC", "Songti SC", SimSun, serif',
 };
+// An unqualified monospace fallback can select a bitmap CJK font on Windows.
+const systemMono = 'ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", monospace';
 const monoFonts = {
-  system: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-  jetbrains: '"JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace',
-  cascadia: '"Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace',
+  system: systemMono,
+  jetbrains: '"JetBrains Mono", ' + systemMono,
+  cascadia: '"Cascadia Code", ' + systemMono,
 };
 export const modes = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
 export const themeOptions = {
@@ -50,7 +52,7 @@ export const themeOptions = {
 };
 
 export const defaultAppearance = {
-  preset: 'glacier', contrast: 'system', font: 'system', monoFont: 'jetbrains',
+  preset: 'glacier', contrast: 'system', font: 'system', monoFont: 'system',
   size: 15, density: 'normal', width: 768, motion: 'normal', reduced: false,
   light: {}, dark: {},
 };

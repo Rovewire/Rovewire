@@ -411,6 +411,9 @@ test('summary-only files never open a spinner, and absent or truncated data is n
   render();
   assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 0 }), true);
   assert.ok(root.querySelector('.file-changes-item-btn').disabled);
+  assert.equal(root.querySelector('.file-changes-item-btn').getAttribute('title'), 'src/index.js');
+  assert.equal(root.querySelector('.file-changes-short').textContent, 'index.js');
+  assert.equal(root.querySelector('.file-changes-subpath').textContent, 'src/');
   assert.match(root.textContent, /仅提供摘要/);
   assert.doesNotMatch(root.textContent, /正在加载|\+0/);
   session.features.push('changes.diff');

@@ -14,7 +14,7 @@ import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } 
 
 function renderDiffBlock(diffText) {
   const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
-  const result = el('div', { class: 'diff-code-view' });
+  const content = el('div', { class: 'diff-code-lines' });
   const tone = line => /^(?:\+\+\+|---)(?:\s|$)/.test(line) ? ' is-meta' : line.startsWith('@@') ? ' is-hunk'
     : line.startsWith('+') ? ' is-add' : line.startsWith('-') ? ' is-del' : '';
   for (let start = 0; start < lines.length;) {
@@ -27,10 +27,10 @@ function renderDiffBlock(diffText) {
       chunk.classList.add('is-chunk');
       chunk.style.setProperty('--line-count', end - start);
     }
-    result.append(chunk);
+    content.append(chunk);
     start = end;
   }
-  return result;
+  return el('div', { class: 'diff-code-view' }, content);
 }
 
 function formatHunksAsUnifiedDiff(diffData) {
@@ -993,9 +993,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       // A refreshed summary can reuse an index for a different file. An
       // expansion preference alone must never start or imply a new request.
       const diffOpen = !reason && !!diffEntry && !!store.expandedChangeFiles.get(fileKey);
-      const displayPath = f.display || f.path || '未提供路径';
+      const displayPath = String(f.display || f.path || '未提供路径');
       const shortName = displayPath.split(/[\\/]/).pop() || displayPath;
-      const showSubPath = displayPath !== shortName;
+      const directory = displayPath.slice(0, -shortName.length);
 
       let diffPanel = null;
       if (diffOpen) {
@@ -1021,6 +1021,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           'button',
           {
             class: `file-changes-item-btn${diffOpen ? ' is-open' : ''}`,
+            title: displayPath,
             type: 'button',
             disabled: !!reason,
             'aria-expanded': reason ? null : String(diffOpen),
@@ -1031,8 +1032,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
             'span',
             { class: 'file-changes-name-group' },
             !reason && chevronIcon(11, diffOpen ? 'is-open' : ''),
-            el('span', { class: 'file-changes-short', text: shortName }),
-            showSubPath ? el('span', { class: 'file-changes-subpath', text: displayPath }) : null
+            el('bdi', { class: 'file-changes-short', text: shortName }),
+            directory ? el('bdi', { class: 'file-changes-subpath', text: directory }) : null
           ),
           reason ? el('span', { class: 'file-changes-meta', text: reason }) : changeCounts(f)
         ),

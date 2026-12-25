@@ -8,7 +8,7 @@
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", monospace;
 
   /* Keep the family and weight set small. Each additional variation of a
      large CJK face can require a fresh font instance on first layout. */
@@ -19,6 +19,8 @@
   --dur-page: 260ms;
   --ui-text: 14px;
   --ui-caption: 12px;
+  --ui-small: max(12px, var(--body-text) - 2px);
+  --code-text: max(12px, var(--body-text) - 2.5px);
   --ui-heading: 16px;
   --menu-row: 32px;
 
@@ -1094,7 +1096,6 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   position: absolute;
   inset: 0;
   overflow-y: auto;
-  padding-block: 18px 26px;
   scrollbar-width: thin;
 }
 @container stage (width < 680px) {
@@ -1107,6 +1108,8 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   .timeline-region .turn-mark[aria-current]::before { width: 12px; }
 }
 .timeline-column {
+  /* Keep the scrollport flush with sticky code headers. */
+  padding-block: 18px 26px;
   /* Anchor both edges to the chat pane. A classic scrollbar takes space
      from the end gutter, leaving the text and composer aligned. */
   width: min(var(--reading-width), 100cqw - 2 * var(--gutter));
@@ -1194,7 +1197,8 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   font-size: var(--body-text);
   line-height: 1.65;
   white-space: pre-wrap;
-  word-break: break-word;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 
 /* Formal Assistant Prose (High contrast, NEVER collapsed, NEVER reordered) */
@@ -1395,7 +1399,7 @@ button.media-tile.is-video { cursor: pointer; }
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: max(12px, calc(var(--ui-text) - 1px));
+  font-size: var(--ui-small);
   font-weight: 400;
   cursor: pointer;
 }
@@ -1428,7 +1432,7 @@ button.media-tile.is-video { cursor: pointer; }
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--ui-small);
   line-height: 1.45;
   text-align: left;
 }
@@ -1462,11 +1466,11 @@ button.media-tile.is-video { cursor: pointer; }
   font-variant-numeric: tabular-nums;
 }
 .process-step-note {
-  font-size: 12px;
+  font-size: var(--ui-caption);
   color: var(--text-muted);
 }
 .process-step-status {
-  font-size: 11.5px;
+  font-size: var(--ui-caption);
   margin-left: 4px;
 }
 .process-step-status.is-error { color: var(--danger); }
@@ -1492,7 +1496,7 @@ button.media-tile.is-video { cursor: pointer; }
   justify-content: space-between;
   padding: 6px 12px;
   border-bottom: 1px solid var(--shell-border);
-  font-size: 11px;
+  font-size: var(--ui-caption);
   font-weight: var(--weight-label);
   color: var(--shell-muted);
 }
@@ -1500,7 +1504,7 @@ button.media-tile.is-video { cursor: pointer; }
   margin: 0;
   padding: 10px 12px;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--code-text);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1511,7 +1515,7 @@ button.media-tile.is-video { cursor: pointer; }
   display: flex;
   justify-content: flex-end;
   padding: 5px 12px 7px;
-  font-size: 11px;
+  font-size: var(--ui-caption);
 }
 .step-detail-status.is-done { color: var(--good); }
 .step-detail-status.is-error { color: var(--danger); }
@@ -1523,12 +1527,12 @@ button.media-tile.is-video { cursor: pointer; }
   align-items: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--ui-small);
   padding: 4px 0;
 }
 .live-thinking-text {
   padding-left: 20px;
-  font-size: 12.5px;
+  font-size: var(--code-text);
   color: var(--text-muted);
   white-space: pre-wrap;
 }
@@ -1658,12 +1662,13 @@ button.media-tile.is-video { cursor: pointer; }
   margin: 16px 0 8px;
   font-weight: var(--weight-heading);
   line-height: 1.35;
+  text-wrap: balance;
   color: var(--text-primary);
 }
-.md-h1 { font-size: 21px; }
-.md-h2 { font-size: 19px; }
-.md-h3 { font-size: 17px; }
-.md-h4, .md-h5, .md-h6 { font-size: 16px; }
+.md-h1 { font-size: 1.4em; }
+.md-h2 { font-size: 1.267em; }
+.md-h3 { font-size: 1.133em; }
+.md-h4, .md-h5, .md-h6 { font-size: 1.067em; }
 
 .md-list {
   margin: 0 0 10px;
@@ -1751,7 +1756,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--ui-caption);
   color: var(--text-muted);
   text-transform: lowercase;
 }
@@ -1759,7 +1764,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   flex: none;
   height: 24px;
   padding: 0 7px;
-  font-size: 11.5px;
+  font-size: var(--ui-caption);
 }
 .md-copy-btn.copied {
   color: var(--good);
@@ -1769,14 +1774,23 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 11px 13px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--code-text);
   line-height: 1.55;
   color: var(--text-primary);
 }
 
+.md-code-pre code { font: inherit; }
+:is(pre, code, .diff-code-view) { font-variant-ligatures: none; }
 .md-code-source, .md-code-lines { display: block; }
+/* Paint containment clips overflowing text. Each visible chunk must supply its
+   actual line width to the horizontal scroller, including the ends of diffs. */
+.md-code-lines, .diff-line {
+  min-width: 100%;
+  width: max-content;
+}
 .md-code-lines, .diff-line.is-chunk {
   content-visibility: auto;
+  contain-intrinsic-inline-size: auto 0px;
   contain-intrinsic-block-size: auto calc(var(--line-count) * 1lh);
 }
 .md-token-keyword { color: var(--accent-bright); }
@@ -1794,15 +1808,20 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .md-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  word-break: normal;
+  font-size: var(--ui-small);
 }
 .md-table th,
 .md-table td {
+  min-width: 5em;
   padding: 7px 11px;
+  vertical-align: top;
   text-align: left;
   border-bottom: 1px solid var(--border-l1);
 }
+.md-table tr:has(> :nth-child(5)) > * { min-width: 6.5em; }
 .md-table th {
+  white-space: nowrap;
   background: var(--surface-l1);
   font-weight: var(--weight-heading);
   color: var(--text-primary);
@@ -1817,13 +1836,13 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: var(--surface-l2);
   border: 1px solid var(--border-l2);
   padding: 8px 12px;
-  font-size: 12.5px;
+  font-size: var(--code-text);
 }
 .file-changes-diff {
   display: inline-flex;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--ui-caption);
 }
 .diff-add { color: var(--good); }
 .diff-del { color: var(--danger); }
@@ -2717,7 +2736,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   .mobile-notice {
     display: block;
   }
-  .timeline-scroll {
+  .timeline-column {
     padding-block: 18px 20px;
   }
   .composer-dock {
@@ -2972,11 +2991,15 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .diff-code-view {
   padding: 8px 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--ui-caption);
   line-height: 1.5;
   overflow-x: auto;
   max-height: 280px;
   overflow-y: auto;
+}
+.diff-code-lines {
+  min-width: 100%;
+  width: max-content;
 }
 .diff-line {
   padding: 0 12px;
@@ -3009,7 +3032,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ui-caption);
 }
 .file-changes-toggle {
   width: 100%;
@@ -3021,7 +3044,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: var(--code-text);
   font-weight: var(--weight-label);
   cursor: pointer;
   text-align: left;
@@ -3059,16 +3082,21 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   min-width: 0;
   flex: 1;
 }
+.file-changes-name-group svg, .file-changes-diff { flex: none; }
 .file-changes-short {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: calc(100% - 18px);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--ui-caption);
   font-weight: var(--weight-label);
   color: var(--text-primary);
   white-space: nowrap;
 }
 .file-changes-subpath {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--ui-caption);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3076,7 +3104,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .file-changes-meta {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--ui-caption);
   color: var(--text-muted);
 }
 .file-diff-wrap {
@@ -3093,7 +3121,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-radius: var(--radius-sm);
   background: var(--surface-l1);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: var(--ui-caption);
 }
 .file-diff-note.is-error {
   color: var(--danger);
@@ -3281,14 +3309,14 @@ button, input, select, textarea { accent-color: var(--accent); }
 
 }
 @media (min-width: 781px) and (max-width: 980px) {
-  .timeline-scroll { padding-block: 16px; }
+  .timeline-column { padding-block: 16px; }
 
 }
 
 /* Short landscape windows, including a software keyboard or split screen. */
 @media (max-height: 420px) {
   .chat-topbar { height: 40px; }
-  .timeline-scroll { padding-block: 6px 10px; }
+  .timeline-column { padding-block: 6px 10px; }
   .timeline-column, .timeline-history, .timeline-live { gap: 12px; }
   .assistant-prose { line-height: 1.55; }
   .user-bubble { padding: 8px 14px; line-height: 1.5; }
