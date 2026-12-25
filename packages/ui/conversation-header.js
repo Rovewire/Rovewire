@@ -3,7 +3,7 @@ import {
   agentIcon, backIcon, fileTypeIcon, moreIcon, pulseIcon, refreshIcon,
   settingsIcon, sidePanelIcon, terminalIcon,
 } from './icons.js';
-import { activeSessionHint, forkOriginLabel, hostLabel, resolveWorkspaceName, sessionTitle } from './state.js';
+import { activeSessionHint, activeSessionTitle, forkOriginLabel, hostLabel, resolveWorkspaceName } from './state.js';
 
 function button(label, icon, activate, attrs = {}) {
   return el('button', {
@@ -89,13 +89,13 @@ export function createConversationHeader(callbacks) {
       lastHost = host;
       mark.replaceChildren(agentIcon(host, 19, { announce: true }));
     }
-    const label = sessionTitle(session);
+    const label = activeSessionTitle(session, store);
     const directory = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
     const fork = forkOriginLabel(session) || '';
     if (title.textContent !== label) title.textContent = label;
     title.title = [label, host, directory, fork].filter(Boolean).join(' · ');
     if (origin.textContent !== fork) origin.textContent = fork;
-    const disambiguation = activeSessionHint(session, store);
+    const disambiguation = activeSessionHint(session, store, label);
     if (hint.textContent !== disambiguation) hint.textContent = disambiguation;
     if (project.textContent !== directory) project.textContent = project.title = directory || '';
 

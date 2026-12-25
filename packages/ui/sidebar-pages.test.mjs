@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCatalogPages } from './catalog-pages.js';
 import { createSidebarView } from './sidebar-view.js';
-import { createStore } from './state.js';
+import { activeSessionTitle, createStore, groupSessionsByWorkspace } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 
 // Like SessionHub.catalog, each host has a distinct opaque token and a full
@@ -45,6 +45,60 @@ function pending() {
   const result = new Promise(accept => { resolve = accept; });
   return { result, resolve };
 }
+
+test('the native title for a new binding reaches the header and search without changing pagination', async () => {
+  const { store, pages, transport, page, more } = fixture(['pi', 'pi2']);
+  await more();
+  const initial = store.catalog;
+  const row = initial.sessions[0];
+  Object.assign(row, { ephemeral: true, title: '新会话', boundKey: 'bound', sessionId: 'one' });
+  const session = { ...row, key: 'bound', rows: [{ kind: 'user', text: 'private prompt' }] };
+  store.activeKey = session.key;
+  store.sessions.set(session.key, session);
+  const name = '项目导览';
+  const result = page({ host: 'pi' });
+  const updated = { ...row, title: name, ephemeral: false };
+  result.sessions[0] = updated;
+  transport.getCatalog = async options => {
+    assert.equal(options.host, 'pi');
+    assert.equal(options.limit, 50);
+    return result;
+  };
+  assert.equal(activeSessionTitle(session, store), '新会话');
+  await pages.resolveCreatedSession(session);
+  assert.equal(activeSessionTitle(session, store), name);
+  assert.equal(session.title, '新会话');
+  assert.equal(store.catalog.sessions.length, 150);
+  assert.equal(store.catalog.hosts, initial.hosts);
+  const matches = groupSessionsByWorkspace(store.catalog.sessions, store.catalog.workspaces,
+    { boundSessions: store.sessions, searchQuery: name });
+  assert.deepEqual(matches.groups.flatMap(group => group.items.map(item => item.boundKey)), ['bound']);
+  for (const diff of [{ host: 'pi2' }, { hostRef: 'other' }, { workspaceId: 'x' }, { key: 'other' },
+    { sessionId: 'other' }, { nativeHandle: 'other' }]) {
+    assert.equal(activeSessionTitle({ ...session, ...diff }, store), '新会话');
+  }
+});
+
+test('a late title response cannot change a new grant or overwrite a newer catalog', async () => {
+  const { store, pages, transport, page, commits } = fixture();
+  const row = store.catalog.sessions[0];
+  Object.assign(row, { ephemeral: true, boundKey: 'bound', sessionId: 'one' });
+  const session = { ...row, key: 'bound' };
+  const next = page();
+  next.sessions[0] = { ...row, ephemeral: false, title: '旧标题' };
+  const delayed = pending();
+  transport.getCatalog = () => delayed.result;
+  const resolving = pages.resolveCreatedSession(session);
+  pages.replace(page());
+  delayed.resolve(next);
+  await resolving;
+  assert.equal(commits.length, 1);
+  assert.notEqual(store.catalog.sessions[0].title, '旧标题');
+  store.catalog.sessions[0] = row;
+  next.sessions[0].mode = 'read';
+  await pages.resolveCreatedSession(session);
+  assert.equal(commits.length, 1);
+});
 
 test('a post-bind refresh retains page 2 without issuing an oversized R3 request or publishing intermediate rows', async () => {
   const { pages, store, more, calls, commits } = fixture();

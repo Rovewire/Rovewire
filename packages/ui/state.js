@@ -252,13 +252,29 @@ export function formatRelativeTime(timestamp, now = Date.now()) {
 
 const untitled = '新会话';
 
+// A second installation can list the same native file with a different grant.
+// Do not share its display name (or any message text) across bindings.
+export function matchesBoundSession(row, session) {
+  return Boolean(row?.boundKey && row.boundKey === session?.key && row.host === session.host &&
+    row.hostRef === session.hostRef && row.workspaceId === session.workspaceId &&
+    (!row.sessionId || row.sessionId === session.sessionId) &&
+    (!row.nativeHandle || !session.nativeHandle || row.nativeHandle === session.nativeHandle));
+}
+
 export function sessionTitle(session, snapshot) {
   const title = session?.title?.trim();
   if (title) return title;
-  if (session?.boundKey && snapshot?.key === session.boundKey && snapshot.host === session.host) {
+  if (matchesBoundSession(session, snapshot)) {
     return snapshot.title?.trim() || untitled;
   }
   return untitled;
+}
+
+export function activeSessionTitle(session, store) {
+  const title = sessionTitle(session);
+  if (title !== untitled || !session?.key) return title;
+  const row = store.catalog?.sessions?.find(item => matchesBoundSession(item, session));
+  return row ? sessionTitle(row, session) : title;
 }
 
 // Resolve duplicate labels against the unfiltered catalog. Never expose a
@@ -314,8 +330,8 @@ function sessionLabels(sessions, workspaces, boundSessions) {
   return rows;
 }
 
-export function activeSessionHint(session, store) {
-  if (!session || sessionTitle(session) !== untitled || !store.catalog?.sessions) return '';
+export function activeSessionHint(session, store, title = activeSessionTitle(session, store)) {
+  if (!session || title !== untitled || !store.catalog?.sessions) return '';
   const peers = store.catalog.sessions.filter(item => item.host === session.host);
   if (peers.length < 2) return '';
   const rows = sessionLabels(peers, store.catalog.workspaces, store.sessions);

@@ -1348,7 +1348,7 @@ test('untitled sessions get the same short label in navigation, search and the a
   assert.equal(result.title, '');
   assert.equal(row.displayHint, undefined);
   assert.equal(session.title, '新会话');
-  boundSessions.set('a2', { key: 'a2', host: 'dsh', title: 'Renamed' });
+  boundSessions.set('a2', { ...rows[1], key: 'a2', title: 'Renamed' });
   assert.equal(activeSessionHint(session, { catalog, sessions: boundSessions }), '');
   assert.ok(items({}).every(item => !item.displayHint));
 });

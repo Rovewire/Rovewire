@@ -1,4 +1,4 @@
-import { gatewayReady } from './state.js';
+import { gatewayReady, matchesBoundSession } from './state.js';
 
 // /api/catalog returns one independent cursor per host. R3 allows up to
 // 256 entries per host. Never synthesize a cursor from a visible row count.
@@ -187,5 +187,30 @@ export function createCatalogPages({ store, transport, commit, render }) {
     }
   }
 
-  return { refresh, more, replace, invalidate, checkAccess };
+  // Some runtimes publish the native title only after the first turn. Refresh
+  // just that host's newest page without replacing other pages or their cursors.
+  async function resolveCreatedSession(session) {
+    const before = store.catalog;
+    const host = session.host;
+    if (!before || !store.bindingReady || !store.sseConnected || store.catalogError) return;
+    const index = before.sessions.findIndex(row => row.ephemeral && matchesBoundSession(row, session));
+    if (index < 0) return;
+    const { signal } = controller;
+    let data;
+    try {
+      data = await transport.getCatalog({ host, limit: pageSize, signal });
+    } catch {
+      // The regular catalog refresh can still recover the native title.
+      return;
+    }
+    if (signal.aborted || store.catalog !== before || data.hosts?.[host]?.state !== 'ready' ||
+        !authorized(data, store.status) || scope(data, host) !== scope(before, host)) return;
+    const row = data.sessions.find(item => !item.ephemeral && matchesBoundSession(item, session));
+    if (!row || row.mode !== before.sessions[index].mode) return;
+    const sessions = before.sessions.slice();
+    sessions[index] = row;
+    commit({ ...before, sessions });
+  }
+
+  return { refresh, more, replace, invalidate, checkAccess, resolveCreatedSession };
 }

@@ -326,6 +326,11 @@ function installSnapshot(session, { resetAccess = false } = {}) {
   if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
     void promoteSessionLink(session);
   }
+  if (current?.persisted === false && session.persisted === false && !session.running &&
+      session.key === store.activeKey && (current.running || session.rows !== current.rows) &&
+      session.rows?.some(row => row.kind === 'user')) {
+    void catalogPages.resolveCreatedSession(session);
+  }
   if (store.sessions.size > 16) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
     retireSession(retired);
