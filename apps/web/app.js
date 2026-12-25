@@ -22,6 +22,7 @@ import {
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
+import { interactionKey } from '../../packages/ui/interaction-view.js';
 import { createWorkbench } from '../../packages/ui/workbench.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
@@ -1265,27 +1266,47 @@ async function handleQueueAction(key, action, itemId) {
 }
 
 async function handleRespondInteraction(key, item, payload, triggerBtn) {
+  const session = store.sessions.get(key);
+  if (!session || !store.bindingReady || store.activeKey !== key || store.selectingSession ||
+      session.mode === 'read' || session.controls?.can_respond === false) return;
+  const identity = interactionKey(session, item);
+  if (!session.pending?.some(row => interactionKey(session, row) === identity)) return;
+  const instance = store.status?.instance;
+  const remember = () => {
+    store.answeredInteractions.add(identity);
+    if (store.answeredInteractions.size > 64) {
+      store.answeredInteractions.delete(store.answeredInteractions.values().next().value);
+    }
+  };
   const card = triggerBtn?.closest?.('.interaction-card');
-  if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  if (!card || card.inert) return;
+  card.inert = true;
+  card.setAttribute('aria-busy', 'true');
   try {
     const res = await transport.respondInteraction(key, {
       requestId:crypto.randomUUID(), interactionId: item.interaction_id,
       revision: item.revision,
       ...payload,
     });
-    store.answeredInteractions.add(item.interaction_id);
+    if (store.status?.instance !== instance) return;
+    remember();
     installSnapshot(res.snapshot);
     if (store.activeKey === key) store.notice = { kind: 'good', text: '答复已提交' };
     renderAll();
   } catch (err) {
+    if (store.status?.instance !== instance) return;
     if (err.code === 'interaction_expired') {
-      store.answeredInteractions.add(item.interaction_id);
-      setNotice('warn', '该请求已处理、已在原生窗口回答或已过期');
-      void syncActiveSession();
+      remember();
+      if (store.activeKey === key) {
+        setNotice('warn', '该请求已处理、已在原生窗口回答或已过期');
+        void syncActiveSession();
+      }
     } else {
-      if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
       if (store.activeKey === key) setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
     }
+  } finally {
+    card.inert = false;
+    card.removeAttribute('aria-busy');
   }
 }
 

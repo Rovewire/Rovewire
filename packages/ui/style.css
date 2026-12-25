@@ -1734,6 +1734,10 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 5px 10px 5px 12px;
   border-bottom: 1px solid var(--border-l1);
 }
+@supports (overflow: clip) {
+  .md-code-block { overflow: clip; }
+  .md-code-head { position: sticky; top: 0; z-index: 1; background: var(--surface-code); }
+}
 .md-code-lang {
   min-width: 0;
   overflow: hidden;
@@ -1857,10 +1861,9 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   flex-direction: column;
   gap: 8px;
 }
-.composer-dock-cards > * { flex: none; }
-.composer-dock-cards:empty {
-  display: none;
-}
+.dock-status { display: contents; }
+.composer-dock-cards > *, .dock-status > * { flex: none; }
+.interaction-card[aria-busy="true"] { opacity: .72; }
 
 /* Queue Card (L2 · --radius-md) */
 .queue-card {

@@ -1938,6 +1938,36 @@ test('typing survives a control refresh without splitting IME edits or moving fo
   assert.equal(store.drafts[session.key], '拼');
 });
 
+test('interaction controls survive unrelated refreshes and reset on scope or request revision changes', t => {
+  const { root } = useFakeDom(t);
+  const request = {
+    kind: 'permissions', interaction_id: 'same', revision: 1, permissions: [{ id: 'read', display: '读取' }],
+    available_decisions: ['allow_once', 'decline'],
+  };
+  const session = roomySession({ mode: 'continue', controls: { can_respond: true }, pending: [request] });
+  const store = roomyStore(session);
+  const answers = [];
+  const view = createConversationView(root, { onRespondInteraction: (key, item, data) => answers.push(data) });
+  view.render(store);
+  const input = root.querySelector('.interaction-card input');
+  input.checked = true;
+  input.dispatchEvent({ type: 'change' });
+  session.pending = [{ ...request }, { kind: 'confirm', interaction_id: 'other', revision: 1 }];
+  view.render(store);
+  assert.equal(root.querySelector('.interaction-card input'), input);
+  root.querySelector('.interaction-card .btn-primary').click();
+  assert.deepEqual(answers, [{ decision: 'allow_once', grant_ids: ['read'] }]);
+  session.pending = [{ ...request, revision: 2 }];
+  view.render(store);
+  const revised = root.querySelector('.interaction-card input');
+  assert.notEqual(revised, input);
+  assert.equal(revised.checked, false);
+  session.mode = 'read';
+  view.render(store);
+  assert.equal(root.querySelector('.interaction-card input'), null);
+  assert.equal(root.querySelector('.interaction-card button'), null);
+});
+
 test('conversation view renders the external-locked banner, keeps the draft, and wires retry/fork', async t => {
   const { root } = useFakeDom(t);
   const calls = [];

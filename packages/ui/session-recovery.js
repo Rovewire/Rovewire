@@ -187,6 +187,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         store.changesCache.clear();
         store.commandCache.clear();
         store.outgoing.clear();
+        store.answeredInteractions.clear();
         store.notice = null;
       }
       if (waitingForAgent(status)) {

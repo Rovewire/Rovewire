@@ -22,7 +22,7 @@ for (const name of ['settings', 'sidebar', 'style', 'workbench']) {
 
 for (const name of [
   'agent-connections', 'attachments', 'composer-field', 'context-view', 'conversation-header', 'conversation-view',
-  'diagnostics-drawer', 'dom', 'icons', 'markdown',
+  'diagnostics-drawer', 'dom', 'icons', 'interaction-view', 'markdown',
   'session-launcher', 'session-recovery', 'session-refresh', 'session-stream',
   'settings-appearance', 'settings-page', 'settings-view',
   'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
