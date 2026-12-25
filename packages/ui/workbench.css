@@ -114,10 +114,10 @@
 #app-shell[data-layout="compact"] :is(.workbench-stage, .settings-page, .diagnostics-drawer-host) {
   transition: transform var(--dur-page) var(--ease-tier2), translate var(--dur-tier2) var(--ease-tier2);
 }
-[data-layout="rail"] .drawer-toolbar {
-  padding: max(8px, env(safe-area-inset-top)) 10px 6px;
+[data-layout="rail"] .drawer-toolbar:not([hidden]) {
+  padding: max(8px, env(safe-area-inset-top)) 10px 8px 12px;
   border-bottom: none;
-  min-height: 52px;
+  min-height: 54px;
 }
 [data-layout="rail"] .drawer-tabs { gap: 2px; padding: 0; }
 [data-layout="rail"] .drawer-tab {
@@ -129,9 +129,14 @@
   border-radius: var(--radius-sm);
 }
 [data-layout="rail"] .drawer-tab[aria-selected="true"]::after { content: none; }
+[data-layout="rail"] .drawer-tab[aria-selected="true"] {
+  background: var(--surface-active);
+  color: var(--text-primary);
+  font-weight: 520;
+}
 [data-layout="rail"] .drawer-body { padding: 2px 12px max(18px, env(safe-area-inset-bottom)); }
 [data-layout="rail"] .drawer-body[aria-labelledby="tab-files"] { padding-top: 10px; }
-.context-section + .context-section { margin-top: calc(18px + var(--density-step)); }
+.context-section + .context-section { margin-top: calc(16px + var(--density-step)); }
 .context-section { font-size: var(--ui-text); }
 .context-section button {
   border: none;
@@ -149,13 +154,18 @@
   padding: 5px 9px;
   min-height: var(--menu-row);
   text-align: start;
+  font-weight: 420;
 }
 .context-toggle {
   font-size: calc(var(--ui-text) - 1px);
   font-weight: 530;
   color: var(--text-secondary);
 }
-.context-toggle > :first-child { flex: 1; }
+.context-toggle > :first-child { flex: 1; min-width: 0; }
+.context-toggle .context-meta, .context-toggle .context-counts { margin-inline-end: -2px; }
+.context-row.is-description { padding-block: 3px; }
+.context-items .context-row { font-size: max(13px, calc(var(--ui-text) - 1px)); }
+.context-items .context-row.is-description { font-size: var(--ui-text); }
 .context-toggle[aria-expanded="true"] .rw-chevron { transform: rotate(90deg); }
 .context-toggle .rw-chevron { color: var(--text-muted); }
 .context-items .rw-icon { color: var(--text-secondary); }
@@ -165,6 +175,12 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.context-row .context-operation {
+  color: var(--text-muted);
+  margin-inline-start: 7px;
+  font-size: var(--ui-caption);
+  font-weight: 400;
 }
 .context-row.is-description .context-label {
   white-space: normal;
@@ -183,6 +199,7 @@
 }
 .context-counts { display: inline-flex; gap: 5px; }
 .context-section .context-more {
+  display: block;
   font-size: calc(var(--ui-text) - 1px);
   text-align: start;
   color: var(--text-muted);

@@ -66,6 +66,23 @@ test('summary excludes hidden data and links available sources to the correct me
   assert.equal(hasContext(session), false);
 });
 
+test('repeated completed tools share a latest target while failures and live steps remain actionable', () => {
+  const rows = Array.from({ length: 1000 }, (_, i) => ({
+    kind: 'tool', cursor: String(i), callId: 'c' + i, name: 'edit', status: i === 10 ? 'failed' : 'completed',
+  }));
+  const { store, session } = setup({ rows, liveTools: [{ callId: 'live', name: 'edit', status: 'running' }] });
+  const tools = () => contextSections(store).find(s => s.id === 'tools');
+  const { grouped, items } = tools();
+  assert.equal(items.length, 1001);
+  assert.equal(tools().items, items);
+  assert.deepEqual(grouped.map(item => item.target.callId), ['live', 'c999', 'c10']);
+  assert.equal(grouped[1].repetitions, 999);
+  assert.equal(grouped[2].tone, 'danger');
+  session.liveTools[0].status = 'completed';
+  assert.notEqual(tools().items, items);
+  assert.equal(tools().grouped[0].repetitions, 1000);
+});
+
 test('recent file totals belong to a single authorized summary and preserve file indices', () => {
   const { store, session } = setup({ rows: ['old', 'new'].map(seq => ({
     kind: 'event', eventKey: 'workspace.changes', value: { seq },

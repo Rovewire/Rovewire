@@ -339,7 +339,7 @@ function createDrawerPanels(callbacks) {
       el('div', { class: 'diag-card-head' }, el('strong', { text: `已送达文件 (${store.inbox.length})` })),
       fileRows.length
         ? el('div', { id: 'inbox', class: 'drawer-file-list' }, ...fileRows)
-        : el('p', { class: 'diag-note', text: '尚无已送达文件，可在输入框左下角点击「+」或上方按钮选择本地文件。' })
+        : el('p', { class: 'diag-note', text: '还没有文件。可以从本机添加，也可以在对话中附加文件。' })
     );
 
     return el('div', { class: 'drawer-stack' }, topBar, listCard);
@@ -347,7 +347,7 @@ function createDrawerPanels(callbacks) {
 
   return {
     ...inspectionPanels,
-    activity: { label: '摘要', body: context.render },
+    activity: { label: '会话动态', body: context.render },
     files: { label: '文件', body: renderFilesTab },
   };
 }

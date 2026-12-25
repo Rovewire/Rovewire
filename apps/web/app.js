@@ -1942,7 +1942,10 @@ document.addEventListener('click', event => {
 function dismissTransient() {
   const popover = document.querySelector(':popover-open');
   if (popover) {
+    const opener = [...document.querySelectorAll('[popovertarget]')].find(button =>
+      button.popoverTargetElement === popover || button.getAttribute('popovertarget') === popover.id);
     popover.hidePopover();
+    opener?.focus({ preventScroll: true });
     return true;
   }
   const topDialog = document.querySelector('.media-dialog[open], .agent-dialog[open]');
