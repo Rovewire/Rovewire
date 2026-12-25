@@ -1865,11 +1865,15 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-radius: var(--radius-md);
   background: var(--surface-l2);
   border: 1px solid var(--border-l2);
-  padding: 8px 12px;
   font-size: var(--code-text);
 }
 .file-changes-diff {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
+  overflow-wrap: anywhere;
   gap: 6px;
   font-family: var(--font-mono);
   font-size: var(--ui-caption);
@@ -1878,7 +1882,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .diff-del { color: var(--danger); }
 .file-changes-list {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 0 12px 8px;
   padding: 8px 0 0;
   border-top: 1px solid var(--border-l1);
   display: flex;
@@ -3044,6 +3048,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 /* Turn File Changes Card (DSH R3) */
 .file-changes-card.is-loading,
 .file-changes-card.is-unavailable {
+  padding: 8px 12px;
   color: var(--text-muted);
   background: var(--surface-l1);
   border-color: var(--border-l1);
@@ -3057,12 +3062,16 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .file-changes-toggle {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  min-height: 36px;
   border: none;
+  border-radius: inherit;
   background: transparent;
+  transition: background-color var(--dur-tier1-in) var(--ease-tier1);
   color: var(--text-primary);
   font-size: var(--code-text);
   font-weight: var(--weight-label);
@@ -3092,9 +3101,11 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   cursor: pointer;
   text-align: left;
 }
-.file-changes-item-btn:hover {
+.file-changes-item-btn:hover:enabled {
   background: var(--surface-hover);
 }
+.file-changes-item-btn:disabled { opacity: 1; cursor: default; }
+.file-changes-item-btn:disabled .file-changes-short { color: var(--text-muted); }
 .file-changes-name-group {
   display: inline-flex;
   align-items: center;
@@ -3102,7 +3113,14 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   min-width: 0;
   flex: 1;
 }
-.file-changes-name-group svg, .file-changes-diff { flex: none; }
+.file-changes-name-group svg, .file-changes-title svg { flex: none; }
+.file-changes-item-btn .file-changes-diff { max-width: 54%; }
+@media (hover: hover) {
+  .file-changes-toggle:hover { background: var(--surface-hover); }
+}
+@media (pointer: coarse) {
+  .file-changes-toggle, .file-changes-item-btn { min-height: 42px; }
+}
 .file-changes-short {
   overflow: hidden;
   text-overflow: ellipsis;

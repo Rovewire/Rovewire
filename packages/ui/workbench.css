@@ -198,7 +198,30 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
   font-size: var(--ui-caption);
   font-variant-numeric: tabular-nums;
 }
-.context-counts { display: inline-flex; gap: 5px; }
+.context-meta { max-width: 58%; overflow-wrap: anywhere; }
+.context-counts {
+  display: inline-flex;
+  gap: 2px 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
+  overflow-wrap: anywhere;
+}
+/* Long diff statistics move below the heading and filename before either
+   label is reduced to a single glyph. Keep the disclosure at the edge. */
+.context-toggle:has(.context-counts), .context-row:has(.context-counts) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.context-toggle:has(.context-counts) { position: relative; padding-inline-end: 31px; }
+.context-toggle:has(.context-counts) > :first-child {
+  flex: 1 0 auto;
+  max-width: 100%;
+  text-wrap: balance;
+}
+.context-toggle:has(.context-counts) .rw-chevron { position: absolute; inset-inline-end: 9px; }
+.context-row:has(.context-counts) .context-label { flex-basis: 6em; }
 .context-section .context-more {
   display: block;
   font-size: calc(var(--ui-text) - 1px);
