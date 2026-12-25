@@ -2,7 +2,7 @@
  * The transcript owns its scroll container, active render window and live tail.
  * Detaching it releases the active view. Only reading positions survive a switch.
  */
-import { el, reducedMotion, reveal, toggleDisclosure } from './dom.js';
+import { el, reducedMotion, reveal, syncChildren, toggleDisclosure } from './dom.js';
 import { agentIcon, arrowDownIcon, chevronIcon, diffIcon, sparkIcon, toolIcon } from './icons.js';
 import { createStreamingMarkdown, renderMarkdown } from './markdown.js';
 import {
@@ -11,31 +11,6 @@ import {
 } from './timeline-model.js';
 import { featureEnabled } from './session-stream.js';
 import { canSwitchSessionModel, emptyConversationText, hasUserEcho, hostLabel } from './state.js';
-
-// Replacing a transcript with its own nodes would still interrupt text
-// selection, audio playback and keyboard focus. Move only changed elements.
-function syncChildren(host, nodes) {
-  if (!host.firstElementChild) {
-    // Materialize a cold page with one insertion into the live document.
-    const fragment = document.createDocumentFragment();
-    for (const node of nodes) fragment.append(node);
-    host.append(fragment);
-    return;
-  }
-  const keep = new Set(nodes);
-  let current = host.firstElementChild;
-  while (current) {
-    const next = current.nextElementSibling;
-    if (!keep.has(current)) current.remove();
-    current = next;
-  }
-  current = host.firstElementChild;
-  for (const node of nodes) {
-    if (node === current) current = current.nextElementSibling;
-    else if (current) current.before(node);
-    else host.append(node);
-  }
-}
 
 function renderDiffBlock(diffText) {
   const lines = String(diffText || '').replace(/\r\n?/g, '\n').split('\n');
@@ -1100,7 +1075,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       return state;
     }
     if (seg.type === 'turn-outcome') return [canSwitchSessionModel(session)];
-    if (seg.media?.length) return [store.inbox, store.inbox?.length];
+    // Deliveries replace the inbox array. Invalidate only matching media,
+    // otherwise a new upload would stop unrelated playback and reload images.
+    if (seg.media?.length) return seg.media.map(item =>
+      store.inbox?.find(file => file.resource_id === (item.resourceId ?? item.resource_id)));
     return staticState;
   }
 

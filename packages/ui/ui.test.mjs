@@ -1938,6 +1938,53 @@ test('typing survives a control refresh without splitting IME edits or moving fo
   assert.equal(store.drafts[session.key], '拼');
 });
 
+test('the editor exposes a stable active option and activates it by click, not mouse down', t => {
+  const { root } = useFakeDom(t);
+  const store = roomyStore(roomySession({}));
+  const picks = [];
+  const view = createConversationView(root, { onPickTrigger: item => picks.push(item.id) });
+  view.render(store);
+  const input = view.getTextarea();
+  store.trigger = { kind: 'at', open: true, index: 0,
+    items: ['one', 'two'].map(id => ({ group: 'file', id, label: '@' + id })) };
+  view.renderTrigger(store);
+  const second = root.querySelector('#composer-option-1');
+  store.trigger.index = 1;
+  view.renderTrigger(store);
+  assert.equal(second, root.querySelector('#composer-option-1'));
+  assert.equal(input.getAttribute('aria-activedescendant'), second.id);
+  assert.equal(second.getAttribute('aria-selected'), 'true');
+  second.dispatchEvent({ type: 'mousedown', preventDefault() {} });
+  assert.deepEqual(picks, []);
+  second.click();
+  assert.deepEqual(picks, ['two']);
+  store.trigger.open = false;
+  view.renderTrigger(store);
+  assert.equal(input.getAttribute('aria-controls'), null);
+  assert.equal(input.getAttribute('aria-activedescendant'), null);
+});
+
+test('a draft retains its other attachment controls until the resource scope changes', t => {
+  const { root } = useFakeDom(t);
+  const session = roomySession({});
+  const store = roomyStore(session);
+  const inbox = ['first', 'second'].map(id => ({ resource_id: id, kind: 'file', name: id + '.txt' }));
+  store.inbox = inbox;
+  store.selectedFiles[session.key] = ['first', 'second'];
+  const mediaReader = { canPreview: () => false };
+  const view = createConversationView(root, { mediaReader });
+  view.render(store);
+  const second = root.querySelectorAll('.remove-attachment')[1];
+  assert.ok(second);
+  store.inbox = [{ resource_id: 'third' }, ...inbox];
+  store.selectedFiles[session.key] = ['second'];
+  view.render(store);
+  assert.equal(root.querySelector('.remove-attachment'), second);
+  session.viewId = 'different';
+  view.render(store);
+  assert.notEqual(root.querySelector('.remove-attachment'), second);
+});
+
 test('interaction controls survive unrelated refreshes and reset on scope or request revision changes', t => {
   const { root } = useFakeDom(t);
   const request = {

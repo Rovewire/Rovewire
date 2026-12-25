@@ -2378,14 +2378,15 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .trigger-option-name {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: max(12px, calc(var(--ui-text) - 1px));
   overflow-wrap: anywhere;
   min-width: 0;
   font-weight: var(--weight-label);
   color: var(--text-primary);
 }
 .trigger-option-desc {
-  font-size: 12px;
+  font-size: var(--ui-caption);
+  max-width: 42%;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;

@@ -1718,6 +1718,10 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onComposerKeyDown: (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Tab' && e.shiftKey) {
+      closeTriggerMenu();
+      return;
+    }
     if (candidates.pending && ['Enter', 'Tab'].includes(e.key) && !e.shiftKey) {
       e.preventDefault();
       return;
@@ -1735,7 +1739,7 @@ const conversationView = createConversationView(conversationRoot, {
         conversationView.renderTrigger(store);
         return;
       }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
+      if (!e.shiftKey && (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey))) {
         e.preventDefault();
         pickTriggerItem(store.trigger.items[store.trigger.index]);
         return;
@@ -1757,6 +1761,7 @@ const conversationView = createConversationView(conversationRoot, {
     }
   },
   onPickTrigger: (item) => pickTriggerItem(item),
+  onDismissCandidates: closeTriggerMenu,
   onSend: (modified = false) => void handleSend({ modified }),
   onToggleSendPopover: () => togglePopover('sendPopoverOpen'),
   onCancel: () => void handleCancel(),
@@ -1826,6 +1831,12 @@ const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
   onSaveFileCopy: (resourceId) => handleSaveFileCopy(resourceId),
 });
 
+function dismissOutsideCandidates(event) {
+  if ((store.trigger.open || candidates.pending) &&
+      !event.target.closest('#composer-input, #composer-candidates')) closeTriggerMenu();
+}
+document.addEventListener('pointerdown', dismissOutsideCandidates, true);
+document.addEventListener('focusin', dismissOutsideCandidates);
 document.addEventListener('click', event => {
   if (!event.target.closest('.agent-dialog')) closeAllPopovers();
 });

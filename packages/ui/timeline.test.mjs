@@ -244,6 +244,20 @@ function transcript(t, overrides = {}, setup) {
   return { root, store, session, view, render };
 }
 
+test('inbox deliveries refresh the matching media and leave other previews mounted', t => {
+  const { root, store, render } = transcript(t, { rows: [
+    { kind: 'assistant', cursor: '1', text: '附件', media: [{ type: 'image', resourceId: 'picture' }] },
+  ] });
+  const article = root.querySelector('article');
+  assert.ok(article);
+  store.inbox = [{ resource_id: 'separate' }];
+  render();
+  assert.equal(root.querySelector('article'), article);
+  store.inbox = [{ resource_id: 'picture' }, ...store.inbox];
+  render();
+  assert.notEqual(root.querySelector('article'), article);
+});
+
 test('streaming retains adjacent articles and live tools, and resets at access boundaries', t => {
   const { root, store, session, render } = transcript(t, {
     running: true, drafts: [{ kind: 'text', text: '第一行\n\n继续' }],

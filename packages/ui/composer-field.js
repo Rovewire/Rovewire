@@ -1,4 +1,16 @@
-import { el, reveal } from './dom.js';
+import { el, reveal, syncChildren } from './dom.js';
+import { closeIcon } from './icons.js';
+import { attachmentDetails } from './attachments.js';
+
+function fileChip(session, file, media, callbacks) {
+  const item = attachmentDetails(file.kind ? { availability: 'available', ...file } : { name: file.name });
+  const key = session.key;
+  return el('div', { class: 'composer-chip is-file' }, media.render(session, item, 'composer'),
+    el('button', {
+      type: 'button', class: 'remove-attachment', 'aria-label': '移除 ' + item.name, title: '移除此附件',
+      onclick: () => callbacks.onToggleFileAttachment?.(key, file.resource_id, false),
+    }, closeIcon(11)));
+}
 
 // Keep one native editor per active session. In particular, never reparent it
 // to make room for a notice, attachment, permission change or streaming turn.
@@ -7,11 +19,14 @@ export function createComposerField(callbacks) {
   let composing = false;
   let lastValue = '';
   let actions, toolbar, chips;
+  let resources = new Map();
+  let commandChip, chipScope;
   let frame = null;
   const nativeSizing = globalThis.CSS?.supports?.('field-sizing', 'content');
   const input = el('textarea', {
     id: 'composer-input', class: 'composer-textarea', 'aria-label': '输入消息', rows: 1,
-    oncompositionstart: () => { composing = true; },
+    'aria-autocomplete': 'list',
+    oncompositionstart: () => { composing = true; callbacks.onDismissCandidates?.(); },
     oncompositionend: () => { composing = false; edit(); },
     oninput: event => edit(event.isComposing),
     onpointerdown: event => {
@@ -69,8 +84,51 @@ export function createComposerField(callbacks) {
   });
   observer.observe(input);
 
-  function update({ value, hint, disabled, chipRow, bottomBar, queueActions }) {
-    input.disabled = box.inert = disabled;
+  function updateChips({ session, command, mediaView, attachedFiles = [] }) {
+    if (!command && !attachedFiles.length) {
+      chips?.remove();
+      resources.clear();
+      chips = commandChip = chipScope = null;
+      return;
+    }
+    const scope = JSON.stringify([session.key, session.sessionId, session.bindingId, session.viewId,
+      session.epoch, session.permissions?.current, session.features, session.capabilities?.operations?.['resource.read']]);
+    if (chipScope !== scope) resources.clear();
+    chipScope = scope;
+    const next = new Map();
+    const nodes = [];
+    if (command) {
+      if (commandChip?.id !== command.id) {
+        const node = el('span', { class: 'composer-chip is-command' },
+          el('span', { text: '/' + command.id }),
+          el('button', { type: 'button', title: '取消命令', 'aria-label': '取消命令',
+            onclick: () => callbacks.onClearClaimedCommand?.() }, closeIcon(11)));
+        commandChip = { id: command.id, node };
+      }
+      nodes.push(commandChip.node);
+    } else commandChip = null;
+    for (const file of attachedFiles) {
+      const id = file.resource_id;
+      const previous = resources.get(id);
+      const node = previous?.file === file ? previous.node : fileChip(session, file, mediaView, callbacks);
+      next.set(id, { file, node });
+      nodes.push(node);
+    }
+    resources = next;
+    const count = chips?.childElementCount || 0;
+    if (!chips) {
+      chips = el('div', { class: 'composer-chips' });
+      input.before(chips);
+    }
+    syncChildren(chips, nodes);
+    if (nodes.length > count) reveal(nodes.at(-1), 'translateY(4px)', true);
+    if (nodes.length < count) reveal(chips, 'translateX(-4px)', true, .85);
+  }
+
+  function update(options) {
+    const { value, hint, disabled, bottomBar, queueActions } = options;
+    if (input.disabled !== disabled) input.disabled = disabled;
+    if (box.inert !== disabled) box.inert = disabled;
     if (input.placeholder !== hint) {
       input.placeholder = input.dataset.hint = hint;
       resize();
@@ -79,20 +137,7 @@ export function createComposerField(callbacks) {
       input.value = lastValue = value;
       resize();
     }
-    if (chips !== chipRow) {
-      const count = chips?.childElementCount || 0;
-      const position = chips?.scrollTop || 0;
-      const horizontal = chips?.scrollLeft || 0;
-      chips?.remove();
-      chips = chipRow;
-      if (chips) {
-        input.before(chips);
-        if (position) chips.scrollTop = position;
-        if (horizontal) chips.scrollLeft = horizontal;
-        if (chips.childElementCount > count) reveal(chips.lastElementChild, 'translateY(4px)', true);
-        if (chips.childElementCount < count) reveal(chips, 'translateX(-4px)', true, .85);
-      }
-    }
+    updateChips(options);
     actions = queueActions;
     if (toolbar) toolbar.replaceWith(bottomBar);
     else box.append(bottomBar);

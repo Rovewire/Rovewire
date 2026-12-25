@@ -1,5 +1,5 @@
 import { sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
-import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
+import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
  *
@@ -262,21 +262,41 @@ export function createConversationView(rootEl, callbacks) {
     );
   }
 
+  let renderedCandidates;
   function renderTrigger(store) {
     const shell = composerHostEl?.querySelector('.composer-shell');
     if (!shell) return;
     const current = shell.querySelector('.trigger-popover');
-    const next = renderTriggerMenu(store);
-    if (!next) {
+    const { open, items, index } = store.trigger;
+    if (!open) {
+      if (!current) return;
+      renderedCandidates = null;
+      textareaEl?.removeAttribute('aria-controls');
+      textareaEl?.removeAttribute('aria-activedescendant');
       retirePanel(current, document.body);
       if (current?.parentNode === shell) current.remove();
       return;
     }
-    if (current) {
-      current.replaceChildren(...next.children);
-      current.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
+    const active = items[index] && 'composer-option-' + index;
+    textareaEl?.setAttribute('aria-controls', 'composer-candidates');
+    if (active) textareaEl?.setAttribute('aria-activedescendant', active);
+    else textareaEl?.removeAttribute('aria-activedescendant');
+    if (current && renderedCandidates === items) {
+      const previous = current.querySelector('.is-active');
+      if (!active || previous?.id === active) return;
+      previous?.classList.remove('is-active');
+      previous?.setAttribute('aria-selected', 'false');
+      const chosen = current.querySelector('#' + active);
+      chosen?.classList.add('is-active');
+      chosen?.setAttribute('aria-selected', 'true');
+      chosen?.scrollIntoView({ block: 'nearest' });
     } else {
-      shell.prepend(next);
+      const next = renderTriggerMenu(store);
+      renderedCandidates = items;
+      if (current) {
+        current.replaceChildren(...next.children);
+        current.scrollTop = 0;
+      } else shell.prepend(next);
     }
   }
 
@@ -309,13 +329,11 @@ export function createConversationView(rootEl, callbacks) {
             'button',
             {
               class: `trigger-option${idx === tr.index ? ' is-active' : ''}`,
-              type: 'button',
+              id: 'composer-option-' + idx, type: 'button', tabindex: '-1',
               role: 'option',
               'aria-selected': String(idx === tr.index),
-              onmousedown: (e) => {
-                e.preventDefault();
-                callbacks.onPickTrigger?.(item);
-              },
+              onmousedown: e => e.preventDefault(),
+              onclick: () => callbacks.onPickTrigger?.(item),
             },
             el('span', { class: 'trigger-option-name', text: item.label }),
             el('span', { class: 'trigger-option-desc', text: item.description || '' })
@@ -324,7 +342,8 @@ export function createConversationView(rootEl, callbacks) {
       }
     }
 
-    return el('div', { class: 'popover-panel trigger-popover', role: 'listbox', 'aria-label': '候选菜单' }, ...children);
+    return el('div', { id: 'composer-candidates', class: 'popover-panel trigger-popover', tabindex: '-1',
+      role: 'listbox', 'aria-label': '候选菜单' }, ...children);
   }
 
   function renderPermissionsControl(session, store) {
@@ -678,51 +697,6 @@ export function createConversationView(rootEl, callbacks) {
       : null;
   }
 
-  let chipSignature, chipRow;
-  function renderChips(session, store, attachedFiles) {
-    const chipItems = [];
-    if (store.claimedCommand) {
-      chipItems.push(
-        el(
-          'span',
-          { class: 'composer-chip is-command' },
-          el('span', { text: `/${store.claimedCommand.id}` }),
-          el(
-            'button',
-            {
-              type: 'button',
-              title: '取消命令',
-              onclick: () => callbacks.onClearClaimedCommand?.(),
-            },
-            closeIcon(11)
-          )
-        )
-      );
-    }
-    for (const file of attachedFiles) {
-      const item = attachmentDetails(file.kind ? { availability: 'available', ...file } : { name: file.name });
-      chipItems.push(
-        el(
-          'div',
-          { class: 'composer-chip is-file' },
-          mediaView.render(session, item, 'composer'),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: 'remove-attachment',
-              'aria-label': '移除 ' + item.name,
-              title: '移除此附件',
-              onclick: () => callbacks.onToggleFileAttachment?.(session.key, file.resource_id, false),
-            },
-            closeIcon(11)
-          )
-        )
-      );
-    }
-    return chipItems.length ? el('div', { class: 'composer-chips' }, ...chipItems) : null;
-  }
-
   function renderComposer(session, store) {
     const hostOnline = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected !== false;
     const isReadOnly = session.mode === 'read';
@@ -740,15 +714,6 @@ export function createConversationView(rootEl, callbacks) {
 
     const caps = session.capabilities || {};
     const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
-
-    const signature = !isReadOnly && (attachedFiles.length || store.claimedCommand) ? JSON.stringify([
-      session.key, session.bindingId, session.viewId, session.epoch,
-      session.mode, session.permissions?.current, session.features, session.capabilities?.operations?.['resource.read'],
-      store.claimedCommand?.id, attachedFiles]) : null;
-    if (signature !== chipSignature) {
-      chipSignature = signature;
-      chipRow = signature && renderChips(session, store, attachedFiles);
-    }
 
     if (isReadOnly) {
       draftField?.disconnect();
@@ -887,7 +852,7 @@ export function createConversationView(rootEl, callbacks) {
     textareaEl = draftField.input;
     draftField.update({
       value: draftValue, hint, disabled: Boolean(store.selectingSession),
-      chipRow, bottomBar, queueActions,
+      session, mediaView, attachedFiles, command: store.claimedCommand, bottomBar, queueActions,
     });
     return draftField.shell;
   }
@@ -973,7 +938,6 @@ export function createConversationView(rootEl, callbacks) {
       header = null;
       conversationTabs = null;
       dockCardsHostEl = dockStatus = interactions = null;
-      chipSignature = chipRow = null;
       composerHostEl = null;
       textareaEl = null;
       renderEmptyStage(store);

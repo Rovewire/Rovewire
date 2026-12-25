@@ -92,6 +92,31 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Replacing a container with its own nodes would still interrupt text
+// selection, audio playback and keyboard focus. Move only changed elements.
+export function syncChildren(host, nodes) {
+  if (!host.firstElementChild) {
+    // Materialize a cold page with one insertion into the live document.
+    const fragment = document.createDocumentFragment();
+    for (const node of nodes) fragment.append(node);
+    host.append(fragment);
+    return;
+  }
+  const keep = new Set(nodes);
+  let current = host.firstElementChild;
+  while (current) {
+    const next = current.nextElementSibling;
+    if (!keep.has(current)) current.remove();
+    current = next;
+  }
+  current = host.firstElementChild;
+  for (const node of nodes) {
+    if (node === current) current = current.nextElementSibling;
+    else if (current) current.before(node);
+    else host.append(node);
+  }
+}
+
 export function svgEl(tag, attrs = {}, ...children) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
   for (const [key, val] of Object.entries(attrs || {})) {
