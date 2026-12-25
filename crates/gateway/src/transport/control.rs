@@ -1,16 +1,21 @@
 //! Local owner commands. Never dispatched by a peer or the lifecycle TCP service.
+mod owned;
+
 use super::*;
 use crate::{
     PiHostConfiguration, PiHostSupervisor,
+    host_registry::Lease,
     wire::{read_frame, write_frame},
 };
+use owned::OwnedAdapter;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, process::Stdio};
 use tokio::process::{Child, Command};
+use tokio::time::{Instant, timeout_at};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     workspace_id: String,
@@ -20,13 +25,48 @@ struct Grant {
     create: Vec<EndpointId>,
 }
 
+fn parse_grants(value: &Value, roots: &HashMap<String, PathBuf>) -> Result<Vec<Grant>> {
+    let rows: Vec<Grant> = serde_json::from_value(value.clone()).map_err(|_| "invalid_request")?;
+    let mut seen = HashSet::new();
+    for row in &rows {
+        if !rovewire_protocol::exchange::id(&row.workspace_id)
+            || !seen.insert(&row.workspace_id)
+            || !row.path.is_absolute()
+            || roots
+                .get(&row.workspace_id)
+                .is_some_and(|path| path != &row.path)
+            || [&row.read, &row.write, &row.create]
+                .iter()
+                .any(|peers| peers.iter().collect::<HashSet<_>>().len() != peers.len())
+        {
+            return Err("invalid_request");
+        }
+    }
+    Ok(rows)
+}
+
+fn additive(current: &[Grant], next: &[Grant]) -> bool {
+    let by_id: HashMap<_, _> = next.iter().map(|g| (g.workspace_id.as_str(), g)).collect();
+    current.iter().all(|old| {
+        by_id.get(old.workspace_id.as_str()).is_some_and(|new| {
+            old.path == new.path
+                && old.read.iter().all(|peer| new.read.contains(peer))
+                && old.write.iter().all(|peer| new.write.contains(peer))
+                && old.create.iter().all(|peer| new.create.contains(peer))
+        })
+    })
+}
+
 struct Slot {
-    child: Child,
+    child: OwnedAdapter,
     ready: Value,
     launch: Value,
     grants: Vec<Grant>,
+    // A binding can outlive a revocation. Never recycle its workspace ID
+    // for a different root within this installation generation.
+    roots: HashMap<String, PathBuf>,
     revision: u64,
-    retired: Option<Arc<LocalConnection>>,
+    retired: Vec<Lease>,
     supervisor: Option<PiHostSupervisor>,
     phase: &'static str,
 }
@@ -38,10 +78,7 @@ impl Slot {
         self.launch["agent_id"] == "pi"
     }
     fn busy(&self) -> bool {
-        self.retired.as_ref().is_some_and(|c| {
-            Arc::strong_count(c) > 1
-                || matches!(&**c,LocalConnection::Executor(rt) if rt.has_jobs())
-        })
+        self.retired.iter().any(Lease::busy)
     }
     fn status(&self) -> Value {
         let connected = self.phase == "connected";
@@ -54,11 +91,14 @@ impl Slot {
         "version":self.ready["version"],"port":self.ready["port"],"state":self.phase,"grants_revision":self.revision,
         "chat_ready":chat,"blockers":if !connected {vec![self.phase]} else if chat {vec![]} else {vec!["workspace_required"]}})
     }
-    async fn drain(&mut self, state: &State) -> Result<()> {
-        if self.phase == "connected" {
-            self.retired = state.r3.as_ref().unwrap().registry.take(self.key());
-            self.phase = "draining";
+    async fn withdraw(&mut self, state: &State, phase: &'static str) -> Result<()> {
+        self.retired.retain(Lease::busy);
+        if self.phase == "connected"
+            && let Some(lease) = state.r3.as_ref().unwrap().registry.take(self.key())
+        {
+            self.retired.push(lease);
         }
+        self.phase = phase;
         if self.pi() {
             state
                 .core
@@ -68,10 +108,78 @@ impl Slot {
                 .await
                 .map_err(|_| "core_unavailable")?;
         }
+        Ok(())
+    }
+    async fn drain(&mut self, state: &State) -> Result<()> {
+        let phase = if self.phase == "connected" {
+            "draining"
+        } else {
+            self.phase
+        };
+        self.withdraw(state, phase).await?;
         if self.busy() {
             return Err("wait_confirmation");
         }
         Ok(())
+    }
+    async fn inspect(&mut self, state: &State, request: &Value) -> Result<Value> {
+        match rpc(&mut self.child.process, request).await {
+            Err(code @ ("disconnected" | "bad_ready" | "timeout")) => {
+                self.withdraw(state, "recovery_required").await?;
+                Err(code)
+            }
+            result => result,
+        }
+    }
+    async fn update_grants(&mut self, state: &State, mut change: Value) -> Result<Value> {
+        if !matches!(self.phase, "connected" | "recovery_required") {
+            return Err("release_pending");
+        }
+        change
+            .as_object_mut()
+            .ok_or("invalid_request")?
+            .remove("agent_id");
+        if change["expected_grants_revision"] != self.revision
+            || change["grants_revision"] != self.revision + 1
+        {
+            return Err("stale_revision");
+        }
+        let next = parse_grants(&change["workspaces"], &self.roots)?;
+        let addition = self.phase == "connected" && additive(&self.grants, &next);
+        if !addition {
+            // Fence readers immediately. A framed adapter can settle a writer
+            // while the last read is in flight. Pi must also drain Core jobs.
+            self.withdraw(state, "recovery_required").await?;
+            if self.pi() && self.busy() {
+                return Err("wait_confirmation");
+            }
+        }
+        let ack = match rpc(&mut self.child.process, &change).await {
+            Ok(ack) => ack,
+            Err("wait_confirmation") if addition => return Err("wait_confirmation"),
+            Err(code) => {
+                self.withdraw(state, "recovery_required").await?;
+                return Err(code);
+            }
+        };
+        if ack != json!({
+            "op":"host.update_grants", "generation":self.launch["generation"],
+            "host_ref":self.key(), "grants_revision":self.revision + 1,
+        }) {
+            self.withdraw(state, "recovery_required").await?;
+            return Err("stale_revision");
+        }
+        // The adapter has advanced even if the subsequent probe fails. Keep
+        // that revision for reconciliation, but never advertise a stale route.
+        self.roots
+            .extend(next.iter().map(|g| (g.workspace_id.clone(), g.path.clone())));
+        self.grants = next;
+        self.revision += 1;
+        if let Err(code) = self.commit(state).await {
+            self.withdraw(state, "recovery_required").await?;
+            return Err(code);
+        }
+        Ok(self.status())
     }
     async fn commit(&mut self, state: &State) -> Result<()> {
         let addr = format!("127.0.0.1:{}", self.ready["port"])
@@ -143,19 +251,18 @@ impl Slot {
             LocalConnection::Framed(Arc::new(h))
         };
         timeout(Duration::from_secs(15), async {
+            const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
             conn.probe(peer).await?;
             let reply = conn
                 .exchange(
                     peer,
                     json!({"method":"host_exchange","revision":3,"op":"host.describe",
-                "request_id":"00000000-0000-4000-8000-000000000001","target":{},"body":{}}),
+                "request_id":REQUEST,"target":{},"body":{}}),
                 )
                 .await?;
-            let profile = &reply["result"]["hosts"][0];
-            if profile["native_version"] != self.ready["version"]
-                || profile["host_ref"] != self.key()
-                || !rovewire_protocol::manifest::validate(profile)
-            {
+            let profile = crate::connector::described(&reply, self.key(), REQUEST)
+                .ok_or_else(GatewayError::unavailable)?;
+            if profile["native_version"] != self.ready["version"] {
                 return Err(GatewayError::unavailable());
             }
             Ok(())
@@ -163,6 +270,9 @@ impl Slot {
         .await
         .map_err(|_| "timeout")?
         .map_err(|_| "bad_ready")?;
+        if self.child.exited().map_err(|_| "disconnected")? {
+            return Err("disconnected");
+        }
         if let LocalConnection::Executor(rt) = &conn {
             state
                 .core
@@ -180,7 +290,7 @@ impl Slot {
                 .register(self.key().into(), conn)
                 .map_err(|_| "conflict")?;
         }
-        self.retired = None;
+        self.retired.retain(Lease::busy);
         self.phase = "connected";
         Ok(())
     }
@@ -188,19 +298,18 @@ impl Slot {
         if self.busy() {
             return Err("wait_confirmation");
         }
-        if self.phase != "releasing"
-            && self
-                .child
-                .try_wait()
-                .map_err(|_| "release_pending")?
-                .is_none()
-        {
-            match rpc(&mut self.child, &json!({"op":"stop"})).await {
+        if self.phase != "releasing" && !self.child.exited().map_err(|_| "release_pending")? {
+            match rpc(&mut self.child.process, &json!({"op":"stop"})).await {
                 Ok(r) if r["stopped"] == true => {}
-                // A rejected grant can close the control stream before process
-                // exit. Wait for the actual exit below before replacing it.
-                Err("disconnected") if self.phase == "recovery_required" => {}
-                Ok(_) => return Err("release_pending"),
+                // A stop or rejected grant can close the control stream before
+                // exit. An ambiguous stop must never become resumable.
+                Err("disconnected" | "timeout") => {
+                    drop(self.child.process.stdin.take());
+                }
+                Ok(_) | Err("bad_ready" | "release_pending") => {
+                    self.phase = "recovery_required";
+                    return Err("release_pending");
+                }
                 Err(code) => return Err(code),
             }
             self.phase = "releasing";
@@ -214,11 +323,24 @@ impl Slot {
         }
         Ok(())
     }
+
+    async fn shutdown(mut self, state: &State, deadline: Instant) {
+        // A busy lease can veto a switch, but cannot keep a departing owner
+        // alive. Withdraw first, then let EOF run the adapter's final cleanup
+        // even if a stop request was rejected or its reply never arrived.
+        let drain_by = deadline.min(Instant::now() + Duration::from_secs(2));
+        let notify = matches!(timeout_at(drain_by, self.drain(state)).await, Ok(Ok(())))
+            && self.phase != "releasing";
+        self.child.shutdown(notify, deadline).await;
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = timeout(Duration::from_secs(2), supervisor.dispose()).await;
+        }
+    }
 }
 async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
     // A cold DSH profile loads the full native plugin graph before ready.
     let cold_start = request["agent_id"] == "dsh" && request["schema_version"] == 1;
-    timeout(
+    let reply = timeout(
         Duration::from_secs(if cold_start {
             120
         } else if request["agent_id"] == "codex" && request["schema_version"] == 1 {
@@ -236,15 +358,29 @@ async fn rpc(child: &mut Child, request: &Value) -> Result<Value> {
             read_reply(child).await
         },
     )
-    .await
-    .map_err(|_| "timeout")?
+    .await;
+    match reply {
+        Ok(result) => result,
+        Err(_) => {
+            // There are no correlation IDs on the adapter pipe. A late reply
+            // must not be consumed as the result of a subsequent command.
+            drop(child.stdin.take());
+            Err("timeout")
+        }
+    }
 }
 
 async fn read_reply(child: &mut Child) -> Result<Value> {
     let bytes = read_frame(child.stdout.as_mut().ok_or("disconnected")?, 1048576)
         .await
         .map_err(|_| "disconnected")?;
+    if !rovewire_protocol::exchange::strict_json(&bytes) {
+        return Err("bad_ready");
+    }
     let r: Value = serde_json::from_slice(&bytes).map_err(|_| "bad_ready")?;
+    if !r.is_object() || r.get("error").is_some_and(|e| !e.is_string()) {
+        return Err("bad_ready");
+    }
     if let Some(code) = r["error"].as_str() {
         return Err([
             "authentication_required",
@@ -313,7 +449,7 @@ impl HostControl {
         state.r3.as_ref().ok_or("gateway_unavailable")?;
         let op = x["op"].as_str().ok_or("invalid_request")?;
         let agent = x["agent_id"].as_str().ok_or("invalid_request")?;
-        if !["pi", "codex", "antigravity", "claude-code", "dsh"].contains(&agent) {
+        if !crate::host_registry::MANAGED_AGENTS.contains(&agent) {
             return Err("invalid_request");
         }
         if agent == "pi" && (state.core.is_none() || state.host.is_some()) {
@@ -344,14 +480,18 @@ impl HostControl {
             }
         }
         if let Some(s) = self.slots.get_mut(agent) {
-            if s.child.try_wait().map_err(|_| "disconnected")?.is_some() {
-                s.drain(state).await?;
-                s.phase = "recovery_required";
+            let exited = s.child.exited().map_err(|_| "disconnected")?;
+            if exited && s.phase != "releasing" {
+                s.withdraw(state, "recovery_required").await?;
             }
             if op == "host.status" {
                 let mut status = s.status();
-                if s.pi() && s.phase == "connected" && s.ready["provider_health"] == true {
-                    let health = rpc(&mut s.child, &json!({"op":"health"})).await?;
+                if s.phase == "connected" && s.ready["provider_health"] == true {
+                    let health = match s.inspect(state, &json!({"op":"health"})).await {
+                        Ok(health) => health,
+                        Err(_) if s.phase == "recovery_required" => return Ok(s.status()),
+                        Err(code) => return Err(code),
+                    };
                     if let Some(
                         code @ ("authentication_required"
                         | "model_unavailable"
@@ -385,49 +525,17 @@ impl HostControl {
                     return Ok(s.status());
                 }
                 "host.inventory" if s.phase == "connected" => {
-                    let result = rpc(&mut s.child, &x).await?;
+                    let result = s.inspect(state, &x).await?;
                     if !result["roots"].is_array() {
                         return Err("bad_ready");
                     }
                     return Ok(result);
                 }
                 "host.update_grants" => {
-                    let mut change = x.clone();
-                    change.as_object_mut().unwrap().remove("agent_id");
-                    if change["expected_grants_revision"] != s.revision
-                        || change["grants_revision"] != s.revision + 1
-                    {
-                        return Err("stale_revision");
+                    if exited {
+                        return Err("disconnected");
                     }
-                    let next: Vec<Grant> = serde_json::from_value(change["workspaces"].clone())
-                        .map_err(|_| "invalid_request")?;
-                    // Preserve active exchanges on additions. Revocations must
-                    // unpublish the old connection before contacting the adapter.
-                    let additive =
-                        s.phase == "connected" && s.grants.iter().all(|grant| next.contains(grant));
-                    if s.pi() && !additive {
-                        let drained = s.drain(state).await;
-                        s.phase = "recovery_required";
-                        drained?;
-                    } else if !additive {
-                        // A framed reader can still be returning the last live page.
-                        // Fence new requests immediately. The adapter independently
-                        // checks writer ownership before it acknowledges revocation.
-                        if s.phase == "connected" {
-                            s.retired = state.r3.as_ref().unwrap().registry.take(s.key());
-                        }
-                        s.phase = "recovery_required";
-                    }
-                    let ack = rpc(&mut s.child, &change).await?;
-                    if ack
-                        != json!({"op":op,"generation":x["generation"],"host_ref":s.key(),"grants_revision":s.revision+1})
-                    {
-                        return Err("stale_revision");
-                    }
-                    s.grants = next;
-                    s.revision += 1;
-                    s.commit(state).await?;
-                    return Ok(s.status());
+                    return s.update_grants(state, x).await;
                 }
                 "host.unregister" => {
                     s.drain(state).await?;
@@ -440,7 +548,7 @@ impl HostControl {
             }
         } else if op == "host.status" {
             return Ok(json!({"state":"stopped"}));
-        } else if op != "host.register" {
+        } else if op != "host.register" || !x["generation"].is_null() || !x["host_ref"].is_null() {
             return Err("stale_generation");
         }
         let mut launch = x["launch"].clone();
@@ -470,8 +578,7 @@ impl HostControl {
         {
             return Err("conflict");
         }
-        let grants =
-            serde_json::from_value(launch["workspaces"].clone()).map_err(|_| "invalid_request")?;
+        let grants = parse_grants(&launch["workspaces"], &HashMap::new())?;
         let file = |key: &str| -> Result<PathBuf> {
             let path = PathBuf::from(x[key].as_str().ok_or("invalid_request")?);
             if !path.is_absolute() || !path.is_file() {
@@ -499,18 +606,18 @@ impl HostControl {
         };
         launch["generation"] = json!(self.generation);
         launch["host_ref"] = json!(key);
-        let mut child = Command::new(node)
-            .arg(entry)
-            .arg(&instance)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| "spawn_failed")?;
-        let ready = rpc(&mut child, &launch).await?;
+        let mut child = OwnedAdapter::spawn(
+            Command::new(node)
+                .arg(entry)
+                .arg(&instance)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .env_remove("NODE_OPTIONS")
+                .env_remove("NODE_PATH"),
+        )
+        .map_err(|_| "spawn_failed")?;
+        let ready = rpc(&mut child.process, &launch).await?;
         let handle = self.handle.clone();
         let waiting = agent == "codex" && ready["waiting"] == "desktop_exit";
         let status = json!({"state":"waiting_for_desktop_exit","blockers":["external_locked"],
@@ -518,10 +625,10 @@ impl HostControl {
         let finish = async move {
             let ready = if waiting {
                 // Only desktop exit can be unbounded. Bound the subsequent preflight.
-                if read_reply(&mut child).await?["resuming"] != true {
+                if read_reply(&mut child.process).await?["resuming"] != true {
                     return Err("bad_ready");
                 }
-                timeout(Duration::from_secs(180), read_reply(&mut child))
+                timeout(Duration::from_secs(180), read_reply(&mut child.process))
                     .await
                     .map_err(|_| "timeout")??
             } else {
@@ -531,6 +638,7 @@ impl HostControl {
                 .as_u64()
                 .is_none_or(|p| !(1..=65535).contains(&p))
                 || ready["ready"] != true
+                || (launch["listen"]["port"] != 0 && ready["port"] != launch["listen"]["port"])
                 || ready["host_ref"] != key
                 || ready["generation"] != launch["generation"]
                 || ready["instance_id"] != instance
@@ -544,12 +652,21 @@ impl HostControl {
                 ready,
                 launch,
                 revision: 0,
+                roots: grants
+                    .iter()
+                    .map(|g| (g.workspace_id.clone(), g.path.clone()))
+                    .collect(),
                 grants,
-                retired: None,
+                retired: Vec::new(),
                 supervisor: None,
                 phase: "recovery_required",
             };
-            s.commit(&handle.0).await?;
+            if let Err(code) = s.commit(&handle.0).await {
+                // The adapter has already announced readiness. Let it close
+                // native transports even if its R3 identity check failed.
+                let _ = timeout(Duration::from_secs(5), s.stop()).await;
+                return Err(code);
+            }
             Ok(s)
         };
         if waiting {
@@ -565,16 +682,20 @@ impl HostControl {
         Ok(status)
     }
     pub async fn shutdown(&mut self) {
+        // The desktop closes the owner after 15s. Share one grace period
+        // across all slots and leave room for forced reaping and Pi disposal.
+        let deadline = Instant::now() + Duration::from_secs(9);
         if let Some(wait) = self.pending.take() {
             wait.task.abort();
-            if let Ok(Ok(slot)) = wait.task.await {
+            if let Ok(Ok(Ok(slot))) = timeout_at(deadline, wait.task).await {
                 self.slots.insert("codex".into(), slot);
             }
         }
-        for s in self.slots.values_mut() {
-            if s.drain(&self.handle.0).await.is_ok() {
-                let _ = s.stop().await;
-            }
+        let mut stopping = tokio::task::JoinSet::new();
+        for (_, slot) in self.slots.drain() {
+            let handle = self.handle.clone();
+            stopping.spawn(async move { slot.shutdown(&handle.0, deadline).await });
         }
+        while stopping.join_next().await.is_some() {}
     }
 }

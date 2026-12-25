@@ -25,6 +25,34 @@ catalog, restrict write access to the user's private state and keep the
 installation tree read-only. Never expose this interface to a WebView or
 forward arbitrary peer input to it.
 
+## Windows installation discovery
+
+The Windows x64 launcher uses [local discovery rules](../apps/desktop/shared/launcher/rules/)
+to identify candidate installations. A scan reads files and metadata without
+running agents, package managers or shell shims. A desktop executable can
+locate a bundled CLI. Only the resolved CLI entry goes to the connector.
+The ten additional candidates use these agent IDs.
+
+| Agent ID | Example discovery target |
+| --- | --- |
+| `zcode` | ZCode console executable or bundled `resources/glm/zcode.cjs` |
+| `kimi-code` | Kimi Code `kimi.exe` or `@moonshot-ai/kimi-code` |
+| `opencode` | OpenCode CLI, desktop CLI bundle, WinGet or npm installation |
+| `copilot` | GitHub Copilot CLI via `copilot.exe`, WinGet or `@github/copilot` |
+| `hermes` | `hermes.exe` with its Hermes Agent project |
+| `minimax-code` | Managed or npm `@minimax-ai/code` package with the `mcode` entry |
+| `cline` | `cline.exe` or the Windows CLI from the `cline` package |
+| `kilo` | `kilo.exe` or the Windows CLI from `@kilocode/cli` |
+| `qoder` | Qoder CLI, including a Qoder CN installation only when verified as a Qoder variant |
+| `cursor` | `cursor-agent.exe` or a versioned Cursor Agent `index.js` with its Node runtime |
+
+Qoder editions share one agent ID and can have distinct installation IDs.
+Discovery alone establishes neither adapter availability nor native support.
+Before registration, revalidate the selected agent, file identity and entry
+path. Verify the matching archive, including `launch.mjs`, the complete
+`session-host/` directory beside it for these ten candidates, and the
+bundled common package. Determine capabilities from the live R3 manifest.
+
 ## Registering an installation
 
 The owner sends `op` equal to `host.register`, an `agent_id`, the absolute
@@ -109,10 +137,37 @@ The private stop frame is an object with `op` equal to `stop`. The adapter
 responds with `stopped: true` after shutdown. A stop acknowledgement alone
 does not release the slot. A delayed child stays in releasing until reaped.
 An unexpected exit observed by an owner command requires recovery.
-Switching one agent leaves the other slots in place. A managed workspace
-writer may list models and change the model or reasoning level within a
-writable session if supported by the host. This grant does not authorize
-changing the host default or editing a read-only session.
+Switching one agent leaves the other slots in place.
+
+## Disable and recovery
+
+The [desktop service](../apps/desktop/shared/service/README.md) distinguishes
+the saved selection, its `enabled` flag and a live connection. To disable a
+live selection, drain and unregister its exact generation before saving
+`enabled: false`. Busy work can prevent the change. Disabling retains the
+selection. Removing the adapter forgets it. Startup restores only committed,
+enabled selections with a matching installation that the user has not ignored.
+
+A timeout alone does not prove exit. If `host.status` confirms `stopped` or
+`recovery_required`, retire the affected route. The service may try one
+restart per explicit activation for the same enabled, idle selection and
+adapter version. A replacement gets a fresh registration. Rediscover and
+bind again before using controls. Never replay a turn, approval response
+or unfinished installation switch during recovery.
+
+## Managed session controls
+
+Use the [bound R3 capabilities](design/host-session-r3.md#native-controls-and-scope)
+for a workspace writer with a `continue` binding. A read-only binding allows
+history and summaries without access to control directories, pending question
+details or mutations. A native permission preset cannot expand a workspace
+grant. The agent supplies all presets and decides tool execution.
+
+Model, reasoning, native permission and optional execution mode selections
+apply to the session. Only the existing DSH model selector can also change
+the host default when it explicitly advertises `session_and_host_default`.
+Relay native approval questions and user answers independently of these
+settings. Never infer consent or refusal from a connection state.
 
 ## Errors
 

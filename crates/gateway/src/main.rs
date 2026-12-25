@@ -678,7 +678,7 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     };
     tokio::pin!(control_stop);
     #[cfg(feature = "node-core")]
-    let hosts = ["codex", "pi", "dsh", "claude-code", "antigravity"].map(|agent| {
+    let hosts = rovewire_gateway::host_registry::MANAGED_AGENTS.map(|agent| {
         (
             agent,
             Arc::new(tokio::sync::Mutex::new(rovewire_gateway::HostControl::new(
@@ -707,8 +707,14 @@ async fn run_start(config: Option<PathBuf>, owned: bool) -> Result<(), Box<dyn s
     // closed connection instead.
     listeners.shutdown().await;
     #[cfg(feature = "node-core")]
-    for (_, host) in hosts {
-        host.lock().await.shutdown().await;
+    {
+        // Each installation owns a separate pipe. One delayed exit must not
+        // consume the parent's entire shutdown grace period before others stop.
+        let mut stopping = JoinSet::new();
+        for (_, host) in hosts {
+            stopping.spawn(async move { host.lock().await.shutdown().await });
+        }
+        while stopping.join_next().await.is_some() {}
     }
     {
         let notifier = LifecycleNotifier {
@@ -761,7 +767,10 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
             }
             let mut data = vec![0; size as usize];
             input.read_exact(&mut data).await.ok()?;
-            serde_json::from_slice::<Value>(&data).ok()
+            if !rovewire_protocol::exchange::strict_json(&data) {
+                return None;
+            }
+            serde_json::from_slice::<Value>(&data).ok().filter(Value::is_object)
         };
         tokio::pin!(read);
         let mut request = loop {

@@ -2,6 +2,7 @@
 use super::*;
 use crate::HostAccessMode;
 use crate::api::{Command, Output};
+use crate::host_registry::Lease;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rovewire_core::{
     canonical::sha256_hex,
@@ -35,6 +36,11 @@ struct Route<'a> {
     rt: &'a Runtime,
     state: &'a State,
     link: &'a Link,
+}
+struct Opened {
+    entry: Value,
+    persisted: bool,
+    head: String,
 }
 struct Pull<'a>(&'a Runtime, String);
 impl Drop for Pull<'_> {
@@ -127,6 +133,38 @@ fn restricted(op: &str) -> bool {
             | "resource.finish"
     )
 }
+fn requires_create(op: &str) -> bool {
+    matches!(
+        op,
+        "session.create" | "session.fork" | "session.fork_latest" | "session.clone"
+    )
+}
+
+const SELECTIONS: [&str; 4] = [
+    "model.select",
+    "reasoning.select",
+    "permission.select",
+    "mode.select",
+];
+
+// DSH's native model selector has always changed the session and host
+// default together. Require its exact advertised scope on that transport.
+fn selection_scope(conn: &LocalConnection, op: &str, scope: &Value) -> bool {
+    scope == "session"
+        || (op == "model.select"
+            && scope == "session_and_host_default"
+            && matches!(conn, LocalConnection::Framed(host)
+                if host.desktop_agent.as_deref() == Some("dsh")))
+}
+
+// Gate both explicit state keys and unsolicited fields in a full state reply.
+const PRIVATE_STATE: [(&str, &str, &str); 4] = [
+    ("session.interactions", "pending", "interaction.read"),
+    ("session.permissions", "permissions", "permission.list"),
+    ("session.mode", "mode", "mode.list"),
+    ("session.model", "model", "model.list"),
+];
+
 impl Runtime {
     pub(super) fn open(path: &Path, registry: Registry) -> Result<Self, GatewayError> {
         Ok(Self {
@@ -240,8 +278,14 @@ impl Route<'_> {
         }
         Ok(())
     }
-    fn connection(&self, host: &str) -> R<Arc<LocalConnection>> {
+    fn connection(&self, host: &str) -> R<Lease> {
         self.rt.registry.get(host, self.link.conn.remote_id())
+    }
+    fn current(&self, host: &str, lease: &Lease) -> R<()> {
+        lease
+            .same_generation(&self.connection(host)?)
+            .then_some(())
+            .ok_or("grant_denied")
     }
     fn allowed(&self, h: &str, w: &str, write: bool, create: bool) -> R<()> {
         self.connection(h)?
@@ -249,24 +293,42 @@ impl Route<'_> {
             .then_some(())
             .ok_or("grant_denied")
     }
-    fn grant(&self, h: &str, w: &str, op: &str) -> bool {
+    fn grant(&self, conn: &LocalConnection, h: &str, w: &str, op: &str) -> bool {
         // Dynamic references cannot appear in the static startup grants.
         // Resolve the live generation and its actual workspace writer instead.
-        !restricted(op)
-            || self
-                .connection(h)
-                .is_ok_and(|conn| conn.managed_control(self.link.conn.remote_id(), w, op))
-            || self.rt.grants.iter().any(|g| {
-                g.host == h
-                    && (w.is_empty() || g.workspace == w)
-                    && g.peer == self.link.requester
-                    && g.operations.iter().any(|s| s == op)
-            })
+        if !restricted(op) {
+            return true;
+        }
+        if conn.managed() {
+            return conn.managed_control(self.link.conn.remote_id(), w, op);
+        }
+        self.rt.grants.iter().any(|g| {
+            g.host == h
+                && (w.is_empty() || g.workspace == w)
+                && g.peer == self.link.requester
+                && g.operations.iter().any(|s| s == op)
+        })
     }
-    fn project(&self, m: &mut Value, h: &str, w: &str, write: bool) {
+    fn project(&self, conn: &LocalConnection, m: &mut Value, h: &str, w: &str, write: bool) {
         let before = Journal::fingerprint(m);
+        let write =
+            write && (w.is_empty() || conn.permits(self.link.conn.remote_id(), w, true, false));
+        if conn.managed() {
+            for op in SELECTIONS {
+                // Optional operations are absent from older manifests.
+                if let Some(feature) = m["operations"].get_mut(op)
+                    && feature["enabled"] == true
+                    && let Some(scopes) = feature["scopes"].as_array_mut()
+                {
+                    scopes.retain(|v| selection_scope(conn, op, v));
+                    if scopes.is_empty() {
+                        feature["enabled"] = json!(false);
+                    }
+                }
+            }
+        }
         manifest::restrict(m, |name| {
-            self.grant(h, w, name)
+            self.grant(conn, h, w, name)
                 && (write
                     || matches!(
                         name,
@@ -281,28 +343,21 @@ impl Route<'_> {
                             | "request.lookup"
                     ))
         });
-        if Journal::fingerprint(m) != before {
-            m["profile_epoch"] = json!(Journal::fingerprint(m))
+        let after = Journal::fingerprint(m);
+        if after != before {
+            m["profile_epoch"] = json!(after)
         }
     }
-    async fn describe(&self, h: &str, x: &Exchange) -> R<Value> {
-        let c = self.connection(h)?;
+    async fn describe(&self, c: &LocalConnection, h: &str, x: &Exchange) -> R<Value> {
         c.probe(self.link.conn.remote_id()).await.map_err(code)?;
         let data = json!({"method":"host_exchange","revision":3,"op":"host.describe","request_id":x.request_id,"body":{},"target":{}});
         let reply = c
             .exchange(self.link.conn.remote_id(), data)
             .await
             .map_err(code)?;
-        let m = &reply["result"]["hosts"][0];
-        if reply["op"] != "host.describe"
-            || reply["revision"] != 3
-            || reply["request_id"] != x.request_id
-            || m["host_ref"] != h
-            || !manifest::validate(m)
-        {
-            return Err("adaptation_incomplete");
-        }
-        Ok(m.clone())
+        crate::connector::described(&reply, h, &x.request_id)
+            .cloned()
+            .ok_or("adaptation_incomplete")
     }
     async fn api(&self, req: Command) -> R<Output> {
         let data = self
@@ -475,9 +530,14 @@ impl Route<'_> {
         let h = &s(route, "host");
         let w = &s(route, "workspace");
         let op = &s(route, "op");
-        let create = matches!(op.as_str(), "session.create" | "session.fork_latest");
-        self.allowed(h, w, route["write"] == true, create)?;
-        if !self.grant(h, w, op) {
+        let conn = self.connection(h)?;
+        if !conn.permits(
+            self.link.conn.remote_id(),
+            w,
+            route["write"] == true,
+            requires_create(op),
+        ) || !self.grant(&conn, h, w, op)
+        {
             return Err("grant_denied");
         }
         let mut response = saved;
@@ -488,7 +548,6 @@ impl Route<'_> {
             if b.host != *h || b.workspace != *w || b.mode != "continue" {
                 return Err("stale_binding");
             }
-            let conn = self.connection(h)?;
             let result = if matches!(&*conn, LocalConnection::Executor(_))
                 && route["mode"] == "start"
             {
@@ -524,6 +583,7 @@ impl Route<'_> {
                 response = Some(json!({"revision":3,"op":op,"request_id":id,"result":result}));
             }
         }
+        self.current(h, &conn)?;
         if x.op != "request.lookup" {
             return response.ok_or("outcome_unknown");
         }
@@ -546,9 +606,15 @@ impl Route<'_> {
                 if x.body.get("host_refs").is_some() && !includes(&x.body["host_refs"], h) {
                     continue;
                 }
-                match self.describe(h, x).await {
+                let Ok(conn) = self.connection(h) else {
+                    continue;
+                };
+                match self.describe(&conn, h, x).await {
                     Ok(mut profile) => {
-                        self.project(&mut profile, h, "", true);
+                        if self.current(h, &conn).is_err() {
+                            continue;
+                        }
+                        self.project(&conn, &mut profile, h, "", true);
                         hosts.push(profile)
                     }
                     Err(e) => failures.push(json!({"host_ref":h,"error":x.reply(Err(e))["error"]})),
@@ -590,38 +656,27 @@ impl Route<'_> {
             .map_or_else(|| s(t, "workspace_id"), |b| b.workspace.clone());
         let write = x.is_mutation() && x.body["mode"] != "read" || restricted(op);
         let conn = self.connection(h)?;
-        if !w.is_empty() {
-            self.allowed(
-                h,
-                w,
-                write,
-                matches!(
-                    op,
-                    "session.create" | "session.fork" | "session.fork_latest" | "session.clone"
-                ),
-            )?
-        }
-        if !self.grant(h, w, op) || write && bound.as_ref().is_some_and(|b| b.mode != "continue") {
-            return Err("grant_denied");
-        }
-        if matches!(
-            op,
-            "model.select" | "reasoning.select" | "permission.select"
-        ) && conn.managed_control(remote, w, op)
-            && x.body["scope"] != "session"
-            && !(op == "model.select"
-                && x.body["scope"] == "session_and_host_default"
-                && matches!(&*conn,LocalConnection::Framed(host) if host.desktop_agent.as_deref()==Some("dsh")))
+        if !w.is_empty() && !conn.permits(remote, w, write, requires_create(op))
+            || !self.grant(&conn, h, w, op)
+            || write && bound.as_ref().is_some_and(|b| b.mode != "continue")
         {
             return Err("grant_denied");
         }
-        let mut profile = self.describe(h, x).await?;
+        if conn.managed() && SELECTIONS.contains(&op) && !selection_scope(&conn, op, &x.body["scope"]) {
+            return Err("grant_denied");
+        }
+        let mut profile = self.describe(&conn, h, x).await?;
         let generation = s(&profile, "profile_id");
         if bound.as_ref().is_some_and(|b| b.generation != generation) {
             return Err("stale_binding");
         }
         let native_epoch = profile["profile_epoch"].clone();
+        // An open matches the discovery epoch, which has no workspace writer.
+        // Publish the binding from the original capabilities so that a writer
+        // can immediately use the same controls as a subsequent state.read.
+        let opening = matches!(op, "session.create" | "session.bind").then(|| profile.clone());
         self.project(
+            &conn,
             &mut profile,
             h,
             if bound.is_some() { w } else { "" },
@@ -692,13 +747,9 @@ impl Route<'_> {
                 if !includes(&feature["kinds"], key.as_str().unwrap_or("")) {
                     return Err("unsupported_capability");
                 }
-                let grant = match key.as_str() {
-                    Some("session.interactions") => "interaction.read",
-                    Some("session.permissions") => "permission.list",
-                    Some("session.model") => "model.list",
-                    _ => continue,
-                };
-                if !enabled(&profile, grant) {
+                if PRIVATE_STATE.iter().any(|(name, _, grant)| {
+                    key.as_str() == Some(*name) && !enabled(&profile, grant)
+                }) {
                     return Err("grant_denied");
                 }
             }
@@ -718,6 +769,7 @@ impl Route<'_> {
         if slot.is_some() {
             self.check().await?;
         }
+        self.current(h, &conn)?;
         if x.is_mutation() {
             let mut route = json!({"host":h,"workspace":w,"op":op,"write":write,"target":t});
             if op == "message.submit" {
@@ -728,6 +780,7 @@ impl Route<'_> {
             self.rt
                 .db(move |j| j.reserve(&p, &i, &intent, &route))
                 .await?;
+            self.current(h, &conn)?;
         }
         let mut local = serde_json::to_value(x).map_err(|_| "invalid_request")?;
         local["method"] = json!("host_exchange");
@@ -800,7 +853,17 @@ impl Route<'_> {
             "session.create" | "session.bind" if executor => {
                 let (binding, entry) = self.executor_open(h, w, x).await?;
                 return self
-                    .publish(x, binding, profile, entry, op == "session.bind", "0".into())
+                    .publish(
+                        x,
+                        &conn,
+                        binding,
+                        opening.unwrap_or(profile),
+                        Opened {
+                            entry,
+                            persisted: op == "session.bind",
+                            head: "0".into(),
+                        },
+                    )
                     .await;
             }
             "message.submit" if executor && x.body["mode"] == "start" => {
@@ -836,7 +899,7 @@ impl Route<'_> {
             }
             "sync.pull" | "sync.ack" | "history.page" | "sync.snapshot" => {
                 let b = bound.unwrap();
-                self.history(x, b, local).await?
+                self.history(&conn, x, b, local).await?
             }
             _ => {
                 let mut data = conn.exchange(remote, local).await.map_err(|e| {
@@ -863,6 +926,8 @@ impl Route<'_> {
                         | "session.clone" => {
                             if r["session"]["workspace_id"] != *w
                                 || r["manifest"]["host_ref"] != *h
+                                || r["manifest"]["profile_id"] != generation
+                                || !manifest::validate(&r["manifest"])
                                 || op == "session.bind"
                                     && (r["session"]["native_handle"] != x.body["native_handle"]
                                         || r["mode"] != x.body["mode"])
@@ -880,38 +945,51 @@ impl Route<'_> {
                             return self
                                 .publish(
                                     x,
+                                    &conn,
                                     b,
-                                    profile,
-                                    r["session"].clone(),
-                                    r["persisted"] == true,
-                                    s(r, "head"),
+                                    // Native agents can reveal session controls only after opening.
+                                    // Re-project that validated reply under the binding's grants.
+                                    r["manifest"].take(),
+                                    Opened {
+                                        entry: r["session"].take(),
+                                        persisted: r["persisted"] == true,
+                                        head: s(r, "head"),
+                                    },
                                 )
                                 .await;
                         }
                         "catalog.list" | "catalog.search" => {
-                            for k in ["sessions", "workspaces"] {
-                                r[k].as_array_mut().unwrap().retain(|v| {
-                                    conn.permits(remote, &s(v, "workspace_id"), false, false)
-                                })
-                            }
+                            r["workspaces"].as_array_mut().unwrap().retain(|v| {
+                                conn.permits(remote, &s(v, "workspace_id"), false, false)
+                            });
+                            r["sessions"].as_array_mut().unwrap().retain_mut(|entry| {
+                                let workspace = s(entry, "workspace_id");
+                                if !conn.permits(remote, &workspace, false, false) {
+                                    return false;
+                                }
+                                if !conn.permits(remote, &workspace, true, false) {
+                                    entry["read_only"] = json!(true);
+                                }
+                                true
+                            });
                         }
                         "state.read" | "state.wait" => {
-                            if !manifest::validate(&r["capabilities"]) {
+                            if r["capabilities"]["host_ref"] != *h
+                                || r["capabilities"]["profile_id"] != generation
+                                || !manifest::validate(&r["capabilities"])
+                            {
                                 return Err("adaptation_incomplete");
                             }
                             self.project(
+                                &conn,
                                 &mut r["capabilities"],
                                 h,
                                 w,
                                 bound.as_ref().unwrap().mode == "continue",
                             );
                             r["profile_epoch"] = r["capabilities"]["profile_epoch"].clone();
-                            for (k, grant) in [
-                                ("pending", "interaction.read"),
-                                ("permissions", "permission.list"),
-                                ("model", "model.list"),
-                            ] {
-                                if !enabled(&profile, grant) {
+                            for (_, k, grant) in PRIVATE_STATE {
+                                if !enabled(&profile, grant) || !enabled(&r["capabilities"], grant) {
                                     r.as_object_mut().unwrap().remove(k);
                                 }
                             }
@@ -923,6 +1001,7 @@ impl Route<'_> {
                                 ("can_release", "session.release"),
                             ] {
                                 if !enabled(&profile, permission)
+                                    || !enabled(&r["capabilities"], permission)
                                     || r["occupancy"] == "external_locked"
                                 {
                                     r["controls"][k] = json!(false)
@@ -936,10 +1015,8 @@ impl Route<'_> {
             }
         };
         drop(slot);
-        if !Arc::ptr_eq(&conn, &self.connection(h)?) {
-            return Err("grant_denied");
-        }
         self.check().await?;
+        self.current(h, &conn)?;
         if !x.matches(&reply) {
             return Err(if x.is_mutation() {
                 "outcome_unknown"
@@ -962,38 +1039,63 @@ impl Route<'_> {
                 })
                 .await
                 .map_err(|_| "outcome_unknown")?;
+            self.current(h, &conn)?;
         }
         Ok(reply)
     }
     async fn publish(
         &self,
         x: &Exchange,
+        conn: &Lease,
         mut b: Binding,
         mut m: Value,
-        entry: Value,
-        persisted: bool,
-        head: String,
+        opened: Opened,
     ) -> R<Value> {
         self.check().await?;
-        self.allowed(
-            &b.host,
+        self.current(&b.host, conn)?;
+        if !conn.permits(
+            self.link.conn.remote_id(),
             &b.workspace,
             b.mode == "continue",
-            matches!(x.op.as_str(), "session.create" | "session.fork_latest"),
-        )?;
+            requires_create(&x.op),
+        ) {
+            return Err("grant_denied");
+        }
         b.generation = s(&m, "profile_id");
-        self.project(&mut m, &b.host, &b.workspace, b.mode == "continue");
+        self.project(conn, &mut m, &b.host, &b.workspace, b.mode == "continue");
         b.profile_epoch = s(&m, "profile_epoch");
         b.policy = Journal::fingerprint(&m["operations"]);
+        let host = b.host.clone();
+        let Opened {
+            entry,
+            persisted,
+            head,
+        } = opened;
         let (peer, id, x) = (self.link.requester.clone(), x.request_id.clone(), x.clone());
-        self.rt.db(move|j|j.finish_binding(&peer,&id,&b,|winner|{
-            let mut result=json!({"receipt":receipt(&x),"session_id":winner.session,"binding_id":winner.binding,"mode":winner.mode,"session":entry,"manifest":m,"view_id":winner.view,"head":head,"persisted":persisted});
-            if matches!(x.op.as_str(),"session.clone"|"session.fork"){result["parent_session_id"]=x.target["session_id"].clone();result["anchor"]=x.body["anchor"].clone()}
-            if x.op == "session.fork_latest" { result["parent_session_id"] = x.target["session_id"].clone(); }
-            x.reply(Ok(result))
-        })).await
+        let reply = self
+            .rt
+            .db(move |j| {
+                j.finish_binding(&peer, &id, &b, |winner| {
+                    let mut result = json!({
+                        "receipt":receipt(&x), "session_id":winner.session,
+                        "binding_id":winner.binding, "mode":winner.mode,
+                        "session":entry, "manifest":m, "view_id":winner.view,
+                        "head":head, "persisted":persisted
+                    });
+                    if matches!(x.op.as_str(), "session.clone" | "session.fork") {
+                        result["anchor"] = x.body["anchor"].clone();
+                    }
+                    if requires_create(&x.op) && x.op != "session.create" {
+                        result["parent_session_id"] = x.target["session_id"].clone();
+                    }
+                    x.reply(Ok(result))
+                })
+            })
+            .await?;
+        self.current(&host, conn)?;
+        Ok(reply)
     }
-    async fn history(&self, x: &Exchange, b: Binding, mut local: Value) -> R<Value> {
+    async fn history(&self, conn: &Lease, x: &Exchange, b: Binding, mut local: Value) -> R<Value> {
         if !self
             .rt
             .pulls
@@ -1015,11 +1117,12 @@ impl Route<'_> {
                 let prior = self.rt.db(move |j| j.checkpoint(&item)).await?;
                 local["route"]["checkpoint"] = prior.clone();
                 local["route"]["import"] = json!(true);
-                let v = self
-                    .connection(&b.host)?
+                self.current(&b.host, conn)?;
+                let v = conn
                     .exchange(self.link.conn.remote_id(), local.clone())
                     .await
                     .map_err(code)?;
+                self.current(&b.host, conn)?;
                 if v["revision"] != 3 || v["request_id"] != x.request_id || v["op"] != x.op {
                     return Err("adaptation_incomplete");
                 }

@@ -1,11 +1,27 @@
 //! Local authenticated transports. Native application RPC stays in adapters.
-use crate::{DshHost, EndpointId, GatewayError, HostRuntime};
+use crate::{DshHost, EndpointId, GatewayError, HostRuntime, host_registry::MANAGED_AGENTS};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(crate) enum Connection {
     Framed(Arc<DshHost>),
     Executor(HostRuntime),
+}
+
+/// Registration and subsequent calls must agree on the identity of the one
+/// authenticated installation behind a local connection.
+pub(crate) fn described<'a>(reply: &'a Value, host: &str, request: &str) -> Option<&'a Value> {
+    let result = &reply["result"];
+    let profile = &result["hosts"][0];
+    (reply["op"] == "host.describe"
+        && reply["revision"] == 3
+        && reply["request_id"] == request
+        && reply.get("error").is_none()
+        && result["hosts"].as_array()?.len() == 1
+        && result["failures"].as_array()?.is_empty()
+        && profile["host_ref"] == host
+        && rovewire_protocol::manifest::validate(profile))
+    .then_some(profile)
 }
 
 impl Connection {
@@ -32,24 +48,50 @@ impl Connection {
             }
         }
     }
+    pub(crate) fn managed(&self) -> bool {
+        match self {
+            Self::Executor(rt) => rt.managed(),
+            Self::Framed(host) => host.is_managed(),
+        }
+    }
+    /// A workspace writer can use these bound controls only when the live
+    /// adapter also advertises them. Never infer privileges from a host_ref.
     pub(crate) fn managed_control(&self, peer: EndpointId, w: &str, op: &str) -> bool {
-        if w.is_empty() || !self.permits(peer, w, true, false) {
+        if !self.managed() || w.is_empty() || !self.permits(peer, w, true, false) {
             return false;
         }
-        let models = matches!(op, "model.list" | "model.select" | "reasoning.select");
-        match self {
-            Self::Executor(rt) => {
-                rt.managed() && (models || matches!(op, "interaction.read" | "interaction.respond"))
-            }
-            Self::Framed(host) => {
-                host.is_managed()
-                    && (models
-                        || matches!(
-                            host.desktop_agent.as_deref(),
-                            Some("dsh" | "codex" | "antigravity" | "claude-code")
-                        ) && matches!(op, "permission.list" | "permission.select"))
-            }
+        if let Self::Framed(host) = self
+            && !host
+                .desktop_agent
+                .as_deref()
+                .is_some_and(|agent| agent != "pi" && MANAGED_AGENTS.contains(&agent))
+        {
+            return false;
         }
+        matches!(
+            op,
+            "model.list"
+                | "model.select"
+                | "reasoning.select"
+                | "permission.list"
+                | "permission.select"
+                | "mode.list"
+                | "mode.select"
+                | "interaction.claim"
+                | "interaction.read"
+                | "interaction.respond"
+                | "input.candidates"
+                | "command.invoke"
+                | "attempt.cancel"
+                | "queue.update"
+                | "session.resume"
+                | "session.release"
+                | "session.rename"
+                | "session.archive"
+                | "context.compact"
+                | "changes.summary"
+                | "changes.diff"
+        )
     }
 
     pub async fn probe(&self, peer: EndpointId) -> Result<(), GatewayError> {
@@ -102,41 +144,6 @@ mod tests {
             assert!(!denied.permits(peer, "w", true, false));
             assert!(!denied.permits(peer, "w", true, true));
         }
-        let managed = framed(
-            host(grants.clone())
-                .scoped(grants.clone())
-                .managed(grants.clone()),
-        );
-        for op in ["model.list", "model.select", "reasoning.select"] {
-            assert!(managed.managed_control(peer, "w", op));
-            assert!(!managed.managed_control(other, "w", op));
-            assert!(!managed.managed_control(peer, "other", op));
-            assert!(!framed(host(grants.clone())).managed_control(peer, "w", op));
-        }
-        assert!(!managed.managed_control(peer, "w", "permission.select"));
-        for agent in ["dsh", "codex", "antigravity", "claude-code"] {
-            let desktop = framed(
-                host(grants.clone())
-                    .scoped(grants.clone())
-                    .managed(grants.clone())
-                    .desktop(agent),
-            );
-            for op in ["permission.list", "permission.select"] {
-                assert!(desktop.managed_control(peer, "w", op));
-                assert!(!desktop.managed_control(peer, "other", op));
-                assert!(
-                    !framed(host(grants.clone()).desktop(agent)).managed_control(peer, "w", op)
-                );
-                let read_only = framed(
-                    host(grants.clone())
-                        .scoped(HashMap::new())
-                        .managed(grants.clone())
-                        .desktop(agent),
-                );
-                assert!(!read_only.managed_control(peer, "w", op));
-                assert!(!desktop.managed_control(other, "w", op));
-            }
-        }
         let legacy = framed(host(grants.clone()));
         assert!(legacy.permits(peer, "w", true, true));
         assert!(!legacy.permits(peer, "other", false, false));
@@ -145,5 +152,57 @@ mod tests {
         let scoped = framed(host(HashMap::new()).scoped(grants));
         assert!(scoped.permits(peer, "w", true, false));
         assert!(!scoped.permits(peer, "w", true, true));
+    }
+
+    #[test]
+    fn managed_controls_require_a_registered_transport_and_a_workspace_writer() {
+        let peer = crate::SecretKey::generate().public();
+        let other = crate::SecretKey::generate().public();
+        let grants = || HashMap::from([("w".into(), vec![peer])]);
+        let host = || {
+            DshHost::new("127.0.0.1:1".parse().unwrap(), "a".repeat(64), grants()).unwrap()
+        };
+        let framed = |host| Connection::Framed(Arc::new(host));
+        let managed = || host().scoped(grants()).managed(grants());
+        for agent in MANAGED_AGENTS.into_iter().filter(|agent| *agent != "pi") {
+            let writer = framed(managed().desktop(agent));
+            let denied = [
+                framed(host().desktop(agent)),
+                framed(host().scoped(grants()).managed(HashMap::new()).desktop(agent)),
+                framed(host().scoped(HashMap::new()).managed(grants()).desktop(agent)),
+                framed(managed()),
+                framed(managed().desktop("pi")),
+                framed(managed().desktop("unregistered")),
+            ];
+            for op in [
+                "model.list",
+                "model.select",
+                "reasoning.select",
+                "permission.list",
+                "permission.select",
+                "mode.list",
+                "mode.select",
+                "interaction.claim",
+                "interaction.read",
+                "interaction.respond",
+                "input.candidates",
+                "command.invoke",
+                "changes.summary",
+                "changes.diff",
+                "attempt.cancel",
+                "queue.update",
+                "session.resume",
+                "session.release",
+            ] {
+                assert!(writer.managed_control(peer, "w", op), "{agent} {op}");
+                assert!(!writer.managed_control(other, "w", op));
+                assert!(!writer.managed_control(peer, "other", op));
+                assert!(!writer.managed_control(peer, "", op));
+                assert!(denied.iter().all(|h| !h.managed_control(peer, "w", op)));
+            }
+            for op in ["workspace.restore", "extension.invoke", "history.revert", "future.op"] {
+                assert!(!writer.managed_control(peer, "w", op));
+            }
+        }
     }
 }

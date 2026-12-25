@@ -26,7 +26,15 @@ use rovewire_host_adapter::{AdapterLifecycleAck, AdapterLifecycleFrame};
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
+mod managed;
+
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|path| std::path::Path::new(&path).ends_with("managed-fixture"))
+    {
+        return managed::serve();
+    }
     if let Ok(path) = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_ARGV_FILE") {
         let argv: Vec<String> = std::env::args_os()
             .map(|argument| argument.to_string_lossy().into_owned())
