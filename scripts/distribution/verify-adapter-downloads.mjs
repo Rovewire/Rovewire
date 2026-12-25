@@ -10,8 +10,23 @@ import node from './node-windows-x64.json' with { type: 'json' };
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// Both protocol drivers load at startup. Check the launcher's has_runtime
-// minimum independently of the file sets in the other signed ZIPs.
+// Match the launcher's has_runtime minimum for both published inventories.
+// The standalone CLI alone cannot start a managed adapter.
+const cliHostModules = [
+  'dist/cli.js', 'dist/installation.js', 'dist/host.js', 'dist/server.js',
+  'dist/driver.js', 'dist/native-history.js', 'dist/journal.js', 'index.mjs',
+];
+const compiledModules = {
+  codex: ['dist/cli.js', 'dist/index.js', 'dist/discovery.js', 'dist/compatibility.js',
+    'dist/host.js', 'dist/server.js'],
+  'claude-code': cliHostModules,
+  antigravity: cliHostModules,
+  dsh: ['dist/index.js', 'dsh-bootstrap.mjs', 'dist/dsh-host.js'],
+  pi: ['dist/cli.js', 'dist/pi/discovery.js', 'dist/pi/approval.js', 'dist/host.js', 'dist/server.js'],
+};
+
+// Both drivers load at startup. Comparing ZIPs alone misses a module
+// omitted from every session host.
 export const SESSION_HOST_MODULES = Object.freeze([
   'acp-config', 'acp-events', 'acp-interactions', 'acp', 'changes', 'controls',
   'host', 'index', 'installation', 'interactions', 'inventory', 'pool', 'rpc',
@@ -45,6 +60,7 @@ function checkPackage(bytes, id, version, runtime) {
     }
     return modules;
   }
+  for (const name of compiledModules[id]) requireEntry(files, name);
 }
 
 // A release must publish every catalog ZIP at the URL the launcher derives.

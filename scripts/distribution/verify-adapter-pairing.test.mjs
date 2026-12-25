@@ -18,6 +18,18 @@ const NEW_IDS = [
   'minimax-code', 'cline', 'kilo', 'qoder', 'cursor',
 ];
 const ALL_IDS = [...IDS, ...NEW_IDS];
+// Keep the fixture inventory independent of the verifier. These are the
+// managed entry points shipped by the original Windows packages.
+const CLI_HOST = ['index.mjs', 'dist/cli.js', 'dist/driver.js', 'dist/host.js', 'dist/installation.js',
+  'dist/journal.js', 'dist/native-history.js', 'dist/server.js'];
+const COMPILED = {
+  codex: ['dist/cli.js', 'dist/compatibility.js', 'dist/discovery.js', 'dist/host.js',
+    'dist/index.js', 'dist/server.js'],
+  'claude-code': CLI_HOST,
+  antigravity: CLI_HOST,
+  dsh: ['dsh-bootstrap.mjs', 'dist/dsh-host.js', 'dist/index.js'],
+  pi: ['dist/cli.js', 'dist/host.js', 'dist/pi/approval.js', 'dist/pi/discovery.js', 'dist/server.js'],
+};
 const COMMON = 'node_modules/@rovewire-labs/common';
 const CONTRACT_DATA = Buffer.from('export const registry = {};');
 const VERSION = '0.0.1.26.1224.1';
@@ -300,7 +312,8 @@ function signedDownloads(directory, ids, {
   for (const id of ids) {
     const manifest = {
       schema_version: 1, agent_id: id, adapter_id: id, version, platform: 'windows', arch: 'x64',
-      runtime: 'node', entry: 'launch.mjs', protocol_revision: 3, launch_contract: 1, min_node_version: '24.0.0',
+      runtime: 'node', entry: 'launch.mjs', protocol_revision: 3, launch_contract: 1,
+      min_node_version: NEW_IDS.includes(id) ? '24.17.0' : id === 'dsh' ? '24.9.0' : '22.19.0',
     };
     const files = new Map([
       ['adapter.json', JSON.stringify(manifest)],
@@ -308,11 +321,7 @@ function signedDownloads(directory, ids, {
       ['launch.mjs', 'export {};'],
     ]);
     addCommon(files, COMMON, ids.length === ALL_IDS.length);
-    if (NEW_IDS.includes(id)) {
-      for (const name of sessionModules) files.set(name, 'export {};');
-    } else {
-      files.set('dist/cli.js', 'export {};');
-    }
+    for (const name of COMPILED[id] ?? sessionModules) files.set(name, 'export {};');
     if (id === editId) editZip?.(files);
     const zip = buildStoreZip(files);
     writeFileSync(join(directory, `${id}-windows-x64-v${version}.zip`), zip);
@@ -400,6 +409,30 @@ test('a signed change to common JavaScript fails before pairing writes and durin
     assert.throws(() => checkAdapterPairing({
       catalog, lock, integrationBytes, adaptersDir: dir, publicKey,
     }), mismatch);
+  }
+});
+
+test('both release inventories require the managed runtime of each compiled adapter', t => {
+  const root = mkdtempSync(join(tmpdir(), 'rw-pair-compiled-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [ids, empty] of [[IDS, false], [ALL_IDS, true]]) {
+    const dir = join(root, String(ids.length));
+    mkdirSync(dir);
+    // Damage the runtime before hashing and signing. The catalog, signature
+    // and common modules still match, including the original five-package layout.
+    for (const id of IDS) {
+      for (const name of COMPILED[id]) {
+        const args = signedDownloads(dir, ids, {
+          editId: id,
+          editZip(files) {
+            if (empty) files.set(name, '');
+            else files.delete(name);
+          },
+        });
+        assert.throws(() => verifyAdapterDownloads(args), { message: 'Missing ZIP entry ' + name },
+          id + (empty ? ' empty ' : ' missing ') + name);
+      }
+    }
   }
 });
 
