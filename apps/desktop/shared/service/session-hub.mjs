@@ -6,6 +6,10 @@ const { mergeLive } = await uiModule('session-stream');
 const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
+function unknownOutcome(requestId, cause) {
+  const message = cause ? '已受理，请刷新核对' : '操作结果未知，请刷新核对';
+  return Object.assign(Error(message, {cause}), {code:'outcome_unknown', effect:'unknown', requestId});
+}
 const SESSION_LIMIT = 16;
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
 function permissionView(policy, items = []) {
@@ -211,10 +215,24 @@ export class SessionHub {
       capability:'host_session_v1_r3'};
   }
 
+  #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false) {
+    if (!nativeHandle) return;
+    let first;
+    for (const entry of this.sessions.values()) {
+      if (entry.hostRef !== hostRef || entry.workspaceId !== workspaceId || entry.nativeHandle !== nativeHandle) continue;
+      first ??= entry;
+      if (persisted) entry.persisted = true;
+      if (typeof title === 'string' && title && title !== entry.title) {
+        entry.title = title;
+        this.hint(entry);
+      }
+    }
+    return first;
+  }
+
   async catalog({hostFilter, workspaceFilter, query, page, limit = 50} = {}) {
     await this.describe();
     const hosts = {}, sessions = [], workspaces = [];
-    const seen = new Set();
     for (const [host, hostRef] of Object.entries(this.refs)) {
       if (hostFilter && hostFilter !== host) continue;
       const m = this.manifests.get(hostRef);
@@ -231,9 +249,7 @@ export class SessionHub {
           label:this.labels[host]?.cli ? `${w.label || w.workspace_id} · ${label}` : w.label,
           canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
         for (const item of data.sessions) {
-          const e = [...this.sessions.values()].find(s => s.host === host && s.workspaceId === item.workspace_id &&
-            s.nativeHandle === item.native_handle);
-          if (e) { seen.add(e.key); e.persisted = true; }
+          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, item.title, true);
           const pending = item.pending_interactions_summary;
           sessions.push({host, hostRef, workspaceId:item.workspace_id, nativeHandle:item.native_handle,
             title:item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
@@ -244,7 +260,7 @@ export class SessionHub {
       } catch (err) { hosts[host] = {state:'error', code:err.code}; }
     }
     for (const e of this.sessions.values()) {
-      if (e.persisted || seen.has(e.key) || !this.manifests.has(e.hostRef) ||
+      if (e.persisted || !this.manifests.has(e.hostRef) ||
         hostFilter && hostFilter !== e.host || workspaceFilter && workspaceFilter !== e.workspaceId ||
         query && !e.title.toLowerCase().includes(query.toLowerCase())) continue;
       sessions.unshift({host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, title:e.title, ephemeral:true,
@@ -263,9 +279,24 @@ export class SessionHub {
     return victim;
   }
 
-  async openExchange({op, target, body}, exchange, {sync = false} = {}) {
+  async #lookupOpen(entry, requestId) {
+    // Lookup rechecks the original grants without rebuilding if_match
+    // from a discovery epoch that may have changed during the open.
+    const {found, result} = await this.call('request.lookup', {}, {original_request_id:requestId});
+    const receipt = result?.receipt;
+    if (!found || receipt?.receipt_id !== requestId || receipt.state !== 'completed' || receipt.effect !== 'applied' ||
+        result.binding_id !== entry.key || result.session_id !== entry.target.session_id)
+      throw unknownOutcome(requestId);
+    return {result};
+  }
+
+  async openExchange({op, target, body, request_id, source}, exchange, {sync = false} = {}) {
+    // Only resume an acknowledged workbench open whose first read failed.
+    // A fresh bind (and every raw exchange) still goes through normal admission.
+    const intent = sync && request_id && JSON.stringify([request_id, op, target, body, source]);
+    const retry = intent && [...this.sessions.values()].find(e => e.failedOpen === intent);
     // A bind can reuse a slot, but the host must still check current access.
-    const existing = op === 'session.bind' && body.native_handle && [...this.sessions.values()].find(e =>
+    const existing = retry || op === 'session.bind' && body.native_handle && [...this.sessions.values()].find(e =>
       e.hostRef === target.host_ref && e.workspaceId === target.workspace_id &&
       e.nativeHandle === body.native_handle && e.mode === body.mode);
     let retired, data, entry;
@@ -276,7 +307,9 @@ export class SessionHub {
     }
     try {
       try {
-        data = await exchange();
+        data = retry ? await this.#lookupOpen(retry, request_id) : await exchange();
+        if (retry && this.sessions.get(retry.key) !== retry) fail('stale_binding');
+        if (sync && data.result.receipt?.effect === 'unknown') throw unknownOutcome(request_id);
       } finally {
         // Consume the reservation synchronously in register, without another await.
         if (existing) existing.reopening--;
@@ -285,12 +318,20 @@ export class SessionHub {
       const key = data.result.binding_id;
       const known = this.sessions.has(key);
       if (!known && retired && retired.key === key) this.sessions.set(key, retired);
-      entry = this.register(target, data.result);
+      // A replayed receipt may predate a newer catalog title on this binding.
+      entry = retry ? this.requireSession(key) : this.register(target, data.result);
       if (!known) retired = undefined;
     } finally {
       if (retired && !this.sessions.has(retired.key)) this.sessions.set(retired.key, retired);
     }
-    if (sync) await this.syncSession(entry);
+    if (sync) {
+      try { await this.syncSession(entry); }
+      catch (cause) {
+        if (intent) entry.failedOpen = intent;
+        throw unknownOutcome(request_id, cause);
+      }
+      if (retry && entry.failedOpen === intent) delete entry.failedOpen;
+    }
     return {data, entry};
   }
 
@@ -302,6 +343,8 @@ export class SessionHub {
     if (opened.manifest.profile_epoch !== this.manifests.get(target.host_ref)?.profile_epoch)
       this.#refreshHosts.add(target.host_ref);
     const key = opened.binding_id;
+    this.#updateBindings(target.host_ref, target.workspace_id, opened.session.native_handle,
+      opened.session.title, opened.persisted);
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
       title:opened.session.title || "新会话", nativeHandle:opened.session.native_handle, persisted:opened.persisted,
@@ -313,15 +356,16 @@ export class SessionHub {
     return e;
   }
 
-  async open({host, workspaceId, requestId}, op, body) {
+  async open({host, workspaceId, requestId = randomUUID()}, op, body) {
     const host_ref = this.refs[host];
-    if (this.#refreshHosts.has(host_ref)) await this.describe();
-    const manifest = this.manifests.get(host_ref);
-    if (!manifest || !workspaceId) fail('workspace_unavailable');
+    if (!host_ref || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
-    const {entry:e} = await this.openExchange({op, target, body}, async () => ({
-      result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch}),
-    }), {sync:true});
+    const {entry:e} = await this.openExchange({op, target, body, request_id:requestId}, async () => {
+      if (this.#refreshHosts.has(host_ref)) await this.describe();
+      const manifest = this.manifests.get(host_ref);
+      if (!manifest) fail('workspace_unavailable');
+      return {result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch})};
+    }, {sync:true});
     return this.snapshot(e);
   }
   createSession(input) { return this.open(input, 'session.create', {profile:{}}); }
@@ -336,11 +380,12 @@ export class SessionHub {
     if (typeof requestId !== 'string' || !requestId) fail('invalid_request');
     const target = {session_id:source.target.session_id, binding_id:source.key};
     const where = {host_ref:source.hostRef, workspace_id:source.workspaceId};
-    const {entry} = await this.openExchange({op:'session.fork_latest', target:where, body:{}}, async () => {
+    const request = {op:'session.fork_latest', target:where, body:{}, request_id:requestId, source:target};
+    const {entry} = await this.openExchange(request, async () => {
       const result = await this.call('session.fork_latest', target, {}, requestId,
         {profile_epoch:source.state.profile_epoch});
       if (result.manifest?.host_ref !== source.hostRef || result.session?.workspace_id !== source.workspaceId)
-        fail('outcome_unknown');
+        throw unknownOutcome(requestId);
       return {result};
     }, {sync:true});
     return this.snapshot(entry);
@@ -482,7 +527,7 @@ export class SessionHub {
     const requestId = id || randomUUID();
     const {head, profile_epoch:epoch} = e.state;
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
-    if (result.receipt?.effect === 'unknown') fail('outcome_unknown');
+    if (result.receipt?.effect === 'unknown') throw unknownOutcome(requestId);
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
     if (op === 'attempt.cancel') this.#forgetPending(e);
     if (op === 'interaction.respond') {
@@ -496,10 +541,7 @@ export class SessionHub {
       e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
     }
     if (op === 'session.rename' && typeof result.title === 'string') {
-      for (const entry of this.sessions.values()) {
-        if (entry.hostRef === e.hostRef && entry.workspaceId === e.workspaceId &&
-            entry.nativeHandle === e.nativeHandle) entry.title = result.title;
-      }
+      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.title);
     }
     if (op === 'session.release' && e.intent) {
       e.intent = null;
@@ -507,7 +549,7 @@ export class SessionHub {
     }
     await e.flight?.catch(() => {});
     try { await this.syncSession(e); }
-    catch { throw Object.assign(Error('已受理，请刷新核对'), {code:'outcome_unknown', effect:'unknown', requestId}); }
+    catch (cause) { throw unknownOutcome(requestId, cause); }
     this.hint(e);
     return {status:'ok', requestId, result, snapshot:this.snapshot(e), activeAttemptId:result.receipt?.attempt_id};
   }
@@ -532,8 +574,25 @@ export class SessionHub {
         acknowledgedQueueRevision !== s.queue.queue_revision)) fail('stale_revision');
     if (!Array.isArray(files)) fail('invalid_request');
     if (files.length && mode !== 'start') fail('unsupported_semantics');
-    const parts = files.length ? await this.attachments(e, files) : [];
-    if (s.profile_epoch !== e.state.profile_epoch) fail('stale_revision');
+    let parts = [];
+    if (files.length) {
+      const {head, profile_epoch} = s;
+      const {provider_id, model_id, revision, image_input} = s.model ?? {};
+      const changed = state => state.head !== head || state.profile_epoch !== profile_epoch ||
+        state.model?.revision !== revision || state.model?.provider_id !== provider_id ||
+        state.model?.model_id !== model_id || state.model?.image_input !== image_input;
+      parts = await this.attachments(e, files);
+      if (this.sessions.get(key) !== e) fail('stale_binding');
+      if (changed(e.state)) fail('stale_revision');
+      // A shared sync may have started before the grants. Read the host again
+      // without replacing the cached history, pending questions or settings.
+      const current = await this.call('state.read', e.target);
+      if (this.sessions.get(key) !== e) fail('stale_binding');
+      if (current.capabilities.profile_epoch !== profile_epoch || changed(current) || changed(e.state)) {
+        this.hint(e);
+        fail('stale_revision');
+      }
+    }
     const content = [{id:'text', type:'text', text}, ...parts];
     return this.write(e, 'message.submit', {client_message_id:requestId, mode, content,
       ...(acknowledgedQueueRevision && {acknowledged_queue_revision:acknowledgedQueueRevision})}, requestId, match);

@@ -162,6 +162,37 @@ test('R3 submits a verified screenshot only to its binding and refreshes limits 
   assert.equal(messages.length,1);
 });
 
+test('attachment grants cannot submit across a local or external model, head or epoch change', async () => {
+  const capabilities = {...manifest(),content:['text','file'],limits:{transfer_bytes:8388608}};
+  const initial = sessionState('s',{capabilities,model:{provider_id:'p',model_id:'m',revision:'1'}});
+  const input = {requestId:'send',text:'read',mode:'start',files:['file']};
+  const file = {resource_id:'file',kind:'file',media_type:'application/octet-stream',bytes:'16',sha256:'digest'};
+  for (const change of [
+    {model:{...initial.model,revision:'2'}}, {head:'1'},
+    {profile_epoch:'next',capabilities:{...capabilities,profile_epoch:'next'}},
+  ]) {
+    let state = initial;
+    const transfer = async op => {
+      if (op === 'finish') return file;
+      assert.equal(op,'grant');
+      state = {...initial,...change};
+      // Only one change has already reached the hub through a concurrent refresh.
+      if (change.head) await hub.syncSession(entry);
+      return file;
+    };
+    const hub = new SessionHub({refs:{codex:'codex:host'},
+      attachments:(e,ids) => grantAttachments({transfer},e,ids),call:async op => {
+      if (op === 'state.read') return state;
+      if (op === 'history.page') return {records:[],cut:'0',view_id:'v'};
+      assert.fail('unexpected '+op);
+    }});
+    const entry = hub.register({host_ref:'codex:host',workspace_id:'w'},
+      {binding_id:'b',session_id:'s',manifest:capabilities,mode:'continue',session:{}});
+    await hub.syncSession(entry);
+    await assert.rejects(hub.submitMessage('b',input),{code:'stale_revision'});
+  }
+});
+
 test('arbitrary host names have the same read-only handshake and no inferred modes', async () => {
   const operations = {'session.create':{enabled:false},'message.submit':{enabled:true}};
   const calls = [];
@@ -285,19 +316,43 @@ test('raw exchange and workbench opens contend for the same final slot without b
   assert.equal(hub.sessions.size,16);
 });
 
-test('a failed exchange releases its empty slot, while an accepted open survives a subsequent read failure', async () => {
+test('an accepted create retries only the receipt and sync even with all slots occupied', async () => {
   const {hub,target,opened,create,writes} = capacityFixture();
   for (let i=0;i<15;i++) hub.register(target,opened(String(i)));
   await assert.rejects(hub.openExchange({op:'session.create',target},async () => { throw Error('denied'); }),/denied/);
+  hub.manifests.set('host',{...hub.manifests.get('host'),profile_epoch:'discovery'});
+  const receipt = {receipt_id:'accepted',state:'completed',effect:'applied'};
+  const unknown = {code:'outcome_unknown',effect:'unknown',requestId:'accepted'};
   const call = hub.call;
+  let saved, lookup;
   hub.call = async (...args) => {
-    if (args[0] === 'state.read') throw Error('offline');
+    if (args[0] === 'session.create') {
+      assert.deepEqual(args[4],{profile_epoch:'discovery'});
+      saved = {...await call(...args),receipt};
+      return saved;
+    }
+    if (args[0] === 'request.lookup') {
+      assert.deepEqual(args.slice(1),[{}, {original_request_id:'accepted'}]);
+      return lookup;
+    }
+    if (args[0] === 'state.read' && !lookup) throw Error('offline');
     return call(...args);
   };
-  await assert.rejects(create('accepted'),/offline/);
-  assert.equal(hub.requireSession('accepted').key,'accepted');
+  await assert.rejects(create('accepted'),unknown);
+  const entry = hub.requireSession('accepted');
   assert.equal(hub.sessions.size,16);
   await assert.rejects(create('overflow'),{code:'backpressure'});
+  for (const response of [
+    {found:false}, {found:true,receipt:{...receipt,effect:'unknown'}},
+    {found:true,result:{...saved,receipt:{...receipt,receipt_id:'wrong'}}},
+    {found:true,result:{...saved,binding_id:'wrong'}},
+  ]) {
+    lookup = response;
+    await assert.rejects(create('accepted'),unknown);
+  }
+  lookup = {found:true,result:saved};
+  assert.equal((await create('accepted')).key,'accepted');
+  assert.equal(hub.requireSession('accepted'),entry);
   assert.deepEqual(writes,[['session.create','accepted']]);
 });
 
@@ -442,6 +497,82 @@ function sessionState(sessionId, extra = {}) {
 }
 
 const lineage = {title:'Parent session', native_id:'parent-native'};
+
+test('catalog and rebind titles follow the same native session across access modes only', async () => {
+  const capabilities = manifest();
+  const target = {host_ref:'codex:host',workspace_id:'workspace'};
+  const opened = (key,mode = 'continue',title = 'old') => ({binding_id:key,session_id:key,mode,
+    manifest:capabilities,session:{native_handle:'same',title},persisted:false});
+  const hub = new SessionHub({refs:{codex:'codex:host',other:'other:host'},call:async op => {
+    if (op === 'host.describe') return {hosts:[capabilities]};
+    if (op === 'catalog.list') return {workspaces:[],sessions:[{native_handle:'same',workspace_id:'workspace',
+      title:'catalog title',pending_interactions_summary:summary}]};
+    if (op === 'session.bind') return opened('writer','continue','rebound title');
+    if (op === 'state.read') return sessionState('writer');
+    assert.equal(op,'history.page');
+    return {records:[],cut:'0',view_id:'v'};
+  }});
+  const writer = hub.register(target,opened('writer'));
+  const reader = hub.register(target,opened('reader','read'));
+  const other = hub.register({...target,host_ref:'other:host'},opened('other'));
+  const elsewhere = hub.register({...target,workspace_id:'elsewhere'},opened('elsewhere'));
+  const {sessions} = await hub.catalog({hostFilter:'codex',workspaceFilter:'workspace'});
+  assert.equal(sessions.length,1);
+  assert.deepEqual([writer.title,reader.title],['catalog title','catalog title']);
+  const view = await hub.bindSession({host:'codex',workspaceId:'workspace',nativeHandle:'same',
+    mode:'continue',requestId:'rebind'});
+  assert.equal(view.title,'rebound title');
+  assert.equal(hub.requireSession('writer'),writer);
+  assert.equal(reader.title,'rebound title');
+  assert.equal(reader.mode,'read');
+  assert.deepEqual([other.title,elsewhere.title],['old','old']);
+});
+
+for (const op of ['session.bind','session.fork_latest']) {
+  test(`${op} recovers a failed history read by request ID and rechecks the original grant`, async () => {
+    const target = {host_ref:'codex:host',workspace_id:'workspace'};
+    const capabilities = manifest();
+    const opened = key => ({binding_id:key,session_id:key+'-session',mode:'continue',manifest:capabilities,
+      session:{workspace_id:'workspace',native_handle:key,title:key},persisted:true});
+    const result = {...opened('child'),receipt:{receipt_id:'request',state:'completed',effect:'applied'}};
+    const calls = [];
+    let offline = true, revoked = false;
+    const hub = new SessionHub({refs:{codex:target.host_ref},call:async (name, where, body, id) => {
+      if (name === 'state.read') return sessionState(where.session_id);
+      if (name === 'history.page') {
+        if (offline && where.binding_id === 'child') throw Error('offline');
+        return {records:[],view_id:'view',cut:'0'};
+      }
+      calls.push(name);
+      if (name === 'request.lookup') {
+        assert.deepEqual(body,{original_request_id:'request'});
+        if (revoked) throw Object.assign(Error('revoked'),{code:'grant_denied'});
+        return {found:true,result};
+      }
+      assert.equal(name,op);
+      assert.equal(id,'request');
+      return result;
+    }});
+    hub.manifests.set(target.host_ref,capabilities);
+    const parent = hub.register(target,opened('parent'));
+    await hub.syncSession(parent);
+    const open = () => op === 'session.bind'
+      ? hub.bindSession({host:'codex',workspaceId:'workspace',nativeHandle:'child',mode:'continue',requestId:'request'})
+      : hub.forkSession('parent',{requestId:'request'});
+    await assert.rejects(open(),{code:'outcome_unknown',effect:'unknown',requestId:'request'});
+    const child = hub.requireSession('child');
+    hub.register(target,{...result,session:{...result.session,title:'later title'}});
+    offline = false;
+    revoked = true;
+    await assert.rejects(open(),{code:'grant_denied'});
+    revoked = false;
+    const view = await open();
+    assert.equal(view.key,'child');
+    assert.equal(view.title,'later title');
+    assert.equal(hub.requireSession('child'),child);
+    assert.deepEqual(calls,[op,'request.lookup','request.lookup']);
+  });
+}
 
 test('forkSession registers a new binding, syncs it, and returns a snapshot with lineage', async () => {
   const capabilities = manifest();
