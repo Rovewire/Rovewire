@@ -1,0 +1,102 @@
+# Workbench UI
+
+The web and desktop entry points share the ES modules and CSS in
+[`packages/ui`](../../packages/ui). The [web entry](../../apps/web/app.js)
+connects the views to the local service, session recovery, event stream and
+file picker. A view receives the store and callbacks. Only the transport
+constructs service requests. A host name or icon never grants an operation.
+
+## Layout and navigation
+
+`workbench-layout.js` computes pane sizes from the available container width,
+the user's preferred widths and the useful content in the active session.
+It clamps those widths for the current window. Only a user resize changes
+the stored preference. Keep the left list, conversation, context and settings
+roots mounted across layout changes. The composition field, pending forms and
+scroll anchors belong to these views.
+
+`workbench.js` coordinates the current screen. `workbench-navigation.js`
+pairs a screen description with a browser history entry. A compact view can
+enter the same screen that appears beside the conversation on a wider
+display. Resizing does not create a new history entry. An open picker,
+dialog or setup step consumes Back before the containing page does. A
+cross-session navigation resolves the session link through the authorized
+catalog. History state alone cannot restore read or write access.
+
+Use `inert` for a covered pane and `hidden` for a completed exit. Transfer
+focus to a visible control without changing the reading position. Include
+native scroll surfaces in the touch tests, especially horizontally scrollable
+code, tables and diffs inside a vertically scrollable page.
+
+## Data and rendering
+
+| Change | Entry points | Behavior to preserve |
+| --- | --- | --- |
+| Grouping or search | `sidebar-model.js`, `sidebar-list.js`, `sidebar-view.js`, `catalog-pages.js` | Group by stable workspace and installation identity. Search the loaded pages, offer the next page when available, and retain a keyboard target when rows are recycled. |
+| Session actions | `session-actions.js`, `execution-mode.js`, `interaction-view.js` | Derive operations from the current snapshot and allowed scope. Revalidate the session and request revision when submitting. Do not replay a write on reconnect. |
+| Conversation events | `timeline-model.js`, `timeline-view.js`, `markdown.js` | Preserve the order of formal replies. Group related tool events, keep their cursors reachable and create detailed output only on expansion. |
+| Attachments and input | `attachments.js`, `composer-field.js`, `composer-candidates.js` | Preserve the input node during live updates, honor composition and retire a stale suggestion or resource read on scope change. |
+| File changes | `change-reader.js` | Resolve the selected index against a current summary. Check supplied identities and revision before displaying a diff. Ask for a new selection if the file changed. |
+
+A stream notification invalidates the active snapshot. `session-refresh.js`
+allows one read at a time and keeps a trailing refresh for events received
+during that read. A generation check rejects older data. Only live text
+takes the narrow rendering path. A changed history, control, access scope or
+interaction must also update dependent views. Treat rows reused by history
+reconciliation as immutable. Context indexing relies on their identity.
+
+The transcript measures pages of turns, keeps placeholders for unmounted
+history, and distinguishes following the output from reading earlier text.
+A live Markdown append reconsiders the unfinished block and its predecessor.
+Preserve literal text, copy behavior, selection and horizontal scrolling when
+changing how large paragraphs or fenced blocks are split.
+
+## Adding a context section
+
+1. Check the host [operation table](../schemas/host-session-r3/operations.json)
+   and [records](../schemas/host-session-r3/types.json). Project only fields
+   present in the authorized session. For example, the plan section requires
+   a nonempty list of valid steps with recognized states.
+2. Register a stable ID and a projection in `contextModules` in
+   `context-view.js`. The projection receives `session`, `store` and a cached
+   history `index`. Return a title and items. No items means no section.
+   Update `hasContext` if the data alone warrants opening the pane by default.
+3. Use a local navigation target such as a message cursor, a change sequence
+   and file index, or a dock control. Check the target against the active
+   session again after closing an overlay. Host text is never an executable
+   action. Add missing-data, revoked-access and late-response tests.
+
+## Adding a setting
+
+Create a page with `createSettingsPage` in `settings-page.js`. Give the page
+a stable ID, category, icon, title and description. Call
+`page.section(name).row(key, label, note, control, keywords)` for each item.
+Navigation and search share these rows. Label the actual field and expose
+validation feedback next to it. A page's optional `sync(store)` updates values
+and availability while keeping controls mounted. Register the factory in
+`settings-view.js` alongside the other pages. Hide unavailable functionality
+from both navigation and search.
+
+`theme.js` validates versioned appearance files, resolves system preferences,
+checks text contrast and sets semantic CSS variables. Keep imported values
+within the supported choices. A saved theme contains only mode and appearance
+preferences. Adding an option requires considering existing versioned files
+and local preferences. Use shared duration variables and `motionTiming` for
+the same behavior in CSS and scripted motion.
+
+## Verification
+
+Add new shared modules or styles to the explicit
+[static asset list](../../apps/desktop/shared/service/web-assets.mjs).
+Test fixtures and private data must never be added to this list. Run the
+shared view and asset tests from the repository root.
+
+```sh
+node --test --test-concurrency=1 packages/ui/*.test.mjs scripts/local-agents/web-assets.test.mjs
+```
+
+Use an isolated browser profile for interactive verification. Check the
+same conversation before and after a resize, with a draft, a pending request,
+a scrolled history and an open detail. Include a late response after switching
+sessions. Validate a real service and a touch keyboard separately from
+simulated HTTP, event-stream and viewport tests.
