@@ -3979,6 +3979,140 @@
         "target",
         "body"
       ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "host_exchange"
+        },
+        "revision": {
+          "const": 3
+        },
+        "request_id": {
+          "$ref": "#/$defs/U"
+        },
+        "op": {
+          "const": "mode.list"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/I"
+          },
+          "uniqueItems": true
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "$ref": "#/$defs/I"
+            },
+            "binding_id": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "session_id",
+            "binding_id"
+          ]
+        },
+        "body": {
+          "$ref": "#/$defs/Page"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "revision",
+        "request_id",
+        "op",
+        "target",
+        "body"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "host_exchange"
+        },
+        "revision": {
+          "const": 3
+        },
+        "request_id": {
+          "$ref": "#/$defs/U"
+        },
+        "op": {
+          "const": "mode.select"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/I"
+          },
+          "uniqueItems": true
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "$ref": "#/$defs/I"
+            },
+            "binding_id": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "session_id",
+            "binding_id"
+          ]
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "const": "session"
+            },
+            "mode_id": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "scope",
+            "mode_id"
+          ]
+        },
+        "if_match": {
+          "type": "object",
+          "properties": {
+            "profile_epoch": {
+              "$ref": "#/$defs/I"
+            },
+            "entity_revision": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "profile_epoch",
+            "entity_revision"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "revision",
+        "request_id",
+        "op",
+        "target",
+        "body",
+        "if_match"
+      ]
     }
   ],
   "$defs": {

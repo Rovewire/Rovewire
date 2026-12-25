@@ -18,7 +18,7 @@ fn decode(mut x: Value) -> Exchange {
 #[test]
 fn paired_contracts_are_closed_and_correlated() {
     let vectors = corpus();
-    assert_eq!(vectors.len(), 52);
+    assert_eq!(vectors.len(), 54);
     for v in vectors {
         let mut request = decode(v["request"].clone());
         let mut answer = v["data"].clone();
@@ -69,4 +69,19 @@ fn durable_event_discriminates_payloads_and_never_accepts_stream_deltas() {
     event["kind"] = json!("message.committed");
     event["payload"]["blocks"][0]["encrypted_content"] = json!("restricted");
     assert!(durable(&event).is_err());
+}
+
+#[test]
+fn execution_mode_is_session_scoped_and_cannot_acknowledge_a_different_mode() {
+    let example = corpus()
+        .into_iter()
+        .find(|v| v["request"]["op"] == "mode.select")
+        .unwrap();
+    let mut request = decode(example["request"].clone());
+    let mut answer = example["data"].clone();
+    assert!(request.matches(&answer));
+    answer["result"]["current"]["mode_id"] = json!("unrelated");
+    assert!(!request.matches(&answer));
+    request.body["scope"] = json!("host_default");
+    assert!(request.validate().is_err());
 }

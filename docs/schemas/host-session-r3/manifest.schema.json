@@ -178,6 +178,12 @@
             },
             "extension.invoke": {
               "$ref": "#/$defs/Feature"
+            },
+            "mode.list": {
+              "$ref": "#/$defs/Feature"
+            },
+            "mode.select": {
+              "$ref": "#/$defs/Feature"
             }
           },
           "additionalProperties": false,
