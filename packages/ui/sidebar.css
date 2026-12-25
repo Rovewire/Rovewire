@@ -67,7 +67,7 @@
   background: color-mix(in srgb, var(--accent-bright) 18%, transparent);
   color: var(--accent-bright);
 }
-.sidebar-search-btn { font-weight: 450; }
+.sidebar-search-btn { font-weight: 400; }
 .sidebar-collection-title, .dir-group-count, .session-time, .session-readonly-tag,
 .search-summary, .search-host, .sidebar-notice, .filter-count {
   font-size: var(--ui-caption);
@@ -82,7 +82,7 @@
   margin: 13px 0 2px var(--sidebar-inset);
   min-height: 26px;
 }
-.sidebar-collection-title { font-weight: 500; }
+.sidebar-collection-title { font-weight: var(--weight-label); }
 .activity-shortcuts { display: flex; flex-wrap: wrap; }
 .activity-shortcuts .btn-ghost.compact, .active-host-filter {
   gap: 5px;
@@ -158,7 +158,7 @@
 }
 .dir-group-head {
   font-size: var(--ui-text);
-  font-weight: 500;
+  font-weight: var(--weight-label);
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent));
   color: var(--text-secondary);
 }
@@ -190,7 +190,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 }
 .session-item .session-row.is-active, .session-row.is-active, .session-row.is-active:hover {
   background: var(--surface-active);
-  font-weight: 500;
+  font-weight: var(--weight-label);
 }
 .session-row.is-readonly:not(.is-active) { color: var(--text-secondary); }
 .session-agent-slot, .session-trailing { display: inline-flex; align-items: center; flex: none; gap: 4px; }
@@ -333,7 +333,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   margin: 0 var(--sidebar-inset);
   color: var(--text-muted);
   font-size: var(--ui-text);
-  font-weight: 500;
+  font-weight: var(--weight-label);
 }
 .search-host { max-width: 25%; }
 .search-results .session-row { gap: 9px; padding-inline-start: 14px; }
@@ -353,7 +353,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   padding-inline: var(--sidebar-inset);
   gap: 7px;
   font-size: var(--ui-text);
-  font-weight: 450;
+  font-weight: 400;
 }
 .settings-access { display: flex; flex: none; align-items: stretch; border-radius: var(--radius-sm); }
 .settings-access:hover { background: var(--surface-hover); }

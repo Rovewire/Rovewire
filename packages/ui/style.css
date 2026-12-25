@@ -7,9 +7,13 @@
   color-scheme: light dark;
 
   /* Typography */
-  --font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* Keep the family and weight set small. Each additional variation of a
+     large CJK face can require a fresh font instance on first layout. */
+  --weight-label: 500;
+  --weight-heading: 600;
   --body-text: 15px;
   --density-step: 0px;
   --dur-page: 260ms;
@@ -326,7 +330,7 @@ button, input, textarea, select {
   height: 34px;
   padding: 0 13px;
   font-size: var(--ui-text);
-  font-weight: 500;
+  font-weight: var(--weight-label);
   border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
@@ -467,7 +471,7 @@ button:disabled {
   justify-content: space-between;
   padding: 12px 12px 8px 20px;
 }
-.new-session-heading h2 { margin: 0; flex: 1; font-size: var(--ui-heading); font-weight: 550; }
+.new-session-heading h2 { margin: 0; flex: 1; font-size: var(--ui-heading); font-weight: var(--weight-label); }
 .new-session-heading [hidden], .launch-heading [hidden] { display: none; }
 .new-session-heading > button:first-child, .launch-heading > button { margin-inline: -8px 4px; }
 .launch-heading { display: flex; align-items: center; }
@@ -491,7 +495,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 
 .popover-label {
   font-size: var(--ui-caption);
-  font-weight: 550;
+  font-weight: var(--weight-label);
   color: var(--text-muted);
   padding: 3px 7px;
 }
@@ -575,7 +579,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 .launch-panel h1 {
   margin: 0;
   font-size: 21px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   line-height: 1.4;
 }
 .launch-panel:has(.launch-start:not([hidden])) .launch-heading {
@@ -600,7 +604,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   padding: 0 8px;
   background: transparent;
   border-color: transparent;
-  font-weight: 500;
+  font-weight: var(--weight-label);
 }
 .start-controls .workspace-trigger:hover:enabled,
 .start-controls .workspace-trigger[aria-expanded="true"] {
@@ -693,7 +697,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.launch-folder .workspace-trigger { height: 39px; font-weight: 500; }
+.launch-folder .workspace-trigger { height: 39px; font-weight: var(--weight-label); }
 .workspace-options {
   position: fixed;
   inset: auto;
@@ -786,7 +790,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   cursor: pointer;
   border: 0;
   border-radius: var(--radius-sm);
-  font-weight: 500;
+  font-weight: var(--weight-label);
   text-align: left;
 }
 .workspace-action:hover:enabled { background: var(--surface-hover); }
@@ -814,7 +818,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 .workspace-modes button[aria-pressed="true"] {
   background: var(--surface-active);
   color: var(--text-primary);
-  font-weight: 550;
+  font-weight: var(--weight-label);
 }
 .workspace-source-label {
   display: flex;
@@ -823,7 +827,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   gap: 12px;
   margin: 0 2px 7px;
 }
-.workspace-field-label { font-weight: 550; flex: none; }
+.workspace-field-label { font-weight: var(--weight-label); flex: none; }
 .workspace-environment {
   color: var(--text-secondary);
   overflow: hidden;
@@ -887,7 +891,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   min-width: 0;
   gap: 10px;
   padding-left: 2px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
 }
 .workspace-choice .workspace-trigger { height: 34px; padding-inline: 8px; gap: 4px; }
 .workspace-choice .workspace-option { padding-inline: 5px; gap: 3px; }
@@ -926,7 +930,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.launch-details strong { font-size: var(--ui-text); font-weight: 550; }
+.launch-details strong { font-size: var(--ui-text); font-weight: var(--weight-label); }
 .launch-host:enabled strong { color: var(--text-primary); }
 @media (hover: none), (max-width: 780px) {
   .workspace-path, .workspace-search input { font-size: 16px; }
@@ -1018,7 +1022,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
 .chat-title {
   margin: 0;
   font-size: var(--ui-heading);
-  font-weight: 500;
+  font-weight: var(--weight-label);
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1066,7 +1070,7 @@ body:has(.new-session-dialog[open]) .empty-stage .launch-panel { visibility: hid
   padding: 0 10px;
   height: max(34px, var(--menu-row));
   width: 100%;
-  font-weight: 440;
+  font-weight: 400;
 }
 .chat-menu .rw-icon { color: var(--text-secondary); }
 @container chat (width < 430px) {
@@ -1301,7 +1305,7 @@ button.media-tile.is-video { cursor: pointer; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 550;
+  font-weight: var(--weight-label);
 }
 .media-description small {
   flex: none;
@@ -1390,7 +1394,7 @@ button.media-tile.is-video { cursor: pointer; }
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: max(12px, calc(var(--ui-text) - 1px));
-  font-weight: 460;
+  font-weight: 400;
   cursor: pointer;
 }
 .process-group-summary:hover {
@@ -1487,7 +1491,7 @@ button.media-tile.is-video { cursor: pointer; }
   padding: 6px 12px;
   border-bottom: 1px solid var(--shell-border);
   font-size: 11px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   color: var(--shell-muted);
 }
 .step-detail-pre {
@@ -1603,7 +1607,7 @@ button.media-tile.is-video { cursor: pointer; }
 }
 .turn-preview strong {
   display: block;
-  font-weight: 600;
+  font-weight: var(--weight-heading);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1647,9 +1651,10 @@ button.media-tile.is-video { cursor: pointer; }
   text-wrap: pretty;
   margin: 0 0 10px;
 }
+.md-body strong { font-weight: var(--weight-heading); }
 .md-h {
   margin: 16px 0 8px;
-  font-weight: 630;
+  font-weight: var(--weight-heading);
   line-height: 1.35;
   color: var(--text-primary);
 }
@@ -1797,7 +1802,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .md-table th {
   background: var(--surface-l1);
-  font-weight: 600;
+  font-weight: var(--weight-heading);
   color: var(--text-primary);
 }
 .md-table tr:last-child td {
@@ -1926,7 +1931,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .interaction-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--weight-heading);
   color: var(--text-primary);
   flex: 1;
 }
@@ -1962,7 +1967,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 2px 6px 8px;
   color: var(--text-primary);
   font-size: 15px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   line-height: 1.55;
 }
 .question-kind, .question-header, .question-detail {
@@ -2067,7 +2072,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   color: var(--text-primary);
 }
 .occupancy-notice-head .rw-icon { flex: none; color: var(--text-secondary); }
-.occupancy-notice-title { font-size: 13px; font-weight: 550; }
+.occupancy-notice-title { font-size: 13px; font-weight: var(--weight-label); }
 .occupancy-notice-body { color: var(--text-secondary); overflow-wrap: anywhere; }
 .occupancy-notice-body.is-subtle { color: var(--text-muted); font-size: 12px; }
 .occupancy-notice-actions {
@@ -2333,7 +2338,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: 12.5px;
   overflow-wrap: anywhere;
   min-width: 0;
-  font-weight: 560;
+  font-weight: var(--weight-label);
   color: var(--text-primary);
 }
 .trigger-option-desc {
@@ -2382,14 +2387,14 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-weight: 500;
+  font-weight: var(--weight-label);
   font-size: 13px;
   cursor: pointer;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 .drawer-tab:focus-visible { outline-offset: -2px; }
 .drawer-tab:hover { background: var(--surface-hover); color: var(--text-primary); }
-.drawer-tab[aria-selected="true"] { color: var(--text-primary); font-weight: 600; }
+.drawer-tab[aria-selected="true"] { color: var(--text-primary); font-weight: var(--weight-heading); }
 .drawer-tab[aria-selected="true"]::after {
   content: "";
   position: absolute;
@@ -2414,7 +2419,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .conversation-tabs .drawer-tab {
   height: 34px;
   font-size: var(--ui-text);
-  font-weight: 500;
+  font-weight: var(--weight-label);
 }
 .conversation-tabs .drawer-tab[aria-selected="true"] { color: var(--accent-bright); }
 .conversation-tabs .drawer-tab[aria-selected="true"]::after {
@@ -2463,7 +2468,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .diag-state {
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
 }
 .diag-state.is-good { color: var(--good); }
 .diag-state.is-danger { color: var(--danger); }
@@ -2598,7 +2603,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   overflow-wrap: anywhere;
   overflow: hidden;
   font-size: max(13px, calc(var(--ui-text) - 1px));
-  font-weight: 470;
+  font-weight: 400;
   color: var(--text-primary);
 }
 @media (pointer: coarse) {
@@ -2757,7 +2762,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: 12px;
   color: var(--text-secondary);
 }
-.model-back { font-weight: 550; }
+.model-back { font-weight: var(--weight-label); }
 .model-option[aria-expanded="true"] { background: var(--surface-active); color: var(--text-primary); }
 .model-choice {
   display: flex;
@@ -2915,7 +2920,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .step-detail-sublabel {
   padding: 6px 12px 0;
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--weight-heading);
   color: var(--shell-muted);
   text-transform: uppercase;
 }
@@ -2986,7 +2991,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: transparent;
   color: var(--text-primary);
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   cursor: pointer;
   text-align: left;
 }
@@ -3026,7 +3031,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .file-changes-short {
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   color: var(--text-primary);
   white-space: nowrap;
 }
@@ -3092,7 +3097,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .queue-expired-head {
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--weight-label);
   color: var(--text-muted);
   margin-bottom: 4px;
 }

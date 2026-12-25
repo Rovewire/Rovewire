@@ -132,7 +132,7 @@
 [data-layout="rail"] .drawer-tab[aria-selected="true"] {
   background: var(--surface-active);
   color: var(--text-primary);
-  font-weight: 520;
+  font-weight: var(--weight-label);
 }
 [data-layout="rail"] .drawer-body { padding: 2px 12px max(18px, env(safe-area-inset-bottom)); }
 [data-layout="rail"] .drawer-body[aria-labelledby="tab-files"] { padding-top: 10px; }
@@ -154,11 +154,11 @@
   padding: 5px 9px;
   min-height: var(--menu-row);
   text-align: start;
-  font-weight: 420;
+  font-weight: 400;
 }
 .context-toggle {
   font-size: calc(var(--ui-text) - 1px);
-  font-weight: 530;
+  font-weight: var(--weight-label);
   color: var(--text-secondary);
 }
 .context-toggle > :first-child { flex: 1; min-width: 0; }
@@ -193,7 +193,7 @@
 .context-meta, .context-counts {
   flex: none;
   color: var(--text-muted);
-  font-weight: 450;
+  font-weight: 400;
   font-size: var(--ui-caption);
   font-variant-numeric: tabular-nums;
 }

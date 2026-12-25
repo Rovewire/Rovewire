@@ -28,7 +28,7 @@ const originalSurfaces = {
   },
 };
 const fonts = {
-  system: '"Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+  system: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
   sans: '"Inter", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
   serif: 'Georgia, "Noto Serif SC", "Songti SC", SimSun, serif',
 };
