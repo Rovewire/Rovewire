@@ -5,6 +5,10 @@ function createFakeDom() {
   function matchesCompound(node, part) {
     if (node.nodeType !== 1) return false;
     let rest = part;
+    for (const [rule, attr] of part.matchAll(/:not\(\[(hidden|disabled)\]\)/g)) {
+      if (node[attr]) return false;
+      rest = rest.replace(rule, '');
+    }
     const tag = /^[a-zA-Z][\w-]*/.exec(rest);
     if (tag) {
       if (node.tagName !== tag[0].toUpperCase()) return false;
@@ -208,6 +212,7 @@ function createFakeDom() {
     click() { if (!this.disabled) this.dispatchEvent({ type: 'click' }); }
     focus() { doc.activeElement = this; }
     blur() { if (doc.activeElement === this) doc.activeElement = null; }
+    select() { this.setSelectionRange(0, this.value.length); }
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     scrollIntoView() {}
     showPopover() {}
@@ -225,6 +230,9 @@ function createFakeDom() {
       return null;
     }
     querySelectorAll(selector) {
+      if (selector.startsWith(':scope > ')) {
+        return this.children.filter(child => matchesSelector(child, selector.slice(':scope > '.length)));
+      }
       const found = [];
       const visit = (node) => {
         for (const child of node.children) {
