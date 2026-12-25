@@ -60,4 +60,11 @@ Limits are defined in the [manifest schema](../schemas/host-session-r3/manifest.
 
 Before uploading, check the bound manifest's content, writable resource operations, allowed kinds and submit mode. Each attachment is limited to the smaller of `limits.transfer_bytes` and 8 MiB. Count every non-text part, including repeated references. A message may contain up to eight attachments totaling at most 16 MiB before base64 encoding. Preserve the draft if the selection exceeds these limits.
 
+The manifest describes the transport. `Current.image_input` is an optional
+boolean describing the selected model in this session. If false, clients
+must omit image input and the adapter rejects an image prompt before
+dispatch. A missing field means the model has not supplied this information.
+Recheck it after a model switch or resume. It does not change another
+session's capabilities or the installation's profile epoch.
+
 The Gateway verifies resource ownership, digest, type and image decoding before reserving a submission. PNG, JPEG, GIF and WebP images are limited to 4096 pixels per side. The framed route delivers images by unique part ID within its 24 MiB local frame. Executor attachments require start mode and follow the initial text, with images before files. Two attachment batches can be prepared or dispatched concurrently per Gateway. Additional batches receive retryable backpressure without admission. Plain text does not consume a media slot. Look up a lost receipt by the original request ID.

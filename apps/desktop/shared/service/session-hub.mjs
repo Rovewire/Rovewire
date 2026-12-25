@@ -410,8 +410,10 @@ export class SessionHub {
     }
     // A host may support images while its generated provider profile only accepts text.
     const profile = this.labels[e.host]?.localModel;
-    const imageInputDisabled = Boolean(profile && state.capabilities.content?.includes('image') &&
-      (profile.imageInput !== true || state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model));
+    const profileExcludesImages = profile && (profile.imageInput !== true ||
+      state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model);
+    const imageInputDisabled = Boolean(state.capabilities.content?.includes('image') &&
+      (state.model?.image_input === false || profileExcludesImages));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
     Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,

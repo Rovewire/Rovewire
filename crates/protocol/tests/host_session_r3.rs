@@ -85,3 +85,22 @@ fn execution_mode_is_session_scoped_and_cannot_acknowledge_a_different_mode() {
     request.body["scope"] = json!("host_default");
     assert!(request.validate().is_err());
 }
+
+#[test]
+fn current_model_image_support_is_an_optional_boolean() {
+    let case = corpus()
+        .into_iter()
+        .find(|v| v["request"]["op"] == "model.select")
+        .unwrap();
+    let request = decode(case["request"].clone());
+    let mut reply = case["data"].clone();
+    assert!(request.matches(&reply));
+    for supported in [true, false] {
+        reply["result"]["current"]["image_input"] = json!(supported);
+        assert!(request.matches(&reply));
+    }
+    for invalid in [json!(null), json!("true"), json!(1)] {
+        reply["result"]["current"]["image_input"] = invalid;
+        assert!(!request.matches(&reply));
+    }
+}

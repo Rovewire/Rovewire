@@ -48,7 +48,7 @@
   "Model": "{provider_id,model_id,label:S,available:B,efforts:I[],default_effort?:I}",
   "Level": "{thinking_level:I}|{reasoning_effort:I}",
   "SessionMode": "{revision,mode_id:I|null,source:effective|cached|unknown}",
-  "Current": "{revision,provider_id:I|null,model_id:I|null,thinking_level:I|null,reasoning_effort:I|null,source:effective|cached|unknown}",
+  "Current": "{revision,provider_id:I|null,model_id:I|null,thinking_level:I|null,reasoning_effort:I|null,image_input?:B,source:effective|cached|unknown}",
   "Selection": "{scope_effect:Scope,current:Current,revision}",
   "Preset": "{id:I,label:S,description:S,selectable:B}",
   "Approval": "untrusted|on-request|never|{granular:{mcp_elicitations:B,request_permissions:B,rules:B,sandbox_approval:B,skill_approval:B}}",

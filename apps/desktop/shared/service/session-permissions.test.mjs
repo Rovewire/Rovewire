@@ -253,3 +253,23 @@ test('an unavailable card refresh does not retry a delivered answer or keep the 
   assert.deepEqual(f.entry.pending,[card('b')]);
   assert.equal(f.answers,1);
 });
+
+test('current model input capabilities take effect independently on selection and resume',async () => {
+  let model = {image_input:false};
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return {profile_epoch:'p',state:'idle',controls:{},model,
+      capabilities:{profile_epoch:'p',content:['text','image'],operations:{}},pending_interactions_summary:{count:0}};
+    assert.equal(op,'history.page');
+    return {records:[]};
+  }});
+  const e = {target:{},generation:0};
+  await hub.read(e);
+  assert.deepEqual(e.content,['text']);
+  assert.equal(e.imageInputDisabled,true);
+  model = {image_input:true};
+  await hub.read(e);
+  assert.deepEqual(e.content,['text','image']);
+  model = {};
+  await hub.read(e);
+  assert.deepEqual(e.content,['text','image']);
+});

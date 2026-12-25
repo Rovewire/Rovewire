@@ -4932,6 +4932,9 @@
             }
           ]
         },
+        "image_input": {
+          "$ref": "#/$defs/B"
+        },
         "source": {
           "enum": [
             "effective",
