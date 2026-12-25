@@ -41,7 +41,7 @@ async function reference(dir, integration) {
   for (const [route] of webAssets()) if (route !== '/') add('web'+route);
   add('service/integration.json');
   add('service/common/package.json');
-  for (const name of readdirSync(join(dir,'service/common/dist'))) {
+  for (const name of readdirSync(join(dir,'service/common/dist')).sort()) {
     if (name.endsWith('.js')) add('service/common/dist/'+name);
   }
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
