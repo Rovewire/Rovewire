@@ -68,18 +68,25 @@ export class AgentConnectionStore {
     this.transport = transport;
     this.refresh = refresh;
   }
-  update(data) {
+  update(data, instance = this.instance) {
+    if (instance !== this.instance) this.error = '';
+    this.instance = instance;
     this.data = data;
     this.render?.();
   }
   async act(action, id) {
+    // File pickers and scans can outlive the local service that started
+    // them. Do not apply old paths or close a newer onboarding dialog.
+    const instance = this.instance;
     this.error = '';
     try {
       const {connections} = await this.transport.connections(action,id);
+      if (instance !== this.instance) return false;
       this.update(connections);
       if (['connect','offline','sync','workspace','remove'].includes(action)) await this.refresh();
-      return true;
+      return instance === this.instance;
     } catch (e) {
+      if (instance !== this.instance) return false;
       if (e.code!=='cancelled' && !this.data?.installations?.some(r=>r.id===id && r.error))
         this.error=remedy(e.code);
       this.render?.();
@@ -105,7 +112,7 @@ export class AgentConnectionsView {
     if (!starting && this.statusData===status.connections) return;
     this.instance=status.instance;
     this.statusData=status.connections;
-    if (this.model.data!==status.connections) this.model.update(status.connections);
+    if (starting || this.model.data!==status.connections) this.model.update(status.connections, status.instance ?? null);
     if (starting && status.connections.showOnboarding) this.open(true);
   }
 
@@ -123,7 +130,7 @@ export class AgentConnectionsView {
     if (offline || !data || this.dialog.open) return;
     if (!updates && !data.scanning) void this.model.act('scan');
     const adapters=data.adapters;
-    if (updates && adapters && adapters.configured!==false && !adapters.checking &&
+    if (updates && Array.isArray(adapters?.rows) && adapters.configured!==false && !adapters.checking &&
         !adapters.rows.some(row=>row.percent!=null)) void this.model.act('check-updates');
   }
 
@@ -165,7 +172,7 @@ export class AgentConnectionsView {
       },
     });
     const list=el('div',{class:'agent-list','aria-live':'polite'});
-    const updates=data.adapters;
+    const updates=Array.isArray(data.adapters?.rows) ? data.adapters : null;
     const updating=updates?.rows.some(a=>a.percent!=null);
     const all=updates?.rows.some(a=>a.available) &&
       button('全部更新','update','all',updating||updates.checking,'btn-secondary');
@@ -174,7 +181,7 @@ export class AgentConnectionsView {
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
       :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
     const message=el('span',{role:'status',class:'agent-error',text:error||''});
-    const installations=data.installations || [];
+    const installations=Array.isArray(data.installations) ? data.installations : [];
     let tools;
     if (settings && updates) {
       const names=new Map(installations.map(row=>[row.agent,row.label]));
@@ -196,7 +203,7 @@ export class AgentConnectionsView {
           text:updates.invalid?'索引校验失败':updates.offline?'无法下载更新索引':'当前使用内置清单'}),
         updates.configured!==false&&button(updates.checking?'正在检查…':updates.builtin?'重试':'检查更新','check-updates',null,updates.checking||updating),all);
     } else {
-      const label=row=>row.label || row.agent;
+      const label=row=>row.label || row.agent || row.id || 'Agent';
       const rows=[...installations].sort((a,b)=>Number(!!a.ignored)-Number(!!b.ignored)||label(a).localeCompare(label(b)));
       const busyAgents=new Set(rows.filter(row=>row.phase).map(row=>row.agent));
       const adapters=new Map(updates?.rows.map(row=>[row.id,row]));
@@ -206,7 +213,7 @@ export class AgentConnectionsView {
         const status=r.phase==='start'&&r.agent==='dsh'?'正在启动 DSH 并加载插件，首次可能需要约 30 秒…'
           :r.phase?(phaseLabel[r.phase]||'处理中')+(r.phase==='download'?' '+(r.percent||0)+'%':'')
           :r.ignored?'已忽略':r.missing?'未找到安装，请重新扫描':r.connected?'已连接':'';
-        const actions=el('div',{class:'agent-actions'});
+        const actions=el('div',{class:'agent-actions',role:'group','aria-label':label(r)});
         const adapter=adapters.get(r.agent);
         if (r.connected && !busy && (adapter?.available||adapter?.percent!=null)) actions.append(update(adapter));
         if (r.phase) {
@@ -217,20 +224,17 @@ export class AgentConnectionsView {
           if(await this.model.act(action,id)&&welcome)this.dialog.close();
         },busy));
         else {
-          if (!standalone && !r.missing) actions.append(button('连接','connect',r.id,busy,'btn-secondary'));
-          if (!r.missing) actions.append(button('离线导入','offline',r.id,busy));
+          if (!r.missing) actions.append(
+            button('连接','connect',r.id,busy,'btn-secondary'),
+            button('离线导入','offline',r.id,busy));
           actions.append(button('忽略','ignore',r.id,busy));
         }
-        const entry=standalone
-          ? el('button',{class:'agent-choice',type:'button',disabled:r.ignored||r.missing||r.connected||busy,
-              dataset:{focus:'connect'+r.id},onclick:()=>this.model.act('connect',r.id)})
-          : el('div',{class:'agent-choice'});
-        entry.append(agentIcon(label(r),28),
-            el('span',{class:'agent-copy'},el('strong',{text:label(r)+(r.version?'  '+r.version:'')}),
-              el('span',{class:'agent-path',title:r.path,text:r.path}),
-              status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
-              r.connected && result(adapter),
-              r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)})));
+        const entry=el('div',{class:'agent-choice'},agentIcon(label(r),28),
+          el('span',{class:'agent-copy'},el('strong',{text:label(r)+(r.version?'  '+r.version:'')}),
+            el('span',{class:'agent-path',title:r.path,text:r.path}),
+            status && el('span',{class:r.connected?'agent-ok':'agent-state',text:status}),
+            r.connected && result(adapter),
+            r.error && !r.phase && el('span',{class:'agent-error',text:remedy(r.error)})));
         list.append(el('div',{class:'agent-row'},entry,actions));
       }
       tools=el('div',{class:'agent-tools'},standalone && all,

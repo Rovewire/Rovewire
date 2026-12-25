@@ -145,7 +145,7 @@ function createWorkspacePage(callbacks) {
   const list = el('div', { class: 'authorized-directories' });
   const notice = el('p', { class: 'setting-feedback', role: 'status' });
   grants.group.append(list, notice);
-  let lastDirectories;
+  let lastDirectories, lastDisabled;
   page.sync = store => {
     const managed = store.status?.connections;
     page.available = Boolean(managed && callbacks.onDirectory);
@@ -154,11 +154,17 @@ function createWorkspacePage(callbacks) {
     const managed = store.status.connections;
     const disabled = Boolean(store.updatingWorkspaces || store.selectingSession || managed.updating ||
       !store.sseConnected || !store.status.ready);
-    add.disabled = disabled;
-    const state = JSON.stringify(managed.directories);
-    if (state !== lastDirectories) {
-      lastDirectories = state;
-      list.replaceChildren(...(managed.directories ?? []).map(directory =>
+    // Directory snapshots are replaced by the gateway. Adapter progress
+    // may bring fresh objects for identical grants; preserve keyboard focus.
+    const directories = managed.directories ?? [];
+    const changed = lastDirectories !== directories && (lastDirectories?.length !== directories.length ||
+      directories.some(({ id, path, offline }, index) => {
+        const prior = lastDirectories[index];
+        return prior.id !== id || prior.path !== path || prior.offline !== offline;
+      }));
+    lastDirectories = directories;
+    if (changed) {
+      list.replaceChildren(...directories.map(directory =>
         el('div', { class: 'setting-directory' }, folderIcon(17),
           el('span', { class: 'setting-path', text: directory.path }),
           directory.offline && el('span', { class: 'setting-state', text: '离线' }),
@@ -167,9 +173,15 @@ function createWorkspacePage(callbacks) {
             'aria-label': '移除工作区 ' + directory.path, onclick: () => callbacks.onDirectory('remove', directory.id),
           }, closeIcon(16)))));
     }
-    for (const button of list.querySelectorAll('button')) button.disabled = disabled;
-    notice.setAttribute('role', store.workspaceNotice?.kind === 'error' ? 'alert' : 'status');
-    notice.textContent = store.workspaceNotice?.text || '';
+    if (changed || disabled !== lastDisabled) {
+      lastDisabled = disabled;
+      add.disabled = disabled;
+      for (const button of list.querySelectorAll('button')) button.disabled = disabled;
+    }
+    const role = store.workspaceNotice?.kind === 'error' ? 'alert' : 'status';
+    const message = store.workspaceNotice?.text || '';
+    if (notice.getAttribute('role') !== role) notice.setAttribute('role', role);
+    if (notice.textContent !== message) notice.textContent = message;
   };
   return page;
 }
@@ -189,7 +201,7 @@ function createAgentPage({ connectionView }, updates = false) {
   page.sync = store => {
     const managed = store.status?.connections && connectionView;
     page.available = updates
-      ? Boolean(managed && store.status.connections.adapters)
+      ? Boolean(managed && Array.isArray(store.status.connections.adapters?.rows))
       : Boolean(managed || getHostEntries(store.status, store.catalog).length);
     const description = !updates && managed
       ? '连接本机 Agent 后，可以同步工作区。已连接的 Agent 可读写导入的目录。' : summary;

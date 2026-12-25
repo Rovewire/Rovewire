@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AgentConnectionsView } from './agent-connections.js';
+import { AgentConnectionStore, AgentConnectionsView } from './agent-connections.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createQuickSettings, createSettingsView, connectionSummary } from './settings-view.js';
 import { applyAppearance, currentAppearance, defaultAppearance, encodeTheme, maxThemeBytes } from './theme.js';
@@ -139,11 +139,20 @@ test('settings filter real capabilities, refresh search and route each desktop a
   const remove = find('.authorized-directories button');
   remove.click();
   assert.deepEqual(actions.at(-1), ['directory', 'remove', 'one']);
+  store.status.connections.directories = [{ id: 'one', path: '/project' }];
+  view.render(store);
+  assert.equal(remove, find('.authorized-directories button'));
   store.updatingWorkspaces = true;
   view.render(store);
   assert.equal(remove, find('.authorized-directories button'));
   assert.equal(remove.disabled, true);
   assert.equal(find('#setting-workspaces-add button').disabled, true);
+  store.updatingWorkspaces = false;
+  store.status.connections.directories = [{ id: 'two', path: '/new', offline: true }];
+  view.render(store);
+  assert.equal(find('.authorized-directories .setting-state').textContent, '离线');
+  find('.authorized-directories button').click();
+  assert.deepEqual(actions.at(-1), ['directory', 'remove', 'two']);
   delete store.status.connections;
   view.render(store);
   assert.equal(view.page, null);
@@ -331,9 +340,14 @@ test('onboarding and standalone management still work without an active settings
   connectionView.open();
   assert.equal(dialog.open, true);
   assert.match(dialog.textContent, /手动添加/);
+  connectionView.model.update({ installations: [{ id: 'manual', agent: 'orb', label: 'Orbit' }] });
+  const connect = dialog.querySelector('[data-focus="connectmanual"]');
+  assert.equal(connect.textContent, '连接');
+  connect.click();
+  assert.deepEqual(actions.at(-1), ['connection', 'connect', 'manual']);
   await connectionView.close();
   assert.equal(dialog.open, false);
-  assert.deepEqual(actions.at(-1), ['connection', 'scan', undefined]);
+  assert.deepEqual(actions.at(-1), ['connection', 'connect', 'manual']);
 });
 
 test('read-only gateways show host status without offering unsupported connection actions', t => {
@@ -382,4 +396,32 @@ test('palette samples follow effective mode and reset only the color scheme bein
   find('.theme-palette input[value="neutral"]').dispatchEvent({ type: 'change' });
   assert.equal(canvas(), '#fcfcfc');
   assert.deepEqual(currentAppearance().prefs.light, {});
+});
+
+test('an old connection result cannot replace installations or errors after a service restart', async t => {
+  useFakeDom(t);
+  let resolve, reject, refreshes = 0;
+  const model = new AgentConnectionStore({
+    connections: () => new Promise((yes, no) => { resolve = yes; reject = no; }),
+  }, () => { refreshes++; });
+  const view = new AgentConnectionsView(model);
+  const first = { installations: [{ id: 'one', label: 'First' }] };
+  const second = { installations: [{ id: 'two', label: 'Second' }] };
+  view.sync({ ready: true, instance: 'first', connections: first });
+  const importJob = model.act('offline', 'one');
+  view.sync({ ready: true, instance: 'second', connections: second });
+  resolve({ connections: first });
+  assert.equal(await importJob, false);
+  assert.equal(model.data, second);
+  assert.equal(refreshes, 0);
+  const scan = model.act('scan');
+  view.sync({ ready: true, instance: 'third', connections: first });
+  reject({ code: 'timeout' });
+  assert.equal(await scan, false);
+  assert.equal(model.error, '');
+  assert.equal(model.data, first);
+  const connect = model.act('connect', 'one');
+  resolve({ connections: first });
+  assert.equal(await connect, true);
+  assert.equal(refreshes, 1);
 });
