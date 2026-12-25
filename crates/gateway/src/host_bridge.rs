@@ -997,6 +997,9 @@ mod tests {
             "mode.select",
             "reasoning.select",
             "session.rename",
+            "message.submit",
+            "command.invoke",
+            "context.compact",
         ] {
             assert_eq!(deadline(op), SUBMIT_TIMEOUT, "{op}");
         }

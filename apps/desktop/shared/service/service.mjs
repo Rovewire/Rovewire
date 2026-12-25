@@ -65,6 +65,7 @@ function call(op, target, body = {}, request_id = randomUUID(), if_match = undef
 // transport shutdown and return of a definitive native error.
 const loading = new Set(['session.create','session.bind','session.resume','session.fork_latest',
   'session.rename','model.select','reasoning.select','permission.select','mode.select',
+  'message.submit','command.invoke','context.compact',
   'sync.snapshot','sync.pull','state.read','history.page']);
 const hostExchange = request => transport.hostExchange(request,
   loading.has(request.op) ? {timeoutMs:115000} : undefined);

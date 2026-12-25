@@ -572,6 +572,11 @@ pub(crate) fn loads_session(op: &str) -> bool {
             | "reasoning.select"
             | "permission.select"
             | "mode.select"
+            // A detached import may need fresh native history before
+            // deciding whether a prompt still has the current head.
+            | "message.submit"
+            | "command.invoke"
+            | "context.compact"
             | "history.page"
             | "sync.pull"
             | "sync.snapshot"
