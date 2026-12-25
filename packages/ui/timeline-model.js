@@ -92,6 +92,7 @@ export function findTimelineEvent(segments, { cursor, callId, seq }) {
     } else if (!fallback) {
       const step = segment.steps?.find(s => s.cursor === cursor);
       if (step) fallback = { index, segment, step };
+      else if (segment.previousCursors?.includes(cursor)) fallback = { index, segment };
     }
   }
   return fallback;
@@ -554,6 +555,7 @@ function orderedRows(rows, liveByCallId) {
 export function buildTimelineSegments(rows, commands = [], { isRunning = false, liveTools = [] } = {}) {
   const { visibleRows, diagnosticsGaps } = partitionTimelineRows(rows);
   const rawItems = [];
+  const changes = new Map();
   const outcomes = new Map();
   for (const [index, row] of (rows || []).entries()) {
     if (row?.kind !== 'turn') continue;
@@ -649,14 +651,23 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
         const val = row.value && typeof row.value === 'object' ? row.value : {};
         const seq = val.seq ?? row.cursor;
         if (seq !== undefined && seq !== null && String(seq).length > 0) {
-          rawItems.push({
+          // The summary endpoint addresses a turn, never an earlier revision.
+          // Keep the newest occurrence in place and route older cursors there.
+          const prior = changes.get(String(seq));
+          const change = {
             type: 'file-changes',
             id: `changes:${seq}:${safeString(row.cursor) || i}`,
             seq,
             turn: val.turn ?? null,
             lifetime: safeString(val.lifetime) || 'session',
             cursor: safeString(row.cursor),
-          });
+          };
+          if (prior) {
+            change.previousCursors = prior.previousCursors || [];
+            if (prior.cursor) change.previousCursors.push(prior.cursor);
+          }
+          changes.set(String(seq), change);
+          rawItems.push(change);
           continue;
         }
       }
@@ -719,6 +730,7 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
   };
 
   for (const item of rawItems) {
+    if (item.type === 'file-changes' && changes.get(String(item.seq)) !== item) continue;
     if (item.type === 'step') {
       pendingSteps.push(item.step);
     } else {

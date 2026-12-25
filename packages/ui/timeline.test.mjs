@@ -33,8 +33,24 @@ test('event navigation targets a loaded page, a specific tool or the latest chan
   assert.equal(findTimelineEvent(segments, { cursor: '54' }).step, hit.step);
   assert.equal(findTimelineEvent(segments, { cursor: '53' }).segment.text, '回复 17');
   assert.equal(findTimelineEvent(segments, { seq: 'turn-1' }).segment.cursor, '152');
+  assert.equal(segments.filter(s => s.type === 'file-changes').length, 1);
+  assert.equal(findTimelineEvent(segments, { cursor: '151' }).segment.cursor, '152');
   assert.equal(findTimelineEvent(segments, { callId: 'missing', cursor: '53' }), null);
   assert.equal(findTimelineEvent(segments, {}), null);
+});
+
+test('repeated turn updates expose one current summary without displacing public replies', () => {
+  const update = (cursor, seq) => ({ kind: 'event', eventKey: 'workspace.changes', cursor, value: { seq } });
+  const { segments } = buildTimelineSegments([
+    update('1', 'alpha'),
+    { kind: 'assistant', cursor: '2', text: '说明' },
+    update('3', 'alpha'), update('4', 'alpha'),
+    { kind: 'assistant', cursor: '5', text: '结果' },
+    update('9007199254740993'),
+  ]);
+  assert.deepEqual(segments.map(s => s.text ?? s.seq), ['说明', 'alpha', '结果', '9007199254740993']);
+  assert.equal(findTimelineEvent(segments, { cursor: '1' }).segment.cursor, '4');
+  assert.equal(findTimelineEvent(segments, { cursor: '3' }).segment.cursor, '4');
 });
 
 test('collapsed tool and event details defer serialization and respect restricted input and output', () => {
