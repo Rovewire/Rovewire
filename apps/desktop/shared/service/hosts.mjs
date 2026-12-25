@@ -368,17 +368,31 @@ export class ManagedConnections {
     const send=(op,slot)=>this.command({op:'host.'+op,agent_id:agent,...(slot&&fence(slot))});
     const assetChoice=this.updates.installed.get(agent);
     const params={agent_id:agent,...(assetChoice && {asset:assetChoice})};
+    let first;
+    const selectLatest=async()=>{
+      try { first=await this.updates.firstInstall(agent); }
+      catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
+      check();
+      params.asset=first.asset;
+    };
     let before, touched=false, committed=false;
     try {
       phase('prepare');
       await this.grantTasks.get(agent)?.catch(()=>{});
       check();
       let asset;
+      if (!offline && !recovering && !this.connections[agent] && this.updates.keys.length) {
+        // Select before checking the cache. A bundled adapter need never start.
+        await selectLatest();
+      }
       if (!offline) {
         try { asset=await this.desktop.invoke('adapter.verify',params,{signal}); }
-        catch (e) { if (recovering||assetChoice||!['not_installed','invalid_package'].includes(e.code)) throw e; }
+        catch (e) { if (recovering||(assetChoice&&!first)||!['not_installed','invalid_package'].includes(e.code)) throw e; }
       }
       if (!asset) {
+        if (!offline && !params.asset) {
+          await selectLatest();
+        }
         if (offline) await this.desktop.invoke('picker.adapter',params, {signal});
         phase(offline?'offline':'download');
         asset=await this.desktop.invoke('adapter.install',{...params,offline},{signal,progress:({received,total})=>{
@@ -387,6 +401,7 @@ export class ManagedConnections {
         }});
       }
       check();
+      if (first && asset.adapter_version!==first.asset.version) throw problem('invalid_package');
       const candidates=await this.desktop.invoke('discovery.scan',{entries:[row.entry_path],only:true},{signal});
       if (!candidates.some(r=>r.installation_id===id && r.entry_path===row.entry_path)) throw problem('invalid_host_binary');
       before=await send('status');
@@ -422,6 +437,10 @@ export class ManagedConnections {
       const next={...this.connections,[agent]:{enabled:true,installation_id:id,runtime_env:'native',
         adapter_id:agent,adapter_version:asset.adapter_version,generation:status.generation}};
       phase('commit');
+      if (first) {
+        this.save('update-'+agent,first.receipt);
+        this.updates.installed.set(agent,first.asset);
+      }
       this.save('connections',next);
       this.connections=next;
       committed=true;

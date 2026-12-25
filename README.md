@@ -9,6 +9,12 @@ Rovewire is an open-source project for communication between devices and the age
 
 The original reference workflow is a remote project test run. One peer offers its test runner and grants another peer access to a workspace. The requesting peer can disconnect while the tests run, then reconnect to retrieve the exit status and verify the report against the digest in the receipt.
 
+## Installing adapters
+
+The Windows app checks the [latest signed index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json) on first connection.
+It verifies the selected archive before starting the adapter. If the index is unavailable,
+retry or import the matching official ZIP offline. Later updates require an explicit request.
+
 ## Current status
 
 Use the [local acceptance page](scripts/local-agents/README.md) with matching [host connectors](https://github.com/Rovewire/Rovewire-Adapter). The Gateway requires `host_session_v1_r3`. Session calls use `host_exchange` with revision 3. The device file service can deliver and save a file before a conversation exists. Each session needs a separate grant to use that file.

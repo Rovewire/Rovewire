@@ -7,7 +7,7 @@ The development launcher uses the same service as the desktop bundle. It supplie
 Run the following commands from the repository root with Node 24. Use absolute paths for the pinned integration archive and the matching R3 Gateway executable. Choose a new output directory under an existing parent.
 
 ~~~sh
-export ROVEWIRE_ADAPTER_INTEGRATION=/absolute/path/rovewire-integration-v0.0.1.26.1224.1.zip
+export ROVEWIRE_ADAPTER_INTEGRATION=/absolute/path/rovewire-integration-v0.0.1.26.1225.1.zip
 export ROVEWIRE_GATEWAY_BIN=/absolute/path/rovewire-gateway
 node scripts/local-agents/stage.mjs --adapter-integration "$ROVEWIRE_ADAPTER_INTEGRATION" --out "$PROGRAM"
 node --test scripts/local-agents/*.test.mjs packages/ui/ui.test.mjs

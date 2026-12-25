@@ -27,6 +27,25 @@ fn update_url(agent: &str, version: &str) -> Result<String> {
     ))
 }
 
+fn supports_node(minimum: &Value) -> bool {
+    fn parts(s: &str) -> Option<[u32; 3]> {
+        let mut numbers = s.split('.').map(|n| n.parse::<u32>().ok());
+        let parts = [numbers.next()??, numbers.next()??, numbers.next()??];
+        numbers.next().is_none().then_some(parts)
+    }
+    let pin: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/distribution/node-windows-x64.json"
+    ))
+    .unwrap();
+    match (
+        minimum.as_str().and_then(parts),
+        pin["version"].as_str().and_then(parts),
+    ) {
+        (Some(required), Some(runtime)) => required <= runtime,
+        _ => false,
+    }
+}
+
 fn entries(mut bytes: &[u8]) -> Option<BTreeMap<&str, &[u8]>> {
     let mut files = BTreeMap::new();
     while bytes.starts_with(b"PK\x03\x04") {
@@ -124,11 +143,6 @@ pub fn acquire_selected(
     if !valid_version(version) {
         return Err(BAD);
     }
-    let url = if selected.is_some() && install && offline.is_none() {
-        update_url(agent, version)?
-    } else {
-        builtin["url"].as_str().unwrap().to_owned()
-    };
     let base = data.join("adapters");
     fs::create_dir_all(&base).map_err(|_| IO)?;
     if base.canonicalize().map_err(|_| IO)?.parent() != Some(&data.canonicalize().map_err(|_| IO)?)
@@ -145,6 +159,10 @@ pub fn acquire_selected(
     } else if let Some(path) = offline {
         read(path, size)?
     } else {
+        if selected.is_none() {
+            return Err(BAD);
+        }
+        let url = update_url(agent, version)?;
         let mut bytes = Vec::with_capacity(size);
         let mut cancelled = false;
         platform
@@ -184,6 +202,8 @@ pub fn acquire_selected(
         || manifest["arch"] != "x64"
         || manifest["entry"] != "launch.mjs"
         || manifest["protocol_revision"] != 3
+        || manifest["launch_contract"] != 1
+        || !supports_node(&manifest["min_node_version"])
         || manifest["runtime"] != "node"
     {
         return Err(BAD);
@@ -220,7 +240,15 @@ pub fn acquire_selected(
 
 #[cfg(test)]
 mod tests {
-    use super::{update_url, valid_version};
+    use super::{supports_node, update_url, valid_version};
+
+    #[test]
+    fn checks_minimum_node_before_install() {
+        assert!(supports_node(&serde_json::json!("24.9.0")));
+        for bad in ["999.0.0", "24.9", "24.9.x", ""] {
+            assert!(!supports_node(&serde_json::json!(bad)));
+        }
+    }
 
     #[test]
     fn signed_updates_use_the_install_release() {
