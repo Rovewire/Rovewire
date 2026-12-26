@@ -387,7 +387,10 @@ test('first run offers available setup actions and restores controls when sessio
   store.status.gateway.state = 'error';
   sidebar.render(store);
   assert.ok(refresh.hidden);
-  assert.match(root.querySelector('.sidebar-empty').textContent, /网关不可用/);
+  assert.equal(root.querySelector('.sidebar-empty').textContent, '本机服务不可用，请查看连接诊断。');
+  store.status.gateway.state = 'starting';
+  sidebar.render(store);
+  assert.equal(root.querySelector('.sidebar-empty').textContent, '正在连接本机服务…');
   sidebar.render(catalogStore());
   assert.ok(!search.hidden && refresh.hidden && !root.querySelector('.sidebar-collection').hidden);
   start.click();
