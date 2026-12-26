@@ -82,9 +82,9 @@ begin
       SuppressibleMsgBox(CustomMessage('UnsafeUninstall'), mbError, MB_OK, IDOK);
       Abort;
     end;
-    RemoveProgram(Dir);
     RemoveShortcut(ExpandConstant('{#Desktop}\Rovewire.lnk'), Dir);
     RemoveShortcut(ExpandConstant('{#StartMenu}\Rovewire.lnk'), Dir);
+    RemoveProgram(Dir);
   end else if Step = usPostUninstall then begin
     if Purge and not ClearData(Data) then
       SuppressibleMsgBox(CustomMessage('PurgeFailed') + #13#10#13#10 + Data, mbInformation, MB_OK, IDOK);

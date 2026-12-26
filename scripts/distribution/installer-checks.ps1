@@ -18,10 +18,16 @@ function Invoke-InstallerCheck([string]$Exe, [string]$Log, [string[]]$Options = 
 
 function Test-InstallerShortcut([string]$Path, [string]$Program) {
     if (![IO.File]::Exists($Path)) { throw "Missing shortcut $Path" }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
-    if ($link.TargetPath -ne "$Program\Rovewire.exe" -or
-        $link.WorkingDirectory.TrimEnd('\') -ne $Program -or $link.Arguments) {
-        throw "Invalid shortcut $Path"
+    # Inspect the Unicode shell link. The Windows Script Host view can lose
+    # characters outside the system code page on an English build machine.
+    $folder = (New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($Path))
+    $link = $folder.ParseName([IO.Path]::GetFileName($Path)).GetLink
+    $target = [string]$link.Path
+    $working = [string]$link.WorkingDirectory
+    if (![IO.Path]::IsPathFullyQualified($target) -or [IO.Path]::GetFullPath($target) -ne "$Program\Rovewire.exe" -or
+        ![IO.Path]::IsPathFullyQualified($working) -or [IO.Path]::GetFullPath($working).TrimEnd('\') -ne $Program -or
+        $link.Arguments) {
+        throw "Invalid shortcut $Path. Target '$target', working directory '$working', arguments '$($link.Arguments)', expected program directory '$Program'."
     }
 }
 

@@ -28,7 +28,7 @@ $version = (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | C
 $integration = "D:\inputs\rovewire-integration-v$version.zip"
 $out = 'D:\build\payload'
 $dumpbin = (Get-Command dumpbin.exe).Source
-$env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).Path
+$env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).ProviderPath
 $packaging = './apps/desktop/windows/packaging'
 & "$packaging/compiler.ps1" -OutDir D:\build\compiler
 & "$packaging/portable.ps1" -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out -Dumpbin $dumpbin

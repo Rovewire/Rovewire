@@ -96,14 +96,22 @@ begin
 end;
 
 function ShortcutFor(Link, Dir: String): Boolean;
-var Shell, Shortcut: Variant;
+var Shell, Folder, Item, Shortcut: Variant; Target, Expected: String;
 begin
   Result := False;
   if (Dir = '') or not FileExists(Link) then exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Shortcut := Shell.CreateShortcut(Link);
-    Result := PathSame(Shortcut.TargetPath, AddBackslash(Dir) + 'Rovewire.exe');
+    { Read Unicode paths, including on systems with a different code page. }
+    Shell := CreateOleObject('Shell.Application');
+    Folder := Shell.NameSpace(ExtractFileDir(Link));
+    Item := Folder.ParseName(ExtractFileName(Link));
+    Shortcut := Item.GetLink;
+    if Shortcut.Arguments <> '' then exit;
+    Target := Shortcut.Path;
+    Expected := AddBackslash(Dir) + 'Rovewire.exe';
+    Result := PathSame(Target, Expected) or
+      ((ExtractFileName(Target) = 'Rovewire.exe') and (Canonical(Expected) <> '') and
+       PathSame(Canonical(Target), Canonical(Expected)));
   except
     Log('Cannot inspect existing shortcut.');
   end;
@@ -111,7 +119,12 @@ end;
 
 procedure RemoveShortcut(Link, Dir: String);
 begin
-  if ShortcutFor(Link, Dir) then DeleteFile(Link);
+  if not ShortcutFor(Link, Dir) then exit;
+#ifndef TestRoot
+  { Changing the desktop preference during an update should leave pins alone. }
+  if IsUninstaller then UnpinShellLink(Link);
+#endif
+  DeleteFile(Link);
 end;
 
 #ifndef TestRoot

@@ -168,6 +168,13 @@ function Test-ShortcutConflict {
     $hash = (Get-FileHash -LiteralPath $desktop).Hash
     Invoke-Setup conflict $Installer @("/DIR=$first") -Reject
     Assert-Result ((Get-FileHash -LiteralPath $desktop).Hash -ceq $hash) 'Overwrote an unrelated shortcut'
+    # A shortcut for a user-defined launch command is also user-owned.
+    $foreign.TargetPath = "$first\Rovewire.exe"
+    $foreign.Arguments = '--custom'
+    $foreign.Save()
+    $hash = (Get-FileHash -LiteralPath $desktop).Hash
+    Invoke-Setup custom-link $Installer @("/DIR=$first") -Reject
+    Assert-Result ((Get-FileHash -LiteralPath $desktop).Hash -ceq $hash) 'Overwrote a custom launch command'
     [IO.File]::Delete($desktop)
     # Inno can remove same-name shortcuts of other types before writing a .lnk.
     foreach ($extension in 'url','pif') {
