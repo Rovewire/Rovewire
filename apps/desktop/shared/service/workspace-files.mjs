@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -12,6 +13,7 @@ const MAX_PATH = 1024;
 const options = { bigint: true };
 const windows = process.platform === 'win32';
 const order = new Intl.Collator('zh-Hans', { numeric: true });
+const cursorKey = randomBytes(32);
 
 function fail(code = 'grant_denied') {
   throw Object.assign(Error(code), { code });
@@ -52,8 +54,8 @@ function validate(input) {
         query.startsWith('/') || query.split('/').includes('..')) fail('invalid_request');
     return [];
   }
-  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,3}$/.test(cursor) ||
-      Number(cursor) >= MAX_LIST)) fail('invalid_request');
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,3}(?:\.[\w-]{43})?$/.test(cursor) ||
+      Number.parseInt(cursor, 10) >= MAX_LIST)) fail('invalid_request');
   if (path === '' && action === 'list') return [];
   if (typeof path !== 'string' || Buffer.byteLength(path) > MAX_PATH) fail('invalid_request');
   const parts = path.split('/');
@@ -120,6 +122,19 @@ async function inspect(dir, name) {
   }
 }
 
+// The offset counts sorted candidates, including entries skipped by inspect.
+// Check that exact prefix so a changed page cannot silently skip a file.
+// The process-local key keeps filenames and directory identities opaque.
+function listCursor(dir, prefix, candidates, offset) {
+  const stamp = createHmac('sha256', cursorKey);
+  stamp.update([dir.stat.dev, dir.stat.ino, prefix, offset].join('\0') + '\0');
+  for (let i = 0; i < offset; i++) {
+    const item = candidates[i];
+    stamp.update(item.kind + '\0' + item.name + '\0');
+  }
+  return offset + '.' + stamp.digest('base64url');
+}
+
 async function browse(dir, input, { check, excluded }) {
   const search = input.action === 'search';
   const query = search ? input.query.trim().normalize().toLowerCase() : '';
@@ -151,12 +166,15 @@ async function browse(dir, input, { check, excluded }) {
       candidates.push({ name, path, kind: directory ? 'directory' : 'file', match });
     }
     candidates.sort(compare);
-    const start = Number(input.cursor ?? 0);
+    const start = Number.parseInt(input.cursor ?? '0', 10);
+    if (start && (start > candidates.length || input.cursor !== listCursor(current, prefix, candidates, start))) {
+      fail('stale_cursor');
+    }
     let offset = start;
     while (offset < candidates.length) {
       if (found === PAGE || ((search || offset > start) && performance.now() >= deadline)) {
         if (search) partial = true;
-        else next = String(offset);
+        else next = listCursor(current, prefix, candidates, offset);
         return;
       }
       if ((offset - start) % 32 === 0) check();
@@ -340,7 +358,7 @@ export async function readWorkspaceFiles({ root, signal, verify, excludedRoots =
   } catch (error) {
     // Never propagate fs error messages: they contain local absolute paths.
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') fail('not_found');
-    if (error.code === 'cancelled' || error.code === 'payload_too_large') fail(error.code);
+    if (['cancelled', 'payload_too_large', 'stale_cursor'].includes(error.code)) fail(error.code);
     fail();
   }
 }

@@ -62,6 +62,31 @@ test('limits listing pages, results and search depth without emitting absolute p
   assert.deepEqual(await read(search('hidden')), { entries: [], partial: true });
 });
 
+test('a page invalidated by a deletion cannot skip the next file or mix directory snapshots', async t => {
+  const { root, dir, write, read } = fixture(t);
+  t.mock.method(performance, 'now', () => 0);
+  dir('folder');
+  for (let i = 0; i <= 100; i++) write('folder/item' + i);
+  const first = await read(list('folder'));
+  assert.equal(first.entries.length, 100);
+  assert.match(first.next, /^100\.[\w-]{43}$/);
+  const next = { ...list('folder'), cursor: first.next };
+  // Editing content alone does not move the listing boundary.
+  write('folder/item1', 'updated');
+  assert.deepEqual(paths(await read(next)), ['folder/item100']);
+  renameSync(join(root, 'folder/item0'), join(root, 'moved'));
+  await assert.rejects(read(next), { code: 'stale_cursor' });
+  const fresh = await read(list('folder'));
+  assert.equal(fresh.next, undefined);
+  assert.deepEqual(paths(fresh), Array.from({ length: 100 }, (_, i) => 'folder/item' + (i + 1)));
+  // Replacing one name restores the count, not the original ordering.
+  write('folder/item101');
+  await assert.rejects(read(next), { code: 'stale_cursor' });
+  const updated = await read(list('folder'));
+  assert.deepEqual(paths(await read({ ...next, cursor: updated.next })), ['folder/item101']);
+  await assert.rejects(read({ ...next, cursor: '100' }), { code: 'stale_cursor' });
+});
+
 test('a slow listing can continue at the first unchecked entry and a timed out search is marked partial', async t => {
   const { write, read } = fixture(t);
   const all = Array.from({ length: 12 }, (_, i) => 'item' + i);
@@ -84,7 +109,8 @@ test('rejects malformed, ambiguous, Windows device, stream and traversal paths b
     await assert.rejects(read(preview(path)), { code: 'invalid_request' });
   }
   for (const input of [null, [], { action: 'constructor' }, { ...list(), root }, { ...list(), cursor: 100 },
-    { ...list(), cursor: '0000' }, { ...list(), cursor: '2100' }, { ...search('a'), path: 'b' },
+    { ...list(), cursor: '0000' }, { ...list(), cursor: '2100' }, { ...list(), cursor: '100.bad' },
+    { ...list(), cursor: '2100.' + 'a'.repeat(43) }, { ...search('a'), path: 'b' },
     { ...preview('file'), cursor: '100' }, search('   '), search('a\nb'), search('x'.repeat(257))]) {
     await assert.rejects(read(input), { code: 'invalid_request' });
   }
