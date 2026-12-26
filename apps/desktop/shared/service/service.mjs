@@ -489,7 +489,7 @@ const web = http.createServer(async (req, res) => {
           // A binding or a workspace grant may have changed during admission.
           requireTarget();
           return hostExchange(request);
-        });
+        }, x.body);
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});

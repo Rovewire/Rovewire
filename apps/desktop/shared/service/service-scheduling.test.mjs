@@ -33,6 +33,79 @@ function fixture(t) {
   return {scheduler, started, read, cancel, fill, advance, finish};
 }
 
+function watchSessions(scheduler, count) {
+  return Array.from({length:count}, (_, i) => {
+    const target = {binding_id:`binding-${i}`, session_id:`agent-${i % 2}-session-${i}`};
+    return i % 2
+      ? scheduler.call('live.pull', target, {epoch:'live', after:'0', wait_ms:1500})
+      : scheduler.call('state.wait', target, {after:'1', timeout_ms:3000});
+  });
+}
+
+test('mixed long polls leave room for another agent and Pause without blocking foreground handoffs', async t => {
+  const {scheduler, started, cancel, finish} = fixture(t);
+  const watches = watchSessions(scheduler, 8);
+  assert.equal(started.length, 6);
+  const create = scheduler.call('session.create', host);
+  const send = scheduler.call('message.submit', binding, {text:'hello'});
+  const answer = scheduler.call('interaction.respond', binding,
+    {interaction_id:'question', revision:'1', answer:{decision:'allow_once'}});
+  const pause = cancel('active');
+  assert.deepEqual(started.slice(6).map(job => job.op), ['session.create', 'attempt.cancel']);
+  started[7].resolve();
+  await pause;
+  assert.equal(started.length, 8);
+  started[6].resolve();
+  await create;
+  assert.equal(started[8].op, 'message.submit');
+  started[8].resolve();
+  await send;
+  assert.equal(started[9].op, 'interaction.respond');
+  for (const i of [0, 1]) {
+    started[i].resolve();
+    await watches[i];
+    assert.equal(started[10 + i].target.binding_id, `binding-${6 + i}`);
+  }
+  await finish([...watches, answer]);
+});
+
+test('zero and omitted waits can use the seventh ordinary slot', async t => {
+  const {scheduler, started, finish} = fixture(t);
+  const watches = watchSessions(scheduler, 6);
+  for (const [op, body] of [
+    ['state.wait', {after:'1', timeout_ms:0}],
+    ['live.pull', {epoch:'live', after:'0', wait_ms:0}],
+    ['live.pull', {epoch:'live', after:'0'}],
+  ]) {
+    const read = scheduler.call(op, binding, body);
+    assert.equal(started.at(-1).body, body);
+    started.at(-1).resolve();
+    await read;
+  }
+  await finish(watches);
+});
+
+test('disconnect keeps active polls counted and a failed poll skips expired waiters', async t => {
+  const {scheduler, started, advance, finish} = fixture(t);
+  const client = new EventEmitter();
+  const running = scheduler.forClient(client, () => watchSessions(scheduler, 6));
+  const poll = id => scheduler.call('live.pull', binding, {epoch:'live', after:'0', wait_ms:1500}, id);
+  const left = assert.rejects(scheduler.forClient(client, () => poll('left')), {code:'aborted'});
+  assert.equal(started.length, 6);
+  client.emit('close');
+  await left;
+  const expired = assert.rejects(poll('expired'), busy);
+  advance(5000, false);
+  const fresh = poll('fresh');
+  assert.equal(started.length, 6);
+  const failed = assert.rejects(running[0], /Link lost/);
+  started[0].reject(Error('Link lost'));
+  await Promise.all([failed, expired]);
+  assert.equal(started.length, 7);
+  assert.equal(started[6].id, 'fresh');
+  await finish([...running.slice(1), fresh]);
+});
+
 test('Pause keeps the eighth slot and wins every handoff ahead of older ordinary calls', async t => {
   const {scheduler, started, fill, read, cancel, finish} = fixture(t);
   const running = fill();
@@ -287,4 +360,18 @@ test('only identical simultaneous catalogs share a flight, and failures are neve
   const fresh = catalog();
   assert.notEqual(fresh, retry);
   await finish([otherPage, otherHost, retry, fresh]);
+});
+
+test('raw long polls share the subscription limit without blocking an interactive request', async t => {
+  const {scheduler, started, finish} = fixture(t);
+  const open = Promise.withResolvers();
+  const polls = Array.from({length:6}, () => scheduler.run('live.pull', () => open.promise, {wait_ms:2000}));
+  let sent = false;
+  const next = scheduler.run('state.wait', () => { sent = true; }, {timeout_ms:1000});
+  const choice = scheduler.call('interaction.respond', binding);
+  assert.equal(sent, false);
+  assert.deepEqual(started.map(job => job.op), ['interaction.respond']);
+  open.resolve();
+  await finish([...polls, choice, next]);
+  assert.equal(sent, true);
 });

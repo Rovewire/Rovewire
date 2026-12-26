@@ -10,9 +10,11 @@ const abandoned = () => Object.assign(Error('Client disconnected'), {code:'abort
 export function createGatewayScheduler(dispatch, now = () => performance.now()) {
   const clients = new AsyncLocalStorage();
   const ordinary = new Set(), cancels = new Set(), catalogs = new Map();
-  let active = 0, waiting = 0, closed = false;
+  let active = 0, activePolls = 0, waiting = 0, closed = false;
 
   const hasSlot = queue => active < (queue === cancels ? 8 : 7);
+  // Leave one ordinary slot for foreground work across all watched sessions.
+  const withinPollLimit = poll => !poll || activePolls < 6;
 
   function forget(job) {
     if (job.key && catalogs.get(job.key) === job) catalogs.delete(job.key);
@@ -22,6 +24,7 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
   // client can release it while the Gateway is still processing a request.
   async function execute(job) {
     active++;
+    if (job.poll) activePolls++;
     try {
       const data = await job.task();
       if (titleChanges.has(job.op)) {
@@ -31,14 +34,16 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
       return data;
     } finally {
       active--;
+      if (job.poll) activePolls--;
       forget(job);
-      // Reconsider Pause even when the link just went from eight to seven.
-      while (!closed && (cancels.size || ordinary.size)) {
-        const queue = cancels.size ? cancels : ordinary;
-        if (!hasSlot(queue)) break;
-        const [next] = queue;
-        // An I/O completion can run before a due timer.
-        finishWaiting(next, now() >= next.deadline ? backpressure() : undefined);
+      // Check Pause first, then skip blocked polls in place to preserve their order.
+      for (const queue of [cancels, ordinary]) {
+        for (const next of queue) {
+          if (closed || !hasSlot(queue)) break;
+          // An I/O completion can run before a due timer.
+          if (now() >= next.deadline) finishWaiting(next, backpressure());
+          else if (withinPollLimit(next.poll)) finishWaiting(next);
+        }
       }
     }
   }
@@ -57,7 +62,9 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     job.waiters.clear();
   }
 
-  function run(op, task, key) {
+  function run(op, task, body, key) {
+    const waitMs = op === 'state.wait' ? body?.timeout_ms : op === 'live.pull' ? body?.wait_ms : 0;
+    const poll = Number.isInteger(waitMs) && waitMs > 0;
     const signal = clients.getStore();
     if (closed) return Promise.reject(stopping());
     if (signal?.aborted) return Promise.reject(abandoned());
@@ -68,8 +75,8 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
       finishWaiting(job, backpressure());
       job = undefined;
     }
-    if (!job && hasSlot(queue)) {
-      job = {op, task, key};
+    if (!job && hasSlot(queue) && withinPollLimit(poll)) {
+      job = {op, task, key, poll};
       if (key) catalogs.set(key, job);
       job.flight = execute(job);
       return job.flight;
@@ -79,7 +86,7 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     if (waiting >= (queue === cancels || cancels.size ? 64 : 63))
       return Promise.reject(backpressure());
     if (!job) {
-      job = {op, task, key, queue, waiters:new Set(), deadline:now() + admissionMs};
+      job = {op, task, key, poll, queue, waiters:new Set(), deadline:now() + admissionMs};
       if (key) catalogs.set(key, job);
       job.timer = setTimeout(() => finishWaiting(job, backpressure()), admissionMs);
       queue.add(job);
@@ -102,7 +109,7 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
 
   function call(op, target, body = {}, request_id = randomUUID(), if_match) {
     const key = op === 'catalog.list' ? JSON.stringify([target, body, if_match]) : undefined;
-    return run(op, () => dispatch(op, target, body, request_id, if_match), key);
+    return run(op, () => dispatch(op, target, body, request_id, if_match), body, key);
   }
 
   function close() {
