@@ -303,7 +303,7 @@ test('unknown totals use host hints consistently in the sidebar, context and int
   const view = createInteractionView(callbacks);
   for (const hint of [{ blocking: true }, { claimable: true }, { unclaimed: true }, { kinds: ['confirm'] }]) {
     session.summary = { count: null, ...hint };
-    assert.equal(hasContext(session), true);
+    assert.equal(hasContext(session), false);
     assert.equal(getSessionStatus({}, session).awaiting, true);
     assert.equal(contextSections(store)[0].items[0].target.dock, 'interaction');
     assert.equal(view.update(session, store).id, 'pending-interactions-btn');

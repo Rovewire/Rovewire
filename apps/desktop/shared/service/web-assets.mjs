@@ -21,7 +21,8 @@ for (const name of ['settings', 'sidebar', 'style', 'workbench', 'interactions']
 }
 
 for (const name of [
-  'accepted-message', 'agent-connections', 'attachments', 'catalog-pages', 'change-reader', 'composer-candidates', 'composer-field',
+  'accepted-message', 'agent-connections', 'attachments', 'background-tasks', 'catalog-pages', 'change-reader',
+  'composer-candidates', 'composer-field',
   'context-view', 'conversation-header', 'conversation-view',
   'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-form', 'interaction-options', 'interaction-view',
   'markdown', 'message-recovery',

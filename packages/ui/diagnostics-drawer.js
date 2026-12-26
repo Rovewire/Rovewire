@@ -9,12 +9,12 @@ import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
 import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
 import { featureEnabled } from './session-stream.js';
 import { environmentLabel, getHostEntries, hostLabel, hostModelLabel, modelGrants } from './state.js';
-import { createContextView, indexContext } from './context-view.js';
+import { createContextView, fileModules, indexContext } from './context-view.js';
 import { present } from './workbench-layout.js';
 
 // A tab group never moves when the host catalog or inbox changes.
 const connections = { title: '连接与诊断', layout: 'page', tabs: ['overview', 'session'] };
-const sessionDetails = { title: '会话与文件', layout: 'rail', tabs: ['activity', 'files'] };
+const sessionDetails = { title: '概览与文件', layout: 'rail', tabs: ['activity', 'files'] };
 const fileInbox = { title: '文件收发箱', layout: 'page', tabs: ['files'] };
 
 export function diagnosticsView({ settingsOpen, activeKey, diagnosticsTab }) {
@@ -246,7 +246,7 @@ function createFileInbox(callbacks) {
     plusIcon(16), addLabel);
   const summary = el('span', { class: 'file-inbox-summary' });
   const status = el('div', { id: 'delivery', role: 'status', class: 'drawer-delivery-status' });
-  const empty = el('p', { class: 'diag-note', text: '还没有文件。添加后可以在会话中勾选发送。' });
+  const empty = el('p', { class: 'diag-note', text: '收发箱为空。添加文件后可在会话中勾选发送。' });
   const list = el('div', { id: 'inbox', class: 'drawer-file-list' });
   const rows = new Map();
   let current, limit = 30;
@@ -257,6 +257,7 @@ function createFileInbox(callbacks) {
     list.children[first]?.querySelector('button')?.focus({ preventScroll: true });
   } });
   const body = el('section', { class: 'file-inbox', 'aria-label': '本机文件收发箱' },
+    el('h3', { class: 'inbox-section-label', text: '收发箱' }),
     el('div', { class: 'file-inbox-head' }, add, summary), status, list, empty, more);
 
   function createRow(file) {
@@ -327,11 +328,22 @@ function createFileInbox(callbacks) {
 
 function createDrawerPanels(callbacks) {
   const context = createContextView(callbacks);
+  const files = createContextView(callbacks, fileModules);
+  const inbox = createFileInbox(callbacks);
+  const combined = el('div', { class: 'conversation-files' });
+
+  function renderFiles(store) {
+    const box = inbox(store);
+    if (store.settingsOpen || !store.activeKey) return box;
+    const sections = files.render(store);
+    if (box.parentNode !== combined) combined.replaceChildren(sections, box);
+    return combined;
+  }
 
   return {
     ...inspectionPanels,
-    activity: { label: '会话动态', body: context.render },
-    files: { label: '文件', body: createFileInbox(callbacks) },
+    activity: { label: '概览', body: context.render },
+    files: { label: '文件', body: renderFiles },
   };
 }
 
@@ -468,9 +480,6 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
       else rootEl.replaceChildren(panel);
     }
     markSelected(bar, tab);
-    const files = bar.querySelector('[data-tab="files"]');
-    const fileLabel = store.inbox.length ? '文件 (' + store.inbox.length + ')' : '文件';
-    if (files && files.textContent !== fileLabel) files.textContent = fileLabel;
     const changed = entering || lastTab !== tab;
     if (changed) {
       if (tabbed) content.setAttribute('aria-labelledby', 'tab-' + tab);

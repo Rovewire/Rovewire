@@ -22,6 +22,7 @@ import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createSessionControls } from '../../packages/ui/session-controls.js';
 import { createSessionReadback } from '../../packages/ui/session-readback.js';
+import { createBackgroundTasks } from '../../packages/ui/background-tasks.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
@@ -48,6 +49,10 @@ const mediaReader = createMediaReader(transport);
 const store = createStore();
 const accepted = createAcceptedMessages();
 const readback = createSessionReadback({ store, transport, install: installSnapshot, render: renderAll });
+const backgroundTasks = createBackgroundTasks({ store, transport, render() {
+  workbench.sync();
+  diagnosticsDrawer.render(store);
+} });
 const messageRecovery = createMessageRecovery({
   store, accepted, transport, settle: settleMessage, remember: rememberAdmission, install: installSnapshot, render: renderAll,
 });
@@ -101,8 +106,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     store.flushDrafts();
     readback.disconnect();
+    backgroundTasks.disconnect();
   }
   visibility();
+  if (!document.hidden) {
+    workbench.sync();
+    diagnosticsDrawer.render(store);
+  }
   if (!document.hidden && store.activeKey && !readback.update({ foreground: true })) liveRefresh.request();
 });
 window.addEventListener('pagehide', () => store.flushDrafts());
@@ -1797,6 +1807,7 @@ const workbench = createWorkbench({
     closeTriggerMenu();
   },
   visibility, followLink, dismissTransient, leaveSelection,
+  updateTasks: backgroundTasks.update,
 });
 
 filePicker.addEventListener('cancel', () => { pickerKey = undefined; });
@@ -1812,6 +1823,7 @@ const recovery = createSessionRecovery({
   invalidate() {
     readback.disconnect();
     sessionControls.retire();
+    backgroundTasks.disconnect();
     liveRefresh.reset();
     catalogPages.invalidate();
     linkRevision++;
@@ -1852,6 +1864,7 @@ function showShutdown() {
   stopped = true;
   interactionReplies.retire();
   sessionControls.retire();
+  backgroundTasks.disconnect();
   readback.disconnect();
   messageRecovery.disconnect();
   accepted.clear();

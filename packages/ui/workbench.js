@@ -35,11 +35,12 @@ export function deferContextLocation(store, target, locate) {
 // Layout decisions and browser navigation share the mounted views. The
 // session controller still owns binding, recovery and link authorization.
 export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics,
-  render, closeMenus, dismissTransient, visibility, followLink, leaveSelection }) {
+  render, closeMenus, dismissTransient, visibility, updateTasks, followLink, leaveSelection }) {
   const chat = root.querySelector('#conversation-root');
   const settingsRoot = root.querySelector('#settings-root');
   const inspector = root.querySelector('#diagnostics-root');
   let overlay = false;
+  let manual = false;
   let contextTab = 'activity';
   let page = null;
   let trigger;
@@ -52,7 +53,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function capture() {
     return {
       view: store.narrowView, tab: store.mainTab, settings: store.settingsOpen, detail: settings.page,
-      page, overlay, contextTab,
+      page, overlay, manual, contextTab,
     };
   }
 
@@ -71,10 +72,14 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function sync() {
     const returningToList = root.dataset.view === 'conversation' && store.narrowView === 'list';
     const session = active();
-    if (!session) overlay = false;
+    if (!session) overlay = manual = false;
+    // A narrow screen or an explicitly closed rail has no use for polling.
+    // Leave live task discovery independent of transcript and plan length.
+    updateTasks({ visible: Boolean(session && !store.settingsOpen && !page &&
+      (overlay || (layout.current.dockable && (manual || layout.automatic)))) });
     const { compact, context } = layout.update({
       session: Boolean(session), view: store.narrowView, settings: store.settingsOpen, page,
-      useful: hasContext(session), overlay,
+      useful: hasContext(session, store.backgroundTasks), overlay, manual,
     });
     if (compact && returningToList) queueMicrotask(focusList);
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
@@ -117,6 +122,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     store.settingsOpen = screen.settings;
     page = screen.page;
     overlay = screen.overlay;
+    manual = Boolean(screen.manual);
     contextTab = screen.contextTab;
     render();
     if (store.settingsOpen && !page && settings.page !== screen.detail) settings.navigate(screen.detail);
@@ -162,6 +168,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (!page && !afterBack) layout.preferContext(false);
     if (overlay && nav.back('context')) return;
     overlay = false;
+    manual = false;
     page = null;
     contextTab = 'activity';
     refreshLayout();
@@ -203,6 +210,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       nav.enter('inspector');
     } else {
       contextTab = tab;
+      manual = true;
       overlay = !layout.current.dockable;
       if (layout.current.context !== 'docked') layout.preferContext(true);
       refreshLayout();
@@ -213,7 +221,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function onSelectTab(tab) {
     if (page) page = tab;
-    else contextTab = tab;
+    else {
+      contextTab = tab;
+      manual = true;
+    }
     refreshLayout();
     nav.replace();
   }
@@ -270,6 +281,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function resetPanels() {
     afterBack = null;
     overlay = false;
+    manual = false;
     page = null;
     contextTab = 'activity';
     store.settingsOpen = false;

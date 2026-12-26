@@ -43,14 +43,25 @@ function compactWorkbench(t, dismissTransient = () => false) {
     sessions: new Map([['a', { key: 'a', rows: [] }]]),
     saveActivePointer() {},
   };
+  const discovery = [];
   const workbench = createWorkbench({
     root, store, settings: {}, diagnostics: { render() {} }, render: () => workbench.sync(),
     closeMenus() {}, visibility() {}, dismissTransient,
+    updateTasks({ visible }) { discovery.push(visible); },
     leaveSelection() { store.selectingSession = false; },
   });
   workbench.sync();
-  return { doc, workbench, store, sidebar, more, newSession, history };
+  return { doc, workbench, store, sidebar, more, newSession, history, discovery };
 }
+
+test('compact conversations discover tasks only when the overview is opened', t => {
+  const { workbench, discovery } = compactWorkbench(t, () => false);
+  assert.equal(discovery.at(-1), false);
+  workbench.showDetails('activity');
+  assert.equal(discovery.at(-1), true);
+  workbench.closeDiagnostics();
+  assert.equal(discovery.at(-1), false);
+});
 
 test('Back within a session cancels a pending search selection before restoring the conversation', t => {
   let menu = true;

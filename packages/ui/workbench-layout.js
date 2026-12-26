@@ -11,12 +11,11 @@ const centerMin = 540;
 
 // Keep preferred widths separate from the widths that fit this window. A
 // temporary split screen should not rewrite a layout chosen on a wide display.
-export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false } = {}) {
+export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false, manual = false } = {}) {
   const compact = width <= 780;
   const sidebar = !compact && !prefs.collapsed;
   const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
-  const dock = session && dockable && (overlay || prefs.context === 'open' ||
-    (prefs.context !== 'closed' && useful));
+  const dock = session && dockable && (overlay || manual || (prefs.context !== 'closed' && useful));
   const context = dock ? 'docked' : session && overlay ? 'overlay' : 'closed';
   const maxLeft = Math.min(480, width - (dock ? rightMin + centerMin : splitMin));
   const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
@@ -223,6 +222,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   observer.observe(root);
   return {
     get current() { return current; },
+    get automatic() { return prefs.context !== 'closed'; },
     update(next) {
       state = next;
       return apply();

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutFor } from './workbench-layout.js';
-import { contextSections, createContextView, hasContext, indexContext } from './context-view.js';
+import { contextSections, createContextView, fileModules, hasContext, indexContext } from './context-view.js';
 import { createStore } from './state.js';
 import { buildTimelineSegments } from './timeline-model.js';
 import { useFakeDom } from './test-dom.mjs';
@@ -14,7 +14,8 @@ test('a summary opens automatically only with relevant data and enough room for 
   assert.deepEqual([desktop.left, desktop.right], [248, 268]);
   assert.equal(layoutFor(1440, { context: 'closed' }, context).context, 'closed');
   assert.equal(layoutFor(1440, {}, { session: true }).context, 'closed');
-  assert.equal(layoutFor(1440, { context: 'open' }, { session: true }).context, 'docked');
+  assert.equal(layoutFor(1440, { context: 'open' }, { session: true }).context, 'closed');
+  assert.equal(layoutFor(1440, {}, { session: true, manual: true }).context, 'docked');
   assert.equal(layoutFor(1440, { context: 'open' }).context, 'closed');
   assert.equal(layoutFor(920, {}, context).context, 'closed');
   assert.equal(layoutFor(920, {}, { ...context, overlay: true }).context, 'overlay');
@@ -49,19 +50,19 @@ test('a locked session uses a short state and never advertises an immediately av
   const { store, session } = setup({ mode: 'continue', workspaceId: 'ws', occupancy: 'external_locked',
     rows: [{ kind: 'user', text: 'question', cursor: '1' }] });
   store.catalog = { workspaces: [{ workspaceId: 'ws', host: 'test', label: 'project' }] };
-  const sections = contextSections(store);
-  assert.equal(sections.find(section => section.id === 'activity').meta, '外部占用');
+  assert.equal(hasContext(session), false);
+  assert.ok(contextSections(store)[0].items.some(item => item.meta === '外部占用'));
   const details = () => contextSections(store).find(section => section.id === 'details').items;
   assert.ok(!details().some(item => item.meta === '可续聊'));
   session.occupancy = 'detached_idle';
   assert.ok(details().some(item => item.meta === '可续聊'));
 });
 
-function mountedContext(t, data) {
+function mountedContext(t, data, modules) {
   const { root, doc } = useFakeDom(t);
   const { store, session } = setup(data);
   const locations = [];
-  const view = createContextView({ onLocate: target => locations.push(target) });
+  const view = createContextView({ onLocate: target => locations.push(target) }, modules);
   const panel = view.render({ sessions: new Map() });
   panel.insertBefore = (node, next) => next ? next.before(node) : panel.append(node);
   root.setAttribute('role', 'tabpanel');
@@ -71,27 +72,41 @@ function mountedContext(t, data) {
   return { root, doc, store, session, render, locations };
 }
 
-test('a new live tool does not redirect keyboard activation of an earlier call', t => {
-  const call = { callId: 'a', name: 'read', status: 'running' };
-  const { doc, root, session, render, locations } = mountedContext(t, { liveTools: [call] });
-  render().querySelector('#context-items-tools button').focus();
-  session.liveTools = [{ ...call, callId: 'b' }];
-  session.rows = [{ ...call, kind: 'tool', status: 'completed', cursor: '7' }];
+const operations = { 'agent.list': { enabled: true }, 'job.list': { enabled: true } };
+
+test('the overview reads only authorized task data and puts active work before past jobs', t => {
+  const { root, store, session, render, doc } = mountedContext(t, { capabilities: { operations } });
+  store.backgroundTasks = { key: 'key', partialAgents: true, agents: [
+    { state: 'inactive' }, { label: '检查页面', state: 'resident' },
+  ], jobs: [
+    { state: 'completed', kind: '打包' }, { state: 'running', kind: '测试', progress: '12 / 36' },
+  ] };
+  assert.equal(hasContext(session, store.backgroundTasks), true);
+  const panel = render();
+  assert.match(root.textContent, /子代理.*部分.*检查页面.*驻留/);
+  assert.match(root.textContent, /后台任务.*测试.*12 \/ 36.*运行中/);
+  assert.doesNotMatch(root.textContent, /打包|未活跃|会话诊断/);
+  const more = panel.querySelector('#context-items-jobs .context-more');
+  more.click();
+  assert.match(root.textContent, /打包.*已完成/);
+  store.backgroundTasks.jobs[1].progress = '23 / 36';
   render();
-  doc.activeElement.click();
-  assert.deepEqual(locations, [{ callId: 'a', cursor: '7' }]);
-  session.rows = [];
-  render();
-  assert.equal(doc.activeElement.getAttribute('aria-controls'), 'context-items-tools');
-  session.liveTools = [];
+  assert.match(root.textContent, /23 \/ 36/);
+  assert.equal(doc.activeElement.textContent, '收起');
+  session.capabilities = { operations: { 'agent.list': { enabled: true } } };
   render();
   assert.equal(doc.activeElement, root);
+  assert.doesNotMatch(root.textContent, /测试|打包/);
+  store.backgroundTasks.key = 'another';
+  assert.equal(hasContext(session, store.backgroundTasks), false);
+  render();
+  assert.doesNotMatch(root.textContent, /子代理|后台任务|检查页面/);
 });
 
 test('a refreshed summary preserves focus on the same file, never the previous file index', t => {
   const { doc, store, render, locations } = mountedContext(t, {
     features: ['changes.summary'], rows: [{ kind: 'event', eventKey: 'workspace.changes', cursor: '8' }],
-  });
+  }, fileModules);
   const files = [{ file_id: 'a', path: '/one/index.js' }, { file_id: 'b', path: '/two/index.js' }];
   store.changesCache.set('key:8', { availability: 'available', data: { files } });
   render().querySelector('#context-items-changes button').focus();
@@ -104,24 +119,11 @@ test('a refreshed summary preserves focus on the same file, never the previous f
   assert.equal(doc.activeElement.getAttribute('aria-controls'), 'context-items-changes');
 });
 
-test('tools grouping control keeps focus when a new call inserts a pagination button', t => {
-  const rows = ['read', 'read', 'edit', 'build', 'check', 'list'].map((name, i) => ({
-    kind: 'tool', name, callId: 'call' + i, cursor: String(i), status: 'completed',
-  }));
-  const { doc, session, render } = mountedContext(t, { rows });
-  render().querySelector('#context-items-tools .context-more').focus();
-  session.liveTools = [{ callId: 'new', name: 'search', status: 'running' }];
-  render();
-  assert.equal(doc.activeElement.textContent, '按执行顺序查看');
-  doc.activeElement.click();
-  assert.equal(doc.activeElement.textContent, '按工具归纳');
-});
-
 test('outputs from one message have distinct keyboard targets even with the same cursor', t => {
   const media = ['draft.md', 'report.md'].map(name => ({
     type: 'file', availability: 'available', resourceId: name, name,
   }));
-  const { doc, render, session } = mountedContext(t, { rows: [{ kind: 'assistant', cursor: '9', media }] });
+  const { doc, render, session } = mountedContext(t, { rows: [{ kind: 'assistant', cursor: '9', media }] }, fileModules);
   render().querySelector('#context-items-outputs button').focus();
   session.rows = [{ kind: 'assistant', cursor: '9', media: [...media].reverse() }];
   render();
@@ -161,7 +163,7 @@ test('show only a complete host plan and keep the next step visible in long plan
   assert.equal(hasContext(session), false);
 });
 
-test('summary excludes hidden data and links available sources to the correct message', () => {
+test('files link to the correct message without entering the overview or disclosing hidden data', () => {
   const { store, session } = setup({ rows: [
     { kind: 'user', text: '检查工作区', cursor: '1' },
     { kind: 'assistant', text: '见 [rovewire-ref:/src/feature.ts:12]', cursor: '2',
@@ -171,12 +173,13 @@ test('summary excludes hidden data and links available sources to the correct me
       output: 'private', arguments: { command: 'private' } },
     { kind: 'user', text: '再确认一次', cursor: '4' },
   ], liveTools: [{ callId: 'read1', status: 'running' }, { callId: 'run', status: 'running', name: 'test' }] });
-  const sections = Object.fromEntries(contextSections(store).map(section => [section.id, section.items]));
-  assert.equal(hasContext(session), true);
-  assert.equal(sections.activity[0].target.cursor, '4');
+  const sections = Object.fromEntries(contextSections(store, fileModules).map(section => [section.id, section.items]));
+  assert.equal(hasContext(session), false);
+  assert.doesNotMatch(JSON.stringify(contextSections(store)), /feature.ts|results.csv|检查工作区/);
+  assert.equal(sections.sources[0].target.cursor, '2');
   assert.equal(sections.sources[0].label, 'feature.ts');
   assert.equal(sections.outputs[0].label, 'results.csv');
-  assert.deepEqual(sections.tools.map(item => item.target.callId), ['run', 'read1']);
+  assert.equal(sections.tools, undefined);
   assert.doesNotMatch(JSON.stringify(sections), /private|secret/);
   assert.equal(indexContext(session.rows), indexContext(session.rows));
   session.rows = [{ kind: 'user', cursor: '1', text: '普通对话' }];
@@ -184,7 +187,7 @@ test('summary excludes hidden data and links available sources to the correct me
   assert.equal(hasContext(session), false);
 });
 
-test('the transcript and inspector follow the same live call without importing its details', () => {
+test('the transcript updates a restricted call and never exposes it in the overview', () => {
   const saved = { kind: 'tool', cursor: '7', callId: 'x', name: 'read', status: 'proposed',
     argumentsState: 'restricted', availability: 'restricted' };
   const { store, session } = setup({ rows: [saved] });
@@ -200,8 +203,7 @@ test('the transcript and inspector follow the same live call without importing i
     const [step] = segments[0].steps;
     const section = contextSections(store).find(s => s.id === 'tools');
     assert.equal(step.statusLabel, label);
-    assert.deepEqual(section.items.map(item => item.meta), [label]);
-    assert.equal(section.items[0].target.callId, saved.callId);
+    assert.equal(section, undefined);
     assert.deepEqual(unmatchedLiveTools, []);
     assert.equal(step.hasDetail, false);
     assert.doesNotMatch(JSON.stringify([section, step, step.summary, step.argsFormatted]), /private/);
@@ -221,26 +223,25 @@ test('a replayed proposal cannot reopen a terminal call in either view', () => {
     const statuses = [...segments.flatMap(group => group.steps), ...unmatchedLiveTools].map(item => item.status);
     assert.deepEqual(statuses, ['completed']);
     const tools = contextSections(store).find(s => s.id === 'tools');
-    assert.deepEqual(tools.items.map(item => item.meta), ['已完成']);
-    assert.equal(tools.items[0].label, '编辑');
+    assert.equal(tools, undefined);
   }
 });
 
-test('repeated completed tools share a latest target while failures and live steps remain actionable', () => {
-  const rows = Array.from({ length: 1000 }, (_, i) => ({
-    kind: 'tool', cursor: String(i), callId: 'c' + i, name: 'edit', status: i === 10 ? 'failed' : 'completed',
-  }));
-  const { store, session } = setup({ rows, liveTools: [{ callId: 'live', name: 'edit', status: 'running' }] });
-  const tools = () => contextSections(store).find(s => s.id === 'tools');
-  const { grouped, items } = tools();
-  assert.equal(items.length, 1001);
-  assert.equal(tools().items, items);
-  assert.deepEqual(grouped.map(item => item.target.callId), ['live', 'c999', 'c10']);
-  assert.equal(grouped[1].repetitions, 999);
-  assert.equal(grouped[2].tone, 'danger');
-  session.liveTools[0].status = 'completed';
-  assert.notEqual(tools().items, items);
-  assert.equal(tools().grouped[0].repetitions, 1000);
+test('a long tool history cannot trigger, fill or change the overview', () => {
+  const { store, session } = setup({ capabilities: { operations }, liveTools: [
+    { callId: 'x', name: 'spawn_agent', status: 'running' },
+  ] });
+  // A reader focused on background tasks must not index even a single event.
+  const rows = new Array(100000);
+  Object.defineProperty(rows, 500, { get() { assert.fail('task overview read transcript'); } });
+  session.rows = rows;
+  assert.equal(hasContext(session), false);
+  assert.deepEqual(contextSections(store).map(s => s.id), ['details']);
+  store.backgroundTasks = { key: session.key, agents: [], jobs: [{ kind: '构建', state: 'running' }] };
+  const initial = contextSections(store);
+  session.liveTools = [{ callId: 'y', name: 'job.list', status: 'failed' }];
+  assert.deepEqual(initial.map(s => s.id), ['jobs']);
+  assert.deepEqual(contextSections(store), initial);
 });
 
 test('recent file totals belong to a single authorized summary and preserve file indices', () => {
@@ -250,7 +251,7 @@ test('recent file totals belong to a single authorized summary and preserve file
   for (const seq of ['old', 'new']) store.changesCache.set('key:' + seq, {
     availability: 'available', data: { has_more: true, files: [{}, { display: seq + '.js' }], added: 4, deleted: 1 },
   });
-  const files = () => contextSections(store).find(section => section.id === 'changes');
+  const files = () => contextSections(store, fileModules).find(section => section.id === 'changes');
   assert.equal(files(), undefined);
   session.features = ['changes.summary'];
   assert.equal(files().added, 4);
@@ -263,8 +264,8 @@ test('recent file totals belong to a single authorized summary and preserve file
 
 test('pending actions precede optional modules and absent capabilities contribute no placeholder', () => {
   const { store, session } = setup({ summary: { count: 2 }, queue: [{ id: 'queued' }] });
-  assert.equal(hasContext(session), true);
-  assert.deepEqual(contextSections(store)[0].items.map(item => item.target.dock), ['interaction', 'queue']);
+  assert.equal(hasContext(session), false);
+  assert.deepEqual(contextSections(store)[0].items.slice(0, 2).map(item => item.target.dock), ['interaction', 'queue']);
   const example = [['plan', ({ session }) => session.plan && { title: '计划', items: session.plan }]];
   assert.deepEqual(contextSections(store, example), []);
   session.plan = [{ label: '检查结果' }];

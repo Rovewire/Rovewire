@@ -877,6 +877,7 @@ export function createStore() {
 
     // Drawers & Popovers
     diagnosticsOpen: false,
+    backgroundTasks: null,
     diagnosticsTab: 'overview', // 'activity' | 'overview' | 'session' | 'files'
     newSessionDialogOpen: false,
     filterPopoverOpen: false,

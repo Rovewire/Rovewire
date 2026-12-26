@@ -228,6 +228,15 @@ export function checkIcon(size = 13) {
   );
 }
 
+export function subagentIcon(size = 16) {
+  return icon('0 0 20 20', size, '',
+    svgEl('circle', { cx: 10, cy: 4.5, r: 2.3 }),
+    svgEl('path', { d: 'M10 6.8V10M4.5 13v-1.4A1.6 1.6 0 0 1 6.1 10h7.8a1.6 1.6 0 0 1 1.6 1.6V13' }),
+    svgEl('circle', { cx: 4.5, cy: 15.3, r: 2.3 }),
+    svgEl('circle', { cx: 15.5, cy: 15.3, r: 2.3 })
+  );
+}
+
 // Keep the task marker on the same optical centre as the file and tool icons.
 export function taskIcon(state, size = 16) {
   return icon('0 0 20 20', size, '',

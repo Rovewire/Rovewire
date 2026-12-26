@@ -139,6 +139,20 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
 }
 [data-layout="rail"] .drawer-body { padding: 2px 12px max(18px, env(safe-area-inset-bottom)); }
 [data-layout="rail"] .drawer-body[aria-labelledby="tab-files"] { padding-top: 10px; }
+.conversation-files .context-sections:not(:empty) + .file-inbox {
+  margin-block-start: 20px;
+  padding-block-start: 18px;
+  border-top: 1px solid var(--border-l1);
+}
+.inbox-section-label { display: none; }
+.conversation-files .context-sections:not(:empty) + .file-inbox .inbox-section-label {
+  display: block;
+  margin: 0 3px 10px;
+  color: var(--text-secondary);
+  font-size: calc(var(--ui-text) - 1px);
+  font-weight: var(--weight-label);
+}
+.conversation-files .context-sections:not(:empty) + .file-inbox .diag-note { display: none; }
 .context-section + .context-section { margin-top: calc(16px + var(--density-step)); }
 .context-section { font-size: var(--ui-text); }
 .context-section button {
@@ -166,9 +180,7 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
 }
 .context-toggle > :first-child { flex: 1; min-width: 0; }
 .context-toggle .context-meta, .context-toggle .context-counts { margin-inline-end: -2px; }
-.context-row.is-description { padding-block: 3px; }
 .context-items .context-row { font-size: max(13px, calc(var(--ui-text) - 1px)); }
-.context-items .context-row.is-description { font-size: var(--ui-text); }
 .context-toggle[aria-expanded="true"] .rw-chevron { transform: rotate(90deg); }
 .context-toggle .rw-chevron { color: var(--text-muted); }
 .context-items .rw-icon { color: var(--text-secondary); }
@@ -179,19 +191,14 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.context-row .context-operation {
-  color: var(--text-muted);
-  margin-inline-start: 7px;
-  font-size: var(--ui-caption);
-  font-weight: 400;
-}
-.context-row.is-description .context-label {
+.context-progress {
+  display: block;
+  margin-block-start: 2px;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: 1.6;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  color: var(--text-secondary);
+  font-size: var(--ui-caption);
+  line-height: 1.45;
 }
 .context-meta, .context-counts {
   flex: none;
@@ -235,17 +242,18 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
 .context-row[data-tone="warn"] :is(.context-meta, .rw-icon) { color: var(--warn); }
 .context-row[data-tone="running"] .context-meta { color: var(--accent-bright); }
 .context-row[data-tone="danger"] .context-meta { color: var(--danger); }
-.context-section[data-module="plan"] .context-row {
+.context-section:is([data-module="plan"], [data-module="jobs"], [data-module="agents"]) .context-row {
   align-items: flex-start;
   line-height: 1.55;
 }
-.context-section[data-module="plan"] .context-label {
+.context-section:is([data-module="plan"], [data-module="jobs"], [data-module="agents"]) .context-label {
   white-space: normal;
   overflow-wrap: anywhere;
-  text-wrap: balance;
 }
-.context-section[data-module="plan"] .rw-icon { margin-block-start: calc(.775em - 8px); }
-.context-row[data-tone="completed"] { color: var(--text-muted); }
+.context-section:is([data-module="plan"], [data-module="jobs"], [data-module="agents"]) .rw-icon {
+  margin-block-start: calc(.775em - 8px);
+}
+.context-row:is([data-tone="completed"], [data-tone="inactive"], [data-tone="killed"]) { color: var(--text-muted); }
 .context-row[data-tone="completed"] .rw-icon { color: var(--good); }
 .context-row[data-tone="in_progress"] .rw-icon { color: var(--accent-bright); }
 @media (pointer: coarse) {
