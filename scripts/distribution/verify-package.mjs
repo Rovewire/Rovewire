@@ -25,7 +25,8 @@ async function reference(dir, integration) {
   const files = new Map();
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
-    'paths','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+    'paths','service','session-hub','wait-for','web-assets','workspace-access','workspace-files',
+    'workspaces']) add('service/'+name+'.mjs');
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{
     const pem=readFileSync(file,'utf8');

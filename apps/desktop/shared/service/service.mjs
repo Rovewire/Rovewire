@@ -13,6 +13,7 @@ import { openOwner } from './desktop-ipc.mjs';
 import { layout } from './layout.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
+import { createWorkspaceAccess } from './workspace-access.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
@@ -99,6 +100,9 @@ const hub = new SessionHub({
   getTargets: () => targets ?? {},
   log,
 });
+const workspaceAccess = createWorkspaceAccess({
+  hub, refs, state, mounts, managed: () => manager, serviceRoot: root,
+});
 
 function reachable(port) {
   return new Promise((resolve) => {
@@ -176,6 +180,7 @@ async function start(prepared) {
   const plan = prepared ?? await prepareMounts(labels,configFor,identity,preferences,
     (host) => { state[host].status = 'workspace_unavailable'; });
   Object.assign(mounts,plan);
+  workspaceAccess.register(plan);
   if (closing) return;
   const results = await Promise.all(names.map((h) => plan[h] ? launch(h, identity) : false));
   const hosts = names.filter((_, i) => results[i]);
@@ -458,6 +463,7 @@ const web = http.createServer(async (req, res) => {
       for (const w of data.workspaces) {
         const mount = mounts[w.host]?.find(m=>m.id===w.workspaceId);
         if(mount) Object.assign(w,{path:mount.root,groupId:mount.group,...(manager&&{label:mount.root.split(/[\\/]/).pop()})});
+        if (workspaceAccess.canBrowse(w)) w.canBrowseFiles = true;
       }
       if (!manager) data.importScopes = Object.fromEntries(names.map(host=>[host, scopes[host]??null]));
       return sendJson(res, 200, data);
@@ -510,6 +516,26 @@ const web = http.createServer(async (req, res) => {
     if (match) {
       const sessionKey = decodeURIComponent(match[1]);
       const op = match[2];
+
+      if (req.method === 'POST' && op === 'workspace') {
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        try {
+          const body = await readJsonBody(req, 16384);
+          const result = await workspaceAccess.request({
+            key: sessionKey, clientId: req.headers['x-rovewire-client'], body,
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+          });
+          return sendJson(res, 200, result);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          // File-system errors can contain machine-specific absolute paths.
+          const allowed = ['invalid_request', 'not_found', 'grant_denied', 'stale_cursor',
+            'workspace_unavailable', 'preview_unavailable', 'backpressure', 'payload_too_large', 'timeout'];
+          const reason = allowed.includes(error?.code) ? error.code : 'workspace_unavailable';
+          throw Object.assign(Error(reason), { code: reason });
+        }
+      }
 
       if (req.method === 'GET' && op === 'snapshot') {
         const entry = await hub.restore(sessionKey);

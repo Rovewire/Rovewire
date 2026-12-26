@@ -145,6 +145,18 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return requestJson('GET', `/api/sessions/${encodeURIComponent(sessionKey)}/candidates?${params.toString()}`, undefined, signal);
     },
 
+    async readWorkspace({ key, sessionId, hostRef, workspaceId }, input, signal) {
+      // A panel opened during session activation must follow the subscription.
+      const owner = client;
+      await updates;
+      signal?.throwIfAborted();
+      if (!owner || owner !== client || key !== desired || key !== subscribed) {
+        throw Object.assign(Error('当前会话不可用'), { code: 'grant_denied' });
+      }
+      return requestJson('POST', '/api/sessions/' + encodeURIComponent(key) + '/workspace',
+        { ...input, sessionId, hostRef, workspaceId }, signal);
+    },
+
     submitMessage(sessionKey, payload) {
       return post(`/api/sessions/${encodeURIComponent(sessionKey)}/submit`, payload);
     },
