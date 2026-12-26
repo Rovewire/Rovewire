@@ -327,6 +327,30 @@ test('catalog and selection checks keep an offline share but reject revocation d
   peer.workspaces = [];
   assert.equal(retainsAccess(session, store.status), false);
   pages.checkAccess(store.status);
-  assert.equal(store.catalog, null);
+  assert.deepEqual(store.catalog.sessions, [catalog.sessions[0]]);
+  assert.deepEqual(store.catalog.workspaces, [catalog.workspaces[0]]);
+  assert.deepEqual(Object.keys(store.catalog.hosts), ['pi']);
   assert.throws(() => pages.replace(catalog), /scope_changed/);
+});
+
+test('partial revocation preserves local and still shared rows, never the old page cursor', () => {
+  const { store, peer, agent, workspace } = fixture();
+  const catalog = store.catalog;
+  store.status.connections.directories.push({ id: 'local' });
+  peer.workspaces.push({ id: 'other', name: '资料' });
+  agent.shares.push({ workspaceId: 'docs', shareId: 'other' });
+  const ids = { workspaceId: 'docs', shareId: 'other' };
+  catalog.workspaces.push({ ...workspace, ...ids });
+  catalog.sessions.push({ ...catalog.sessions[1], ...ids, boundKey: prefix + 'docs' });
+  Object.assign(catalog.hosts[host], { hasMore: true, next: 'old', count: 2 });
+  const pages = createCatalogPages({ store, render() {} });
+  peer.workspaces.shift();
+  pages.checkAccess(store.status);
+  assert.deepEqual(store.catalog.sessions, [catalog.sessions[0], catalog.sessions[2]]);
+  assert.deepEqual(store.catalog.workspaces, [catalog.workspaces[0], catalog.workspaces[2]]);
+  assert.equal(store.catalog.hosts[host].next, undefined);
+  assert.equal(store.catalog.hosts[host].count, 1);
+  store.status.connections.directories = [];
+  pages.checkAccess(store.status);
+  assert.equal(store.catalog, null, 'a concurrent local revocation still invalidates the list');
 });
