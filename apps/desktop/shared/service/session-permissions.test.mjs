@@ -115,7 +115,10 @@ test('a transient failure and a new native revision invalidate the preset direct
 test('a binding that learns new capabilities refreshes discovery before creating the next session', async () => {
   const host_ref = 'kimi-code:managed-test';
   const hub = new SessionHub({refs:{'kimi-code':host_ref},call:async (op, target, body, requestId, match) => {
-    if (op === 'host.describe') return {hosts:[{host_ref,profile_epoch:'learned'}],failures:[]};
+    if (op === 'host.describe') {
+      assert.deepEqual(body, {host_refs:[host_ref]});
+      return {hosts:[{host_ref,profile_epoch:'learned'}],failures:[]};
+    }
     assert.equal(op,'session.create');
     assert.equal(match.profile_epoch,'learned');
     return {binding_id:'new', session:{}, manifest:{operations:{},profile_epoch:'writer'}};

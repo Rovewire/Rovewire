@@ -197,11 +197,23 @@ export class SessionHub {
     Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels});
   }
 
-  async describe() {
-    const {hosts, failures} = await this.call('host.describe', {});
-    this.#refreshHosts.clear();
-    this.manifests = new Map(hosts.map(h => [h.host_ref, h]));
-    this.failures = failures;
+  async describe(hostRef) {
+    if (!hostRef) {
+      const {hosts, failures} = await this.call('host.describe', {});
+      this.#refreshHosts.clear();
+      this.manifests = new Map(hosts.map(h => [h.host_ref, h]));
+      this.failures = failures;
+      return;
+    }
+    // A new capability or a filtered catalog requires only the selected host.
+    // Keep every other host's discovery state and pending refresh intact.
+    const {hosts, failures = []} = await this.call('host.describe', {}, {host_refs:[hostRef]});
+    const manifest = hosts.find(h => h.host_ref === hostRef);
+    if (manifest) this.manifests.set(hostRef, manifest);
+    else this.manifests.delete(hostRef);
+    this.failures = [...(this.failures ?? []).filter(f => f.host_ref !== hostRef),
+      ...failures.filter(f => f.host_ref === hostRef)];
+    this.#refreshHosts.delete(hostRef);
   }
 
   statusPayload() {
@@ -238,18 +250,33 @@ export class SessionHub {
   }
 
   async catalog({hostFilter, workspaceFilter, query, page, limit = 50} = {}) {
-    await this.describe();
+    const targets = Object.entries(this.refs).filter(([host]) => !hostFilter || hostFilter === host);
+    if (targets.length) await this.describe(hostFilter ? targets[0][1] : undefined);
     const hosts = {}, sessions = [], workspaces = [];
-    for (const [host, hostRef] of Object.entries(this.refs)) {
-      if (hostFilter && hostFilter !== host) continue;
-      const m = this.manifests.get(hostRef);
-      if (!m) { hosts[host] = {state:'offline'}; continue; }
-      try {
+    // Bound concurrent reads even when all agents are registered. Project
+    // results in the original order and never overwrite a newer rename.
+    const pending = targets.entries();
+    const results = [];
+    const read = async () => {
+      for (const [i, [,hostRef]] of pending) {
+        if (!this.manifests.has(hostRef)) continue;
         const revision = ++this.#titleRevision;
-        const data = await this.call('catalog.list', {host_ref:hostRef}, {
-          ...(page && {page}), ...(query && {query}), limit,
-          ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
-        });
+        try {
+          const data = await this.call('catalog.list', {host_ref:hostRef}, {
+            ...(page && {page}), ...(query && {query}), limit,
+            ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
+          });
+          results[i] = {data, revision};
+        } catch (error) { results[i] = {error}; }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(3, targets.length)}, read));
+    for (const [i, [host, hostRef]] of targets.entries()) {
+      const m = this.manifests.get(hostRef);
+      if (this.refs[host] !== hostRef || !m || !results[i]) { hosts[host] = {state:'offline'}; continue; }
+      const {data, revision, error} = results[i];
+      try {
+        if (error) throw error;
         const canCreate = m.operations['session.create'].enabled;
         const label = this.labels[host]?.label;
         hosts[host] = {host, hostRef, label, state:'ready', count:data.sessions.length, next:data.next, hasMore:data.has_more};
@@ -369,7 +396,7 @@ export class SessionHub {
     if (!host_ref || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
     const {entry:e} = await this.openExchange({op, target, body, request_id:requestId}, async () => {
-      if (this.#refreshHosts.has(host_ref)) await this.describe();
+      if (this.#refreshHosts.has(host_ref)) await this.describe(host_ref);
       const manifest = this.manifests.get(host_ref);
       if (!manifest) fail('workspace_unavailable');
       return {result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch})};

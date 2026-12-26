@@ -40,6 +40,57 @@ test('catalog paging preserves the original host, workspace, opaque cursor and r
   assert.equal(data.sessions[0].mode,'read');
 });
 
+test('a targeted refresh preserves the other hosts and never asks them for capabilities', async () => {
+  const refs = {one:'host-1', two:'host-2'};
+  const operations = {'session.create':{enabled:true}, 'message.submit':{enabled:true}};
+  const initial = {host_ref:refs.two, operations};
+  const failures = [{host_ref:'host-3',error:{code:'timeout'}}];
+  const hub = new SessionHub({refs, call:async (op,target,body) => {
+    if (op === 'host.describe') {
+      assert.deepEqual(body,{host_refs:['host-1']});
+      return {hosts:[{host_ref:'host-1',operations}], failures:[]};
+    }
+    assert.equal(op, 'catalog.list');
+    assert.equal(target.host_ref, 'host-1');
+    return {sessions:[], workspaces:[]};
+  }});
+  hub.manifests.set(refs.two,initial);
+  hub.failures = [...failures,{host_ref:refs.one,error:{code:'timeout'}}];
+  const page = await hub.catalog({hostFilter:'one'});
+  assert.equal(page.hosts.one.state, 'ready');
+  assert.equal(hub.manifests.get(refs.two), initial);
+  assert.deepEqual(hub.failures, failures);
+});
+
+test('a stalled catalog does not serialize other hosts or reorder the visible list', async () => {
+  const refs = {a:'one', b:'two', c:'three', d:'four', e:'five'};
+  const operations = {'session.create':{enabled:true}, 'message.submit':{enabled:true}};
+  const holds = Object.values(refs).map(() => Promise.withResolvers());
+  const calls = [];
+  const hub = new SessionHub({refs, call:async (op,{host_ref}) => {
+    if (op === 'host.describe') return {hosts:Object.values(refs).map(host_ref => ({host_ref,operations}))};
+    assert.equal(op, 'catalog.list');
+    calls.push(host_ref);
+    await holds[Object.values(refs).indexOf(host_ref)].promise;
+    return {sessions:[],workspaces:[{workspace_id:host_ref, label:host_ref}]};
+  }});
+  const page = hub.catalog();
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    await turn();
+    assert.deepEqual(calls, ['one','two','three']);
+    holds[1].reject(Object.assign(new Error(), {code:'timeout'}));
+    holds[2].resolve();
+    await turn();
+    assert.deepEqual(calls,Object.values(refs));
+  } finally {
+    for (const hold of holds) hold.resolve();
+  }
+  const {hosts, workspaces} = await page;
+  assert.deepEqual(hosts.b,{state:'error', code:'timeout'});
+  assert.deepEqual(workspaces.map(w => w.host),['a','c','d','e']);
+});
+
 test('restricted image projections retire only the matching optimistic send and keep repeated turns', () => {
   const prompt = 'read the screenshot';
   const send = {requestId:'new',text:prompt,cut:'10',files:['capture'],fileKinds:['image']};
