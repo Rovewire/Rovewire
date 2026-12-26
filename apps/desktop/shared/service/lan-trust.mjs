@@ -7,7 +7,8 @@ import { atomicJson } from './layout.mjs';
 export const lanError = code => Object.assign(Error(code), { code });
 export const isId = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 export const isPort = n => Number.isInteger(n) && n > 0 && n <= 65535;
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+// Keep case significant but avoid the most easily confused glyphs in manual entry.
+const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
 export const rotationMs = 180_000;
 
 export function deviceInfo({ id, name, platform }) {
