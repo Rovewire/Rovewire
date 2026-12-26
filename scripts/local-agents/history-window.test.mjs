@@ -42,11 +42,52 @@ test('keep a rolling page with exact cursors and a tool result crossing the pull
   assert.deepEqual(updated.records, [...records.slice(1), result]);
 });
 
-test('use a fresh page on an ambiguous suffix, a missed window or an oversized combined page', async () => {
+test('keep the newest contiguous records at the UTF-8 page boundary without a second pull', async () => {
+  const result = record(3, { payload: '工具结果\n"'.repeat(16000) });
+  const older = record(2, { payload: '' });
+  const padding = 524288 - Buffer.byteLength(JSON.stringify([older, result]));
+  for (const extra of [0, 1]) {
+    const prior = { records: [record(1), record(2, { payload: 'x'.repeat(padding + extra) })], cut: '2', has_more: false };
+    const ops = [];
+    const updated = await readHistoryWindow(session(prior), async op => {
+      ops.push(op);
+      return suffix([result]);
+    });
+    assert.deepEqual(ops, ['sync.pull']);
+    assert.deepEqual(updated.records, extra ? [result] : [prior.records[1], result]);
+    assert.equal(updated.cut, '3');
+    assert.equal(updated.next, extra ? '3' : '2');
+    assert.equal(updated.has_more, true);
+    assert.equal(prior.records.length, 2);
+  }
+});
+
+test('keep the first cursor and clear pagination when the whole history fits', async () => {
+  const updated = await readHistoryWindow(session(), async op => {
+    assert.equal(op, 'sync.pull');
+    return suffix([record(2)]);
+  });
+  assert.deepEqual(updated, { records: [record(1), record(2)], cut: '2', has_more: false, next: null });
+});
+
+test('re-page if the cached tail does not match its cut', async () => {
+  const entry = session({ records: [record(1)], cut: '2' });
+  const ops = [];
+  const updated = await readHistoryWindow(entry, async op => {
+    ops.push(op);
+    return op === 'sync.pull' ? suffix([record(3)]) : page;
+  });
+  assert.equal(updated, page);
+  assert.deepEqual(ops, ['sync.pull', 'history.page']);
+});
+
+test('use a fresh page on an ambiguous suffix, a missed window or an oversized delta', async () => {
   for (const value of [
     suffix([record(3)]), suffix([record(2, { view_id: 'other' })]),
     suffix([record(2, { session_id: 'other' })]), { ...suffix(), latest_cursor: '2' },
     { ...suffix(), has_more: true }, suffix([record(2, { payload: 'x'.repeat(524288) })]),
+    { ...suffix([record(2)]), resync_required: true },
+    suffix([record(2, { payload: 'x'.repeat(262144) }), record(3, { payload: 'x'.repeat(262144) })]),
     { code: 'stale_cursor' }, { code: 'unsupported_capability' }, { code: 'payload_too_large' },
   ]) {
     const ops = [];
