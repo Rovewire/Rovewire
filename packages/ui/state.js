@@ -754,15 +754,21 @@ export function reconcileCancelNotice(notice, session) {
   return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
 }
 
+export const SESSION_CACHE_LIMIT = 16;
+
+function draftIdentity(instance, session) {
+  return JSON.stringify([instance, session.host, session.hostRef, session.workspaceId, session.nativeHandle]);
+}
+
 // A different tab may have exhausted the service's binding window. Read the
 // catalog again, but leave any new bind to an explicit user selection.
-export function watchCatalogSelection(store) {
+export function watchCatalogSelection(store, retire = (key, options) => store.retireSnapshot(key, options)) {
   const { catalog, selectionGen } = store;
   const instance = store.status?.instance;
   const snapshots = new Map(store.sessions);
   const current = () => store.selectionGen === selectionGen && store.bindingReady && store.sseConnected &&
     instance && instance === store.status?.instance;
-  const identity = s => JSON.stringify([instance, s.host, s.hostRef, s.workspaceId, s.nativeHandle]);
+  const identity = session => draftIdentity(instance, session);
 
   function access(row) {
     const { status } = store;
@@ -779,24 +785,20 @@ export function watchCatalogSelection(store) {
   async function recheck(key, refresh) {
     const old = snapshots.get(key);
     const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old;
-    if (!valid() || catalog !== store.catalog || !catalog.sessions.some(row => row.boundKey === key)) return;
+    const before = store.catalog;
+    if (!valid() || !catalog?.sessions.some(row => row.boundKey === key)) return;
+    // A title or pagination refresh may have replaced the list during the read.
+    if (catalog !== before && (!old?.nativeHandle || !access(old) ||
+        !before.sessions.some(row => identity(row) === identity(old)))) return;
     await refresh();
     if (!valid()) return;
-    store.sessions.delete(key);
-    store.modelCatalog.delete(key);
-    store.permissionsCatalog.delete(key);
-    store.commandCache.delete(key);
-    for (const id of store.changesCache.keys()) if (id.startsWith(key + ':')) store.changesCache.delete(id);
-    if (old?.nativeHandle && store.drafts[key]) {
-      const drafts = store.evictedDrafts;
-      drafts.set(identity(old), key);
-      if (drafts.size > 16) drafts.delete(drafts.keys().next().value);
-    }
+    retire(key, { evicted: true });
     const fresh = store.catalog;
     if (!fresh) return;
     const sessions = fresh.sessions.flatMap(row => {
       if (row.boundKey !== key && (!old?.nativeHandle || identity(row) !== identity(old))) return [row];
-      const workspace = fresh !== catalog && access(row);
+      if (row.nativeHandle && old?.nativeHandle && identity(row) !== identity(old)) return [row];
+      const workspace = fresh !== before && access(row);
       if (!workspace || !row.nativeHandle) return [];
       const mode = workspace.canContinue === true && old?.mode !== 'read' ? row.mode : 'read';
       return [{ ...row, mode, boundKey: row.boundKey === key ? undefined : row.boundKey }];
@@ -810,12 +812,7 @@ export function watchCatalogSelection(store) {
     if (!key || !access(session)?.canContinue ||
         !store.catalog.sessions.some(row => identity(row) === id && row.mode === 'continue')) return;
     store.evictedDrafts.delete(id);
-    // Never move a request or an attachment grant across bindings.
-    if (session.key === key || store.sessions.has(key) || !store.drafts[key] || store.drafts[session.key] ||
-        store.pendingRequests[session.key] || store.selectedFiles[session.key]?.length) return;
-    const text = store.drafts[key];
-    delete store.drafts[key];
-    store.saveDraft(session.key, text);
+    if (!store.sessions.has(key)) store.tryMoveDraft(key, session.key);
   }
 
   return { recheck, restoreDraft };
@@ -846,7 +843,8 @@ function bindingStorage(key) {
 
   let initial;
   try { initial = latest(); } catch { initial = {}; }
-  const values = new Proxy({ ...initial }, {
+  const local = { ...initial };
+  const values = new Proxy(local, {
     set(target, id, value) {
       if (target[id] !== value) edits.set(id, undefined);
       return Reflect.set(target, id, value);
@@ -875,7 +873,21 @@ function bindingStorage(key) {
       disk = null;
     }
   }
-  return { values, flush };
+  function read(id) {
+    if (edits.has(id)) return local[id];
+    try { return latest()[id]; } catch { return local[id]; }
+  }
+
+  // A newly opened binding can already have a draft in another tab. Show it
+  // without marking it dirty or replacing a live local editor.
+  function adoptText(id) {
+    if (local[id]) return local[id];
+    const text = read(id);
+    if (typeof text === 'string' && text) local[id] = text;
+    return text;
+  }
+
+  return { values, flush, read, adoptText };
 }
 
 function deliveredFiles() {
@@ -979,6 +991,41 @@ export function createStore() {
     modelPopoverOpen: false,
     effortModel: null,
     permissionsPopoverOpen: false,
+
+    retireSnapshot(key, { evicted = false } = {}) {
+      const old = this.sessions.get(key);
+      if (evicted && old?.mode === 'continue' && old.nativeHandle && this.drafts[key] && this.status?.instance) {
+        const id = draftIdentity(this.status.instance, old);
+        this.evictedDrafts.delete(id);
+        this.evictedDrafts.set(id, key);
+        if (this.evictedDrafts.size > SESSION_CACHE_LIMIT) this.evictedDrafts.delete(this.evictedDrafts.keys().next().value);
+      }
+      if (this.loadingHistory?.key === key) this.loadingHistory = null;
+      const outgoing = this.outgoing.get(key);
+      if (outgoing?.acceptedScope) this.outgoing.delete(key);
+      this.messageCopies.delete(key);
+      this.sessions.delete(key);
+      this.modelCatalog.delete(key);
+      this.permissionsCatalog.delete(key);
+      this.commandCache.delete(key);
+      for (const cache of [this.changesCache, this.expandedGroups, this.expandedSteps, this.expandedChanges, this.expandedChangeFiles]) {
+        for (const id of cache.keys()) if (id.startsWith(key + ':')) cache.delete(id);
+      }
+    },
+
+    // Move only unsent text. File grants and requests belong to one binding.
+    tryMoveDraft(from, to) {
+      if (from === to) return true;
+      if (drafts.adoptText(to) || this.pendingRequests[to] || requests.read(to) ||
+          this.selectedFiles[to]?.length || selected.read(to)?.length) return false;
+      const text = this.drafts[from];
+      if (text) {
+        if (drafts.read(from) !== text) return false;
+        delete this.drafts[from];
+        this.saveDraft(to, text);
+      }
+      return true;
+    },
 
     saveDraft(key, text, { typing = false } = {}) {
       if (!key) return;
