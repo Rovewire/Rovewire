@@ -31,11 +31,25 @@ Use `scripts/local-agents/run.sh serve --adapter-integration <zip>` or `launch.p
 
 ## Using the workbench
 
-Open the launcher URL to use the workbench. On a narrow screen, open a conversation from the list and use the back arrow to return. On wider screens, drag the divider between the list and conversation to resize the sidebar.
+Open the launcher URL. Select **设置 → Agent 与连接** to connect an installation and **工作区** to review directory access. Under **常规** you can inspect the connection, open the file inbox or stop the service. **外观** changes colors, fonts, spacing, reading width and motion on this device.
 
-Use the search button or Ctrl+K (⌘K on macOS) to search. The filter button groups the host and activity filters. Settings contains the theme and diagnostics.
+Choose a workspace and an Agent to start a conversation. Use **搜索** or Ctrl+K (⌘K on macOS) to search the loaded sessions. The filter menu lets you group the list by workspace, by Agent or by both. When more history is available, load another page to include it in the search.
 
-Press Enter to send and Shift+Enter to insert a line break. For Codex during a run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. For other hosts, Enter queues a follow-up when available. Ctrl+Enter or ⌘Enter sends an interruption when the host allows it. The send menu offers the same choices on touch screens. Choose a model to see its supported reasoning levels. If a model change is deferred, wait until it takes effect before changing the level.
+On a wide screen, drag the dividers to resize the sidebars. Use Ctrl+B (⌘B on macOS) to toggle the session list. Open **摘要** in the conversation header to see available outputs, tasks, plans, sources or changes. Expand tool calls in the conversation for more detail. Back or Esc returns to the previous view. Ctrl+, (⌘, on macOS) opens settings. Search there to jump directly to a control.
+
+Press Enter to send and Shift+Enter to insert a line break. During a Codex run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. Other hosts can offer follow-up, queue or steering actions in the send menu. Choose a model to see its reasoning levels. **下次发送** identifies choices the host has acknowledged for the next message. If the host cannot confirm the target model, check the model before choosing a reasoning level again.
+
+Review requests in the reply area. For questions that allow your own answer, type directly in the field under the choices. On multi-select questions you can keep your choices and add a note. If the connection drops while you answer, Rovewire checks the result when connected. Submit again only if the question is still open and the form allows it.
+
+### Previewing workspace files
+
+When the connected session has permission to browse its workspace, open the right panel in the conversation header. Select a folder to expand it or type part of a name or relative path in **筛选文件**. A large workspace can return a partial list. Open a folder or narrow the filter to find a specific file.
+
+Select a file to preview it in a tab. Use **查看源码** for the text behind a Markdown preview. The panel also supports UTF-8 text and small, static PNG, JPEG and WebP images. You can copy a relative path or reload a file.
+
+On a phone, long source lines wrap by default. Turn off **自动换行** to see the original line numbers and scroll horizontally. Each file tab remembers your choice until you close it or switch sessions. Return to the file tree to choose another file. On a wide display, **摘要** opens over the conversation while the files stay visible.
+
+The panel is read-only. It omits links, many hidden or sensitive files and some generated directories. Large files have a limited preview or a size notice. Grant access only to directories you intend to share with that installation. A filename filter cannot identify every secret.
 
 ## Configuration
 

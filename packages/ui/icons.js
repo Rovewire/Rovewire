@@ -1,7 +1,7 @@
 /**
  * Refined monochrome UI icons and distinct Agent badges.
  */
-import { svgEl } from './dom.js';
+import { el, svgEl } from './dom.js';
 
 // The compact view box removes the app-icon margin from the brand mark.
 export function rovewireMark(width = 28) {
@@ -25,7 +25,7 @@ function icon(viewBox, size, className, ...paths) {
       height: size,
       fill: 'none',
       stroke: 'currentColor',
-      'stroke-width': '1.7',
+      'stroke-width': size <= 15 ? '1.8' : '1.6',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
       class: className ? `rw-icon ${className}` : 'rw-icon',
@@ -40,6 +40,7 @@ function icon(viewBox, size, className, ...paths) {
 const agentMarks = new Map([
   ['dsh', { tone: 'deepseek', path: 'M6 4.5h3.4a5.5 5.5 0 0 1 0 11H6Z' }],
   ['codex', { tone: 'codex', path: 'M14.1 6a5.5 5.5 0 1 0 0 8' }],
+  ['antigravity', { tone: 'antigravity', path: 'M3.8 15Q5.8 14.4 8.6 6.2C9.2 4.4 10.8 4.4 11.4 6.2Q14.2 14.4 16.2 15' }],
   ['claude-code', { tone: 'claude', path: 'M10 3.8v12.4M3.8 10h12.4M5.6 5.6l8.8 8.8M5.6 14.4l8.8-8.8' }],
   ['pi', { tone: 'pi', path: 'M4.3 7Q5 5.7 6.9 5.7H16M8 6Q8 12 6.2 15M13 6v6.8q0 2.4 2.2 2.1' }],
 ]);
@@ -56,15 +57,20 @@ export function agentMark(label) {
 }
 
 export function agentKind(label) {
-  // Numbered installations keep distinct initials and tints in compact rows.
+  // A display variant is not itself a host family or a model provider.
   const family = String(label || '').trim().toLowerCase().replace(/[ _]+/g, '-');
   if (family === 'claude') return 'claude-code';
   if (family === 'deepseek' || family === 'deepseek-harness') return 'dsh';
   return agentMarks.has(family) ? family : null;
 }
 
+// Exact labels emitted for additional local installations. Do not infer
+// identity from arbitrary trailing digits in a host or model name.
+const installationMarks = new Map([['Pi 2', { family: 'pi', number: '2' }]]);
+
 export function agentIcon(label, size = 18, { announce = false } = {}) {
-  const mark = agentMarks.get(agentKind(label));
+  const installation = installationMarks.get(label);
+  const mark = agentMarks.get(installation?.family || agentKind(label));
   const { initials, hue } = agentMark(label);
   const badge = svgEl('svg', {
     viewBox: '0 0 20 20', width: size, height: size, fill: 'currentColor',
@@ -86,6 +92,11 @@ export function agentIcon(label, size = 18, { announce = false } = {}) {
   } else {
     badge.append(svgEl('circle', { cx: '10', cy: '10', r: '3.5' }));
   }
+  // Icon-only controls need a visible distinction as well as the full name.
+  if (installation && announce) {
+    return el('span', { class: 'rw-agent-instance' }, badge,
+      el('span', { class: 'rw-agent-number', 'aria-hidden': 'true', text: installation.number }));
+  }
   return badge;
 }
 
@@ -105,6 +116,20 @@ export function settingsIcon(size = 18) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M3 5h3m4 0h7M3 10h8m4 0h2M3 15h2m4 0h8' }),
     ...[[8, 5], [13, 10], [7, 15]].map(([cx, cy]) => svgEl('circle', { cx, cy, r: 1.9 }))
+  );
+}
+
+export function keyboardIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('rect', { x: 2, y: 4, width: 16, height: 12, rx: 2.5 }),
+    svgEl('path', { d: 'M5.5 8h.1m2.9 0h.1m2.8 0h.1m2.9 0h.1M7 12h6' })
+  );
+}
+
+export function connectionsIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M6.5 10h.7c3.7 0 1.9-5 5.6-5h.7M7.2 10c3.7 0 1.9 5 5.6 5h.7' }),
+    ...[[4.3, 10], [15.7, 5], [15.7, 15]].map(([cx, cy]) => svgEl('circle', { cx, cy, r: 2.2 }))
   );
 }
 
@@ -129,8 +154,19 @@ export function plusIcon(size = 15) {
 
 export function refreshIcon(size = 15) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M15.8 9.2A5.8 5.8 0 1 1 14 5.2' }),
-    svgEl('path', { d: 'M14.2 2.8V5.6H11.4' })
+    svgEl('path', { d: 'M16.5 10.2a6.5 6.5 0 1 1-1.6-4.5l.6.7M15.5 2.9v3.5H12' })
+  );
+}
+
+export function wrapTextIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M3 4.5h14M3 9.5h11.3a2.8 2.8 0 0 1 0 5.6h-3.8m2.1-2.1-2.1 2.1 2.1 2.1M3 15.1h3.8' })
+  );
+}
+
+export function attachmentIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M15.7 9.4 9.5 15.6a4.15 4.15 0 0 1-5.9-5.9L10 3.3a2.9 2.9 0 0 1 4.1 4.1L7.8 13.7a1.55 1.55 0 0 1-2.2-2.2l5.6-5.6', transform: 'translate(.7 .25)' })
   );
 }
 
@@ -168,8 +204,15 @@ export function stopIcon(size = 14) {
 
 export function terminalIcon(size = 13) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M4.5 6.5L8.5 10L4.5 13.5M10.5 13.5H15.5' })
+    svgEl('path', { d: 'M3.3 5.7L8 10l-4.7 4.3M10.4 14.3h6.3' })
   );
+}
+
+export function toolIcon(kind, size = 16) {
+  if (kind === 'read') return fileTypeIcon('file', size);
+  if (kind === 'edit') return diffIcon(size);
+  if (kind === 'search') return searchIcon(size);
+  return terminalIcon(size);
 }
 
 export function sparkIcon(size = 13) {
@@ -191,6 +234,24 @@ export function checkIcon(size = 13) {
   );
 }
 
+export function subagentIcon(size = 16) {
+  return icon('0 0 20 20', size, '',
+    svgEl('circle', { cx: 10, cy: 4.5, r: 2.3 }),
+    svgEl('path', { d: 'M10 6.8V10M4.5 13v-1.4A1.6 1.6 0 0 1 6.1 10h7.8a1.6 1.6 0 0 1 1.6 1.6V13' }),
+    svgEl('circle', { cx: 4.5, cy: 15.3, r: 2.3 }),
+    svgEl('circle', { cx: 15.5, cy: 15.3, r: 2.3 })
+  );
+}
+
+// Keep the task marker on the same optical centre as the file and tool icons.
+export function taskIcon(state, size = 16) {
+  return icon('0 0 20 20', size, '',
+    svgEl('circle', { cx: 10, cy: 10, r: 7.1 }),
+    state === 'completed' && svgEl('path', { d: 'M6.6 10l2.3 2.3 4.6-4.7', 'stroke-width': 1.8 }),
+    state === 'in_progress' && svgEl('circle', { cx: 10, cy: 10, r: 3.6, stroke: 'none', fill: 'currentColor' })
+  );
+}
+
 export function closeIcon(size = 14) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5' })
@@ -203,23 +264,61 @@ export function arrowDownIcon(size = 14) {
   );
 }
 
+export function downloadIcon(size = 18) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M10 2.6v10m-4-4 4 4 4-4M3 13.5V15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1.5' })
+  );
+}
+
 export function backIcon(size = 16) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M12.5 5L7.5 10L12.5 15' })
   );
 }
 
+export function draftIcon(size = 16) {
+  return icon('0 0 20 20', size, '', svgEl('path', {
+    d: 'm3.4 13.1 9.9-9.9a2.45 2.45 0 0 1 3.5 3.5l-9.9 9.9-4.4.9.9-4.4Zm8.2-8.2 3.5 3.5',
+  }));
+}
+
+export function summaryIcon(size = 20) {
+  return icon('0 0 20 20', size, 'rw-summary-icon',
+    svgEl('circle', { cx: 4.5, cy: 5.6, r: 2.35 }),
+    svgEl('circle', { cx: 4.5, cy: 14.4, r: 2.35 }),
+    svgEl('path', { d: 'M10.2 5.6h7.6m-7.6 8.8h7.6' })
+  );
+}
+
+export function filesIcon(size = 20) {
+  return icon('0 0 20 20', size, 'rw-files-icon',
+    svgEl('path', { d: 'M1.8 8.1A2.1 2.1 0 0 1 3.9 6h3l1.8 1.7h4.2a2 2 0 0 1 2 2v5.2a2.1 2.1 0 0 1-2.1 2.1H3.9a2.1 2.1 0 0 1-2.1-2.1Z' }),
+    svgEl('path', { d: 'M5.3 3.6a2 2 0 0 1 1.6-.8h3.2l1.7 1.5H16a2.2 2.2 0 0 1 2.2 2.2v5.2a2 2 0 0 1-1 1.8' })
+  );
+}
+
+export function expandPanelIcon(expanded, size = 18) {
+  return icon('0 0 20 20', size, '', svgEl('path', {
+    d: expanded ? 'M3 8h5V3m9 9h-5v5' : 'M12 3h5v5M8 17H3v-5',
+  }));
+}
+
 export function sidePanelIcon(size = 20) {
-  // Match the refresh icon's painted bounds and stroke, including its arrow.
   return icon('0 0 20 20', size, '',
-    svgEl('rect', { x: '4.2', y: '2.8', width: '11.6', height: '12.4', rx: '2' }),
-    svgEl('path', { d: 'M11.4 3.2v11.6' })
+    svgEl('rect', { x: '2.7', y: '3.5', width: '14.6', height: '13', rx: '2.6' }),
+    svgEl('path', { d: 'M11.9 3.9v12.2' })
   );
 }
 
 export function pulseIcon(size = 15) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M2.5 10H6L8 4.8L11.8 15.2L14 10H17.5' })
+  );
+}
+
+export function modeIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M4 4.8v6.4A3.8 3.8 0 0 0 7.8 15h8M12.7 11.7 16 15l-3.3 3.3M4 9.5 8.6 5H16M12.7 1.7 16 5l-3.3 3.3' })
   );
 }
 
@@ -238,8 +337,8 @@ export function shieldIcon(size = 13) {
 
 export function diffIcon(size = 13) {
   return icon('0 0 20 20', size, '',
-    svgEl('path', { d: 'M6 4.5H12L15.5 8V15.5H6V4.5Z' }),
-    svgEl('path', { d: 'M9 10.5H12.5M10.75 8.75V12.25M9 13.5H12.5' })
+    svgEl('path', { d: 'M4 4.6Q4 3 5.6 3h6.6L16 6.8v8.6q0 1.6-1.6 1.6H5.6Q4 17 4 15.4Z' }),
+    svgEl('path', { d: 'M7.7 8.4h4.6M10 6.1v4.6M7.7 13.4h4.6', 'stroke-width': '1.45' })
   );
 }
 

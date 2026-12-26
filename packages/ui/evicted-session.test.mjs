@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStore, watchCatalogSelection } from './state.js';
+import { createStore, SESSION_CACHE_LIMIT, STORAGE_KEYS, watchCatalogSelection } from './state.js';
 import { createHttpTransport } from './transport.js';
 
 function fixture() {
@@ -136,5 +136,105 @@ test('a recovered draft cannot replace another draft, command or file selection 
     next.restoreDraft(session);
     assert.equal(store.drafts.old, 'unsent', cause);
     assert.equal(store.drafts.new, cause === 'newer' ? 'newer' : undefined);
+  }
+});
+
+test('a title change during a stale read preserves the refreshed title and rechecks the same native identity', async () => {
+  for (const changed of ['title', 'host', 'workspace', 'session']) {
+    const { store, old, catalog } = fixture();
+    const selection = watchCatalogSelection(store);
+    store.catalog = catalog();
+    const row = store.catalog.sessions[0];
+    row.title = 'Changed in original client';
+    if (changed === 'host') row.hostRef = 'another';
+    if (changed === 'workspace') row.workspaceId = 'another';
+    if (changed === 'session') row.nativeHandle = 'another';
+    let reads = 0;
+    await selection.recheck(old.key, async () => {
+      reads++;
+      store.catalog = { ...catalog(), sessions: [{ ...row, title: 'Latest title' }] };
+    });
+    assert.equal(reads, changed === 'title' ? 1 : 0, changed);
+    if (reads) {
+      assert.equal(store.catalog.sessions[0].boundKey, undefined);
+      assert.equal(store.catalog.sessions[0].title, 'Latest title');
+    } else {
+      assert.equal(store.sessions.get('old'), old);
+    }
+  }
+});
+
+test('discarding a snapshot retires only its history, message copies and expanded event state', async () => {
+  const { store, catalog } = fixture();
+  const maps = [store.expandedGroups, store.expandedSteps, store.expandedChanges, store.expandedChangeFiles];
+  store.loadingHistory = { key: 'old' };
+  store.messageCopies.set('old', ['previous']);
+  store.outgoing.set('old', { acceptedScope: 'previous' });
+  for (const map of maps) {
+    map.set('old:1', true);
+    map.set('older:1', true);
+  }
+  await watchCatalogSelection(store).recheck('old', async () => { store.catalog = catalog(); });
+  assert.equal(store.loadingHistory, null);
+  assert.equal(store.messageCopies.size + store.outgoing.size, 0);
+  for (const map of maps) assert.deepEqual([...map.keys()], ['older:1']);
+});
+
+test('only normal cache eviction preserves a bounded hint to the previous editable draft', () => {
+  for (const reason of ['evicted', 'access', 'read', 'instance']) {
+    const { store, old } = fixture();
+    if (reason === 'read') old.mode = 'read';
+    store.retireSnapshot('old', { evicted: reason !== 'access' });
+    if (reason === 'instance') store.status.instance = 'new-service';
+    watchCatalogSelection(store).restoreDraft({ ...old, key: 'new', mode: 'continue' });
+    assert.deepEqual(store.drafts, reason === 'evicted' ? { new: 'unsent' } : { old: 'unsent' });
+    assert.deepEqual(store.selectedFiles, { old: ['old-resource'] });
+    assert.deepEqual(store.pendingRequests, { old: { requestId: 'unsettled' } });
+  }
+  const { store, old } = fixture();
+  for (let i = 0; i <= SESSION_CACHE_LIMIT; i++) {
+    const key = 'key' + i;
+    store.sessions.set(key, { ...old, key, nativeHandle: 'handle' + i });
+    store.drafts[key] = 'draft' + i;
+    store.retireSnapshot(key, { evicted: true });
+  }
+  assert.equal(store.evictedDrafts.size, SESSION_CACHE_LIMIT);
+  assert.equal([...store.evictedDrafts.values()].includes('key0'), false);
+  assert.equal(store.drafts.key0, 'draft0');
+});
+
+test('a later write in another tab wins over recovery without dirtying that binding', t => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const disk = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => disk.get(key) ?? null,
+    setItem: (key, value) => disk.set(key, value),
+  } });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
+  });
+  for (const cause of ['draft', 'request', 'attachment', 'new-source', 'removed-source']) {
+    disk.clear();
+    const { store, old } = fixture();
+    store.flushDrafts();
+    store.retireSnapshot('old', { evicted: true });
+    const change = (key, data) => disk.set(key, JSON.stringify(data));
+    if (cause === 'draft') change(STORAGE_KEYS.DRAFTS, { old: 'unsent', new: 'another tab' });
+    if (cause === 'request') change(STORAGE_KEYS.PENDING_REQ, { new: { requestId: 'another request' } });
+    if (cause === 'attachment') change(STORAGE_KEYS.SELECTED_FILES, { new: ['another resource'] });
+    if (cause === 'new-source') change(STORAGE_KEYS.DRAFTS, { old: 'more recent' });
+    if (cause === 'removed-source') change(STORAGE_KEYS.DRAFTS, {});
+    const expected = new Map(disk);
+    watchCatalogSelection(store).restoreDraft({ ...old, key: 'new' });
+    assert.equal(store.drafts.new, cause === 'draft' ? 'another tab' : undefined, cause);
+    assert.equal(store.drafts.old, 'unsent', cause);
+    assert.equal(store.selectedFiles.new, undefined);
+    assert.equal(store.pendingRequests.new, undefined);
+    store.flushDrafts();
+    assert.deepEqual(disk, expected, cause);
+    change(STORAGE_KEYS.DRAFTS, { new: 'final edit' });
+    store.saveDraft('active', 'unchanged');
+    assert.deepEqual(JSON.parse(disk.get(STORAGE_KEYS.DRAFTS)), { new: 'final edit', active: 'unchanged' });
   }
 });

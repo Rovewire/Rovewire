@@ -4,16 +4,20 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, checkAttachments, createMediaReader, preflightFiles } from './attachments.js';
+import {
+  attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, attachmentProblem,
+  checkAttachments, createMediaReader, preflightFiles,
+} from './attachments.js';
+import { useFakeDom } from './test-dom.mjs';
 import { createConversationView } from './conversation-view.js';
 import {
-  canForkSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels,
+  canForkSession, canReleaseSession, externalLockedCopy, featureEnabled, occupancyHint, occupancyLabels,
   occupancyNotice, occupancyRetryNotice, reconcileHistory, sendMode, sendModes,
 } from './session-stream.js';
 import { agentKind, agentMark } from './icons.js';
 import { diagnosticsView } from './diagnostics-drawer.js';
 import { workspaceRequest } from './session-launcher.js';
-import { createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
+import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
 import { createHttpTransport } from './transport.js';
 import {
   formatFileReference,
@@ -49,6 +53,7 @@ import {
   launchTarget,
   modelGrants,
   modelPickerState,
+  nextTurnSettings,
   sameModel,
   sessionTitle,
   workspaceChoices,
@@ -99,6 +104,83 @@ function recoveryFixture(mode = 'continue', readLink) {
   });
   return { store, original, status, catalog, transport, timers, calls, recovery };
 }
+
+test('manual open retries keep their bind receipt, while fresh selections and recovery start new requests', async t => {
+  const { store, original, catalog } = recoveryFixture();
+  store.sseConnected = true;
+  store.catalog = { ...catalog, workspaces: [{ ...original, canRead: true, canContinue: true }] };
+  const transport = createHttpTransport();
+  const requests = [];
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.startsWith('/api/catalog?')) {
+      assert.equal(options.method, 'GET');
+      reads++;
+      return Response.json(store.catalog);
+    }
+    assert.equal(path, '/api/sessions/bind');
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) return Response.json({ code: 'outcome_unknown', effect: 'unknown' }, { status: 409 });
+    return Response.json({ session: original });
+  });
+  const open = createCatalogOpen(store, transport, original);
+  await assert.rejects(open(), { code: 'outcome_unknown' });
+  assert.equal(reads, 1);
+  assert.equal(requests.length, 1);
+  assert.deepEqual((await open()).session, original);
+  await createCatalogOpen(store, transport, original)();
+  await transport.bindSession(original);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.ok(requests.every(r => r.requestId));
+  assert.equal(new Set(requests.map(r => r.requestId)).size, 3);
+  assert.equal(reads, 1);
+});
+
+test('an open retry cannot follow a changed grant, catalog entry or service instance', async () => {
+  for (const update of [
+    store => { store.catalog.workspaces[0].canContinue = false; },
+    store => { store.catalog.workspaces[0].canRead = false; },
+    store => { store.catalog.sessions[0].mode = 'read'; },
+    store => { store.catalog.sessions[0].hostRef = 'other'; },
+    store => { store.catalog.sessions.length = 0; },
+    store => { store.status.instance = 'other'; },
+    store => { store.status.connections = { directories: [] }; },
+  ]) {
+    const { store, original, catalog, transport } = recoveryFixture();
+    store.catalog = { ...catalog, workspaces: [{ ...original }] };
+    let calls = 0;
+    transport.bindSession = async () => { calls++; throw Error('timeout'); };
+    const open = createCatalogOpen(store, transport, catalog.sessions[0]);
+    await assert.rejects(open(), /timeout/);
+    update(store);
+    await assert.rejects(open(), /重新选择/);
+    assert.equal(calls, 1);
+  }
+});
+
+test('a catalog selection verifies the returned host, session identity and access ceiling', async () => {
+  const { store, original, transport } = recoveryFixture();
+  const bound = { ...original, boundKey: original.key };
+  transport.getSnapshot = async () => ({ session: { ...original, key: 'unrelated' } });
+  await assert.rejects(createCatalogOpen(store, transport, bound)(), /会话身份/);
+  transport.bindSession = async () => ({ session: original });
+  for (const patch of [{ hostRef: 'other' }, { nativeHandle: 'other' }, { mode: 'read' }]) {
+    await assert.rejects(createCatalogOpen(store, transport, { ...original, ...patch })(), /会话身份/);
+  }
+});
+
+test('recovery and another selection retire only the old open retry', () => {
+  for (const action of ['disconnect', 'select']) {
+    const { store, recovery } = recoveryFixture();
+    store.notice = { kind: 'warn', retry() {} };
+    recovery[action]();
+    assert.equal(store.notice, null);
+    const other = { kind: 'warn', text: 'unconfirmed submission' };
+    store.notice = other;
+    recovery[action]();
+    assert.equal(store.notice, other);
+  }
+});
 
 test('a restarted workbench waits for readiness and rebinds only the original native session', async () => {
   const { recovery, status, transport, store, calls, timers } = recoveryFixture();
@@ -190,6 +272,41 @@ test('a direct link resolves the authorized catalog entry, preserving independen
   assert.deepEqual(store.drafts, { before: 'unsent text', another: 'second draft' });
   assert.deepEqual(store.selectedFiles, { before: ['previous-resource'] });
   assert.deepEqual(store.pendingRequests, { before: { requestId: 'unsettled' } });
+});
+
+test('history can restore the list across different session links without reopening a conversation', async () => {
+  let link;
+  const { original, catalog, store, recovery, transport, status } = pagedFixture('continue', () => link);
+  const target = { ...original, key: 'other', boundKey: 'other', nativeHandle: 'other-handle' };
+  catalog.sessions.push(target);
+  link = parseSessionLink(await sessionPath(target, status.instance));
+  transport.getSnapshot = async () => ({ session: target });
+  store.sseConnected = true;
+  store.narrowView = 'list';
+  await recovery.navigate('list');
+  assert.equal(store.activeKey, target.key);
+  assert.equal(store.narrowView, 'list');
+  const next = recovery.navigate('list');
+  store.narrowView = 'conversation';
+  await next;
+  assert.equal(store.narrowView, 'conversation');
+  store.narrowView = 'list';
+  await recovery.navigate();
+  assert.equal(store.narrowView, 'conversation');
+});
+
+test('reconnecting from the list does not reopen the conversation behind a matching link', async () => {
+  let link;
+  const { original, catalog, status, store, recovery } = pagedFixture('continue', () => link);
+  status.instance = store.status.instance;
+  catalog.sessions.push(original);
+  link = parseSessionLink(await sessionPath(original, status.instance));
+  store.narrowView = 'list';
+  recovery.disconnect();
+  await recovery.open();
+  assert.equal(store.bindingReady, true);
+  assert.equal(store.activeKey, original.key);
+  assert.equal(store.narrowView, 'list');
 });
 
 test('the first message promotes a session while preserving its instance-local link', async () => {
@@ -367,6 +484,49 @@ test('switching sessions while loading an older page prevents a late bind or dra
   assert.equal(catalog.sessions.length, 50);
 });
 
+test('a status read started before a grant change cannot restore the previous installation', async () => {
+  const { recovery, store, transport } = recoveryFixture();
+  store.sseConnected = store.bindingReady = true;
+  const stale = { ...store.status, agents: { agent: { hostRef: 'agent:local' } } };
+  const first = Promise.withResolvers(), next = Promise.withResolvers();
+  const current = { agent: { hostRef: 'agent:replacement' } };
+  let reads = 0;
+  transport.getStatus = () => ++reads === 1 ? first.promise : next.promise;
+  const pending = recovery.check();
+  const connections = { directories: [{ id: 'local' }] };
+  recovery.observeAccess({ connections });
+  recovery.observeAccess({ instance: 'original', agents: current, ready: false });
+  assert.equal(store.status.agents, current);
+  assert.equal(store.status.connections, connections);
+  assert.equal(store.status.ready, true);
+  first.resolve(stale);
+  await pending;
+  assert.equal(reads, 2);
+  assert.equal(store.status.agents, current);
+  assert.equal(store.status.connections, connections);
+  const confirmed = { ...stale, agents: current, connections };
+  next.resolve(confirmed);
+  await next.promise;
+  assert.equal(store.status, confirmed);
+});
+
+test('revoking a grant during a rebind leaves the text at its original key', async () => {
+  for (const event of [{ agents: {} }, { connections: { directories: [] } }]) {
+    const { recovery, store, original, transport } = recoveryFixture();
+    const bind = Promise.withResolvers(), request = Promise.withResolvers();
+    transport.bindSession = () => { request.resolve(); return bind.promise; };
+    const pending = recovery.open();
+    await request.promise;
+    recovery.observeAccess(event);
+    bind.resolve({ session: { ...original, key: 'after' } });
+    await pending;
+    assert.equal(store.bindingReady, false);
+    assert.equal(store.activeKey, null);
+    assert.deepEqual(store.drafts, { before: 'unsent text' });
+    assert.ok(!store.sessions.has('after'));
+  }
+});
+
 test('a transient disconnect reuses a live binding and recovers an evicted binding without gaining access', async () => {
   const { recovery, status, store, transport, calls } = recoveryFixture('read');
   status.instance = 'original';
@@ -496,6 +656,16 @@ const manifest = (content, transfer_bytes = 8388608) => ({
   content, limits: { transfer_bytes },
 });
 const image = bytes => ({ kind: 'image', media_type: 'image/png', bytes });
+
+test('file operations expose local validation but not native exceptions, paths or network errors', async () => {
+  const error = Object.assign(Error('Failed to fetch /private/example.png'), { code: 'invalid_request' });
+  assert.match(attachmentProblem(error, 'read'), /读取/);
+  assert.match(attachmentProblem(error, 'upload'), /添加/);
+  assert.match(attachmentProblem(error, 'save'), /另存/);
+  for (const step of ['read', 'upload', 'save']) assert.doesNotMatch(attachmentProblem(error, step), /fetch|private|example/);
+  await assert.rejects(preflightFiles([{ size: 8388609 }]), e =>
+    e.code === 'payload_too_large' && attachmentProblem(e) === '单文件不能超过 8 MiB');
+});
 
 test('DSH preflight uses R3 transfer limits and shares the batch budget with checked images', async () => {
   const png = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), new Uint8Array(32760)], 'screen.dat');
@@ -946,7 +1116,7 @@ test('buildTimelineSegments handles R3 three-state tools, DSH JSON args, Pi diff
   // Restricted -> static, no fake expand
   assert.equal(steps[2].hasDetail, false);
   assert.equal(steps[2].restricted, true);
-  assert.equal(steps[2].restrictedReason, '权限受限');
+  assert.equal(steps[2].restrictedReason, '详情受限');
 
   // Not recorded -> static, no fake expand
   assert.equal(steps[3].hasDetail, false);
@@ -1069,7 +1239,9 @@ test('empty conversations keep pending, disconnected and read-only states distin
   assert.match(emptyConversationText({ ...session, mode: 'read' }, store), /只读/);
   assert.match(emptyConversationText({ ...session, summary: { count: 1 } }, store), /待处理/);
   assert.match(emptyConversationText(session, { ...store, bindingReady: false }), /恢复连接/);
-  assert.match(emptyConversationText(session, { ...store, pendingRequests: { k: {} } }), /回执/);
+  const pending = emptyConversationText(session, { ...store, pendingRequests: { k: {} } });
+  assert.match(pending, /正在发送/);
+  assert.doesNotMatch(pending, /回执|同步|刷新/);
   assert.match(emptyConversationText({ ...session, controls: { can_submit: false } }, store), /无法发送/);
 });
 
@@ -1111,12 +1283,12 @@ test('host and protocol tabs always share the main stage, independent of host co
   }
 });
 
-test('the session rail keeps its own tabs as the inbox grows', () => {
+test('summary and attachment inbox use independent surfaces as the inbox grows', () => {
   for (const length of [0, 6, 7, 100]) {
     for (const diagnosticsTab of ['activity', 'files']) {
       const view = diagnosticsView({ activeKey: 'bound', diagnosticsTab, inbox: Array(length).fill({}) });
-      assert.equal(view.layout, 'rail');
-      assert.deepEqual(view.tabs, ['activity', 'files']);
+      assert.equal(view.layout, diagnosticsTab === 'activity' ? 'rail' : 'page');
+      assert.deepEqual(view.tabs, [diagnosticsTab]);
     }
   }
 });
@@ -1333,7 +1505,7 @@ test('untitled sessions get the same short label in navigation, search and the a
   assert.equal(result.title, '');
   assert.equal(row.displayHint, undefined);
   assert.equal(session.title, '新会话');
-  boundSessions.set('a2', { key: 'a2', host: 'dsh', title: 'Renamed' });
+  boundSessions.set('a2', { ...rows[1], key: 'a2', title: 'Renamed' });
   assert.equal(activeSessionHint(session, { catalog, sessions: boundSessions }), '');
   assert.ok(items({}).every(item => !item.displayHint));
 });
@@ -1394,6 +1566,43 @@ test('model grants distinguish an unsupported operation from a disabled or missi
   assert.match(picker.effortNote, /不支持/);
   assert.match(modelPickerState({ ...session, capabilities: {} }, [model]).effortNote, /未开放/);
   assert.equal(modelPickerState({ ...session, running: true }, [model]).effortNote, '');
+});
+
+test('next-turn selections never relabel the observed model or another provider with the same model ID', () => {
+  const active = { provider_id: 'one', model_id: 'base', name: 'Currently running', efforts: ['low'] };
+  const next = { provider_id: 'two', model_id: 'base', name: 'Next model', efforts: ['high'] };
+  const model = { provider_id: next.provider_id, model_id: next.model_id };
+  const session = {
+    mode: 'continue', model: active, thinkingLevel: 'low', features: ['model.list', 'reasoning.select'],
+    pendingSettings: { model, effort: 'high', presetId: 'read-only', modeId: 'plan' },
+  };
+  const picker = modelPickerState(session, [active, next]);
+  assert.equal(picker.current, next);
+  assert.deepEqual(picker.available, [next]);
+  assert.deepEqual(picker.pending, session.pendingSettings);
+  assert.equal(picker.canSwitch, false);
+  assert.equal(picker.offersLevels(next), true);
+  assert.equal(resolveModelDisplay(session, { models: [active, next] }).current, active);
+  const partial = resolveModelDisplay(session, { models: [next] });
+  assert.equal(partial.current, null);
+  assert.equal(partial.provider, 'one');
+  assert.equal(partial.name, 'base');
+  delete session.pendingSettings;
+  assert.equal(modelPickerState(session, [active, next]).current, active);
+});
+
+test('a notice, read-only binding or incomplete next-turn identity cannot grant a reasoning target', () => {
+  const model = { provider_id: 'one', model_id: 'base', efforts: ['low'] };
+  const session = { mode: 'continue', model, notice: '待下次发送生效' };
+  for (const other of [null, {}, { model_id: 'next' }, { provider_id: 'two' },
+    { model_id: [], provider_id: 'two' }, { model_id: '  ', provider_id: 'two' }]) {
+    const pendingSettings = { model: other, effort: 'high', presetId: false, modeId: {} };
+    const settings = nextTurnSettings({ ...session, pendingSettings });
+    assert.ok(Object.values(settings).every(value => value === undefined));
+    assert.equal(modelPickerState({ ...session, pendingSettings }, [model]).current, model);
+  }
+  const read = nextTurnSettings({ mode: 'read', pendingSettings: { model, effort: 'low', presetId: 'full' } });
+  assert.ok(Object.values(read).every(value => value === undefined));
 });
 
 test('reasoning choices depend on the individual available model and its advertised levels', () => {
@@ -1685,10 +1894,18 @@ test('directory actions refresh after service confirmation and never post a type
 
 test('occupancy labels describe resumable and occupied states without sounding broken', () => {
   assert.equal(occupancyLabels.managed_active, '本机运行中');
-  assert.equal(occupancyLabels.managed_cooling, '等待交回桌面版');
+  assert.equal(occupancyLabels.managed_cooling, '空闲');
+  const warm = { mode: 'continue', occupancy: 'managed_cooling', controls: { can_release: false } };
+  assert.equal(canReleaseSession(warm), false);
+  warm.features = ['session.release'];
+  assert.equal(canReleaseSession(warm), false);
+  warm.controls.can_release = true;
+  assert.equal(canReleaseSession(warm), true);
+  assert.equal(canReleaseSession({ ...warm, mode: 'read' }), false);
+  warm.capabilities = { operations: { 'session.release': { enabled: false } } };
+  assert.equal(canReleaseSession(warm), false);
   for (const key of ['detached_idle', 'external_unknown']) {
-    assert.match(occupancyLabels[key], /未接管/);
-    assert.match(occupancyLabels[key], /发送即续聊/);
+    assert.equal(occupancyLabels[key], '可续聊');
     assert.doesNotMatch(occupancyLabels[key], /未知|只读|错误|异常/);
   }
   assert.match(occupancyLabels.external_locked, /外部占用/);
@@ -1706,12 +1923,11 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   const notice = occupancyNotice(locked);
   assert.equal(notice.title, externalLockedCopy.title);
   assert.match(notice.title, /这段对话正在外部应用里进行/);
-  assert.match(notice.hint, /请回到外部应用手动停止该会话/);
-  assert.match(notice.hint, /重试/);
-  assert.match(notice.independence, /分叉和停止外部旧对话互不影响/);
-  assert.match(notice.independence, /分叉不需要先停/);
-  assert.match(notice.independence, /停了也不影响分叉/);
-  assert.equal(notice.retryLabel, '重试');
+  assert.match(notice.hint, /外部任务结束后即可继续发送/);
+  assert.match(notice.hint, /草稿/);
+  assert.match(notice.independence, /可以直接分叉/);
+  assert.match(notice.independence, /停止原会话也不影响新对话/);
+  assert.equal(notice.retryLabel, '继续对话');
   assert.equal(notice.forkLabel, '分叉');
   assert.equal(notice.canFork, true);
   assert.deepEqual(sendModes(locked), []);
@@ -1721,8 +1937,8 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   assert.equal(occupancyNotice(unknown), null);
   assert.equal(occupancyNotice({ ...locked, occupancy: 'detached_idle' }), null);
   assert.doesNotMatch(occupancyLabels[unknown.occupancy], /外部占用/);
-  assert.equal(occupancyHint(unknown), '未接管，发送即续聊');
-  assert.equal(occupancyHint({ ...locked, occupancy: 'detached_idle' }), '未接管，发送即续聊');
+  assert.equal(occupancyHint(unknown), '发送消息继续对话');
+  assert.equal(occupancyHint({ ...locked, occupancy: 'detached_idle' }), '');
   assert.equal(sendMode(unknown), 'start');
 
   const readOnly = { ...locked, mode: 'read' };
@@ -1730,6 +1946,8 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   assert.equal(readNotice.canFork, false);
   assert.equal(readNotice.independence, '');
   assert.match(readNotice.hint, /只读/);
+  assert.doesNotMatch(occupancyRetryNotice(readOnly).text, /分叉|继续发送/);
+  assert.doesNotMatch(externalLockedCopy.blockedSend, /分叉/);
   assert.deepEqual(occupancyRetryNotice(locked), { kind: 'warn', text: externalLockedCopy.stillLocked });
   assert.equal(occupancyRetryNotice({ ...locked, occupancy: 'detached_idle' }).kind, 'good');
   assert.equal(occupancyRetryNotice({ ...locked, mode: 'read', occupancy: 'detached_idle' }).kind, 'info');
@@ -1831,278 +2049,6 @@ test('forkSession posts to the session fork endpoint and returns the new snapsho
   assert.equal(res.session.forkedFrom.title, '原会话');
 });
 
-// A tiny structural DOM is enough to exercise the real view renderers without
-// adding a dependency. It implements the small surface the views use.
-function createFakeDom() {
-  function matchesCompound(node, part) {
-    if (node.nodeType !== 1) return false;
-    let rest = part;
-    const tag = /^[a-zA-Z][\w-]*/.exec(rest);
-    if (tag) {
-      if (node.tagName !== tag[0].toUpperCase()) return false;
-      rest = rest.slice(tag[0].length);
-    }
-    for (const m of rest.matchAll(/([#.])([-\w]+)/g)) {
-      if (m[1] === '#' && node.id !== m[2]) return false;
-      if (m[1] === '.' && !node.classList.contains(m[2])) return false;
-    }
-    for (const m of rest.matchAll(/\[([-\w]+)(?:="([^"]*)")?\]/g)) {
-      const value = node.getAttribute(m[1]);
-      if (m[2] === undefined ? value === null : value !== m[2]) return false;
-    }
-    return true;
-  }
-  function matchesSelector(node, selector) {
-    for (const group of selector.split(',')) {
-      const parts = group.trim().split(/\s+/).filter(Boolean);
-      if (!parts.length || !matchesCompound(node, parts[parts.length - 1])) continue;
-      let current = node;
-      let ok = true;
-      for (let i = parts.length - 2; i >= 0; i--) {
-        current = current.parentNode;
-        while (current && current.nodeType === 1 && !matchesCompound(current, parts[i])) current = current.parentNode;
-        if (!current || current.nodeType !== 1) { ok = false; break; }
-      }
-      if (ok) return true;
-    }
-    return false;
-  }
-  class FakeNode {
-    constructor(tag, ns = null) {
-      this.tagName = String(tag).toUpperCase();
-      this.nodeName = this.tagName;
-      this.nodeType = 1;
-      this.namespaceURI = ns;
-      this.children = [];
-      this.parentNode = null;
-      this.attributes = new Map();
-      this.listeners = new Map();
-      this.style = { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
-      this.dataset = {};
-      this._className = '';
-      this._text = '';
-      this.disabled = false;
-      this.hidden = false;
-      this.inert = false;
-      this.value = '';
-      this.placeholder = '';
-      this.scrollTop = 0;
-      this.scrollHeight = 0;
-      this.clientHeight = 0;
-      this.clientWidth = 0;
-      this.scrollWidth = 0;
-      this.offsetWidth = 0;
-      this.offsetHeight = 0;
-      this.offsetLeft = 0;
-      this.offsetTop = 0;
-      this.offsetParent = null;
-      this.selectionStart = 0;
-      this.selectionEnd = 0;
-      this.checked = false;
-      this.classList = {
-        add: (...names) => {
-          const set = new Set(this.className.split(/\s+/).filter(Boolean));
-          for (const name of names) set.add(name);
-          this.className = [...set].join(' ');
-        },
-        remove: (...names) => {
-          const set = new Set(this.className.split(/\s+/).filter(Boolean));
-          for (const name of names) set.delete(name);
-          this.className = [...set].join(' ');
-        },
-        toggle: (name, force) => {
-          const on = force === undefined ? !this.classList.contains(name) : Boolean(force);
-          if (on) this.classList.add(name); else this.classList.remove(name);
-          return on;
-        },
-        contains: (name) => this.className.split(/\s+/).filter(Boolean).includes(name),
-      };
-    }
-    get className() { return this._className; }
-    set className(value) { this._className = String(value ?? ''); }
-    get id() { return this.attributes.get('id') || ''; }
-    set id(value) { this.attributes.set('id', String(value)); }
-    get textContent() {
-      if (!this.children.length) return this._text;
-      return this._text + this.children.map((child) => child.textContent).join('');
-    }
-    set textContent(value) { this._text = String(value ?? ''); this.children = []; }
-    get elements() { return this.querySelectorAll('input,select,textarea,button'); }
-    get isConnected() {
-      let node = this;
-      while (node.parentNode) node = node.parentNode;
-      return node === doc.body;
-    }
-    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
-    get firstChild() { return this.children[0] || null; }
-    get firstElementChild() { return this.children.find((child) => child.nodeType === 1) || null; }
-    get previousElementSibling() {
-      if (!this.parentNode) return null;
-      const siblings = this.parentNode.children;
-      for (let i = siblings.indexOf(this) - 1; i >= 0; i--) if (siblings[i].nodeType === 1) return siblings[i];
-      return null;
-    }
-    get nextElementSibling() {
-      if (!this.parentNode) return null;
-      const siblings = this.parentNode.children;
-      for (let i = siblings.indexOf(this) + 1; i < siblings.length; i++) if (siblings[i].nodeType === 1) return siblings[i];
-      return null;
-    }
-    append(...nodes) {
-      for (const raw of nodes) {
-        if (raw === undefined || raw === null || raw === false) continue;
-        const node = typeof raw === 'string' ? doc.createTextNode(raw) : raw;
-        if (node.parentNode) {
-          const index = node.parentNode.children.indexOf(node);
-          if (index >= 0) node.parentNode.children.splice(index, 1);
-        }
-        node.parentNode = this;
-        this.children.push(node);
-      }
-    }
-    appendChild(node) { this.append(node); return node; }
-    replaceChildren(...nodes) {
-      for (const child of this.children) child.parentNode = null;
-      this.children = [];
-      this._text = '';
-      this.append(...nodes);
-    }
-    before(...nodes) {
-      const parent = this.parentNode;
-      if (!parent) return;
-      const list = nodes.filter(n => n !== null && n !== undefined && n !== false && n !== '').map(n => typeof n === 'string' ? doc.createTextNode(n) : n);
-      for (const node of list) {
-        if (node.parentNode) { const i = node.parentNode.children.indexOf(node); if (i >= 0) node.parentNode.children.splice(i, 1); }
-      }
-      const index = parent.children.indexOf(this);
-      for (const node of list) node.parentNode = parent;
-      parent.children.splice(index, 0, ...list);
-    }
-    after(...nodes) {
-      const parent = this.parentNode;
-      if (!parent) return;
-      const list = nodes.filter(n => n !== null && n !== undefined && n !== false && n !== '').map(n => typeof n === 'string' ? doc.createTextNode(n) : n);
-      for (const node of list) {
-        if (node.parentNode) { const i = node.parentNode.children.indexOf(node); if (i >= 0) node.parentNode.children.splice(i, 1); }
-      }
-      const index = parent.children.indexOf(this);
-      for (const node of list) node.parentNode = parent;
-      parent.children.splice(index + 1, 0, ...list);
-    }
-    replaceWith(...nodes) { this.before(...nodes); this.remove(); }
-    remove() {
-      if (!this.parentNode) return;
-      const index = this.parentNode.children.indexOf(this);
-      if (index >= 0) this.parentNode.children.splice(index, 1);
-      this.parentNode = null;
-    }
-    contains(node) {
-      let current = node;
-      while (current) { if (current === this) return true; current = current.parentNode; }
-      return false;
-    }
-    setAttribute(name, value) {
-      const text = String(value);
-      this.attributes.set(name, text);
-      if (name === 'class') this.className = text;
-      if (name === 'value') this.value = text;
-      if (name === 'placeholder') this.placeholder = text;
-      if (name === 'disabled') this.disabled = true;
-      if (name === 'hidden') this.hidden = true;
-    }
-    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-    removeAttribute(name) { this.attributes.delete(name); }
-    addEventListener(type, listener) {
-      if (!this.listeners.has(type)) this.listeners.set(type, []);
-      this.listeners.get(type).push(listener);
-    }
-    dispatchEvent(event) {
-      const evt = event || {};
-      evt.target = evt.target || this;
-      evt.currentTarget = this;
-      evt.preventDefault = evt.preventDefault || (() => {});
-      evt.stopPropagation = evt.stopPropagation || (() => {});
-      for (const listener of this.listeners.get(evt.type) || []) listener(evt);
-      return true;
-    }
-    click() { if (!this.disabled) this.dispatchEvent({ type: 'click' }); }
-    focus() { doc.activeElement = this; }
-    blur() { if (doc.activeElement === this) doc.activeElement = null; }
-    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
-    scrollIntoView() {}
-    showPopover() {}
-    hidePopover() {}
-    scrollTo(options) { if (options && typeof options.top === 'number') this.scrollTop = options.top; }
-    getBoundingClientRect() { return { top: 0, left: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
-    getAnimations() { return []; }
-    matches(selector) { return matchesSelector(this, selector); }
-    closest(selector) {
-      let node = this;
-      while (node) {
-        if (node.nodeType === 1 && matchesSelector(node, selector)) return node;
-        node = node.parentNode;
-      }
-      return null;
-    }
-    querySelectorAll(selector) {
-      const found = [];
-      const visit = (node) => {
-        for (const child of node.children) {
-          if (child.nodeType !== 1) continue;
-          if (matchesSelector(child, selector)) found.push(child);
-          visit(child);
-        }
-      };
-      visit(this);
-      return found;
-    }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-  }
-  const doc = {
-    createElement: (tag) => new FakeNode(tag),
-    createElementNS: (ns, tag) => new FakeNode(tag, ns),
-    createTextNode: (text) => ({ nodeType: 3, textContent: String(text), parentNode: null }),
-    body: new FakeNode('body'),
-    getElementById(id) { return this.body.querySelector('#' + id); },
-    activeElement: null,
-  };
-  const root = doc.createElement('div');
-  doc.body.append(root);
-  return { doc, root };
-}
-
-function useFakeDom(t) {
-  const previous = {
-    document: globalThis.document, window: globalThis.window, matchMedia: globalThis.matchMedia,
-    getComputedStyle: globalThis.getComputedStyle, ResizeObserver: globalThis.ResizeObserver,
-    IntersectionObserver: globalThis.IntersectionObserver, MutationObserver: globalThis.MutationObserver,
-    innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight,
-  };
-  const { doc, root } = createFakeDom();
-  const media = () => ({ matches: true, addEventListener() {} });
-  globalThis.document = doc;
-  globalThis.window = { matchMedia: media, addEventListener() {}, removeEventListener() {} };
-  globalThis.innerWidth = 1120;
-  globalThis.innerHeight = 800;
-  globalThis.matchMedia = media;
-  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  globalThis.MutationObserver = class { observe() {} disconnect() {} };
-  globalThis.IntersectionObserver = class {
-    targets = new Set();
-    observe(element) { this.targets.add(element); }
-    unobserve(element) { this.targets.delete(element); }
-    disconnect() { this.targets.clear(); }
-  };
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete globalThis[key];
-      else globalThis[key] = value;
-    }
-  });
-  return { root, doc };
-}
-
 function roomySession(overrides = {}) {
   const operations = {
     'message.submit': { enabled: true },
@@ -2146,6 +2092,135 @@ function roomyStore(session, overrides = {}) {
   return Object.assign(store, overrides);
 }
 
+test('typing survives a control refresh without splitting IME edits or moving focus', t => {
+  const { root, doc } = useFakeDom(t);
+  const edits = [];
+  const session = roomySession();
+  const store = roomyStore(session);
+  const view = createConversationView(root, {
+    onInputDraft(text) {
+      edits.push(text);
+      store.drafts[store.activeKey] = text;
+    },
+    onComposerKeyDown: event => edits.push(event.key),
+  });
+  view.render(store);
+  const input = view.getTextarea();
+  input.focus();
+  input.dispatchEvent({ type: 'compositionstart' });
+  input.value = 'pin';
+  input.dispatchEvent({ type: 'input', isComposing: true });
+  input.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  store.notice = { kind: 'info', text: '正在重连' };
+  view.render(store);
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.value, 'pin');
+  input.value = '拼';
+  input.dispatchEvent({ type: 'compositionend' });
+  input.dispatchEvent({ type: 'input' });
+  input.dispatchEvent({ type: 'keydown', key: 'Enter', keyCode: 229 });
+  input.setSelectionRange(0, 1);
+  store.notice = null;
+  store.selectedFiles[session.key] = ['expired'];
+  view.render(store);
+  assert.equal(view.getTextarea(), input);
+  assert.equal(input.isConnected, true);
+  assert.equal(input.selectionEnd, 1);
+  assert.ok(root.querySelector('.remove-attachment'));
+  assert.deepEqual(edits, ['拼']);
+
+  const next = roomySession({ key: 'next-session' });
+  store.sessions.set(next.key, next);
+  store.activeKey = next.key;
+  view.render(store);
+  assert.notEqual(view.getTextarea(), input);
+  assert.equal(view.getTextarea().value, '');
+  input.value = 'stale';
+  input.dispatchEvent({ type: 'input' });
+  assert.deepEqual(edits, ['拼']);
+  assert.equal(store.drafts[session.key], '拼');
+});
+
+test('the editor exposes a stable active option and activates it by click, not mouse down', t => {
+  const { root } = useFakeDom(t);
+  const store = roomyStore(roomySession({}));
+  const picks = [];
+  const view = createConversationView(root, { onPickTrigger: item => picks.push(item.id) });
+  view.render(store);
+  const input = view.getTextarea();
+  store.trigger = { kind: 'at', open: true, index: 0,
+    items: ['one', 'two'].map(id => ({ group: 'file', id, label: '@' + id })) };
+  view.renderTrigger(store);
+  const second = root.querySelector('#composer-option-1');
+  store.trigger.index = 1;
+  view.renderTrigger(store);
+  assert.equal(second, root.querySelector('#composer-option-1'));
+  assert.equal(input.getAttribute('aria-activedescendant'), second.id);
+  assert.equal(second.getAttribute('aria-selected'), 'true');
+  second.dispatchEvent({ type: 'mousedown', preventDefault() {} });
+  assert.deepEqual(picks, []);
+  second.click();
+  assert.deepEqual(picks, ['two']);
+  store.trigger.open = false;
+  view.renderTrigger(store);
+  assert.equal(input.getAttribute('aria-controls'), null);
+  assert.equal(input.getAttribute('aria-activedescendant'), null);
+});
+
+test('a draft retains its other attachment controls until the resource scope changes', t => {
+  const { root } = useFakeDom(t);
+  const session = roomySession({});
+  const store = roomyStore(session);
+  const inbox = ['first', 'second'].map(id => ({ resource_id: id, kind: 'file', name: id + '.txt' }));
+  store.inbox = inbox;
+  store.selectedFiles[session.key] = ['first', 'second'];
+  const mediaReader = { canPreview: () => false };
+  const view = createConversationView(root, { mediaReader });
+  view.render(store);
+  const second = root.querySelectorAll('.remove-attachment')[1];
+  assert.ok(second);
+  store.inbox = [{ resource_id: 'third' }, ...inbox];
+  store.selectedFiles[session.key] = ['second'];
+  view.render(store);
+  assert.equal(root.querySelector('.remove-attachment'), second);
+  session.viewId = 'different';
+  view.render(store);
+  assert.notEqual(root.querySelector('.remove-attachment'), second);
+});
+
+test('interaction controls survive unrelated refreshes and reset on scope or request revision changes', t => {
+  const { root } = useFakeDom(t);
+  const request = {
+    kind: 'permissions', interaction_id: 'same', revision: 1, permissions: [{ id: 'read', display: '读取' }],
+    available_decisions: ['allow_once', 'decline'],
+  };
+  const session = roomySession({ mode: 'continue', controls: { can_respond: true }, pending: [request],
+    summary: { count: 1, kinds: ['permissions'] } });
+  const store = roomyStore(session);
+  const answers = [];
+  const view = createConversationView(root, { onRespondInteraction: (key, item, data) => answers.push(data) });
+  view.render(store);
+  const input = root.querySelector('.interaction-card input');
+  input.checked = true;
+  input.dispatchEvent({ type: 'change' });
+  session.pending = [{ ...request }, { kind: 'confirm', interaction_id: 'other', revision: 1 }];
+  session.summary = { count: 2, kinds: ['permissions', 'confirm'] };
+  view.render(store);
+  assert.equal(root.querySelector('.interaction-card input'), input);
+  root.querySelector('.interaction-card .btn-primary').click();
+  assert.deepEqual(answers, [{ decision: 'allow_once', grant_ids: ['read'] }]);
+  session.pending = [{ ...request, revision: 2 }];
+  session.summary = { count: 1, kinds: ['permissions'] };
+  view.render(store);
+  const revised = root.querySelector('.interaction-card input');
+  assert.notEqual(revised, input);
+  assert.equal(revised.checked, false);
+  session.mode = 'read';
+  view.render(store);
+  assert.equal(root.querySelector('.interaction-card input'), null);
+  assert.equal(root.querySelector('.interaction-card button'), null);
+});
+
 test('conversation view renders the external-locked banner, keeps the draft, and wires retry/fork', async t => {
   const { root } = useFakeDom(t);
   const calls = [];
@@ -2160,21 +2235,34 @@ test('conversation view renders the external-locked banner, keeps the draft, and
   view.render(store);
   const text = root.textContent;
   assert.match(text, /这段对话正在外部应用里进行/);
-  assert.match(text, /请回到外部应用手动停止该会话/);
-  assert.match(text, /分叉和停止外部旧对话互不影响/);
-  assert.match(text, /分叉不需要先停/);
-  assert.match(text, /停了也不影响分叉/);
+  assert.match(text, /外部任务结束后即可继续发送/);
+  assert.ok(text.includes(externalLockedCopy.independence));
   assert.match(text, /Model One · p1/);
   const retry = root.querySelector('#occupancy-retry-btn');
   const fork = root.querySelector('#fork-session-btn');
   const send = root.querySelector('#send-btn');
-  assert.equal(retry.textContent, '重试');
+  assert.equal(retry.textContent, '继续对话');
   assert.equal(fork.textContent, '分叉');
   assert.equal(send.disabled, true);
   assert.equal(root.querySelector('#composer-input').value, '等会儿接着发');
   retry.click();
   fork.click();
   assert.deepEqual(calls, ['retry', 'fork']);
+});
+
+test('an uncertain session change offers navigation, distinct from retrying an open', t => {
+  const { root } = useFakeDom(t);
+  const store = roomyStore(roomySession());
+  const view = createConversationView(root, {});
+  const calls = [];
+  for (const [key, label] of [['viewSessions', '查看会话'], ['retry', '重试']]) {
+    store.notice = { kind: 'warn', text: '尚未确认', [key]: () => calls.push(key) };
+    view.render(store);
+    const action = root.querySelector('.composer-notice button');
+    assert.equal(action.textContent, label);
+    action.click();
+  }
+  assert.deepEqual(calls, ['viewSessions', 'retry']);
 });
 
 test('external_unknown renders as sendable, has no occupied banner, and shows the fork origin', async t => {
@@ -2192,14 +2280,14 @@ test('external_unknown renders as sendable, has no occupied banner, and shows th
   assert.doesNotMatch(text, /这段对话正在外部应用里进行/);
   assert.equal(root.querySelector('.occupancy-notice'), null);
   assert.equal(root.querySelector('#fork-session-btn'), null);
-  assert.match(text, /未接管 · 发送即续聊/);
+  assert.doesNotMatch(text, /未接管|尝试续聊|重新检查|同步会话/);
   assert.equal(root.querySelector('.chat-fork-origin').textContent, '分叉自：重构工作台');
   const send = root.querySelector('#send-btn');
   assert.equal(send.disabled, false);
-  assert.equal(send.getAttribute('title'), '未接管，发送即续聊');
+  assert.equal(send.getAttribute('title'), '发送 (Enter)');
   const input = root.querySelector('#composer-input');
-  assert.equal(input.dataset.hint, '未接管，发送即续聊');
-  assert.equal(input.placeholder, '未接管，发送即续聊');
+  assert.equal(input.dataset.hint, '发送消息继续对话');
+  assert.equal(input.placeholder, '发送消息继续对话');
   root.querySelector('#model-selector-btn').click();
   assert.deepEqual(toggles, [[session.key, true]]);
 });
@@ -2266,7 +2354,9 @@ test('connection and settings actions target the adapter, show progress and retr
   const view=new AgentConnectionsView(model);
   const button=name=>view.dialog.querySelectorAll('button').find(b=>b.dataset.focus===name);
   view.render();
-  assert.match(button('updatepi').textContent,/有新版本/);
+  assert.equal(button('updatepi').textContent, '更新至 0.0.2');
+  assert.equal(view.dialog.querySelector('.agent-connected').textContent, '已连接');
+  assert.equal(button('syncinstallation-a').querySelector('.sync-label').textContent, '同步工作区');
   button('updatepi').click();
   button('updateall').click();
   assert.deepEqual(calls,[['update','pi'],['update','all']]);
@@ -2310,11 +2400,73 @@ test('approval replay and committed reasoning leave only one live call per id', 
   assert.equal(projected.unmatchedLiveTools.length,0);
 });
 
+test('a list-only permission catalog works without snapshot presets and respects a revoked operation', t => {
+  const { root } = useFakeDom(t);
+  const opened = [];
+  const view = createConversationView(root, { onTogglePermissionsPopover: (...args) => opened.push(args) });
+  const session = roomySession({ occupancy: 'detached_idle', permissions: undefined });
+  const operations = session.capabilities.operations;
+  operations['permission.list'] = { enabled: true };
+  const store = roomyStore(session);
+  view.render(store);
+  root.querySelector('#permissions-selector-btn').click();
+  assert.deepEqual(opened, [[session.key, true]]);
+  store.permissionsPopoverOpen = true;
+  store.permissionsCatalog.set(session.key, { data: { current: 'read', live: true,
+    items: [{ id: 'read', label: '只读', selectable: true }, { id: 'edit', label: '编辑', selectable: true }] } });
+  view.render(store);
+  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：只读');
+  assert.equal(root.querySelectorAll('.perm-option').length, 2);
+  assert.equal(session.permissions, undefined);
+  operations['permission.list'].enabled = false;
+  view.render(store);
+  assert.equal(root.querySelector('.perm-option'), null);
+  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：由 Agent 管理');
+});
+
+test('composer focus follows the permission and send mode through catalog and session changes', t => {
+  const { root, doc } = useFakeDom(t);
+  const view = createConversationView(root, {});
+  const permissions = { current: 'read', live: true,
+    items: ['read', 'edit', 'auto'].map(id => ({ id, label: id, selectable: true })) };
+  const session = roomySession({ occupancy: 'detached_idle', permissions, running: false });
+  const store = roomyStore(session);
+  view.render(store);
+  root.querySelector('#permissions-selector-btn').focus();
+  store.permissionsPopoverOpen = true;
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelector('#permissions-selector-btn'));
+  root.querySelectorAll('.perm-option')[1].focus();
+  root.querySelector('#permissions-popover').scrollTop = 85;
+  permissions.items.reverse();
+  permissions.items.shift();
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelectorAll('.perm-option')[0]);
+  assert.equal(root.querySelector('#permissions-popover').scrollTop, 85);
+  permissions.items.shift();
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelector('#permissions-selector-btn'));
+  store.permissionsPopoverOpen = false;
+  Object.assign(session, { running: true, occupancy: 'managed_active',
+    controls: { can_steer: true, can_cancel: true }, submitModes: ['start', 'queue', 'steer'] });
+  store.drafts[session.key] = '稿';
+  store.sendPopoverOpen = true;
+  view.render(store);
+  root.querySelectorAll('.send-options button')[1].focus();
+  session.runningEnterMode = 'steer';
+  view.render(store);
+  assert.equal(doc.activeElement, root.querySelectorAll('.send-options button')[0]);
+  assert.equal(doc.activeElement.dataset.sendMode, 'steer');
+  view.getTextarea().focus();
+  view.render(store);
+  assert.equal(doc.activeElement, view.getTextarea());
+});
+
 test('shield explains unsupported permissions without offering a switch', t => {
   const {root} = useFakeDom(t);
   const view = createConversationView(root,{});
   view.render(roomyStore(roomySession({host:'pi'}),{permissionsPopoverOpen:true}));
-  assert.match(root.textContent,/由宿主管理/);
+  assert.match(root.textContent,/由 Pi 管理/);
   assert.equal(root.querySelector('.perm-option'),null);
 });
 
@@ -2344,6 +2496,29 @@ test('workspace plus selects a connected writable host and never falls back to a
   ws.canCreate=false;
   sidebar.render(store);
   assert.ok(root.querySelector('.workspace-create').disabled);
+});
+
+test('permission menus localize known presets and never offer a global fallback as session-local', t => {
+  const { root } = useFakeDom(t);
+  const view = createConversationView(root, {});
+  const items = [{ id: 'custom', label: 'Custom', selectable: false,
+    description: 'Current sandbox and approval settings do not match a preset.' },
+    { id: 'project', label: '项目只读策略', selectable: true }];
+  const session = roomySession({ host: 'dsh', permissions: { current: 'custom', live: true, items } });
+  const store = roomyStore(session, { permissionsPopoverOpen: true });
+  for (const scopes of [[], ['global'], ['global', 'session'], ['session']]) {
+    session.capabilities = { operations: { 'permission.select': { enabled: true, scopes } } };
+    view.render(store);
+    assert.match(root.textContent, /自定义/);
+    assert.match(root.textContent, /项目只读策略/);
+    assert.doesNotMatch(root.textContent, /Custom|Current sandbox/);
+    assert.equal(root.querySelectorAll('.perm-option')[1].disabled, scopes[0] !== 'session');
+  }
+  session.host = 'codex';
+  session.permissions = { current: 'workspaceWrite', live: false };
+  view.render(store);
+  assert.match(root.textContent, /工作区可写/);
+  assert.doesNotMatch(root.textContent, /workspaceWrite/);
 });
 
 for (const [host, current, next] of [

@@ -13,13 +13,24 @@ const assets = new Map([
   ['/app.js', { file: resolve(webAppDir, 'app.js'), type: 'text/javascript' }],
   ['/favicon.svg', { file: brandDir ? resolve(brandDir, 'app-icon-dark.svg') : resolve(webAppDir, 'favicon.svg'), type: 'image/svg+xml' }],
   ['/wordmark.svg', { file: brandDir ? resolve(brandDir, 'horizontal-black.svg') : resolve(webAppDir, 'wordmark.svg'), type: 'image/svg+xml' }],
-  ['/packages/ui/style.css', { file: resolve(uiPackageDir, 'style.css'), type: 'text/css' }],
 ]);
 
+for (const name of ['settings', 'sidebar', 'style', 'workbench', 'interactions', 'work-panel', 'workspace-tree']) {
+  const file = resolve(uiPackageDir, name + '.css');
+  assets.set('/packages/ui/' + name + '.css', { file, type: 'text/css' });
+}
+
 for (const name of [
-  'agent-connections', 'attachments', 'conversation-view', 'diagnostics-drawer', 'dom', 'icons', 'markdown',
-  'session-launcher', 'session-recovery', 'session-stream', 'settings-view', 'sidebar-view', 'state',
-  'timeline-model', 'transport',
+  'accepted-message', 'agent-connections', 'attachments', 'background-tasks', 'catalog-pages', 'change-reader',
+  'composer-candidates', 'composer-field',
+  'context-index', 'context-view', 'conversation-header', 'conversation-view',
+  'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-form', 'interaction-options', 'interaction-view',
+  'markdown', 'message-recovery',
+  'session-actions', 'session-controls', 'session-launcher', 'session-readback', 'session-recovery', 'session-refresh',
+  'session-settings', 'session-stream',
+  'settings-appearance', 'settings-page', 'settings-view',
+  'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
+  'workbench', 'workbench-layout', 'workbench-navigation', 'work-panel', 'workspace-tree', 'workspace-view',
 ]) {
   const file = resolve(uiPackageDir, name + '.js');
   assets.set('/packages/ui/' + name + '.js', { file, type: 'text/javascript' });

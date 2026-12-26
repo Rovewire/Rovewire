@@ -44,6 +44,8 @@ async function reference(dir, integration) {
   assert.ok(code.includes('const trusted = [];'));
   files.set(module,Buffer.from(code.replace('const trusted = [];','const trusted = '+JSON.stringify(keys)+';')));
   for (const [route] of webAssets()) if (route !== '/') add('web'+route);
+  add('service/workspace-access.mjs');
+  add('service/workspace-files.mjs');
   add('service/integration.json');
   add('service/common/package.json');
   for (const name of readdirSync(join(dir,'service/common/dist')).sort()) {

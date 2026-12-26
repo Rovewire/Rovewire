@@ -9,23 +9,42 @@ import {
  * (`packages/ui/state.js`), and independent Views (`sidebar-view.js`,
  * `conversation-view.js`, `diagnostics-drawer.js`). Zero direct `fetch` or `EventSource`.
  */
-import { createHttpTransport } from '../../packages/ui/transport.js';
-import { createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
-import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
-import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
-  watchCatalogSelection,
-  addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
-  hasUserEcho, hostLabel, launchTarget, modelPickerState,
-  reconcileCancelNotice, resolveWorkspaceGroupKey, sameModel, workspaceChoices,
+  beginSubmission, commandPrefix, createInteractionReplies, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
+  settleSubmission,
+} from '../../packages/ui/session-actions.js';
+import { createChangeReader } from '../../packages/ui/change-reader.js';
+import { createMessageRecovery, submissionResult, uncertainSubmission } from '../../packages/ui/message-recovery.js';
+import { createAcceptedMessages } from '../../packages/ui/accepted-message.js';
+import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
+import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
+import { createModePicker } from '../../packages/ui/execution-mode.js';
+import { createHttpTransport } from '../../packages/ui/transport.js';
+import { createSessionControls } from '../../packages/ui/session-controls.js';
+import { createSessionSettings } from '../../packages/ui/session-settings.js';
+import { createSessionReadback } from '../../packages/ui/session-readback.js';
+import { createBackgroundTasks } from '../../packages/ui/background-tasks.js';
+import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
+import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
+import {
+  AttachmentError, attachmentAccept, attachmentProblem, checkAttachments, createMediaReader, preflightFiles,
+} from '../../packages/ui/attachments.js';
+import { bindGlobalRipple } from '../../packages/ui/dom.js';
+import { setThemePreference } from '../../packages/ui/theme.js';
+import {
+  activeSessionTitle, addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget,
+  gatewayReady, getHostEntries, SESSION_CACHE_LIMIT,
+  hasUserEcho, hostLabel, launchTarget,
+  reconcileCancelNotice, resolveWorkspaceGroupKey, watchCatalogSelection, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
-import { createDiagnosticsDrawer, diagnosticsView } from '../../packages/ui/diagnostics-drawer.js';
+import { createWorkbench } from '../../packages/ui/workbench.js';
+import { workspaceFilesProvider } from '../../packages/ui/workspace-view.js';
+import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
 const STATIC_LOCAL_COMMANDS = [
-  { id: 'sync', label: '/sync', description: '同步当前会话状态与历史' },
   { id: 'clear-draft', label: '/clear-draft', description: '清空当前草稿' },
   { id: 'diag', label: '/diag', description: '打开或关闭连接与诊断' },
 ];
@@ -33,11 +52,29 @@ const STATIC_LOCAL_COMMANDS = [
 const transport = createHttpTransport();
 const mediaReader = createMediaReader(transport);
 const store = createStore();
+const accepted = createAcceptedMessages();
+const readback = createSessionReadback({ store, transport, install: installSnapshot, render: renderAll });
+const backgroundTasks = createBackgroundTasks({ store, transport, render() {
+  workbench.sync();
+  diagnosticsDrawer.render(store);
+} });
+const messageRecovery = createMessageRecovery({
+  store, accepted, transport, settle: settleMessage, remember: rememberAdmission, install: installSnapshot, render: renderAll,
+});
+const liveRefresh = createRefreshQueue(() => syncActiveSession({ fromStream: true }));
 const connections = new AgentConnectionStore(transport, async () => {
   await recovery.check();
   await fetchCatalog();
 });
 const connectionView = new AgentConnectionsView(connections);
+const modePicker = createModePicker({
+  store, control: (key, body) => transport.control(key, 'modes', body),
+  install(snapshot) {
+    installSnapshot(snapshot);
+    renderSidebarAndDrawer();
+  },
+  notify: setNotice, sync: () => syncActiveSession({ quiet: true }),
+});
 
 const shellRoot = document.querySelector('#app-shell');
 const sidebarRoot = document.querySelector('#sidebar-root');
@@ -46,10 +83,13 @@ const conversationRoot = document.querySelector('#conversation-root');
 const diagnosticsRoot = document.querySelector('#diagnostics-root');
 const filePicker = document.querySelector('#file-picker');
 
-let triggerReqId = 0;
-let catalogRequest = 0;
+const candidates = createComposerCandidates({
+  store, transport, localCommands: getLocalCommands, render: () => conversationView.renderTrigger(store),
+});
+const { update: updateTriggerMenu, close: closeTriggerMenu } = candidates;
+const changes = createChangeReader({ store, transport, render: renderConversationAndDrawer });
+const catalogPages = createCatalogPages({ store, transport, commit: applyCatalog, render: renderCatalog });
 
-applyTheme(store.theme);
 bindGlobalRipple(document);
 
 function getLocalCommands() {
@@ -62,67 +102,80 @@ function getLocalCommands() {
   return [...hostCmds, ...STATIC_LOCAL_COMMANDS];
 }
 
-const narrow = matchMedia('(max-width: 780px)');
-const divider = document.querySelector('#sidebar-divider');
-divider.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || event.pointerType !== 'mouse') return;
-  event.preventDefault();
-  const offset = event.clientX - sidebarRoot.offsetWidth;
-  divider.setPointerCapture(event.pointerId);
-  divider.onpointermove = move => {
-    shellRoot.style.setProperty('--drag-width', (move.clientX - offset) + 'px');
-  };
-});
-divider.addEventListener('lostpointercapture', () => { divider.onpointermove = null; });
-
 function visibility() {
   if (!store.sseConnected || !store.bindingReady) return;
-  const active = !document.hidden && (!narrow.matches || store.narrowView === 'conversation' || store.diagnosticsOpen);
+  const active = !document.hidden && (!workbench.compact || store.narrowView === 'conversation' || store.diagnosticsOpen);
   void transport.subscribe(active ? store.activeKey || null : null);
 }
-document.addEventListener('visibilitychange', visibility);
-narrow.addEventListener('change', () => {
-  visibility();
-  const showList = narrow.matches && shellRoot.dataset.view === 'list';
-  if (!narrow.matches || showList) reveal(sidebarRoot, 'translateX(-12px)');
-  if (!showList && !store.diagnosticsOpen && !store.settingsOpen) reveal(conversationRoot, 'translateX(12px)');
-});
-
-function showView() {
-  const view = store.settingsOpen || store.diagnosticsOpen ? 'conversation' : store.narrowView;
-  const changed = shellRoot.dataset.view !== view;
-  shellRoot.dataset.view = view;
-  if (!changed || !narrow.matches || store.diagnosticsOpen || store.settingsOpen) return;
-  const back = view === 'list';
-  reveal(back ? sidebarRoot : conversationRoot, back ? 'translateX(-18px)' : 'translateX(24px)');
+// Browsers emit focus and visibilitychange in different orders when
+// returning from another app. Reconcile once per actual foreground visit.
+let leftWorkbench = false;
+function onReturn() {
+  if (!leftWorkbench || document.hidden) return;
+  leftWorkbench = false;
+  void catalogPages.refreshTitle();
 }
-
-function renderAll() {
-  connectionView.sync(store.status);
+window.addEventListener('blur', () => { leftWorkbench = true; });
+window.addEventListener('focus', onReturn);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    leftWorkbench = true;
+    store.flushDrafts();
+    workbench.pauseTools();
+    readback.disconnect();
+    backgroundTasks.disconnect();
+  }
   visibility();
-  conversationRoot.inert = store.settingsOpen || Boolean(store.activeKey && !store.bindingReady);
-  showView();
+  if (!document.hidden) {
+    workbench.sync();
+    diagnosticsDrawer.render(store);
+    if (store.catalogError && !store.catalogRefreshing && store.bindingReady && store.sseConnected) void fetchCatalog();
+    onReturn();
+  }
+  if (!document.hidden && store.activeKey && !readback.update({ foreground: true })) liveRefresh.request();
+});
+window.addEventListener('pagehide', () => store.flushDrafts());
+
+function renderAll({ opening = false } = {}) {
+  interactionReplies.reconcile();
+  readback.update();
+  messageRecovery.update();
+  modePicker.validate();
+  connectionView.sync(store.status);
+  workbench.sync();
+  visibility();
   sidebarView.render(store);
   settingsView.render(store);
-  conversationView.render(store);
+  if (opening) conversationView.beginSelection(store);
+  else conversationView.render(store);
   diagnosticsDrawer.render(store);
 }
 
 function renderSidebarAndDrawer() {
+  workbench.sync();
   sidebarView.render(store);
   if (store.activeKey) conversationView.refreshSessionHint(store);
   if (store.settingsOpen) settingsView.render(store);
-  if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+  diagnosticsDrawer.render(store);
 }
 
 function renderConversationAndDrawer() {
+  workbench.sync();
   conversationView.render(store);
-  if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+  diagnosticsDrawer.render(store);
 }
 
 function setNotice(kind, text) {
   store.notice = text ? { kind, text } : null;
   conversationView.render(store);
+}
+
+// A new edit supersedes a success acknowledgement. Keep errors, pending
+// receipts and permission warnings visible until they are resolved.
+function clearSuccess() {
+  if (store.notice?.kind !== 'good') return;
+  store.notice = null;
+  conversationRoot.querySelector('.composer-notice.is-good')?.remove();
 }
 
 function togglePopover(target) {
@@ -156,108 +209,57 @@ function restoreWorkbenchFocus(trigger) {
   fallback?.focus(options);
 }
 
-function toggleSettings() {
-  closeAllPopovers();
-  closeTriggerMenu();
-  store.settingsOpen = store.diagnosticsOpen || !store.settingsOpen;
-  store.diagnosticsOpen = false;
-  renderAll();
-  if (!store.settingsOpen) restoreWorkbenchFocus(sidebarRoot.querySelector('#settings-btn'));
-}
-
-let diagnosticsTrigger;
-function closeDiagnostics() {
-  store.diagnosticsOpen = false;
-  renderAll();
-  restoreWorkbenchFocus(document.getElementById(diagnosticsTrigger));
-}
-
 function selectMainTab(tab) {
-  closeAllPopovers();
-  closeTriggerMenu();
-  const content = conversationRoot.querySelector('.conversation-content');
-  // A narrow rail occupies the same space as the selected tab.
-  if (store.diagnosticsOpen && content && getComputedStyle(content).visibility === 'hidden') {
-    store.diagnosticsOpen = false;
-  }
-  store.mainTab = tab;
-  store.narrowView = 'conversation';
-  renderAll();
-  document.getElementById('main-tab-' + tab)?.focus({ preventScroll: true });
+  workbench.selectMainTab(tab);
 }
 
-function toggleDiagnostics(tab, trigger = 'chat-tools-btn') {
-  if (!store.settingsOpen && store.activeKey && (tab === 'overview' || tab === 'session')) {
-    return selectMainTab(tab);
-  }
-  if (store.diagnosticsOpen && diagnosticsView(store).tabs.includes(tab)) return closeDiagnostics();
-  closeAllPopovers();
-  closeTriggerMenu();
-  diagnosticsTrigger = trigger;
-  store.diagnosticsOpen = true;
-  store.diagnosticsTab = tab;
-  renderAll();
-}
-
-function closeTriggerMenu() {
-  triggerReqId++;
-  if (!store.trigger.open) return;
-  store.trigger.open = false;
-  store.trigger.items = [];
-  conversationView.renderTrigger(store);
+function toggleDiagnostics(tab, trigger) {
+  workbench.toggleDiagnostics(tab, trigger);
 }
 
 function applyCatalog(catalog) {
   store.catalog = catalog;
   store.catalogError = false;
+  if (store.workspaceNotice?.waitingForList) store.workspaceNotice = null;
   const dirs = workspaceChoices(catalog.workspaces);
   if (!dirs.some(dir => dir.key === store.newWorkspaceKey)) {
     const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
     store.newWorkspaceKey = first?.key || '';
   }
+  renderCatalog();
+}
+
+function renderCatalog() {
   renderSidebarAndDrawer();
   if (!store.activeKey) conversationView.render(store);
 }
 
-async function fetchCatalog() {
-  if (!store.bindingReady) return recovery.check();
-  const request = ++catalogRequest;
-  try {
-    // Session filters must not narrow the launcher's list of available workspaces.
-    const catalog = await transport.getCatalog();
-    if (request !== catalogRequest) return;
-    applyCatalog(catalog);
-  } catch {
-    if (request !== catalogRequest) return;
-    store.catalogError = true;
-    renderSidebarAndDrawer();
-    if (!store.activeKey) conversationView.render(store);
-  }
+function fetchCatalog() {
+  return store.bindingReady ? catalogPages.refresh() : recovery.check();
 }
 
-async function loadMoreCatalog(hostKey, pageToken) {
-  if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
-  const catalog = store.catalog;
-  const request = catalogRequest;
-  try {
-    const nextData = await transport.getCatalog({
-      host: hostKey,
-      page: pageToken,
-    });
-    if (request === catalogRequest && store.catalog === catalog) {
-      catalog.hosts[hostKey] = nextData.hosts[hostKey];
-      const identity = s => JSON.stringify([s.host, s.workspaceId, s.nativeHandle || s.boundKey]);
-      const existingIds = new Set(catalog.sessions.map(identity));
-      for (const s of nextData.sessions || []) {
-        const id = identity(s);
-        if (!existingIds.has(id)) catalog.sessions.push(s);
-        existingIds.add(id);
-      }
-      renderSidebarAndDrawer();
-    }
-  } catch (err) {
-    if (request === catalogRequest && store.catalog === catalog) setNotice('error', `加载更多失败：${err.message}`);
-  }
+// A lost response can hide a successful write. Refresh only the catalog and
+// let the user choose the right conversation, never guess from a new title.
+function uncertainSessionChange(host, text) {
+  const warning = store.notice = { kind: 'warn', text };
+  const instance = store.status?.instance;
+  const generation = store.selectionGen;
+  const before = store.catalog;
+  const current = () => store.notice === warning && instance === store.status?.instance &&
+    generation === store.selectionGen && store.bindingReady && store.sseConnected;
+  if (!current()) return;
+  void catalogPages.refresh().then(() => {
+    if (!current() || store.catalogError || store.catalog === before || store.catalog?.hosts?.[host]?.state !== 'ready') return;
+    warning.viewSessions = () => {
+      if (current() && !store.settingsOpen) workbench.revealList();
+    };
+    renderAll();
+  });
+}
+
+function ambiguousWrite(error) {
+  return error.effect !== 'none' && (!error.code || error.effect === 'unknown' ||
+    ['outcome_unknown', 'http_error', 'timeout'].includes(error.code));
 }
 
 async function loadSessionModels(sessionKey, force = false, page = null) {
@@ -273,8 +275,10 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
     error: '',
   });
   // Opening the picker renders this loading state in the same turn.
+  const loading = store.modelCatalog.get(sessionKey);
   try {
     const res = await transport.listModels(sessionKey, page ? {page} : {});
+    if (store.modelCatalog.get(sessionKey) !== loading) return;
     const result = res.result || {};
     store.modelCatalog.set(sessionKey, {
       loaded: true,
@@ -285,7 +289,8 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       next: result.next ?? null,
       error: '',
     });
-  } catch (err) {
+  } catch {
+    if (store.modelCatalog.get(sessionKey) !== loading) return;
     store.modelCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
@@ -293,15 +298,15 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       failures: [],
       hasMore: Boolean(page),
       next: page,
-      error: err.message || err.code || 'unknown_error',
+      error: true,
     });
   }
-  if (store.activeKey === sessionKey) conversationView.render(store);
+  if (store.activeKey === sessionKey) conversationView.refreshModel(store);
 }
 
 async function loadSessionPermissions(sessionKey, force = false) {
   const ses = store.sessions.get(sessionKey);
-  if (!ses?.permissions) return;
+  if (!ses || !store.bindingReady) return;
   const existing = store.permissionsCatalog.get(sessionKey);
   if (existing && (existing.loading || (existing.loaded && !force))) return;
   store.permissionsCatalog.set(sessionKey, {
@@ -310,96 +315,34 @@ async function loadSessionPermissions(sessionKey, force = false) {
     data: existing?.data ?? ses.permissions,
     error: '',
   });
+  const loading = store.permissionsCatalog.get(sessionKey);
   conversationView.render(store);
   try {
     const res = await transport.listPermissions(sessionKey);
+    if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     const val = res.result?.value ?? ses.permissions;
-    store.permissionsCatalog.set(sessionKey, {
-      loaded: true,
-      loading: false,
-      data: val,
-      error: '',
-    });
-    if (val && ses) ses.permissions = val;
-  } catch (err) {
+    const previous = ses.permissions?.current ?? existing?.data?.current;
+    const changed = previous != null && val?.current != null && previous !== val.current;
+    let data = val;
+    if (changed) {
+      // A list is not a new transcript. Mutating the old snapshot here would
+      // conceal a scope change and retain earlier pages and file details.
+      const { session } = await transport.getSnapshot(sessionKey);
+      if (store.permissionsCatalog.get(sessionKey) !== loading) return;
+      installSnapshot(session, { resetAccess: true });
+      if (store.sessions.get(sessionKey) !== session) throw Error('会话已变化，请重新同步。');
+      // Some hosts only expose the current preset in permission.list.
+      if (session.permissions?.current != null) data = session.permissions;
+    }
+    store.permissionsCatalog.set(sessionKey, { loaded: true, loading: false, data, error: '' });
+    if (changed && store.activeKey === sessionKey) return renderAll();
+  } catch {
+    if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     store.permissionsCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
       data: ses.permissions,
-      error: err.message || err.code || 'unknown_error',
-    });
-  }
-  if (store.activeKey === sessionKey) conversationView.render(store);
-}
-
-async function fetchChangesSummary(sessionKey, seq) {
-  const changeKey = `${sessionKey}:${seq}`;
-  const existing = store.changesCache.get(changeKey);
-  if (existing && (existing.loading || existing.availability)) return;
-  store.changesCache.set(changeKey, {
-    loading: true,
-    availability: null,
-    lifetime: 'session',
-    data: null,
-    error: '',
-    diffs: new Map(),
-  });
-  try {
-    const res = await transport.getChangesSummary(sessionKey, { seq });
-    const val = res.result?.value || {};
-    store.changesCache.set(changeKey, {
-      loading: false,
-      availability: val.availability || 'unavailable',
-      lifetime: val.lifetime || 'session',
-      data: val.data ?? null,
-      error: '',
-      diffs: new Map(),
-    });
-  } catch (err) {
-    store.changesCache.set(changeKey, {
-      loading: false,
-      availability: err.code === 'unsupported_capability' ? 'unavailable' : 'error',
-      lifetime: 'session',
-      data: null,
-      error: err.message || err.code || 'failed',
-      diffs: new Map(),
-    });
-  }
-  if (store.activeKey === sessionKey) conversationView.render(store);
-}
-
-async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
-  const changeKey = `${sessionKey}:${seq}`;
-  const fileKey = `${changeKey}:${index}`;
-  store.expandedChangeFiles.set(fileKey, shouldOpen);
-  conversationView.render(store);
-  if (!shouldOpen) return;
-
-  const entry = store.changesCache.get(changeKey);
-  if (!entry || entry.availability !== 'available') return;
-  const existingDiff = entry.diffs.get(index);
-  if (existingDiff && (existingDiff.loading || existingDiff.availability)) return;
-
-  entry.diffs.set(index, { loading: true, availability: null, data: null, error: '' });
-  conversationView.render(store);
-  try {
-    const res = await transport.getChangesDiff(sessionKey, { seq, index });
-    const val = res.result?.value || {};
-    entry.diffs.set(index, {
-      loading: false,
-      availability: val.availability || 'unavailable',
-      data: val.data ?? null,
-      error: '',
-    });
-  } catch (err) {
-    const msg = err.code === 'payload_too_large'
-      ? '单文件 diff 超出 256 KiB 上限，无法展开完整差异'
-      : (err.message || err.code || '读取 diff 失败');
-    entry.diffs.set(index, {
-      loading: false,
-      availability: 'error',
-      data: null,
-      error: msg,
+      error: true,
     });
   }
   if (store.activeKey === sessionKey) conversationView.render(store);
@@ -407,36 +350,84 @@ async function toggleChangeFileDiff(sessionKey, seq, index, shouldOpen) {
 
 function reconcileOutgoing(session) {
   const send = store.outgoing.get(session.key);
-  if (send && hasUserEcho(session.rows || [], send)) store.outgoing.delete(session.key);
+  if (!send) return;
+  if (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)) {
+    store.outgoing.delete(session.key);
+    accepted.discard(session.key, send.requestId);
+  } else if (store.pendingRequests[session.key] === send
+    ? session.rows?.some(row => row.kind === 'user' && row.clientMessageId === send.requestId)
+    : hasUserEcho(session.rows || [], send)) {
+    if (!dismissSubmission(store, accepted, session.key, send.requestId)) store.outgoing.delete(session.key);
+  }
 }
 
-function installSnapshot(session) {
+// Admission settles the request, not its execution. A host can return to
+// idle without ever publishing a user row. Keep the text recoverable without
+// blocking a new prompt or replaying a submitted message.
+function rememberAdmission(key, send, submittedScope, attemptId) {
+  if (send.queued || store.outgoing.get(key) !== send || !submittedScope) return;
+  const session = store.sessions.get(key);
+  if (!accepted.matches(store.status, session, submittedScope)) {
+    store.outgoing.delete(key);
+    return;
+  }
+  const copy = accepted.save(store.status, session, { ...send, attemptId });
+  store.outgoing.set(key, copy ? { ...copy, files: send.files } : { ...send, acceptedScope: submittedScope, attemptId });
+}
+
+function clearChanges(key) {
+  for (const id of store.changesCache.keys()) {
+    if (id.startsWith(key + ':')) store.changesCache.delete(id);
+  }
+}
+
+function retireSession(key, options) {
+  interactionReplies.retire(key);
+  sessionControls.retire(key);
+  sessionSettings.retire(key);
+  store.retireSnapshot(key, options);
+}
+
+function installSnapshot(session, { resetAccess = false } = {}) {
+  if (!retainsAccess(session, store.status)) return;
   const current = store.sessions.get(session.key);
   // A slow snapshot must not roll back a more recent SSE commit.
   if (current && session.generation < current.generation) return;
-  if (current?.viewId === session.viewId && current?.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
-    for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
+  const accessChanged = resetAccess || !sameScope(current, session);
+  if (accessChanged) {
+    retireSession(session.key);
+  } else if (current.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
+    for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId', 'title']) {
       session[field] = current[field];
     }
   } else {
     reconcileHistory(current, session);
+    if (current.rows !== session.rows) clearChanges(session.key);
+    if (JSON.stringify(current.permissions) !== JSON.stringify(session.permissions)) {
+      store.permissionsCatalog.delete(session.key);
+    }
   }
   store.sessions.delete(session.key);
   store.sessions.set(session.key, session);
+  if (store.queueConfirm?.sessionKey === session.key && !queueConfirmationValid(store)) store.queueConfirm = null;
+  if (current && session.key === store.activeKey && accessChanged) closeTriggerMenu();
   if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
     void promoteSessionLink(session);
   }
-  if (store.sessions.size > 16) {
+  void catalogPages.observeSession(current, session);
+  if (store.sessions.size > SESSION_CACHE_LIMIT) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
-    store.sessions.delete(retired);
-    store.modelCatalog.delete(retired);
-    store.permissionsCatalog.delete(retired);
-    for (const key of store.changesCache.keys()) if (key.startsWith(retired + ':')) store.changesCache.delete(key);
+    retireSession(retired, { evicted: true });
   }
-  const pending = store.pendingRequests[session.key];
-  if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
+  const pending = messageRecovery.pending(session);
+  if (pending?.cut && !pending.queued && pending.mode !== 'command') store.outgoing.set(session.key, pending);
+  else if (accessChanged && !pending && !store.outgoing.has(session.key)) {
+    const copy = accepted.restore(store.status, session);
+    if (copy) store.outgoing.set(session.key, copy);
+  }
   reconcileOutgoing(session);
   store.notice = reconcileCancelNotice(store.notice, session);
+  sessionControls.reconcile();
 }
 
 const readLink = () => parseSessionLink(location.hash);
@@ -451,7 +442,9 @@ function writeLink(cursor, push = false) {
   const url = new URL(location.href);
   url.searchParams.delete('turn');
   url.hash = activePath + (/^(0|[1-9]\d{0,19})$/.test(cursor) ? '/messages/' + cursor : '');
-  if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
+  if (url.href !== location.href || (push && workbench.fromList)) {
+    workbench.link(url, push, push && workbench.fromList);
+  } else workbench.replace();
 }
 
 async function locateLinkedMessage(cursor, ordinal, revision) {
@@ -485,69 +478,86 @@ async function promoteSessionLink(session) {
   writeLink(readLink().cursor);
 }
 
-async function updateSessionLink(session, push) {
+async function updateSessionLink(session, push, tab) {
   const revision = ++linkRevision;
   activePath = null;
   const path = await sessionPath(session, store.status?.instance);
-  if (!path || revision !== linkRevision || session.key !== store.activeKey) return;
+  if (revision !== linkRevision || session.key !== store.activeKey || store.selectingSession) return;
+  if (!path) {
+    if (push && workbench.fromList) workbench.link(location.href, true, true);
+    if (tab && !store.settingsOpen) workbench.showDetails(tab);
+    return;
+  }
   activePath = path;
   const cursor = !push && readLink()?.cursor;
   const ordinal = !push && !location.hash && Number(new URL(location.href).searchParams.get('turn'));
   writeLink(cursor, push);
+  // Overlay history belongs to the resolved session, never its predecessor.
+  if (tab && !store.settingsOpen) workbench.showDetails(tab);
   if (cursor || Number.isSafeInteger(ordinal) && ordinal > 0) {
     await locateLinkedMessage(cursor, ordinal, revision);
   }
 }
 
-function activateSession(session, view = 'conversation', push = false) {
+function activateSession(session, view = 'conversation', push = false, tab) {
+  if (!retainsAccess(session, store.status)) throw Error('工作区访问权限已变化，请重新打开会话。');
+  liveRefresh.reset();
   installSnapshot(session);
-  triggerReqId++;
+  const keepEditor = !push && store.activeKey === session.key;
+  if (!keepEditor) closeTriggerMenu();
   store.activeKey = session.key;
-  store.mainTab = 'chat';
+  if (push) store.mainTab = 'chat';
   store.narrowView = view;
-  store.claimedCommand = null;
+  if (!keepEditor) store.claimedCommand = null;
   store.sendPopoverOpen = false;
   store.modelPopoverOpen = false;
   store.permissionsPopoverOpen = false;
   store.pendingModelConfirm = null;
   store.effortModel = null;
   store.queueConfirm = null;
-  store.newSessionDialogOpen = false;
-  store.filterPopoverOpen = false;
-  store.trigger = { open: false, kind: null, query: '', start: 0, end: 0, items: [], index: 0, note: '' };
+  if (push) {
+    store.newSessionDialogOpen = false;
+    store.filterPopoverOpen = false;
+  }
   store.saveActivePointer(session);
   renderAll();
-  void updateSessionLink(session, push);
+  if (!push && store.mainTab !== 'chat' && !store.settingsOpen && !store.newSessionDialogOpen &&
+      !store.filterPopoverOpen && (!workbench.compact || view === 'conversation') && document.activeElement === document.body) {
+    conversationRoot.querySelector('.conversation-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
+  }
+  void updateSessionLink(session, push, tab);
   if (session.mode === 'continue' && canListSessionModels(session)) void loadSessionModels(session.key);
 }
 
 async function selectSession(host, action, request, tab) {
   if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   recovery.select();
+  sessionSettings.retire();
   const gen = ++store.selectionGen;
-  const selection = action === '打开' && watchCatalogSelection(store);
+  const opening = action === '打开';
+  const selection = opening && watchCatalogSelection(store, retireSession);
   store.selectingSession = true;
-  store.settingsOpen = false;
-  store.diagnosticsOpen = false;
+  workbench.resetPanels();
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
-  renderAll();
-  const opening=action==='打开';
-  const signal=opening ? AbortSignal.timeout(150000) : undefined;
-  const slow=opening && setTimeout(()=>{
-    if (gen!==store.selectionGen) return;
-    store.notice={kind:'info',text:'正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…'};
+  // A completed bind should not keep a long-lived timeout signal per click.
+  const controller = opening ? new AbortController() : null;
+  const timeout = opening ? setTimeout(() => controller.abort(), 150_000) : undefined;
+  const slow = opening ? setTimeout(() => {
+    if (gen !== store.selectionGen) return;
+    store.notice = { kind: 'info', text: '正在读取会话历史。长对话或 WSL 目录可能需要更久，请稍候…' };
     renderAll();
-  },4000);
+  }, 4000) : undefined;
   try {
-    const { session } = await request(signal);
+    const result = request(controller?.signal);
+    renderAll({ opening });
+    const { session } = await result;
     if (gen !== store.selectionGen) return;
     if (!session?.key) throw new Error('会话不可用');
     if (selection) selection.restoreDraft(session);
     store.selectingSession = false;
     store.notice = null;
-    activateSession(session, 'conversation', true);
-    if (tab) toggleDiagnostics(tab);
+    activateSession(session, 'conversation', true, tab);
     void fetchCatalog();
     return session;
   } catch (err) {
@@ -557,18 +567,29 @@ async function selectSession(host, action, request, tab) {
       if (gen !== store.selectionGen) return;
     }
     store.selectingSession = false;
-    const timedOut=signal?.aborted || err.code==='timeout';
-    const unknown=err.code==='outcome_unknown';
-    if(opening && (timedOut||unknown)){
-      store.notice={kind:'warn',text:timedOut?'读取会话超时（timeout），可以重试。'
-        :'宿主尚未确认会话是否已打开（outcome_unknown）。可以重试读取。',
-        retry: () => selectSession(host, action, request, tab)};
-    }else{
-      store.notice = { kind: 'error', text: action+'会话失败：'+err.message };
+    // The previously active session may have finished while its refresh was suspended.
+    if (store.activeKey) liveRefresh.request();
+    const timedOut = controller?.signal.aborted || err.code === 'timeout';
+    const unknown = timedOut || ambiguousWrite(err);
+    if (opening && unknown) {
+      store.notice = {
+        kind: 'warn',
+        text: timedOut ? '读取会话超时，可以重试。' : '尚未读到会话内容，可以重试。',
+        retry: () => {
+          if (gen === store.selectionGen) return selectSession(host, action, request, tab);
+        },
+      };
+    } else if (err.created) {
+      uncertainSessionChange(host, '会话已创建，首条消息未发送，草稿已保留。');
+    } else if (unknown) {
+      uncertainSessionChange(host, '暂时无法确认新会话是否已创建。');
+    } else {
+      store.notice = { kind: 'error', text: hostProblem(err.code, err.message) };
     }
     renderAll();
   } finally {
-    if(slow)clearTimeout(slow);
+    clearTimeout(slow);
+    clearTimeout(timeout);
   }
 }
 
@@ -576,24 +597,29 @@ async function updateWorkspaces(input) {
   if (store.status?.connections || store.updatingWorkspaces || store.selectingSession) return;
   store.updatingWorkspaces = true;
   const host = input.host;
+  const instance = store.status?.instance;
   store.workspaceNotice = { host, kind: 'info', text: '正在保存工作区设置…' };
   renderAll();
   try {
     const result = await transport.updateWorkspaces(input);
+    if (instance !== store.status?.instance) return;
     if (typeof result?.deferred !== 'boolean') throw new Error('Missing workspace receipt');
-    if (!result.deferred) await fetchCatalog();
+    if (!result.deferred && store.bindingReady) await catalogPages.refresh();
+    if (instance !== store.status?.instance) return;
     if (input.path && !result.deferred && !store.catalogError) {
       const key = addedWorkspaceKey(input.path, store.catalog?.workspaces);
       if (key) store.newWorkspaceKey = key;
     }
     const text = result.deferred ? '已保存，下次启动工作台时应用。'
-      : store.catalogError ? '设置已保存，目录刷新失败，请重试。'
+      : store.catalogError ? '设置已保存，工作区暂时无法显示。'
       : input.path ? '工作目录已更新。' : '历史导入范围已更新。';
     store.workspaceNotice = { host, kind: 'info', text, saved: true };
   } catch (error) {
+    if (instance !== store.status?.instance) return;
+    if (ambiguousWrite(error) && store.bindingReady && store.sseConnected) await catalogPages.refresh();
+    if (instance !== store.status?.instance) return;
     const text = error.code === 'session_busy' ? '工作台正忙，请稍后重试。'
-      : error.code === 'workspace_unavailable' ? '无法应用设置，请检查目录和接入状态。'
-      : '保存结果尚未确认，请先刷新工作目录。';
+      : ambiguousWrite(error) ? '暂时无法确认设置是否已保存。' : hostProblem(error.code, error.message);
     store.workspaceNotice = { host, kind: 'error', text };
   } finally {
     store.updatingWorkspaces = false;
@@ -603,8 +629,38 @@ async function updateWorkspaces(input) {
 
 function updateConnections(data) {
   if (!data || !store.status) return;
-  store.status.connections = data;
+  checkAccess(recovery.observeAccess({ connections: data }));
   connections.update(data);
+}
+
+function checkAccess(status) {
+  if (status?.instance) accepted.prune(status);
+  let removed = false;
+  for (const [key, session] of store.sessions) {
+    if (retainsAccess(session, status)) continue;
+    retireSession(key);
+    if (key === store.activeKey) removed = true;
+  }
+  if (removed) {
+    liveRefresh.reset();
+    store.forgetActivePointer(store.activeKey);
+    store.selectionGen++;
+    linkRevision++;
+    activePath = null;
+    store.activeKey = null;
+    store.selectingSession = false;
+    store.mainTab = 'chat';
+    store.narrowView = 'list';
+    store.claimedCommand = store.queueConfirm = store.notice = null;
+    closeTriggerMenu();
+    void transport.subscribe(null);
+    const url = new URL(location.href);
+    url.hash = '';
+    url.searchParams.delete('turn');
+    workbench.link(url, false);
+  }
+  catalogPages.checkAccess(status);
+  if (removed) renderAll();
 }
 
 async function changeDirectory(action, id) {
@@ -617,14 +673,22 @@ async function changeDirectory(action, id) {
   store.updatingWorkspaces = true;
   store.workspaceNotice = null;
   renderAll();
+  let saved = false;
   try {
     const result = await transport.connections(action, id);
     if (store.status?.instance !== status.instance) return;
+    saved = true;
     updateConnections(result.connections);
     await recovery.check();
     await fetchCatalog();
     if (store.status?.instance !== status.instance) return;
-    if (store.catalogError) throw new Error('catalog_unavailable');
+    if (store.catalogError) {
+      store.workspaceNotice = { kind: 'info', waitingForList: true, text: '工作区设置已保存，列表暂时无法显示。' };
+      // Retry only the read. A second folder change could prompt again or
+      // remove an unrelated replacement while a connection is recovering.
+      if (store.bindingReady && store.sseConnected && !store.catalogRefreshing) void catalogPages.refresh();
+      return;
+    }
     if (action === 'workspace' && result.workspaceId) {
       const entry = store.catalog?.workspaces?.find(ws => ws.workspaceId === result.workspaceId);
       if (entry) store.newWorkspaceKey = resolveWorkspaceGroupKey(entry.workspaceId, entry.host, store.catalog.workspaces)?.key;
@@ -632,7 +696,10 @@ async function changeDirectory(action, id) {
     }
   } catch (error) {
     if (error.code !== 'cancelled' && store.status?.instance === status.instance) {
-      store.workspaceNotice = { kind: 'error', text: store.catalogError ? '目录刷新失败，请重试。' : hostProblem(error.code, error.message) };
+      store.workspaceNotice = saved
+        ? { kind: 'info', waitingForList: true, text: '工作区设置已保存，列表暂时无法显示。' }
+        : { kind: 'error', text: ambiguousWrite(error) ? '暂时无法确认工作区设置是否已保存。' : hostProblem(error.code, error.message) };
+      if (saved || ambiguousWrite(error)) void recovery.check().then(fetchCatalog);
     }
   } finally {
     store.updatingWorkspaces = false;
@@ -686,6 +753,7 @@ async function startWithFolder(host, text, selectedWorkspace) {
   } finally {
     if (current()) {
       store.selectingSession = false;
+      if (store.activeKey) liveRefresh.request();
       renderAll();
     }
   }
@@ -696,12 +764,13 @@ async function startWithFolder(host, text, selectedWorkspace) {
   const session = await selectSession(host, '新建', async () => {
     const result = await transport.createSession({ host, workspaceId });
     const created = result.session;
-    if (!created?.key || created.host !== host || created.hostRef !== entry.hostRef ||
-        created.workspaceId !== workspaceId || created.mode !== 'continue' || created.running ||
+    const verified = created?.key && created.host === host && created.hostRef === entry.hostRef &&
+      created.workspaceId === workspaceId;
+    if (!verified || created.mode !== 'continue' || created.running ||
         sendMode(created) !== 'start' || store.drafts[created.key] || store.pendingRequests[created.key] ||
         store.selectedFiles[created.key]?.length || store.initialDrafts.get(key) !== text ||
         firstDraftKey(store.status, entry) !== key || !firstMessageTarget(store, entry, workspaceId)) {
-      throw new Error('无法确认发送目标，已保留首条消息。');
+      throw Object.assign(Error('first_message_not_sent'), { created: Boolean(verified) });
     }
     return result;
   });
@@ -718,33 +787,27 @@ function createSession(host, workspaceId) {
 }
 
 function openCatalogSession(item, tab) {
-  return selectSession(item.host, '打开', signal => {
-    if (item.boundKey && (store.sessions.has(item.boundKey) || !item.nativeHandle)) {
-      return transport.getSnapshot(item.boundKey,signal);
-    }
-    if (!item.nativeHandle) throw new Error('缺少会话信息');
-    return transport.bindSession({
-      signal,host: item.host,
-      workspaceId: item.workspaceId,
-      nativeHandle: item.nativeHandle,
-      title: item.title,
-      mode: item.mode,
-    });
-  }, tab);
+  return selectSession(item.host, '打开', createCatalogOpen(store, transport, item), tab);
 }
 
-async function syncActiveSession({ occupancyRetry = false } = {}) {
+async function syncActiveSession({ occupancyRetry = false, fromStream = false, quiet = false } = {}) {
   if (!store.activeKey || !store.bindingReady || store.selectingSession) return null;
   const key = store.activeKey;
   const gen = store.selectionGen;
   try {
     const res = await transport.getSnapshot(key);
     if (gen !== store.selectionGen || store.activeKey !== key) return null;
+    const previous = store.sessions.get(key);
+    const outgoing = store.outgoing.get(key);
+    const notice = store.notice;
     installSnapshot(res.session);
-    // Clear stale volatile changes cache entries on manual sync so restarted sessions report honest availability
-    for (const ck of [...store.changesCache.keys()]) {
-      if (ck.startsWith(`${key}:`)) store.changesCache.delete(ck);
+    readback.update();
+    if (fromStream && outgoing === store.outgoing.get(key) && notice === store.notice &&
+        onlyLiveText(previous, store.sessions.get(key))) {
+      conversationView.renderLive(store);
+      return res.session;
     }
+    if (!fromStream && !quiet) clearChanges(key);
     renderAll();
     if (occupancyRetry) {
       const current = store.sessions.get(key);
@@ -753,11 +816,11 @@ async function syncActiveSession({ occupancyRetry = false } = {}) {
         setNotice(notice.kind, notice.text);
       }
     }
-    return res.session;
+    return store.sessions.get(key) ?? null;
   } catch (err) {
     if (gen !== store.selectionGen || store.activeKey !== key) return null;
     if (err.code === 'stale_binding') { void recovery.open(true); return null; }
-    setNotice('error', `同步失败（${err.code}）：${err.message}`);
+    if (!quiet && !fromStream) setNotice('error', '暂时无法获取最新消息。');
     return null;
   }
 }
@@ -796,7 +859,7 @@ async function handleForkSession() {
     const forked = res?.session;
     if (!forked?.key) throw new Error('分叉未返回新会话');
     if (forked.key === sourceKey) throw new Error('分叉没有产生新会话');
-    if (!forked.forkedFrom) forked.forkedFrom = { title: source.title || '原会话' };
+    if (!forked.forkedFrom) forked.forkedFrom = { title: activeSessionTitle(source, store) };
     if (forked.host !== source.host || forked.hostRef !== source.hostRef || forked.workspaceId !== source.workspaceId) {
       throw new Error('无法确认分叉会话所属的 Agent 和工作区');
     }
@@ -826,8 +889,12 @@ async function handleForkSession() {
     });
     return forked;
   } catch (err) {
-    if (store.activeKey === sourceKey) {
-      setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
+    if (store.activeKey === sourceKey && store.selectionGen === generation) {
+      if (ambiguousWrite(err)) {
+        uncertainSessionChange(source.host, '暂时无法确认是否已分叉。草稿仍在原会话。');
+      } else {
+        setNotice('error', hostProblem(err.code, err.message) + '草稿仍在原会话。');
+      }
     }
     return null;
   } finally {
@@ -863,8 +930,8 @@ async function readOlderHistory(session, request) {
     const res = await transport.getHistoryOlder(key, request);
     const active = current();
     if (!active) return;
-    if (res.cut != null && res.cut !== request.through) throw Error('历史范围已变化，请重新同步');
-    if (res.hasMore && (!res.next || res.next === request.before)) throw Error('历史游标未更新');
+    if (res.cut != null && res.cut !== request.through) throw Object.assign(Error(), { code: 'stale_cursor' });
+    if (res.hasMore && (!res.next || res.next === request.before)) throw Object.assign(Error(), { code: 'stale_cursor' });
     const existingCursors = new Set(active.rows.map(r => r.cursor));
     const older = (res.rows || []).filter((r) => !existingCursors.has(r.cursor));
     active.rows = older.concat(active.rows);
@@ -873,21 +940,19 @@ async function readOlderHistory(session, request) {
     active.next = res.next;
     return true;
   } catch (err) {
-    if (current()) setNotice('error', `加载更早历史失败：${err.message}`);
+    if (!current()) return;
+    if (!request.retried && ['stale_cursor', 'stale_revision', 'conflict'].includes(err.code)) {
+      request.retried = true;
+      await syncActiveSession({ quiet: true });
+      if (current()) return await readOlderHistory(session, request);
+    }
+    if (current()) setNotice('error', '暂时无法加载更早的消息。');
   } finally {
     if (store.loadingHistory === request) {
       store.loadingHistory = null;
       if (store.activeKey === key) renderConversationAndDrawer();
     }
   }
-}
-
-async function ensureBackendCommands(key) {
-  const cached = store.commandCache.get(key);
-  if (cached) return cached;
-  const res = await transport.getCandidates(key, { kind: 'command', query: '' });
-  store.commandCache.set(key, res);
-  return res;
 }
 
 async function runLocalCommand(cmd) {
@@ -904,7 +969,7 @@ async function runLocalCommand(cmd) {
     }
     return createSession(cmd.host, target.workspaceId);
   }
-  if (cmd.id === 'sync') return syncActiveSession();
+  if (cmd.id === 'sync') return syncActiveSession({ quiet: true });
   if (cmd.id === 'clear-draft') {
     if (store.activeKey) store.saveDraft(store.activeKey, '');
     setNotice('info', '已清空当前草稿');
@@ -924,113 +989,54 @@ async function handleSend(options) {
 async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read') return;
-  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend+'（external_locked）');
+  if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend);
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
   const files = store.selectedFiles[session.key] || [];
   const attachments = selectedAttachments(files);
 
-  if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '请等待文件送达完成');
+  if (store.pendingRequests[session.key]) return;
+  if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '正在添加附件，请稍候。');
   if (files.length && (store.claimedCommand || trimmed.startsWith('/'))) {
-    return setNotice('warn', '命令不接受附件，请先取消勾选文件');
+    return setNotice('warn', '命令不能带附件，请先移除附件。');
   }
   try {
     checkAttachments(session, attachments);
   } catch (err) {
-    return setNotice('warn', err.message);
+    return setNotice('warn', attachmentProblem(err));
   }
 
-  // Case 1: Claimed backend command
-  if (store.claimedCommand) {
-    if (session.capabilities?.commands === false) {
-      setNotice('warn', '当前会话不支持宿主命令');
-      return;
-    }
-    const cmd = store.claimedCommand;
-    const reqId = crypto.randomUUID();
-    setNotice('info', `正在执行 /${cmd.id}${trimmed ? ' ' + trimmed : ''}…`);
-    try {
-      const res = await transport.invokeCommand(session.key, {
-        commandId: cmd.id,
-        arguments: trimmed,
-        requestId: reqId,
-      });
-      if (res.status !== 'ok') {
-        setNotice('error', `命令派发被拒绝（${res.code}）：${res.message}`);
-        return;
-      }
-      store.claimedCommand = null;
-      store.saveDraft(session.key, '');
-      setNotice('good', `命令 /${cmd.id} 已受理（状态：${res.result?.receipt?.state || 'accepted'}）`);
-      renderConversationAndDrawer();
-      void syncActiveSession();
-    } catch (err) {
-      setNotice('error', `命令 /${cmd.id} 执行失败（${err.code}）：${err.message}`);
-    }
+  if (!store.claimedCommand && !trimmed) {
+    if (files.length) setNotice('info', '请为附件加一段文字说明。');
     return;
   }
 
-  if (!trimmed) {
-    if (files.length) setNotice('info', '当前宿主需要文字说明。请为附件输入一条消息。');
-    return;
-  }
-
-  // Case 2: Leading slash typed directly
-  if (trimmed.startsWith('/')) {
+  if (store.claimedCommand || trimmed.startsWith('/')) {
     const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-    const cmdName = match?.[1] || '';
-    const cmdArgs = (match?.[2] || '').trim();
-
-    const local = getLocalCommands().find((c) => c.id === cmdName);
+    const id = store.claimedCommand?.id || match?.[1] || '';
+    // Keep the old local command local without advertising a manual recovery step.
+    const local = !store.claimedCommand && (id === 'sync' ? { id } : getLocalCommands().find(cmd => cmd.id === id));
     if (local) {
       store.saveDraft(session.key, '');
       closeTriggerMenu();
-      await runLocalCommand(local);
-      return;
+      return runLocalCommand(local);
     }
-
-    if (session.capabilities?.commands === false) {
-      setNotice('warn', `当前会话不支持宿主命令，已拦截 /${cmdName}，不会发给模型`);
-      return;
-    }
-
-    const cached = await ensureBackendCommands(session.key);
-    if (!cached.supported) {
-      setNotice('warn', `${cached.message}（已拦截 /${cmdName}，未擅自发给模型）`);
-      return;
-    }
-    const found = (cached.candidates || []).find((c) => c.id === cmdName);
-    if (!found) {
-      setNotice('warn', `未知命令 /${cmdName}：不在当前宿主命令列表中，已拦截且不会发给模型。`);
-      return;
-    }
-
-    const reqId = crypto.randomUUID();
-    setNotice('info', `正在执行 /${cmdName}${cmdArgs ? ' ' + cmdArgs : ''}…`);
-    try {
-      const res = await transport.invokeCommand(session.key, {
-        commandId: cmdName,
-        arguments: cmdArgs,
-        requestId: reqId,
-      });
-      if (res.status !== 'ok') {
-        setNotice('error', `命令被拒绝（${res.code}）：${res.message}`);
-        return;
-      }
-      store.saveDraft(session.key, '');
-      closeTriggerMenu();
-      setNotice('good', `命令 /${cmdName} 已受理（状态：${res.result?.receipt?.state || 'accepted'}）`);
-      void syncActiveSession();
-    } catch (err) {
-      setNotice('error', `命令 /${cmdName} 失败（${err.code}）：${err.message}`);
-    }
-    return;
+    return dispatchHostCommand({
+      session, store, transport, id, args: (match?.[2] || '').trim(), notify: setNotice,
+      submit(target, payload) {
+        closeTriggerMenu();
+        return messageRecovery.submitCommand(target, payload);
+      },
+    });
   }
 
-  // Case 3: Paused queue guard & explicit confirmation before sending
+  // Paused queue guard & explicit confirmation before sending
   if (session.queueRevision && !session.running) {
     if (session.queueStatus === 'unknown') {
-      setNotice('warn', '当前无法确认运行时队列状态，请先点击同步刷新会话后再发送。');
+      await syncActiveSession({ quiet: true });
+      if (store.activeKey === session.key && !store.selectingSession && store.sessions.get(session.key)?.queueStatus === 'unknown') {
+        setNotice('warn', '排队消息暂不可用，草稿已保留。');
+      }
       return;
     }
     const qLen = Array.isArray(session.queue) ? session.queue.length : 0;
@@ -1047,36 +1053,26 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     }
   }
 
-  // Case 4: Normal message submit
+  // Normal message submit
   const key = session.key;
   if (store.sending.has(key) || session.mode === 'read') return;
-  if (store.pendingRequests[key]) {
-    setNotice('warn', '上一条消息尚未确认，请先查回执，避免重复发送。');
-    return;
-  }
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
   const mode = sendMode(session, modified);
   if (modified && !mode && session.runningEnterMode === 'steer')
     return setNotice('warn', '当前无法排队。请在任务运行时排队，草稿已保留。');
   if (modified && session.running && !mode) return setNotice('warn', '当前会话不支持插话，草稿已保留。');
-  if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
+  if (!mode) return setNotice('warn', '当前无法发送，草稿已保留。');
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
     cut: session.cut, at: Date.now(), queued: session.running, mode };
-  store.sending.add(key);
-  store.pendingRequests[key] = send;
-  store.savePendingRequests();
-  if (!send.queued) store.outgoing.set(key, send);
-  store.saveDraft(key, '');
-  if (files.length) {
-    store.selectedFiles[key] = [];
-    store.saveFiles();
-  }
-  triggerReqId++;
-  store.trigger.open = false;
+  const submittedScope = accepted.scope(store.status, session);
+  if (!submittedScope) return setNotice('warn', '当前会话暂不可用，草稿已保留。');
+  send.submittedScope = submittedScope;
+  beginSubmission(store, key, send);
+  closeTriggerMenu();
   store.sendPopoverOpen = false;
-  store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
+  store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在发送…', delivery: reqId } : null;
   conversationView.render(store);
   conversationView.scrollToBottom(false);
   // An immediate first send can precede the asynchronous session URL.
@@ -1099,26 +1095,37 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     if (ackRev) payload.acknowledgedQueueRevision = ackRev;
 
     res = await transport.submitMessage(key, payload);
+    if (store.pendingRequests[key] !== send) return;
+    const result = submissionResult(res, send);
+    if (result === 'pending' || result === 'unsent') {
+      throw Object.assign(Error(), { effect: result === 'pending' ? 'unknown' : 'none' });
+    }
+    if (result === 'failed-after-submit') send.executionFailed = true;
   } catch (err) {
+    if (store.pendingRequests[key] !== send) return;
     store.sending.delete(key);
-    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。'+(err.code?'（'+err.code+'）':''));
+    if (uncertainSubmission(err)) {
+      if (store.activeKey === key && !store.selectingSession && store.notice?.delivery === reqId) {
+        store.notice = { kind: 'info', text: '正在确认消息是否送达…', delivery: reqId };
+      }
+      messageRecovery.update();
+      if (store.activeKey === key) renderConversationAndDrawer();
       return;
     }
-    delete store.pendingRequests[key];
-    store.savePendingRequests();
-    restoreRejected(key, send);
-    if (store.activeKey !== key) return;
+    const restored = settleMessage(key, send, 'unsent', submittedScope);
+    if (!restored || store.activeKey !== key || store.selectingSession) return;
     if (err.code === 'external_locked' || err.code === 'session_busy') {
       await syncActiveSession();
       if (store.activeKey !== key) return;
       const current = store.sessions.get(key);
       if (err.code === 'external_locked' || current?.occupancy === 'external_locked') {
         setNotice('warn', externalLockedCopy.blockedSend);
+      } else if (restored === 'separate') {
+        setNotice('warn', '会话正在运行，未发送的消息保留在对话中。');
       } else {
         setNotice('warn', current?.running && sendMode(current)
           ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
-          : '暂时无法连接当前轮次。草稿已保留，请刷新后重试。');
+          : '暂时无法继续会话，草稿已保留。');
       }
       renderAll();
       return;
@@ -1127,7 +1134,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       await syncActiveSession();
       if (store.activeKey !== key) return;
       const refreshed = store.sessions.get(session.key);
-      if (refreshed && refreshed.queueRevision && !refreshed.running && (refreshed.queue?.length || 0) > 0) {
+      if (restored === 'draft' && refreshed?.queueRevision && !refreshed.running && refreshed.queue?.length) {
         store.queueConfirm = {
           sessionKey: refreshed.key,
           text: raw,
@@ -1135,157 +1142,57 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
           queueCount: refreshed.queue.length,
           queueRevision: refreshed.queueRevision,
         };
+        if (!queueConfirmationValid(store)) store.queueConfirm = null;
       }
-      setNotice('warn', '会话已更新，草稿已保留。请查看新消息后再发送。');
+      setNotice('warn', restored === 'separate' ? '会话已更新，未发送的消息保留在对话中。'
+        : '会话已更新，草稿已保留。请查看新消息后再发送。');
       renderAll();
       return;
     }
-    const prefix = files.length ? '文件已送达，宿主未接受附件（取消勾选后可另发文本）。' : '';
-    setNotice('error', `${prefix}发送被拒绝（${err.code}）：${err.message} — 草稿已保留`);
+    const retained = restored === 'separate' ? '原消息保留在对话中' : files.length ? '草稿和附件已保留' : '草稿已保留';
+    if (err.code === 'backpressure') return setNotice('warn', '工作台正忙，' + retained + '。请稍后发送。');
+    setNotice('error', '发送失败，' + retained + '。');
     return;
   }
   store.sending.delete(key);
-  delete store.pendingRequests[key];
-  store.savePendingRequests();
+  if (!settleMessage(key, send, 'submitted', submittedScope)) return;
   const current = store.sessions.get(key);
-  if (res.snapshot) installSnapshot(res.snapshot);
-  else if (current && !send.settled) {
+  if (res.snapshot && sameScope(session, res.snapshot)) installSnapshot(res.snapshot);
+  else if (!res.snapshot && current && !send.settled && !send.executionFailed) {
     current.running = true;
     if (res.activeAttemptId) current.activeAttemptId = res.activeAttemptId;
   }
+  rememberAdmission(key, send, submittedScope, res.activeAttemptId ?? res.result?.receipt?.attempt_id);
+  messageRecovery.update();
   if (store.activeKey === key) {
-    store.notice = send.queued && !res.snapshot ? { kind: 'good', text: '追加消息已受理' } : null;
+    store.notice = send.queued && send.executionFailed ? { kind: 'warn', text: '消息已送达，但执行失败。' } : null;
     renderConversationAndDrawer();
   }
   sidebarView.render(store);
 }
 
-function restoreRejected(key, send) {
-  if (!store.drafts[key]) {
-    store.saveDraft(key, send.text);
-    if (send.files?.length) {
-      store.selectedFiles[key] = [...new Set([...send.files, ...(store.selectedFiles[key] || [])])];
-      store.saveFiles();
-    }
-    if (store.outgoing.get(key) === send) store.outgoing.delete(key);
-  } else {
-    // Never replace newer input with the rejected prompt.
-    send.failed = true;
-    store.outgoing.set(key, send);
-  }
-  sidebarView.render(store);
+function settleMessage(key, send, result, scope) {
+  const editing = result === 'unsent' && (pickerKey === key ||
+    (store.activeKey === key && Boolean(conversationView.getTextarea()?.value)));
+  const outcome = settleSubmission(store, accepted, key, send, result, { scope, editing });
+  if (!outcome && store.activeKey === key && !store.selectingSession) renderAll();
+  else if (result === 'unsent') sidebarView.render(store);
+  return outcome;
 }
 
-async function handleLookupPending() {
-  const key = store.activeKey;
-  const pending = key ? store.pendingRequests[key] : null;
-  if (!key || !pending) return;
-  try {
-    const res = await transport.lookupRequest(key, { requestId: pending.requestId });
-    if (store.pendingRequests[key] !== pending) return;
-    if (!res.lookup?.found || res.lookup.outcome?.effect === 'unknown' || !res.lookup.outcome) {
-      setNotice('warn','尚无确定回执，继续保留草稿并等待核对。');
-      return;
-    }
-    delete store.pendingRequests[key];
-    store.savePendingRequests();
-    if (res.lookup?.found) {
-      const failed = ['failed', 'rejected'].includes(res.lookup.outcome?.state);
-      if (failed) restoreRejected(key, pending);
-      else if (!pending.queued && pending.cut) store.outgoing.set(key, pending);
-      installSnapshot(res.snapshot);
-      if (store.activeKey !== key) return;
-      setNotice(failed ? 'error' : 'good', `已找回原请求回执（状态：${res.lookup.outcome?.state || 'unknown'}，未重复发送）`);
-    } else {
-      installSnapshot(res.snapshot);
-      if (!hasUserEcho(res.snapshot.rows || [], pending)) restoreRejected(key, pending);
-      if (store.activeKey !== key) return;
-      setNotice('warn', '暂未找到回执，请核对会话记录后再决定是否重发。');
-    }
-    renderAll();
-  } catch (err) {
-    if (store.activeKey === key) setNotice('error', `查询回执失败（${err.code}）：${err.message}`);
-  }
-}
+const sessionControls = createSessionControls({
+  store, transport, install: installSnapshot, render: renderAll, notify: setNotice,
+  sync: async (key, signal) => (await transport.getSnapshot(key, signal)).session,
+});
 
-async function handleCancel() {
-  const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session) return;
-  const key = session.key;
-  store.cancelling.add(key);
-  store.queueConfirm = null;
-  const pending = { kind: 'warn', text: '正在停止当前生成…', cancelTarget: {
-    key, cut: session.cut, viewId: session.viewId, turnId: session.controls?.turn_id, attemptId: session.activeAttemptId,
-  } };
-  store.notice = pending;
-  renderConversationAndDrawer();
-  try {
-    const res = await transport.cancelTurn(key, { attemptId: session.activeAttemptId });
-    if (res.snapshot) installSnapshot(res.snapshot);
-    if (store.activeKey !== key || store.notice !== pending) return;
-    const receipt = res.result?.receipt;
-    if ((receipt?.attempt_id && receipt.attempt_id !== pending.cancelTarget.attemptId) ||
-        (receipt?.turn_id && pending.cancelTarget.turnId && receipt.turn_id !== pending.cancelTarget.turnId)) {
-      pending.text = '停止回执与当前轮次不符，请核对执行记录。';
-    } else if (receipt?.state === 'accepted') pending.text = '停止请求已受理，等待结算';
-    else if (res.status === 'cancelled' || receipt?.state === 'completed') {
-      const qLen = res.snapshot?.queue?.length || 0;
-      const queueNote = qLen > 0 ? `；队列仍保留 ${qLen} 条待处理消息` : '';
-      setNotice('good', `已停止本轮生成${queueNote}`);
-    } else if (res.status === 'already_settled') {
-      setNotice('info', res.message || '当前轮已自然结束');
-    } else if (res.status === 'target_changed') {
-      setNotice('warn', res.message || '目标轮次已变化');
-    } else if (res.status === 'outcome_unknown' || receipt?.state === 'outcome_unknown') {
-      pending.text = '尚未收到宿主中止确认';
-    }
-  } catch (err) {
-    if (store.activeKey !== key || store.notice !== pending) return;
-    if (!err.code || ['http_error','outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      pending.text = '尚未收到宿主中止确认，请核对执行记录。';
-    } else setNotice('error', `停止失败（${err.code}）：${err.message}`);
-  } finally {
-    store.cancelling.delete(key);
-    renderAll();
-  }
-}
+const interactionReplies = createInteractionReplies({
+  store, transport, install: installSnapshot, render: renderAll, sync: () => syncActiveSession({ quiet: true }),
+});
 
-async function handleQueueAction(key, action, itemId) {
-  try {
-    const res = await transport.updateQueue(key, { action, itemId, requestId:crypto.randomUUID(), queueRevision:store.sessions.get(key)?.queueRevision });
-    installSnapshot(res.snapshot);
-    if (store.activeKey === key) {
-      store.notice = null;
-      renderAll();
-    }
-  } catch (err) {
-    setNotice('error', `队列操作失败（${err.code}）：${err.message}`);
-  }
-}
-
-async function handleRespondInteraction(key, item, payload, triggerBtn) {
+function handleRespondInteraction(key, item, payload, triggerBtn) {
   const card = triggerBtn?.closest?.('.interaction-card');
-  if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-  try {
-    const res = await transport.respondInteraction(key, {
-      requestId:crypto.randomUUID(), interactionId: item.interaction_id,
-      revision: item.revision,
-      ...payload,
-    });
-    store.answeredInteractions.add(item.interaction_id);
-    installSnapshot(res.snapshot);
-    if (store.activeKey === key) store.notice = { kind: 'good', text: '答复已提交' };
-    renderAll();
-  } catch (err) {
-    if (err.code === 'interaction_expired') {
-      store.answeredInteractions.add(item.interaction_id);
-      setNotice('warn', '该请求已处理、已在原生窗口回答或已过期');
-      void syncActiveSession();
-    } else {
-      if (card) card.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-      if (store.activeKey === key) setNotice('error', `答复失败${err.code ? '（' + err.code + '）' : ''}：${err.message}`);
-    }
-  }
+  if (!card?.isConnected || card.inert) return;
+  void interactionReplies.respond(key, item, payload);
 }
 
 function focusModelChoice(model, effort) {
@@ -1319,232 +1226,15 @@ function cancelModelConfirmation() {
   if (choice) focusModelChoice(choice.model, choice.effort);
 }
 
-const changingModels = new Set();
-async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort, current }) {
-  if (changingModels.has(key) || store.activeKey !== key) return;
-  closeAllPopovers();
-  if (current && !effort) return;
-  const session = store.sessions.get(key);
-  if (!session || !store.bindingReady || store.selectingSession) return;
-  const generation = store.selectionGen;
-  const { canSwitch, canSetEffort } = modelPickerState(session);
-  if ((!current && !canSwitch) || (effort && !canSetEffort)) {
-    setNotice('warn', '当前会话无法调整此设置，请同步后再查看。');
-    return;
-  }
-  const notify = (kind, text) => {
-    if (store.activeKey === key) setNotice(kind, text);
-  };
-  changingModels.add(key);
-  let switched = false;
-  try {
-    if (!current) {
-      const res = await transport.selectModel(key, {
-        model: { provider: model.provider_id || model.provider, model_id: model.model_id },
-        scope: scopeEffect, requestId: crypto.randomUUID(), confirm: true,
-      });
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (res.snapshot) installSnapshot(res.snapshot);
-      const confirmed = res.snapshot ?? await syncActiveSession();
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (res.result?.receipt?.state === 'accepted') {
-        notify('info', effort ? '模型将在下次发送时生效，生效后请再选择思考等级。' : '模型将在下次发送时生效。');
-        return;
-      }
-      if (!sameModel(confirmed?.model, model)) {
-        notify('warn', '模型切换结果待确认，请同步会话查看。');
-        return;
-      }
-      switched = true;
-    }
-    if (effort) {
-      // Only update reasoning on the confirmed model. Some hosts defer
-      // model changes until the next turn or return a stale snapshot.
-      const target = store.sessions.get(key);
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (!sameModel(target?.model, model) || !modelPickerState(target).canSetEffort) {
-        notify('warn', '当前未能确认目标模型或调档权限，思考等级未更改。');
-        return;
-      }
-      const res = await transport.control(key, 'reasoning', {
-        action: 'select', model: { provider: model.provider_id || model.provider, model_id: model.model_id },
-        confirm: true, effort,
-      });
-      if (res.snapshot) installSnapshot(res.snapshot);
-      if (res.result?.receipt?.state === 'accepted') {
-        notify('info', '思考等级将在下次发送时生效。');
-        return;
-      }
-    }
-    notify(null, '');
-  } catch (err) {
-    const action = switched ? '模型已切换，思考等级设置' : current ? '思考等级设置' : '模型切换';
-    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      notify('warn', action + '结果待确认，请同步会话查看。');
-    } else {
-      notify('error', action + '失败，' + err.message);
-    }
-  } finally {
-    changingModels.delete(key);
-    if (store.activeKey === key) renderAll();
-  }
-}
-
-async function handleSelectPermission(key, permItem) {
-  const ses = store.sessions.get(key);
-  const perm = store.permissionsCatalog.get(key)?.data || ses?.permissions;
-  if (ses?.running || ses?.mode === "read" || !perm || perm.live !== true || permItem.selectable !== true) {
-    setNotice('warn', '当前权限预设不可在线切换');
-    return;
-  }
-  store.permissionsPopoverOpen = false;
-  conversationView.render(store);
-  setNotice('info', `正在切换权限预设为 ${permItem.label || permItem.id}…`);
-  try {
-    const res = await transport.selectPermission(key, {
-      id: permItem.id,
-      requestId: crypto.randomUUID(),
-      confirm: true,
-    });
-    if (res.snapshot) {
-      installSnapshot(res.snapshot);
-      if (res.snapshot.permissions) {
-        store.permissionsCatalog.set(key, {
-          loaded: true,
-          loading: false,
-          data: res.snapshot.permissions,
-          error: '',
-        });
-      }
-    }
-    if (res.result.receipt?.state === 'accepted') setNotice('info','权限设置待下次发送生效');
-    else setNotice('good', `权限预设已切换为 ${permItem.label || permItem.id}（仅当前会话生效）`);
-    renderAll();
-  } catch (err) {
-    setNotice('error', `切换权限预设失败（${err.code}）：${err.message}`);
-  }
-}
-
-// --- @ and / Trigger Menu (Capability-Gated for R3) ---
-async function updateTriggerMenu(text, cursorPos) {
-  const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session || store.claimedCommand || session.mode === 'read') return closeTriggerMenu();
-
-  const pos = cursorPos ?? text.length;
-  const before = text.slice(0, pos);
-
-  if (/^\/[^\s]*$/.test(before)) {
-    const query = before.slice(1).toLowerCase();
-    const myReq = ++triggerReqId;
-    const localItems = getLocalCommands()
-      .filter((c) => c.id.includes(query))
-      .map((c) => ({ group: 'local', id: c.id, label: c.label, description: c.description, host: c.host }));
-
-    let backendItems = [];
-    let note = '';
-
-    if (session.capabilities?.commands === false) {
-      note = '当前会话仅提供本地命令';
-    } else {
-      try {
-        const res = await transport.getCandidates(session.key, { kind: 'command', query });
-        if (myReq !== triggerReqId) return;
-        if (!res.supported) {
-          note = res.message || '当前宿主未暴露后端命令候选。';
-        } else {
-          backendItems = (res.candidates || []).map((c) => ({
-            group: 'backend',
-            id: c.id,
-            label: '/' + (c.label || c.id),
-            description: c.description || '宿主命令',
-          }));
-          if (!backendItems.length) {
-            note = '当前宿主无匹配的扩展命令。';
-          }
-        }
-      } catch (err) {
-        if (myReq !== triggerReqId) return;
-        note = `查询宿主命令失败：${err.message}`;
-      }
-    }
-
-    store.trigger = {
-      open: true,
-      kind: 'slash',
-      query,
-      start: 0,
-      end: pos,
-      items: [...backendItems, ...localItems],
-      index: 0,
-      note,
-    };
-    conversationView.renderTrigger(store);
-    return;
-  }
-
-  const atMatch = /(^|\s)@([^\s]*)$/.exec(before);
-  if (atMatch) {
-    const query = atMatch[2] || '';
-    const start = pos - query.length - 1;
-    const myReq = ++triggerReqId;
-    let items = [];
-    let note = '';
-
-    if (session.capabilities?.files === false) {
-      note = '当前会话不支持 @ 文件候选';
-    } else {
-      try {
-        const calls = [transport.getCandidates(session.key, { kind: 'file', query })];
-        if (session.capabilities.candidateKinds.includes('session')) {
-          calls.push(transport.getCandidates(session.key, { kind: 'session', query }));
-        }
-        const [fileRes, sesRes] = await Promise.all(calls);
-        if (myReq !== triggerReqId) return;
-        if (!fileRes.supported) {
-          note = fileRes.message || '当前宿主未暴露 @ 候选接口，可直接输入工作区相对路径。';
-        } else {
-          items = [
-            ...(fileRes.candidates || []).map((c) => ({
-              group: 'file',
-              id: c.id,
-              label: '@' + (c.label || c.id),
-              description: '工作区文件',
-            })),
-            ...(sesRes?.candidates || []).map((c) => ({
-              group: 'session',
-              id: c.id,
-              label: '@' + (c.label || c.id),
-              description: '工作区会话',
-            })),
-          ];
-          if (!items.length) note = '未匹配到工作区文件。';
-        }
-      } catch (err) {
-        if (myReq !== triggerReqId) return;
-        note = `查询 @ 候选失败：${err.message}`;
-      }
-    }
-
-    store.trigger = {
-      open: true,
-      kind: 'at',
-      query,
-      start,
-      end: pos,
-      items,
-      index: 0,
-      note,
-    };
-    conversationView.renderTrigger(store);
-    return;
-  }
-
-  closeTriggerMenu();
-}
+const sessionSettings = createSessionSettings({
+  store, transport, install: installSnapshot, render: renderAll, notify: setNotice, closeMenus: closeAllPopovers,
+});
+const { confirmSelectModel, handleSelectPermission } = sessionSettings;
 
 function pickTriggerItem(item) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session) return;
+  if (!session || !store.bindingReady || store.selectingSession || !store.trigger.open ||
+      !store.trigger.items.includes(item)) return;
 
   if (store.trigger.kind === 'slash') {
     if (item.group === 'local') {
@@ -1554,10 +1244,11 @@ function pickTriggerItem(item) {
       void runLocalCommand(item);
       return;
     }
+    store.queueConfirm = null;
     store.claimedCommand = { id: item.id, description: item.description };
-    store.saveDraft(session.key, '');
+    store.saveDraft(session.key, commandPrefix(store.claimedCommand));
     closeTriggerMenu();
-    setNotice('info', `已选中宿主命令 /${item.id}（${item.description}），可输入参数后按 Enter 执行`);
+    conversationView.render(store);
     conversationView.focusComposer();
     return;
   }
@@ -1593,36 +1284,44 @@ function selectedAttachments(ids) {
 
 function toggleAttachment(key, resourceId, attach) {
   if (!key || store.selectingSession) return;
+  if (key === store.activeKey) clearSuccess();
   const current = store.selectedFiles[key] || [];
   const next = attach ? [...new Set([...current, resourceId])] : current.filter(id => id !== resourceId);
   try {
     if (attach) checkAttachments(store.sessions.get(key), selectedAttachments(next));
     store.selectedFiles[key] = next;
+    if (store.queueConfirm?.sessionKey === key) store.queueConfirm = null;
     store.saveFiles();
     store.deliveryStatus = '';
   } catch (err) {
-    store.deliveryStatus = err.message;
+    store.deliveryStatus = attachmentProblem(err);
   }
   renderAll();
 }
 
 async function handleFilesPicked(files, key) {
+  if (key && key === store.activeKey) {
+    clearSuccess();
+    store.queueConfirm = null;
+  }
   const instance = store.status?.instance;
   const session = key ? store.sessions.get(key) : null;
   const report = (kind, text) => {
     store.deliveryStatus = text;
-    if (key && store.activeKey === key && !store.selectingSession) setNotice(kind, text);
+    if (key && store.activeKey === key && !store.selectingSession && kind === 'error') setNotice(kind, text);
     if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
   };
   store.uploading = true;
   store.uploadKey = key;
   filePicker.disabled = true;
+  let step = 'read';
   renderAll();
   try {
-    if (key && !session) throw Error('会话已失效，请重新打开会话');
+    if (key && !session) throw new AttachmentError('会话已失效，请重新打开会话。');
     await preflightFiles(files, session, selectedAttachments(store.selectedFiles[key] || []));
     for (const file of files) {
-      report('info', `正在送达 ${file.name}…`);
+      step = 'read';
+      report('info', `正在添加 ${file.name}…`);
       const bytes = new Uint8Array(await file.arrayBuffer());
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       const sha256 = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -1631,8 +1330,9 @@ async function handleFilesPicked(files, key) {
         blocks.push(btoa(String.fromCharCode(...bytes.subarray(n, n + 24576))));
       }
       if (!store.sseConnected || !gatewayReady(store.status) || store.status.instance !== instance) {
-        throw Error('本机服务已断开或重启，请重新选择文件。');
+        throw new AttachmentError('连接已中断，请在恢复后重新选择文件。');
       }
+      step = 'upload';
       const meta = await transport.deliverFile({
         name: file.name,
         transfer_id: crypto.randomUUID(),
@@ -1640,13 +1340,13 @@ async function handleFilesPicked(files, key) {
         data: blocks.join(''),
       });
       if (!store.sseConnected || store.status?.instance !== instance) {
-        throw Error('本机服务已变更，请重新选择文件。');
+        throw new AttachmentError('连接已更改，请重新选择文件。');
       }
       if (!meta.resource_id || meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) {
-        throw Error('文件交付校验失败');
+        throw new AttachmentError('文件内容不完整，未添加到会话。');
       }
       mediaReader.remember(meta, bytes);
-      store.inbox.unshift(meta);
+      store.inbox = [meta, ...store.inbox.filter(file => file.resource_id !== meta.resource_id)];
       if (key) {
         const cur = store.selectedFiles[key] || [];
         if (!cur.includes(meta.resource_id)) {
@@ -1655,17 +1355,17 @@ async function handleFilesPicked(files, key) {
             checkAttachments(store.sessions.get(key), [...selectedAttachments(cur), meta]);
           } catch (err) {
             store.saveFiles();
-            throw Error(`${file.name} 已送达收发箱，未附加到会话。${err.message}`);
+            throw new AttachmentError(`${file.name} 已存入收发箱，未附加到会话。${attachmentProblem(err)}`);
           }
           store.selectedFiles[key] = [...cur, meta.resource_id];
         }
       }
       store.saveFiles();
-      report('good', key ? `已附加 ${file.name}` : `${file.name} 已送达收发箱`);
-      renderAll();
+      store.deliveryStatus = '';
+      if (file !== files.at(-1)) renderConversationAndDrawer();
     }
   } catch (err) {
-    report('error', err.message);
+    report('error', attachmentProblem(err, step));
   } finally {
     store.uploading = false;
     store.uploadKey = null;
@@ -1679,18 +1379,18 @@ async function handleSaveFileCopy(resourceId) {
   try {
     const result = await transport.saveFileCopy({ resource_id: resourceId });
     store.deliveryStatus = `已另存到 ${result.directory}/${result.name}`;
-    setNotice('good', store.deliveryStatus);
+    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('good', store.deliveryStatus);
   } catch (err) {
-    store.deliveryStatus = err.message;
-    setNotice('error', `另存失败：${err.message}`);
+    store.deliveryStatus = attachmentProblem(err, 'save');
+    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('error', store.deliveryStatus);
   }
   diagnosticsDrawer.render(store);
 }
 
 // --- View Wiring ---
 const settingsActions = {
-  onConnections: () => connectionView.open(),
-  onAdapterUpdates: () => connectionView.open(false, true),
+  onConnections: opener => workbench.openSettings(
+    store.newSessionDialogOpen ? document.getElementById('new-session-btn') : opener, 'agents'),
   onThemeChange: pref => {
     store.theme = setThemePreference(pref);
     renderSidebarAndDrawer();
@@ -1698,7 +1398,9 @@ const settingsActions = {
 };
 const settingsView = createSettingsView(settingsRoot, {
   ...settingsActions,
-  onBack: toggleSettings,
+  connectionView,
+  onBack: options => workbench.backSettings(options),
+  onSettingsNavigate: () => workbench.onSettingsNavigate(),
   onDiagnostics: toggleDiagnostics,
   onDirectory: changeDirectory,
   onShutdown: async () => {
@@ -1706,29 +1408,23 @@ const settingsView = createSettingsView(settingsRoot, {
     try {
       await transport.shutdown();
       showShutdown();
-    } catch { setNotice('error', '退出失败，请检查本机服务。'); }
+    } catch { return '退出失败，请检查本机服务后重试。'; }
   },
 });
 
 const sidebarView = createSidebarView(sidebarRoot, {
   ...settingsActions,
-  onOpenSettings: () => {
-    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
-    else settingsRoot.querySelector('.settings-back')?.focus({ preventScroll: true });
-  },
+  onOpenSettings: () => workbench.openSettings(document.getElementById('quick-settings-btn')),
   onSettingsDiagnostics: () => {
-    if (!store.settingsOpen || store.diagnosticsOpen) toggleSettings();
+    workbench.openSettings(document.getElementById('quick-settings-btn'));
     toggleDiagnostics('overview', 'sidebar-diag-btn');
   },
+  onToggleSidebar: () => workbench.toggleSidebar(),
   onReturnFocus: restoreWorkbenchFocus,
   onSelectSession: (item, tab) => void openCatalogSession(item, tab),
-  onSyncSession: () => {
-    store.settingsOpen = false;
-    store.diagnosticsOpen = false;
-    store.narrowView = 'conversation';
-    store.saveActivePointer(store.sessions.get(store.activeKey));
-    renderAll();
-    void syncActiveSession();
+  onShowCurrent: () => {
+    workbench.showCurrent();
+    liveRefresh.request();
   },
   onWorkspaces: updateWorkspaces,
   onDirectory: changeDirectory,
@@ -1741,10 +1437,10 @@ const sidebarView = createSidebarView(sidebarRoot, {
     closeTriggerMenu();
     if (!store.activeKey && !store.catalog?.workspaces?.length && !store.catalogError) {
       closeAllPopovers();
-      store.settingsOpen = false;
-      store.diagnosticsOpen = false;
+      workbench.resetPanels();
       store.narrowView = 'conversation';
       renderAll();
+      if (workbench.compact) workbench.link(location.href, true, true);
       conversationRoot.querySelector('.start-composer:not([hidden]) .start-input')?.focus({ preventScroll: true });
       return;
     }
@@ -1766,30 +1462,29 @@ const sidebarView = createSidebarView(sidebarRoot, {
     if (store.collapsedGroups.has(groupId)) store.collapsedGroups.delete(groupId);
     else store.collapsedGroups.add(groupId);
   },
-  onLoadMore: (hostKey, nextToken) => void loadMoreCatalog(hostKey, nextToken),
-  onToggleSettings: toggleSettings,
+  onLoadMore: (hostKey, nextToken) => void catalogPages.more(hostKey, nextToken),
+  onToggleSettings: event => workbench.openSettings(event.currentTarget),
   onToggleDiagnostics: toggleDiagnostics,
 });
 
 const conversationView = createConversationView(conversationRoot, {
+  readback,
+  onOpenModes: modePicker.open,
   onConnections: settingsActions.onConnections,
-  onBackToList: () => {
-    store.narrowView = 'list';
-    if (store.diagnosticsOpen) {
-      store.settingsOpen = false;
-      closeDiagnostics();
-    } else {
-      visibility();
-      showView();
-    }
-    store.saveActivePointer(store.sessions.get(store.activeKey));
-  },
+  onBackToList: () => workbench.showList(),
+  onOpenSettings: () => workbench.openSettings(document.getElementById('chat-more-btn')),
   onWorkspaces: updateWorkspaces,
   onDirectory: changeDirectory,
   onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
-  onSyncSession: () => void syncActiveSession(),
+  sessionControls,
+  onDismissAdmission(key, requestId) {
+    if (store.activeKey !== key || store.selectingSession || !dismissSubmission(store, accepted, key, requestId)) return;
+    const focused = document.activeElement?.matches('.admission-actions button:focus-visible');
+    renderConversationAndDrawer();
+    if (focused) document.getElementById('chat-more-btn')?.focus({ preventScroll: true });
+  },
   onRetryOccupied: () => void syncActiveSession({ occupancyRetry: true }),
   onForkSession: () => void handleForkSession(),
   onMainTab: selectMainTab,
@@ -1800,44 +1495,61 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onLoadOlder: () => void loadOlderHistory(),
   onToggleDiagnostics: toggleDiagnostics,
+  onToggleWorkPanel: () => workbench.toggleWork(),
   onToggleGroupSteps: (groupKey, shouldExpand) => {
     store.expandedGroups.set(groupKey, shouldExpand);
-    conversationView.render(store);
   },
   onToggleStep: (stepKey, shouldExpand) => {
     store.expandedSteps.set(stepKey, shouldExpand);
-    conversationView.render(store);
   },
-  onFetchChangesSummary: (sessionKey, seq) => void fetchChangesSummary(sessionKey, seq),
+  onFetchChangesSummary: (sessionKey, seq) => void changes.loadSummary(sessionKey, seq),
   onToggleChangesCard: (changeKey, shouldOpen) => {
     store.expandedChanges.set(changeKey, shouldOpen);
-    conversationView.render(store);
   },
-  onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void toggleChangeFileDiff(sessionKey, seq, index, shouldOpen),
-  onQueueAction: (key, action, itemId) => void handleQueueAction(key, action, itemId),
+  onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void changes.toggleDiff(sessionKey, seq, index, shouldOpen),
+  onQueueAction: sessionControls.queue,
   onConfirmQueueSend: () => {
     const qc = store.queueConfirm;
-    if (!qc) return;
+    if (!queueConfirmationValid(store)) {
+      store.queueConfirm = null;
+      setNotice('warn', '草稿或队列已变化，请核对后重新发送。');
+      return;
+    }
     void handleSend({ confirmedQueue: true, queueRevision: qc.queueRevision });
   },
   onCancelQueueSend: () => {
     store.queueConfirm = null;
     conversationView.render(store);
   },
-  onRespondInteraction: (key, item, payload, btn) => void handleRespondInteraction(key, item, payload, btn),
+  interactionReplies,
+  onRespondInteraction: handleRespondInteraction,
   onInputDraft: (val, cursorPos) => {
     if (!store.activeKey) return;
+    clearSuccess();
     const hadDraft = Boolean(store.drafts[store.activeKey]?.trim());
-    store.saveDraft(store.activeKey, val);
+    const draft = commandPrefix(store.claimedCommand) + val;
+    store.saveDraft(store.activeKey, draft, { typing: true });
+    if (store.queueConfirm) {
+      store.queueConfirm = null;
+      conversationView.render(store);
+    }
     void updateTriggerMenu(val, cursorPos);
-    if (hadDraft !== Boolean(val.trim())) sidebarView.render(store);
+    if (hadDraft !== Boolean(draft.trim())) sidebarView.render(store);
   },
   onCursorMove: (cursorPos) => {
     if (!store.activeKey) return;
     void updateTriggerMenu(store.drafts[store.activeKey] ?? '', cursorPos);
   },
   onComposerKeyDown: (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Tab' && e.shiftKey) {
+      closeTriggerMenu();
+      return;
+    }
+    if (candidates.pending && ['Enter', 'Tab'].includes(e.key) && !e.shiftKey) {
+      e.preventDefault();
+      return;
+    }
     if (store.trigger.open && store.trigger.items.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1851,7 +1563,7 @@ const conversationView = createConversationView(conversationRoot, {
         conversationView.renderTrigger(store);
         return;
       }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
+      if (!e.shiftKey && (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey))) {
         e.preventDefault();
         pickTriggerItem(store.trigger.items[store.trigger.index]);
         return;
@@ -1862,7 +1574,8 @@ const conversationView = createConversationView(conversationRoot, {
         return;
       }
     }
-    if (e.key === 'Escape' && store.trigger.open) {
+    if (e.key === 'Escape' && (store.trigger.open || candidates.pending)) {
+      e.preventDefault();
       closeTriggerMenu();
       return;
     }
@@ -1872,23 +1585,21 @@ const conversationView = createConversationView(conversationRoot, {
     }
   },
   onPickTrigger: (item) => pickTriggerItem(item),
+  onDismissCandidates: closeTriggerMenu,
   onSend: (modified = false) => void handleSend({ modified }),
   onToggleSendPopover: () => togglePopover('sendPopoverOpen'),
-  onCancel: () => void handleCancel(),
-  onControl: async (key, op, body) => {
-    try {
-      const result = await transport.control(key, op, body);
-      if (result.snapshot) installSnapshot(result.snapshot);
-      if (store.activeKey === key) renderAll();
-    } catch (err) { setNotice('warn', err.code || '请重新检查会话'); }
-  },
-  onLookupPending: () => void handleLookupPending(),
+  onCancel: sessionControls.cancel,
+  onControl: sessionControls.control,
   mediaReader,
   onPickFiles: () => pickFiles(store.activeKey),
   onToggleFileAttachment: toggleAttachment,
   onClearClaimedCommand: () => {
+    const key = store.activeKey;
+    store.saveDraft(key, conversationView.getTextarea()?.value ?? '');
     store.claimedCommand = null;
+    if (store.notice?.kind === 'info') store.notice = null;
     conversationView.render(store);
+    sidebarView.render(store);
   },
   onMoreModels: (key,page) => void loadSessionModels(key,true,page),
   onSwitchModel: key => {
@@ -1905,7 +1616,7 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onShowEfforts: showEfforts,
   onRequestSelectModel: (sessionKey, model, scopeEffect, effort, current) => {
-    const choice = { sessionKey, model, scopeEffect, effort, current };
+    const choice = { sessionKey, model, scopeEffect, effort, current, expected: store.sessions.get(sessionKey) };
     const reasoningScope = store.sessions.get(sessionKey)?.capabilities?.operations?.['reasoning.select']?.scopes?.[0];
     if ((!current && scopeEffect === 'session_and_host_default') ||
         (effort && reasoningScope === 'session_and_host_default')) {
@@ -1927,49 +1638,80 @@ const conversationView = createConversationView(conversationRoot, {
 });
 
 const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
-  onClose: closeDiagnostics,
-  onSelectTab: (tab) => {
-    store.diagnosticsTab = tab;
-    diagnosticsDrawer.render(store);
-  },
+  onClose: () => workbench.closeDiagnostics(),
+  onToggleWorkPanel: () => workbench.toggleWork(),
+  onSelectTab: tab => workbench.onSelectTab(tab),
+  onLocate: target => workbench.locate(target),
   onPickFiles: () => pickFiles(null),
   onToggleFileAttachment: toggleAttachment,
   onSaveFileCopy: (resourceId) => handleSaveFileCopy(resourceId),
 });
 
+function dismissOutsideCandidates(event) {
+  if ((store.trigger.open || candidates.pending) &&
+      !event.target.closest('#composer-input, #composer-candidates')) closeTriggerMenu();
+}
+document.addEventListener('pointerdown', dismissOutsideCandidates, true);
+document.addEventListener('focusin', dismissOutsideCandidates);
 document.addEventListener('click', event => {
   if (!event.target.closest('.agent-dialog')) closeAllPopovers();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented || e.isComposing || document.querySelector('.agent-dialog[open]')) return;
-  if (e.key === 'Escape' && document.querySelector('#quick-settings:popover-open')) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
+function dismissTransient() {
+  const popover = document.querySelector(':popover-open');
+  if (popover) {
+    const opener = [...document.querySelectorAll('[popovertarget]')].find(button =>
+      button.popoverTargetElement === popover || button.getAttribute('popovertarget') === popover.id);
+    popover.hidePopover();
+    opener?.focus({ preventScroll: true });
+    return true;
+  }
+  const topDialog = document.querySelector('.media-dialog[open], .agent-dialog[open]');
+  if (!topDialog && sidebarView.goBack()) return true;
+  const dialog = topDialog || document.querySelector('dialog[open]');
+  if (dialog) {
+    if (dialog.requestClose) dialog.requestClose();
+    else if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+    return true;
+  }
+  if (conversationView.backFromLauncher()) return true;
+  if (store.trigger.open || candidates.pending) closeTriggerMenu();
+  else if (store.pendingModelConfirm) cancelModelConfirmation();
+  else if (store.modelPopoverOpen && store.effortModel) showEfforts(null);
+  else {
+    const trigger = store.modelPopoverOpen ? 'model-selector-btn'
+      : store.permissionsPopoverOpen ? 'permissions-selector-btn'
+      : store.sendPopoverOpen ? 'send-options-btn' : null;
+    if (!trigger) return false;
     closeAllPopovers();
-    sidebarView.toggleSearch(true);
-    return;
+    document.getElementById(trigger)?.focus({ preventScroll: true });
   }
-  if (e.key === 'Escape') {
-    if (store.pendingModelConfirm) {
-      cancelModelConfirmation();
-    } else if (store.modelPopoverOpen && store.effortModel) {
-      showEfforts(null);
-    } else {
-      const returnFocus = store.filterPopoverOpen ? '#sidebar-filter-btn'
-        : store.modelPopoverOpen ? '#model-selector-btn'
-        : store.permissionsPopoverOpen ? '#permissions-selector-btn'
-        : store.sendPopoverOpen ? '#send-options-btn' : null;
-      closeAllPopovers();
-      if (returnFocus) document.querySelector(returnFocus)?.focus({ preventScroll: true });
-      else if (store.diagnosticsOpen) closeDiagnostics();
-      else if (store.settingsOpen) toggleSettings();
-      else if (store.mainTab !== 'chat' && store.activeKey && (!narrow.matches || store.narrowView === 'conversation')) {
-        selectMainTab('chat');
-      }
-    }
-  }
+  return true;
+}
+
+function leaveSelection() {
+  if (!store.selectingSession) return;
+  // Invalidate only the pending selection. Already-submitted turns and their
+  // receipts remain tied to the session that initiated them.
+  store.selectionGen++;
+  store.selectingSession = false;
+  store.notice = null;
+  if (store.activeKey) liveRefresh.request();
+}
+
+const workbench = createWorkbench({
+  root: shellRoot, store, settings: settingsView, conversation: conversationView,
+  providers: [workspaceFilesProvider(transport)],
+  sidebar: sidebarView, diagnostics: diagnosticsDrawer, render: renderAll,
+  closeMenus: () => {
+    document.querySelectorAll(':popover-open').forEach(panel => panel.hidePopover());
+    closeAllPopovers();
+    closeTriggerMenu();
+  },
+  visibility, followLink, dismissTransient, leaveSelection,
+  updateTasks: backgroundTasks.update,
 });
 
+filePicker.addEventListener('cancel', () => { pickerKey = undefined; });
 filePicker.addEventListener('change', (event) => {
   const key = pickerKey === undefined ? store.activeKey : pickerKey;
   pickerKey = undefined;
@@ -1978,25 +1720,35 @@ filePicker.addEventListener('change', (event) => {
 
 // --- SSE Event Stream via Thin Transport ---
 const recovery = createSessionRecovery({
-  store, transport, applyCatalog, activate: activateSession, render: renderAll, readLink,
+  store, transport, applyCatalog: catalogPages.replace, activate: activateSession, render: renderAll, readLink,
   invalidate() {
-    catalogRequest++;
+    readback.disconnect();
+    sessionControls.retire();
+    sessionSettings.retire();
+    backgroundTasks.disconnect();
+    liveRefresh.reset();
+    catalogPages.invalidate();
     linkRevision++;
     mediaReader.clear();
-    triggerReqId++;
+    closeTriggerMenu();
   },
 });
 
-window.addEventListener('popstate', () => {
+function followLink(screen) {
   const link = readLink();
   const revision = ++linkRevision;
+  leaveSelection();
   if (store.notice === missingMessage) store.notice = null;
-  store.settingsOpen = false;
-  store.diagnosticsOpen = false;
-  store.narrowView = 'conversation';
-  store.mainTab = 'chat';
+  workbench.resetPanels();
+  store.narrowView = screen?.view || 'conversation';
+  store.mainTab = screen?.tab || 'chat';
   closeAllPopovers();
   closeTriggerMenu();
+  if (screen?.view === 'list' && !link && workbench.compact) {
+    renderAll();
+    store.saveActivePointer(store.sessions.get(store.activeKey));
+    return;
+  }
   if (activePath && link?.path === activePath && store.activeKey && store.bindingReady && !store.selectingSession) {
     renderAll();
     if (link.cursor) void locateLinkedMessage(link.cursor, null, revision);
@@ -2004,14 +1756,22 @@ window.addEventListener('popstate', () => {
     return;
   }
   activePath = null;
-  catalogRequest++;
-  void recovery.navigate();
-});
+  catalogPages.invalidate();
+  void recovery.navigate(screen?.view);
+}
 
 let stopped = false;
 function showShutdown() {
   if (stopped) return;
   stopped = true;
+  workbench.resetPanels();
+  interactionReplies.retire();
+  sessionControls.retire();
+  sessionSettings.retire();
+  backgroundTasks.disconnect();
+  readback.disconnect();
+  messageRecovery.disconnect();
+  accepted.clear();
   events.close();
   recovery.disconnect();
   const message = document.createElement('p');
@@ -2030,21 +1790,10 @@ const events = transport.connectEvents({
       updateConnections(msg);
       renderAll();
     } else if (type === 'status.changed') {
-      const active = store.sessions.get(store.activeKey);
-      const visible=id=>msg.connections?.directories?.some(d=>d.id===id&&!d.offline);
-      if(msg.connections?.directories){
-        for(const [key,s] of store.sessions)if(!visible(s.workspaceId))store.sessions.delete(key);
-        if(!visible(store.newWorkspaceKey?.slice(6)))store.newWorkspaceKey='';
-      }
-      if (msg.connections && active && (msg.agents?.[active.host]?.hostRef !== active.hostRef ||
-          msg.connections.directories&&!visible(active.workspaceId))) {
-        store.activeKey = null;
-        store.bindingReady = false;
-        transport.subscribe(null);
-      }
+      checkAccess(recovery.observeAccess(msg));
       void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
-      void syncActiveSession();
+      liveRefresh.request();
     }
   },
 });

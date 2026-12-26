@@ -6,8 +6,8 @@
  * `node --test`. DOM rendering uses `createElement` + `textContent` only
  * (100% safe against XSS and never breaks on unclosed streaming code fences).
  */
-import { el } from './dom.js';
-import { copyIcon, checkIcon, closeIcon, fileTypeIcon } from './icons.js';
+import { copySourceSelection, el, reveal } from './dom.js';
+import { copyIcon, checkIcon, closeIcon, downloadIcon, fileTypeIcon } from './icons.js';
 import { attachmentDetails, attachmentKind } from './attachments.js';
 
 const FILE_EXT_KINDS = {
@@ -90,145 +90,134 @@ function isLikelyFileTarget(target) {
  * text | code | strong | em | del | link | file-ref
  */
 export function parseInlineTokens(source) {
-  const text = typeof source === 'string' ? source : '';
+  return inline(typeof source === 'string' ? source : '', 0);
+}
+
+const escapable = /[\\`*~_[\]()!#>+|.\-]/;
+const inlineStart = /[\\`*~[@]|https?:\/\/|\/(?:home|Users|mnt|workspace|opt|etc|var|tmp)\//gi;
+const richParagraph = new RegExp(inlineStart.source + '|\n', 'i');
+
+function closingMarker(text, delimiter, from) {
+  let index = text.indexOf(delimiter, from);
+  while (index > 0 && text[index - 1] === '\\') {
+    let before = index - 1;
+    while (before && text[before - 1] === '\\') before--;
+    if ((index - before) % 2 === 0) break;
+    index = text.indexOf(delimiter, index + 1);
+  }
+  return index;
+}
+
+function inline(text, depth) {
   if (!text) return [];
-
+  if (depth >= 12) return [{ type: 'text', value: text }];
+  // Skip entire runs of prose. Do not allocate a suffix or try every parser
+  // at each character of a long reply. Each nested run owns its cursor.
+  const marks = new RegExp(inlineStart);
   const tokens = [];
-  let i = 0;
-
-  const pushText = (chunk) => {
-    if (!chunk) return;
-    const last = tokens[tokens.length - 1];
-    if (last && last.type === 'text') last.value += chunk;
-    else tokens.push({ type: 'text', value: chunk });
-  };
-
-  while (i < text.length) {
-    const rest = text.slice(i);
-
-    // 1. Internal [rovewire-ref:...] marker -> clean inline file pill
-    const rwRef = /^\[rovewire-ref:([^\]]+)\]/.exec(rest);
-    if (rwRef) {
-      const ref = formatFileReference(rwRef[1]);
-      if (ref) {
-        tokens.push({ type: 'file-ref', ...ref });
-        i += rwRef[0].length;
-        continue;
-      }
-    }
-
-    // 2. Inline code `...`
-    if (text[i] === '`') {
-      const close = text.indexOf('`', i + 1);
-      if (close > i + 1) {
-        const inner = text.slice(i + 1, close);
-        tokens.push({ type: 'code', value: inner });
-        i = close + 1;
-        continue;
-      }
-    }
-
-    // 3. Markdown link [label](target)
-    if (text[i] === '[') {
-      const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)/.exec(rest);
-      if (linkMatch) {
-        const [, label, target] = linkMatch;
-        if (isSafeHttpUrl(target)) {
-          tokens.push({ type: 'link', label, href: target });
-          i += linkMatch[0].length;
-          continue;
-        }
-        if (isLikelyFileTarget(target)) {
-          const ref = formatFileReference(target, label);
-          if (ref) {
-            tokens.push({ type: 'file-ref', ...ref });
-            i += linkMatch[0].length;
-            continue;
-          }
-        }
-      }
-    }
-
-    // 4. Bold **...**
-    if (rest.startsWith('**')) {
-      const close = text.indexOf('**', i + 2);
-      if (close > i + 2) {
-        tokens.push({ type: 'strong', children: parseInlineTokens(text.slice(i + 2, close)) });
-        i = close + 2;
-        continue;
-      }
-    }
-
-    // 5. Strikethrough ~~...~~
-    if (rest.startsWith('~~')) {
-      const close = text.indexOf('~~', i + 2);
-      if (close > i + 2) {
-        tokens.push({ type: 'del', children: parseInlineTokens(text.slice(i + 2, close)) });
-        i = close + 2;
-        continue;
-      }
-    }
-
-    // 6. Italic *...* (single asterisk, not followed by space)
-    if (text[i] === '*' && text[i + 1] && text[i + 1] !== '*' && text[i + 1] !== ' ') {
-      const close = text.indexOf('*', i + 1);
-      if (close > i + 1 && text[close - 1] !== ' ') {
-        tokens.push({ type: 'em', children: parseInlineTokens(text.slice(i + 1, close)) });
-        i = close + 1;
-        continue;
-      }
-    }
-
-    // 7. Bare http(s) URL
-    const bareUrl = /^https?:\/\/[^\s<>()]+/.exec(rest);
-    if (bareUrl && (i === 0 || /[\s(（【「]/.test(text[i - 1]))) {
-      const url = bareUrl[0].replace(/[.,;:!?。，；：！？]+$/, '');
-      tokens.push({ type: 'link', label: url, href: url });
-      i += url.length;
-      continue;
-    }
-
-    // 8. Explicit workspace @path/file.ext(:line) mention
-    const atFile = /^@((?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{1,10}(?::\d+(?:-\d+)?)?)/i.exec(rest);
-    if (atFile && (i === 0 || /\s/.test(text[i - 1]))) {
-      const ref = formatFileReference(atFile[1]);
-      if (ref) {
-        tokens.push({ type: 'file-ref', ...ref });
-        i += atFile[0].length;
-        continue;
-      }
-    }
-
-    // 9. Absolute unix file path with extension (/home/.../foo.ts:42)
-    const absFile = /^(\/(?:home|Users|mnt|workspace|opt|etc|var|tmp)\/[^\s`'"()<>]+\.[a-z0-9]{1,10}(?::\d+(?::\d+)?(?:-\d+)?)?)/i.exec(rest);
-    if (absFile && (i === 0 || /[\s(（【「:,]/.test(text[i - 1]))) {
-      const ref = formatFileReference(absFile[1]);
-      if (ref) {
-        tokens.push({ type: 'file-ref', ...ref });
-        i += absFile[0].length;
-        continue;
-      }
-    }
-
-    pushText(text[i]);
-    i += 1;
+  let start = 0;
+  let bracketEnd = -1;
+  let invalidLink = -1;
+  function pushText(value) {
+    if (!value) return;
+    const last = tokens.at(-1);
+    if (last?.type === 'text') last.value += value;
+    else tokens.push({ type: 'text', value });
+  }
+  function consume(index, end, token) {
+    pushText(text.slice(start, index));
+    if (typeof token === 'string') pushText(token);
+    else tokens.push(token);
+    start = marks.lastIndex = end;
   }
 
+  let match;
+  while ((match = marks.exec(text))) {
+    const i = match.index;
+    const mark = text[i];
+    if (mark === '\\') {
+      if (escapable.test(text[i + 1])) consume(i, i + 2, text[i + 1]);
+    } else if (mark === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end > i + 1) consume(i, end + 1, { type: 'code', value: text.slice(i + 1, end) });
+    } else if (mark === '[') {
+      // One unsuccessful search covers all remaining unclosed brackets.
+      if (bracketEnd <= i) {
+        bracketEnd = closingMarker(text, ']', i + 1);
+        if (bracketEnd < 0) bracketEnd = text.length;
+      }
+      if (bracketEnd === text.length || bracketEnd === i + 1) continue;
+      if (text.startsWith('[rovewire-ref:', i)) {
+        const ref = formatFileReference(text.slice(i + '[rovewire-ref:'.length, bracketEnd));
+        if (ref) consume(i, bracketEnd + 1, { type: 'file-ref', ...ref });
+      } else if (text[bracketEnd + 1] === '(' && invalidLink !== bracketEnd) {
+        const target = /^\(([^)\s]+)\)/.exec(text.slice(bracketEnd + 1));
+        if (!target || (!isSafeHttpUrl(target[1]) && !isLikelyFileTarget(target[1]))) {
+          invalidLink = bracketEnd;
+          continue;
+        }
+        const label = text.slice(i + 1, bracketEnd).replace(/\\([\[\]])/g, '$1');
+        const end = bracketEnd + 1 + target[0].length;
+        if (isSafeHttpUrl(target[1])) consume(i, end, { type: 'link', label, href: target[1] });
+        else {
+          const ref = formatFileReference(target[1], label);
+          if (ref) consume(i, end, { type: 'file-ref', ...ref });
+        }
+      }
+    } else if (mark === '*' || mark === '~') {
+      const paired = text[i + 1] === mark;
+      if (!paired && (mark === '~' || text[i + 1] === ' ')) continue;
+      const delimiter = paired ? mark + mark : mark;
+      const inner = i + delimiter.length;
+      const end = closingMarker(text, delimiter, inner);
+      if (end <= inner || (!paired && text[end - 1] === ' ')) continue;
+      const type = mark === '~' ? 'del' : paired ? 'strong' : 'em';
+      consume(i, end + delimiter.length, { type, children: inline(text.slice(inner, end), depth + 1) });
+    } else if (mark === '@' || mark === '/') {
+      if (i && !(mark === '@' ? /\s/ : /[\s(（【「:,]/).test(text[i - 1])) continue;
+      const path = mark === '@'
+        ? /^@((?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{1,10}(?::\d+(?:-\d+)?)?)/i.exec(text.slice(i))
+        : /^(\/[^\s`'"()<>]+\.[a-z0-9]{1,10}(?::\d+(?::\d+)?(?:-\d+)?)?)/i.exec(text.slice(i));
+      const ref = path && formatFileReference(path[1]);
+      if (ref) consume(i, i + path[0].length, { type: 'file-ref', ...ref });
+    } else if (!i || /[\s(（【「]/.test(text[i - 1])) {
+      const bare = /^https?:\/\/[^\s<>()]+/i.exec(text.slice(i));
+      if (!bare) continue;
+      const url = bare[0].replace(/[.,;:!?。，；：！？]+$/, '');
+      if (isSafeHttpUrl(url)) consume(i, i + url.length, { type: 'link', label: url, href: url });
+    }
+  }
+  pushText(text.slice(start));
   return tokens;
 }
 
 function splitTableRow(line) {
-  let trimmed = line.trim();
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-  return trimmed.split('|').map((cell) => cell.trim());
+  const value = line.trim();
+  const cells = [];
+  let start = value.startsWith('|') ? 1 : 0;
+  for (let i = start; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '`') {
+      const end = value.indexOf('`', i + 1);
+      if (end > i + 1) i = end;
+    } else if (value[i] === '|') {
+      cells.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (start < value.length || !cells.length) cells.push(value.slice(start).trim());
+  return cells;
 }
 
-function isTableSeparator(line) {
-  const trimmed = line.trim();
-  if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
-  const cells = splitTableRow(trimmed);
-  return cells.length >= 1 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+const maxTableCells = 12000;
+
+function tableHeader(line, divider) {
+  if (!line.includes('|') || !divider?.includes('-')) return;
+  const separators = splitTableRow(divider);
+  if (!separators.every(cell => /^:?-{3,}:?$/.test(cell))) return;
+  const headers = splitTableRow(line);
+  // An escaped pipe or a shell pipeline in inline code is not a column.
+  if (headers.length === separators.length && headers[0] !== line.trim()) return headers;
 }
 
 /**
@@ -236,12 +225,22 @@ function isTableSeparator(line) {
  * Never crashes or corrupts layout on unclosed fenced code blocks.
  */
 export function parseMarkdownBlocks(source) {
-  const raw = typeof source === 'string' ? source.replace(/\r\n?/g, '\n') : '';
+  return parseBlocks(normalizeMarkdown(source), 0);
+}
+
+function normalizeMarkdown(source) {
+  return typeof source === 'string' ? source.replace(/\r\n?/g, '\n') : '';
+}
+
+function parseBlocks(raw, depth, starts) {
   if (!raw.trim()) return [];
+  // Very deep quotes should remain readable instead of exhausting the stack.
+  if (depth >= 16) return [{ type: 'paragraph', text: raw }];
 
   const lines = raw.split('\n');
   const blocks = [];
   let idx = 0;
+  let lineIndex = 0, offset = 0;
 
   while (idx < lines.length) {
     const line = lines[idx];
@@ -251,13 +250,17 @@ export function parseMarkdownBlocks(source) {
       idx += 1;
       continue;
     }
+    if (starts) {
+      while (lineIndex < idx) offset += lines[lineIndex++].length + 1;
+      starts.push(offset);
+    }
 
     // Fenced code block (``` or ~~~), tolerant of unclosed streaming fences
-    const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`]*)\s*$/.exec(trimmed);
-    if (fenceMatch) {
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fenceMatch && !(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
       const fenceChar = fenceMatch[1][0];
       const fenceLen = fenceMatch[1].length;
-      const lang = fenceMatch[2] || '';
+      const lang = fenceMatch[2].trim().split(/\s+/, 1)[0];
       const codeLines = [];
       let closed = false;
       idx += 1;
@@ -266,7 +269,7 @@ export function parseMarkdownBlocks(source) {
         if (
           candidate.length >= fenceLen &&
           candidate[0] === fenceChar &&
-          new RegExp(`^\\${fenceChar}{${fenceLen},}\\s*$`).test(candidate)
+          /^(?:`+|~+)$/.test(candidate)
         ) {
           closed = true;
           idx += 1;
@@ -280,9 +283,13 @@ export function parseMarkdownBlocks(source) {
     }
 
     // ATX Heading (# .. ######)
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed);
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
-      blocks.push({ type: 'heading', level: headingMatch[1].length, text: headingMatch[2] });
+      const body = headingMatch[2];
+      let end = body.length;
+      while (end && body[end - 1] === '#') end--;
+      const text = end && /\s/.test(body[end - 1]) ? body.slice(0, end).trimEnd() : body;
+      blocks.push({ type: 'heading', level: headingMatch[1].length, text });
       idx += 1;
       continue;
     }
@@ -301,20 +308,32 @@ export function parseMarkdownBlocks(source) {
         quoteLines.push(lines[idx].trim().replace(/^>\s?/, ''));
         idx += 1;
       }
-      blocks.push({ type: 'blockquote', blocks: parseMarkdownBlocks(quoteLines.join('\n')) });
+      blocks.push({ type: 'blockquote', blocks: parseBlocks(quoteLines.join('\n'), depth + 1) });
       continue;
     }
 
     // GFM Table (header row + separator row)
-    if (line.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) {
-      const headers = splitTableRow(line);
+    const headers = tableHeader(line, lines[idx + 1]);
+    if (headers) {
+      const start = idx;
       idx += 2;
       const rows = [];
+      // Preserve the source if the table would drop extra cells or expand
+      // many short rows into thousands of implied empty cells.
+      let sourceOnly = headers.length > maxTableCells;
       while (idx < lines.length && lines[idx].trim() && lines[idx].includes('|')) {
-        rows.push(splitTableRow(lines[idx]));
+        if (!sourceOnly) {
+          const row = splitTableRow(lines[idx]);
+          rows.push(row);
+          sourceOnly = row.length > headers.length || headers.length * (rows.length + 1) > maxTableCells;
+        }
         idx += 1;
       }
-      blocks.push({ type: 'table', headers, rows });
+      if (sourceOnly) {
+        blocks.push({ type: 'code', lang: 'markdown', code: lines.slice(start, idx).join('\n'), closed: true });
+      } else {
+        blocks.push({ type: 'table', headers, rows });
+      }
       continue;
     }
 
@@ -355,7 +374,7 @@ export function parseMarkdownBlocks(source) {
         /^(?:---+|\*\*\*+|___+)$/.test(nextTrim) ||
         /^\s*[-*+]\s+/.test(next) ||
         /^\s*\d+\.\s+/.test(next) ||
-        (next.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]))
+        tableHeader(next, lines[idx + 1])
       ) {
         break;
       }
@@ -379,12 +398,10 @@ function renderInlineNodes(tokens) {
       });
     } else if (tok.type === 'code') {
       nodes.push(el('code', { class: 'md-inline-code', text: tok.value }));
-    } else if (tok.type === 'strong') {
-      nodes.push(el('strong', {}, ...renderInlineNodes(tok.children)));
-    } else if (tok.type === 'em') {
-      nodes.push(el('em', {}, ...renderInlineNodes(tok.children)));
-    } else if (tok.type === 'del') {
-      nodes.push(el('del', {}, ...renderInlineNodes(tok.children)));
+    } else if (tok.type === 'strong' || tok.type === 'em' || tok.type === 'del') {
+      const nested = el(tok.type);
+      for (const child of renderInlineNodes(tok.children)) nested.append(child);
+      nodes.push(nested);
     } else if (tok.type === 'link') {
       nodes.push(
         el('a', {
@@ -426,7 +443,112 @@ function renderInlineNodes(tokens) {
   return nodes;
 }
 
+const codeKeywords = new Set((
+  'as async await break case class const continue def default do else enum export extends ' +
+  'false False finally fn for from function if impl import in interface let match mod mut ' +
+  'new None null pub raise return self static struct switch this throw true True try type ' +
+  'typeof undefined use var while yield'
+).split(' '));
+
+// A bounded lexer for closed snippets. Large logs and open fences stay plain,
+// with line-based layout containment instead of one element for every token.
+function highlightCode(node, lang, code) {
+  const slash = /^(?:jsx?|tsx?|javascript|typescript|rs|rust|go|json|c|cpp|java)$/i.test(lang);
+  if (!slash && !/^(?:py|python|sh|bash|shell|toml|ya?ml)$/i.test(lang)) return false;
+  const tokens = slash
+    ? /\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n]|\\.)*`|\b\w+\b/g
+    : /#[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\b\w+\b/g;
+  let start = 0;
+  for (const token of code.matchAll(tokens)) {
+    const value = token[0];
+    const kind = codeKeywords.has(value) ? 'keyword' : /^["'`]/.test(value) ? 'string'
+      : /^(?:\/\/|#)/.test(value) ? 'comment' : /^\d+$/.test(value) ? 'number' : null;
+    if (!kind) continue;
+    if (token.index > start) node.append(code.slice(start, token.index));
+    node.append(el('span', { class: 'md-token-' + kind, text: value }));
+    start = token.index + value.length;
+  }
+  if (start < code.length) node.append(code.slice(start));
+  return true;
+}
+
+const linesPerChunk = 80;
+const plainCodeLines = linesPerChunk * 2;
+
+// The file preview and fenced snippets use the same bounded token palette.
+// An unsupported language, a partial file or a long line stays a text node.
+export function renderSnippet(code, language) {
+  const node = el('code');
+  if (!language || code.length > 8192 || !highlightCode(node, language, code)) {
+    node.append(document.createTextNode(code));
+  }
+  return node;
+}
+
+function codeContent({ lang, code, closed }) {
+  const lines = code.split('\n');
+  if (lines.length <= plainCodeLines) return renderSnippet(code, closed && lang);
+  const node = el('code');
+  node.className = 'md-code-source';
+  appendCodeChunks(node, lines);
+  return node;
+}
+
+function appendCodeChunks(node, lines, start = 0) {
+  for (let i = start; i < lines.length; i += linesPerChunk) {
+    const end = Math.min(i + linesPerChunk, lines.length);
+    const text = lines.slice(i, end).join('\n') + (end < lines.length ? '\n' : '');
+    const chunk = el('span', { class: 'md-code-lines' }, document.createTextNode(text));
+    chunk.style.setProperty('--line-count', end - i);
+    node.append(chunk);
+  }
+}
+
+function selected(node) {
+  const selection = document.getSelection?.();
+  return selection && !selection.isCollapsed && selection.containsNode(node, true);
+}
+
+// Preserve the text node under the user's selection, even if a code fence
+// closes or crosses the threshold for highlighting or line-based chunks.
+function patchOpenCode(code, previous, block) {
+  if (previous.closed) return false;
+  const chunked = code.classList.contains('md-code-source');
+  if (!chunked && (block.closed || block.code.split('\n', plainCodeLines + 1).length > plainCodeLines) &&
+      !selected(code)) return false;
+  let tail = chunked ? code.children[code.children.length - 1] : code;
+  if (!block.code.startsWith(previous.code)) {
+    // A closing fence may arrive one character at a time. Remove just its
+    // provisional line and the preceding newline, possibly in the prior chunk.
+    if (!block.closed || !previous.code.startsWith(block.code)) return false;
+    let drop = previous.code.length - block.code.length;
+    if (chunked && drop >= tail.textContent.length) {
+      drop -= tail.textContent.length;
+      tail.remove();
+      tail = code.children[code.children.length - 1];
+    }
+    tail.firstChild.deleteData(tail.textContent.length - drop, drop);
+    if (chunked) tail.style.setProperty('--line-count', tail.textContent.split('\n').length);
+    return true;
+  }
+  const delta = block.code.slice(previous.code.length);
+  if (!delta) return true;
+  if (!chunked) {
+    tail.firstChild.appendData(delta);
+    return true;
+  }
+  const current = tail.textContent;
+  const lines = (current + delta).split('\n');
+  const full = lines.length > linesPerChunk;
+  const extra = full ? lines.slice(0, linesPerChunk).join('\n').slice(current.length) + '\n' : delta;
+  tail.firstChild.appendData(extra);
+  tail.style.setProperty('--line-count', Math.min(lines.length, linesPerChunk));
+  if (full) appendCodeChunks(code, lines, linesPerChunk);
+  return true;
+}
+
 function renderCodeBlock(block) {
+  const pre = el('pre', { class: 'md-code-pre', oncopy: copySourceSelection }, codeContent(block));
   const copyBtn = el(
     'button',
     {
@@ -435,16 +557,16 @@ function renderCodeBlock(block) {
       title: '复制代码',
       onclick: async () => {
         try {
-          await navigator.clipboard.writeText(block.code);
+          await navigator.clipboard.writeText(pre.textContent);
           copyBtn.replaceChildren(checkIcon(12), el('span', { text: '已复制' }));
           copyBtn.classList.add('copied');
-          setTimeout(() => {
-            copyBtn.replaceChildren(copyIcon(12), el('span', { text: '复制' }));
-            copyBtn.classList.remove('copied');
-          }, 1600);
         } catch {
-          // Clipboard permission denied in non-secure context; ignore silently.
+          copyBtn.replaceChildren(copyIcon(12), el('span', { text: '无法复制' }));
         }
+        setTimeout(() => {
+          copyBtn.replaceChildren(copyIcon(12), el('span', { text: '复制' }));
+          copyBtn.classList.remove('copied');
+        }, 1600);
       },
     },
     copyIcon(12),
@@ -460,80 +582,220 @@ function renderCodeBlock(block) {
       el('span', { class: 'md-code-lang', text: block.lang || 'text' }),
       copyBtn
     ),
-    el('pre', { class: 'md-code-pre' }, el('code', { text: block.code }))
+    pre
   );
 }
 
-function renderBlocks(blocks) {
-  const nodes = [];
-  for (const b of blocks) {
-    if (b.type === 'heading') {
-      const tag = `h${Math.min(6, Math.max(1, b.level))}`;
-      nodes.push(el(tag, { class: `md-h md-h${b.level}` }, ...renderInlineNodes(parseInlineTokens(b.text))));
-    } else if (b.type === 'paragraph') {
-      nodes.push(el('p', { class: 'md-p' }, ...renderInlineNodes(parseInlineTokens(b.text))));
-    } else if (b.type === 'code') {
-      nodes.push(renderCodeBlock(b));
-    } else if (b.type === 'hr') {
-      nodes.push(el('hr', { class: 'md-hr' }));
-    } else if (b.type === 'blockquote') {
-      nodes.push(el('blockquote', { class: 'md-quote' }, ...renderBlocks(b.blocks)));
-    } else if (b.type === 'list') {
-      const tag = b.ordered ? 'ol' : 'ul';
-      nodes.push(
-        el(
-          tag,
-          { class: 'md-list' },
-          ...b.items.map((item) => el('li', {}, ...renderInlineNodes(parseInlineTokens(item))))
-        )
-      );
-    } else if (b.type === 'table') {
-      nodes.push(
-        el(
-          'div',
-          { class: 'md-table-wrap' },
-          el(
-            'table',
-            { class: 'md-table' },
-            el(
-              'thead',
-              {},
-              el(
-                'tr',
-                {},
-                ...b.headers.map((h) => el('th', {}, ...renderInlineNodes(parseInlineTokens(h))))
-              )
-            ),
-            el(
-              'tbody',
-              {},
-              ...b.rows.map((r) =>
-                el(
-                  'tr',
-                  {},
-                  ...b.headers.map((_, ci) =>
-                    el('td', {}, ...renderInlineNodes(parseInlineTokens(r[ci] || '')))
-                  )
-                )
-              )
-            )
-          )
-        )
-      );
+// Multi-pass line breaking is costly for long paragraphs in some WebViews.
+export const shortProse = text => text.length <= 160;
+
+// A single CJK run can contain an entire document. Appending to its last text
+// node can reshape every preceding glyph. Keep completed sentences in separate
+// inline formatting contexts, without inserting newlines into selection/copy.
+const runSize = 2048;
+function settleSentences(tail) {
+  const text = tail.textContent;
+  if (text.length <= runSize || selected(tail)) return;
+  const boundary = /[。！？][」』”’]?(?=[\p{L}\p{N}「『“])/gu;
+  let start = 0;
+  const settled = [];
+  while (start + runSize < text.length) {
+    boundary.lastIndex = start + runSize - 1;
+    if (!boundary.test(text)) break;
+    settled.push(el('span', { class: 'md-run', text: text.slice(start, boundary.lastIndex) }));
+    start = boundary.lastIndex;
+  }
+  if (!start) return;
+  tail.before(...settled);
+  tail.deleteData(0, start);
+}
+
+function inlineElement(tag, text, className) {
+  const node = el(tag, { class: className });
+  if (tag === 'p' && shortProse(text)) node.classList.add('short-prose');
+  for (const part of renderInlineNodes(parseInlineTokens(text))) node.append(part);
+  if (tag === 'p' && text.length > runSize && node.childNodes.length === 1 && node.firstChild.nodeType === 3) {
+    settleSentences(node.firstChild);
+  }
+  return node;
+}
+
+function tableRow(row, headers, tag = 'td') {
+  const tr = el('tr');
+  for (const [i] of headers.entries()) tr.append(inlineElement(tag, row[i] || ''));
+  return tr;
+}
+
+function renderBlock(block) {
+  switch (block.type) {
+    case 'heading':
+      return inlineElement('h' + block.level, block.text, 'md-h md-h' + block.level);
+    case 'paragraph':
+      return inlineElement('p', block.text, 'md-p');
+    case 'code':
+      return renderCodeBlock(block);
+    case 'hr':
+      return el('hr', { class: 'md-hr' });
+    case 'blockquote': {
+      const quote = el('blockquote', { class: 'md-quote' });
+      for (const child of block.blocks) quote.append(renderBlock(child));
+      return quote;
+    }
+    case 'list': {
+      const list = el(block.ordered ? 'ol' : 'ul', { class: 'md-list' });
+      for (const text of block.items) list.append(inlineElement('li', text));
+      return list;
+    }
+    case 'table': {
+      const head = el('thead', {}, tableRow(block.headers, block.headers, 'th'));
+      const body = el('tbody');
+      for (const row of block.rows) body.append(tableRow(row, block.headers));
+      return el('div', { class: 'md-table-wrap' }, el('table', { class: 'md-table' }, head, body));
     }
   }
-  return nodes;
 }
 
 export function renderMarkdown(source) {
   const frag = document.createDocumentFragment();
-  const blocks = parseMarkdownBlocks(source);
-  for (const node of renderBlocks(blocks)) frag.append(node);
+  for (const block of parseMarkdownBlocks(source)) frag.append(renderBlock(block));
   return frag;
+}
+
+// A trailing marker can change the meaning of earlier text in the same
+// paragraph. Parse that paragraph, retaining equivalent nodes (including
+// focused links and text ranges) and appending to growing text in place.
+function patchRichParagraph(node, text) {
+  const tokens = parseInlineTokens(text);
+  const children = node.childNodes;
+  // A late link or emphasis marker does not invalidate earlier settled runs.
+  // Compare the parsed text so newly meaningful markup still wins.
+  let keep = 0;
+  const first = tokens[0];
+  if (first?.type === 'text') {
+    let offset = 0;
+    while (children[keep]?.classList?.contains('md-run')) {
+      const run = children[keep].textContent;
+      if (!first.value.startsWith(run, offset)) break;
+      offset += run.length;
+      keep++;
+    }
+    if (offset) first.value = first.value.slice(offset);
+  }
+  const parts = renderInlineNodes(tokens);
+  for (const [i, part] of parts.entries()) {
+    const old = children[keep + i];
+    if (!old) node.append(part);
+    else if (old.isEqualNode(part)) continue;
+    else if (old.nodeType === 3 && part.nodeType === 3) {
+      const before = old.textContent, after = part.textContent;
+      if (after.startsWith(before)) old.appendData(after.slice(before.length));
+      else if (before.startsWith(after)) old.deleteData(after.length, before.length - after.length);
+      else old.replaceWith(part);
+    } else old.replaceWith(part);
+  }
+  while (children.length > keep + parts.length) children[children.length - 1].remove();
+}
+
+// Preserve scroll positions, selection and the copy affordance while the
+// final fenced block, table, list or plain paragraph is still growing.
+function patchBlock(node, previous, block) {
+  if (previous.type !== block.type) return false;
+  if (block.type === 'code' && previous.lang === block.lang) {
+    if (previous.code === block.code && previous.closed === block.closed) return true;
+    const pre = node.querySelector('pre');
+    const code = pre.firstElementChild;
+    if (!patchOpenCode(code, previous, block)) pre.replaceChildren(codeContent(block));
+    node.classList.toggle('is-streaming', !block.closed);
+    return true;
+  }
+  if (block.type === 'paragraph') {
+    if (previous.text === block.text) return true;
+    if (shortProse(previous.text) !== shortProse(block.text)) node.classList.toggle('short-prose', shortProse(block.text));
+    const tail = node.childNodes[node.childNodes.length - 1];
+    if (tail?.nodeType === 3 && block.text.startsWith(previous.text) && !richParagraph.test(block.text)) {
+      tail.appendData(block.text.slice(previous.text.length));
+      settleSentences(tail);
+    } else patchRichParagraph(node, block.text);
+    return true;
+  }
+  const table = block.type === 'table';
+  const list = block.type === 'list' && block.ordered === previous.ordered;
+  if (list || (table && JSON.stringify(previous.headers) === JSON.stringify(block.headers))) {
+    const body = table ? node.querySelector('tbody') : node;
+    const oldRows = table ? previous.rows : previous.items;
+    const newRows = table ? block.rows : block.items;
+    // Only the final row can change on an append. A corrected or replaced
+    // prefix goes through the full reparse path below.
+    let keep = Math.max(0, oldRows.length - 1);
+    if (keep > newRows.length) return false;
+    if (oldRows.length) {
+      const same = table ? JSON.stringify(oldRows[keep]) === JSON.stringify(newRows[keep]) : oldRows[keep] === newRows[keep];
+      if (same) keep++;
+      else body.children[keep].remove();
+    }
+    for (let i = keep; i < newRows.length; i++) {
+      body.append(table ? tableRow(newRows[i], block.headers) : inlineElement('li', newRows[i]));
+    }
+    return true;
+  }
+  return false;
+}
+
+// The transport publishes cumulative drafts. Keep the last block and one
+// block of lookbehind: an unfinished separator can still turn a paragraph
+// into a table or join a preceding paragraph. Never split an open fence.
+export function createStreamingMarkdown(host) {
+  let source = '';
+  let tail = [];
+  let offset = 0;
+  return input => {
+    const text = normalizeMarkdown(input);
+    if (text === source) return false;
+    if (!text.startsWith(source)) {
+      host.replaceChildren();
+      tail = [];
+      offset = 0;
+    }
+    const starts = [];
+    const blocks = parseBlocks(text.slice(offset), 0, starts);
+    const next = [];
+    for (const [i, block] of blocks.entries()) {
+      const start = offset + starts[i];
+      const end = i + 1 < starts.length ? offset + starts[i + 1] : text.length;
+      const old = tail[i];
+      let node = old?.node;
+      if (!old || start !== old.start || old.block.type !== block.type ||
+          (end !== old.end && !patchBlock(node, old.block, block))) {
+        node = renderBlock(block);
+        if (old) old.node.replaceWith(node);
+        else host.append(node);
+      }
+      next.push({ start, end, block, node });
+    }
+    for (let i = next.length; i < tail.length; i++) tail[i].node.remove();
+    source = text;
+    tail = next.slice(-2);
+    offset = tail[0]?.start ?? source.lastIndexOf('\n') + 1;
+    return true;
+  };
 }
 
 // Binary content arrives through the active transport, never through a URL in
 // Markdown. Keep object URLs and decoded pixels local to a visible surface.
+export async function imageCanvas(blob, name, signal, max = 2560) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    signal.throwIfAborted();
+    const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+    const canvas = el('canvas', { role: 'img', 'aria-label': name,
+      width: Math.max(1, Math.round(bitmap.width * ratio)), height: Math.max(1, Math.round(bitmap.height * ratio)) });
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function createMessageMedia(root, reader) {
   const surfaces = new Map();
   let expanded;
@@ -559,7 +821,7 @@ export function createMessageMedia(root, reader) {
     if (expanded && !expanded.trigger.isConnected) expanded.dialog.close();
   }).observe(root, { childList: true, subtree: true });
 
-  function surface(node, session, item, mode, onFailure) {
+  function surface(node, session, item, mode, onFailure, onVerified) {
     const poster = mode === 'thumb' && item.preview === 'video';
     let controller;
     let url;
@@ -589,21 +851,15 @@ export function createMessageMedia(root, reader) {
       };
       try {
         const blob = await reader.read(session, item, signal);
+        signal.throwIfAborted();
+        onVerified?.(blob);
         if (item.preview === 'image') {
           const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
           if (attachmentKind(header).kind !== 'image') throw Error('Unsupported image');
-          const bitmap = await createImageBitmap(blob);
-          try {
-            signal.throwIfAborted();
-            const max = mode === 'thumb' ? 260 : mode === 'full' ? 2560 : 1024;
-            const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-            const canvas = el('canvas', { role: 'img', 'aria-label': item.name,
-              width: Math.max(1, Math.round(bitmap.width * ratio)), height: Math.max(1, Math.round(bitmap.height * ratio)) });
-            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            node.replaceChildren(canvas);
-          } finally {
-            bitmap.close();
-          }
+          const max = mode === 'thumb' ? 260 : mode === 'full' ? 2560 : 1024;
+          const canvas = await imageCanvas(blob, item.name, signal, max);
+          signal.throwIfAborted();
+          node.replaceChildren(canvas);
         } else if (item.preview === 'text') {
           const text = await blob.slice(0, 32768).text();
           signal.throwIfAborted();
@@ -629,15 +885,39 @@ export function createMessageMedia(root, reader) {
     return { show, release };
   }
 
+  function saveOriginal(name, blob) {
+    const url = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
+    try {
+      el('a', { href: url, download: name }).click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
   function openPreview(trigger, session, item) {
+    // Keep the verified original only for the open lightbox. A canvas may
+    // be downscaled, and a text preview contains only the first 32 KiB.
+    let source;
     const content = el('div', { class: 'media-full', text: '正在读取…' });
+    const download = reader.canRead(session, item) && el('button', {
+      type: 'button', class: 'btn-ghost icon-only', 'aria-label': '下载原文件', title: '下载原文件', disabled: true,
+      onclick: () => {
+        if (source && dialog.open && trigger.isConnected && reader.canRead(session, item)) saveOriginal(item.name, source);
+      },
+    }, downloadIcon());
     const close = el('button', { type: 'button', class: 'btn-ghost icon-only', 'aria-label': '关闭预览',
       onclick: () => dialog.close() }, closeIcon(16));
     const dialog = el('dialog', { class: 'media-dialog', 'aria-label': item.name,
       onkeydown: e => e.stopPropagation(), onclick: e => { if (e.target === dialog) dialog.close(); } },
-    el('header', {}, el('bdi', { text: item.name }), close), content);
-    const view = surface(content, session, item, 'full', () => { content.textContent = '此附件暂时无法预览'; });
+    el('header', {}, el('bdi', { text: item.name, title: item.name }), download, close), content);
+    const view = surface(content, session, item, 'full', () => { content.textContent = '此附件暂时无法预览'; },
+      blob => {
+        if (!download || !dialog.open) return;
+        source = blob;
+        download.disabled = false;
+      });
     dialog.addEventListener('close', () => {
+      source = null;
       view.release();
       dialog.remove();
       if (expanded?.dialog === dialog) expanded = null;
@@ -645,6 +925,7 @@ export function createMessageMedia(root, reader) {
     document.body.append(dialog);
     expanded = { dialog, trigger };
     dialog.showModal();
+    reveal(dialog, 'translateY(5px)', true);
     view.show();
   }
 
@@ -678,11 +959,7 @@ export function createMessageMedia(root, reader) {
     if (!compact) {
       if (reader.canRead(session, item)) action('下载', async button => {
         const blob = await reader.read(session, item, new AbortController().signal);
-        if (!button.isConnected) return;
-        const url = URL.createObjectURL(blob.slice(0, blob.size, 'application/octet-stream'));
-        const link = el('a', { href: url, download: item.name });
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (button.isConnected && reader.canRead(session, item)) saveOriginal(item.name, blob);
       });
       for (const { label, run } of reader.fileActions(session, item)) action(label, run);
     }

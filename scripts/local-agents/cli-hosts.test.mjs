@@ -40,8 +40,8 @@ test('provider eligibility guidance is scoped to a single failed turn and remain
     assert.equal(result.segments.length,1);
     assert.equal(result.diagnosticsGaps.length,1);
     assert.equal(result.segments[0].status,'failed');
-    assert.match(result.segments[0].text,/账号或所在地区.*宿主中确认服务可用性/);
-    assert.doesNotMatch(result.segments[0].text,/认证失败|登录/);
+    assert.match(result.segments[0].text,/账号或所在地区.*暂不支持/);
+    assert.doesNotMatch(result.segments[0].text,/认证失败|登录|宿主|provider_ineligible/);
   }
   for (const status of ['completed','interrupted','unknown']) {
     const result = project(gap,{...failed,payload:{turn_id:'turn',status}});
@@ -317,7 +317,7 @@ test('native sessions rebind by installation and handle without promoting read-o
   }
 });
 
-test('provider failures retain their bounded code and offer a model switch only on the matching turn',()=>{
+test('provider failures keep technical codes in diagnostics and offer a model switch only on the matching turn',()=>{
   for(const code of ['provider_timeout','authentication_required','model_unavailable','rate_limited',
     'context_length_exceeded','provider_denied','provider_unavailable']){
     const gap={kind:'gap.recorded',entity_id:'t',cursor:'99',payload:{
@@ -326,8 +326,10 @@ test('provider failures retain their bounded code and offer a model switch only 
     const project=(a,b)=>buildTimelineSegments(renderHistoryRecords([a,b])).segments[0];
     const segment=project(gap,failed);
     assert.equal(segment.switchModel,true);
-    assert.ok(segment.text.includes(code));
-    assert.doesNotMatch(segment.text,/private|本轮执行失败/);
+    assert.equal(buildTimelineSegments(renderHistoryRecords([gap,failed])).diagnosticsGaps[0].code,code);
+    assert.ok(!segment.text.includes(code));
+    assert.match(segment.text, /超时|登录|模型|请求频率|账号权限|上下文/);
+    assert.doesNotMatch(segment.text,/private|本轮执行失败|宿主/);
     assert.equal(project({...gap,entity_id:'other'},failed).switchModel,undefined);
     assert.equal(project({...gap,cursor:'98'},failed).switchModel,undefined);
   }

@@ -1,19 +1,28 @@
 import { createQuickSettings } from './settings-view.js';
 import { createSessionLauncher } from './session-launcher.js';
-import { el, reveal, retirePanel } from './dom.js';
+import {
+  SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, getSidebarGrouping,
+  loadSidebarFolds, saveSidebarFolds, sessionRowKey, setSidebarGrouping, sidebarPositionKey,
+} from './sidebar-model.js';
+import { createSidebarList } from './sidebar-list.js';
+import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
 import {
   agentIcon,
+  alertIcon,
+  checkIcon,
   chevronIcon,
   closeIcon,
+  connectionsIcon,
   conversationIcon,
+  draftIcon,
   filterIcon,
   fileTypeIcon,
   folderIcon,
   moreIcon,
   plusIcon,
+  pulseIcon,
   refreshIcon,
   searchIcon,
-  settingsIcon,
   sidePanelIcon,
 } from './icons.js';
 import {
@@ -21,7 +30,6 @@ import {
   formatRelativeTime,
   gatewayReady,
   getHostEntries,
-  groupSessionsByWorkspace, workspaceChoices,
   hostLabel,
   launchTarget,
   waitingForAgent,
@@ -29,12 +37,88 @@ import {
 } from './state.js';
 
 export function createSidebarView(rootEl, callbacks) {
-  let listScrollEl;
+  const project = createSidebarProjection();
+  let searchProject = createSidebarProjection();
   let currentStore;
   let actionAnchor;
-  const rowKeys = new WeakMap();
-  const groupHeads = new Map();
-  const rowKey = item => JSON.stringify([item.host, item.hostRef, item.workspaceId, item.nativeHandle || item.boundKey]);
+  let hosts;
+  let directories;
+  let listVersion;
+  let visibleGroups;
+  let searchGroups;
+  let pageVersion, searchPageVersion;
+  let scrollScope, catalogDepth, pendingScroll;
+  const positions = new Map();
+  const saved = loadStorageJson(sidebarPositionKey, {});
+  let savedDepth = saved?.depth;
+  for (const { value } of SIDEBAR_GROUPS) {
+    if (Number.isFinite(saved?.[value]) && saved[value] >= 0) positions.set(value, saved[value]);
+  }
+
+  const listScrollEl = el('div', {
+    class: 'sidebar-scroll', onscroll: positionActions,
+    onkeydown: event => navigate(event, list),
+  });
+  const notices = el('div', { class: 'sidebar-notices' });
+  const list = createSidebarList(listScrollEl, '会话列表', row => row.item
+    ? renderSessionRow(row) : renderGroup(row.group, row.closed), notices);
+  const pagination = el('div', { class: 'sidebar-more-wrap' });
+  listScrollEl.append(notices, list.root, pagination);
+
+  let saveTimer;
+  // A short first page clamps scrollTop and fires a real scroll event.
+  // Preserve the requested position only while the reader stays there.
+  function waitingForPage() {
+    if (pendingScroll && Math.abs(listScrollEl.scrollTop - pendingScroll.top) > 1) pendingScroll = null;
+    return pendingScroll;
+  }
+  function saveScroll() {
+    clearTimeout(saveTimer);
+    if (!scrollScope || !listScrollEl.clientHeight || waitingForPage()) return;
+    const position = list.position;
+    const depth = position && catalogDepth > 50 ? Math.min(256, catalogDepth) : undefined;
+    if (positions.get(scrollScope) === position && savedDepth === depth) return;
+    positions.set(scrollScope, position);
+    if (!SIDEBAR_GROUPS.some(({ value }) => value === scrollScope)) return;
+    savedDepth = depth;
+    saveStorageJson(sidebarPositionKey, { depth,
+      ...Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])) });
+  }
+  // Discrete wheel steps and scrollTop changes may each fire scrollend.
+  // Flush immediately on scope change and pagehide, once per burst otherwise.
+  listScrollEl.addEventListener('scroll', () => {
+    if (waitingForPage()) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveScroll, 180);
+  }, { passive: true });
+  window.addEventListener('pagehide', saveScroll);
+
+  // Keep keyboard traversal independent of which window is mounted.
+  function navigate(event, target) {
+    if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+    const input = event.target === searchInput;
+    const submit = input && event.key === 'Enter';
+    const down = event.key === 'ArrowDown';
+    const up = event.key === 'ArrowUp';
+    const start = !input && event.key === 'Home';
+    const end = !input && event.key === 'End';
+    if (!submit && !up && !down && !start && !end) return;
+    if (!input && !target.root.contains(event.target)) return;
+    event.preventDefault();
+    const direction = up || end ? -1 : 1;
+    let index = start ? 0 : end ? target.rows.length - 1 : input ? 0 : target.indexOf(event.target) + direction;
+    if (input && up) return;
+    for (; index >= 0 && index < target.rows.length; index += direction) {
+      const { group, item } = target.rows[index];
+      if (group && (target !== list || !hasContents(group))) continue;
+      if (item && !enabled(item)) continue;
+      const button = target.focus(index);
+      if (submit) button?.click();
+      return;
+    }
+    if (target === searchList && up) searchInput.focus();
+  }
+
   const actions = el('div', {
     id: 'session-actions', class: 'popover-panel session-actions', role: 'group', popover: 'auto', tabindex: '-1',
     'aria-label': '会话操作', onclick: event => event.stopPropagation(),
@@ -64,45 +148,62 @@ export function createSidebarView(rootEl, callbacks) {
   window.addEventListener('resize', positionActions);
   new ResizeObserver(positionActions).observe(rootEl);
   document.body.append(actions);
+
   const searchInput = el('input', {
     id: 'sidebar-search', class: 'sidebar-search-input', type: 'search',
     placeholder: '搜索会话、目录或 Agent', 'aria-label': '搜索会话、工作目录或 Agent',
-    autocomplete: 'off', autofocus: true, oninput: () => renderResults(true),
+    autocomplete: 'off', autofocus: true,
+    oninput: event => { if (!event.isComposing) renderResults(true); },
+    oncompositionend: () => renderResults(true),
   });
   const searchButton = el('button', {
-    id: 'search-btn', class: 'btn-ghost icon-only compact', type: 'button',
+    id: 'search-btn', class: 'btn-ghost sidebar-search-btn', type: 'button',
     title: '搜索会话 (Ctrl / ⌘ K)', 'aria-label': '搜索会话', 'aria-haspopup': 'dialog',
     'aria-controls': 'session-search', 'aria-keyshortcuts': 'Control+k Meta+k', onclick: () => toggleSearch(true),
-  }, searchIcon(19));
+  }, searchIcon(17), '搜索');
+  const reloadButton = el('button', {
+    id: 'reload-sessions-btn', class: 'btn-ghost sidebar-search-btn', type: 'button', hidden: true,
+    title: '刷新会话目录', onclick: () => callbacks.onRefresh?.(),
+  }, refreshIcon(16), '刷新');
+  const collapse = callbacks.onToggleSidebar && el('button', {
+    id: 'sidebar-collapse-btn', class: 'btn-ghost icon-only compact', type: 'button',
+    title: '收起侧栏 (Ctrl / ⌘ B)', 'aria-label': '收起侧栏', 'aria-keyshortcuts': 'Control+b Meta+b',
+    onclick: () => callbacks.onToggleSidebar(),
+  }, sidePanelIcon(20));
+  const filterButton = el('button', {
+    id: 'sidebar-filter-btn', type: 'button', class: 'btn-ghost icon-only compact',
+    title: '筛选与分组', 'aria-label': '筛选与分组',
+    onclick: event => { event.stopPropagation(); callbacks.onToggleFilterPopover?.(); },
+  }, filterIcon(18));
+  const filterWrap = el('div', { class: 'sidebar-filter-wrap' }, filterButton);
   const brandRow = el('div', { class: 'sidebar-brand-row' },
     el('img', { class: 'brand-mark', src: '/wordmark.svg', alt: 'Rovewire', width: 122, height: 32 }),
-    searchButton);
-  const filterWrap = el('div', { class: 'sidebar-filter-wrap' });
-  const header = el('div', { class: 'sidebar-top' },
-    el('div', { class: 'sidebar-header-tools' }, brandRow, filterWrap));
-
+    filterWrap, collapse);
+  const header = el('div', { class: 'sidebar-top' }, brandRow);
   const searchStatus = el('div', { class: 'search-summary', role: 'status' });
   const results = el('div', { class: 'search-results' });
+  const searchList = createSidebarList(results, '搜索结果', row => row.item
+    ? renderSessionRow(row, true)
+    : el('h3', { class: 'search-folder', title: row.group.fullPath || row.group.name },
+      folderIcon(15), el('span', { text: row.group.name })));
+  const searchMore = el('div', { class: 'sidebar-more-wrap' });
+  results.append(searchList.root, searchMore);
   const searchDialog = el('dialog', {
     id: 'session-search', class: 'session-search', 'aria-label': '搜索会话',
-    onclick: e => { if (e.target === searchDialog) toggleSearch(false); },
-    onkeydown: e => {
-      if (e.isComposing) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleSearch(false);
-        return;
-      }
-      const rows = [...results.querySelectorAll('.session-row:not(:disabled)')];
-      if (e.key === 'Enter' && e.target === searchInput) {
-        e.preventDefault();
-        rows[0]?.click();
-      } else if (['ArrowDown', 'ArrowUp'].includes(e.key) && (e.target === searchInput || rows.includes(e.target))) {
-        e.preventDefault();
-        const next = rows.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1);
-        (next < 0 ? searchInput : rows[next])?.focus();
-      }
+    onclick: event => { if (event.target === searchDialog) toggleSearch(false); },
+    onclose: () => {
+      if (searchDialog.open) return;
+      searchGroups = null;
+      searchProject = createSidebarProjection();
+      searchList.update([], null);
+      searchMore.replaceChildren();
+    },
+    onkeydown: event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape') return navigate(event, searchList);
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSearch(false);
     },
   }, el('div', { class: 'search-content' },
     el('div', { class: 'sidebar-search-box' }, searchIcon(21), searchInput,
@@ -122,28 +223,21 @@ export function createSidebarView(rootEl, callbacks) {
   function renderResults(reset = false) {
     if (!searchDialog.open) return;
     const store = currentStore;
-    const { groups, counts } = groupSessionsByWorkspace(
-      store.catalog?.sessions || [], store.catalog?.workspaces || [],
-      { boundSessions: store.sessions, activeKey: store.activeKey, drafts: store.drafts,
-        searchQuery: searchInput.value, status: store.status });
-    const scroll = results.scrollTop;
-    const focused = rowKeys.get(results.querySelector('.session-row:focus'));
-    searchStatus.textContent = !store.sseConnected && store.catalog ? '连接中断，已加载的会话暂时无法打开'
+    const { groups, counts } = searchProject(store, 'workspace', searchInput.value);
+    const query = searchInput.value.trim();
+    const summary = !store.sseConnected && store.catalog ? '连接中断，已加载的会话暂时无法打开'
       : store.catalogError ? '目录刷新失败，结果可能不完整'
       : !store.catalog ? '正在加载会话目录…'
-        : (searchInput.value.trim() ? '已加载的会话中匹配 ' : '全部工作区 · 已加载 ') + counts.all + ' 个会话';
-    const nodes = groups.flatMap(group => [
-      el('h3', { class: 'search-folder', title: group.fullPath || group.name }, folderIcon(15), group.name),
-      ...group.items.map(item => renderSessionRow(item, store, true)),
-    ]);
-    if (store.catalog && !nodes.length) nodes.push(el('div', { class: 'sidebar-empty',
-      text: searchInput.value.trim() ? '没有匹配的会话' : '暂无会话' }));
-    results.replaceChildren(...nodes, ...renderLoadMore(store, ''));
-    results.scrollTop = reset ? 0 : scroll;
-    if (focused) {
-      const row = [...results.querySelectorAll('.session-row:enabled')].find(node => rowKeys.get(node) === focused);
-      (row || searchInput).focus({ preventScroll: true });
+      : !counts.all ? query ? '没有匹配的会话' : '暂无会话'
+      : (query ? '已加载的会话中匹配 ' : '全部工作区 · 已加载 ') + counts.all + ' 个会话';
+    if (searchStatus.textContent !== summary) searchStatus.textContent = summary;
+    const rows = groups === searchGroups ? searchList.rows : flattenGroups(groups, new Set());
+    searchList.update(rows, listVersion, reset ? 0 : null);
+    if (groups !== searchGroups || reset || pageVersion !== searchPageVersion) {
+      renderLoadMore(searchMore, store, '');
+      searchPageVersion = pageVersion;
     }
+    searchGroups = groups;
   }
 
   function toggleSearch(open) {
@@ -157,16 +251,27 @@ export function createSidebarView(rootEl, callbacks) {
     searchInput.select();
   }
 
+  const startActions = {
+    new: { label: '新建会话', icon: plusIcon, run: () => callbacks.onNewSession() },
+    connect: { label: '连接 Agent', icon: connectionsIcon, run: () => callbacks.onConnections(newButton) },
+    diagnose: { label: '查看诊断', icon: pulseIcon, run: () => callbacks.onToggleDiagnostics('overview', newButton.id) },
+  };
+  let startAction = startActions.new;
   const newButton = el('button', {
-    id: 'new-session-btn', class: 'btn-secondary sidebar-new-btn', type: 'button',
+    id: 'new-session-btn', class: 'btn-ghost sidebar-new-btn', type: 'button',
     'aria-haspopup': 'dialog', 'aria-controls': 'new-session-dialog',
     onclick: event => {
       event.stopPropagation();
-      callbacks.onNewSession();
+      startAction.run();
     },
-  }, plusIcon(17), el('span', { text: '新建会话' }));
-  const actionRow = el('div', { class: 'sidebar-action-wrap' }, newButton);
-  header.append(actionRow);
+  }, startAction.icon(17), el('span', { text: startAction.label }));
+
+  const shortcuts = el('div', { class: 'activity-shortcuts' });
+  const collectionTitle = el('span', { class: 'sidebar-collection-title' });
+  const collection = el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts);
+
+  header.append(el('div', { class: 'sidebar-commands' }, newButton, searchButton, reloadButton), collection);
+
   let launchGroupId;
   const launcher = createSessionLauncher(callbacks);
   const launchBody = el('div', { class: 'new-session-body' }, launcher.root);
@@ -192,17 +297,31 @@ export function createSidebarView(rootEl, callbacks) {
   document.body.append(launchDialog);
 
   function renderNewSessionDialog(store) {
-    newButton.disabled = store.selectingSession || waitingForAgent(store.status);
+    const waiting = waitingForAgent(store.status);
+    const empty = waiting && !store.catalog?.sessions?.length && !store.catalog?.workspaces?.length;
+    searchButton.hidden = filterWrap.hidden = collection.hidden = empty;
+    reloadButton.hidden = !empty || !gatewayReady(store.status) || !callbacks.onRefresh;
+    reloadButton.disabled = Boolean(store.catalogRefreshing);
+    const setup = waiting && store.status.gateway?.state !== 'starting';
+    const action = setup && gatewayReady(store.status) && store.status.connections && callbacks.onConnections
+      ? startActions.connect : setup && callbacks.onToggleDiagnostics ? startActions.diagnose : startActions.new;
+    if (action !== startAction) {
+      startAction = action;
+      newButton.replaceChildren(action.icon(17), el('span', { text: action.label }));
+    }
+    newButton.disabled = store.selectingSession || (waiting && action === startActions.new);
     const direct = !store.activeKey && !store.catalog?.workspaces?.length && !store.catalogError;
-    newButton.setAttribute('aria-controls', direct ? 'conversation-root' : 'new-session-dialog');
-    newButton.setAttribute('aria-haspopup', direct ? 'false' : 'dialog');
-    if (direct) newButton.removeAttribute('aria-expanded');
+    const dialog = action === startActions.new && !direct;
+    newButton.setAttribute('aria-controls', action === startActions.connect ? 'settings-root'
+      : action === startActions.diagnose ? 'diagnostics-root' : dialog ? 'new-session-dialog' : 'conversation-root');
+    newButton.setAttribute('aria-haspopup', dialog ? 'dialog' : 'false');
+    if (!dialog) newButton.removeAttribute('aria-expanded');
     else newButton.setAttribute('aria-expanded', String(store.newSessionDialogOpen));
     if (!store.newSessionDialogOpen) {
       if (launchDialog.open) {
         launchDialog.close();
         launcher.reset();
-        const trigger = groupHeads.get(launchGroupId) || newButton;
+        const trigger = findGroupHead(launchGroupId) || newButton;
         launchGroupId = null;
         if (!store.selectingSession) callbacks.onReturnFocus(trigger);
       }
@@ -217,48 +336,57 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   const statusLabels = { all: '全部', running: '运行中', awaiting: '待处理' };
-  function renderFilterPopover(store, hostEntries, counts) {
-    if (!store.filterPopoverOpen) return null;
 
-    const hostOptions = [
-      { id: '', label: '全部 Agent' },
-      ...hostEntries.map((h) => ({ id: h.host, label: h.label || hostLabel(h.host, store.status) })),
+  function renderFilter(store, hostEntries, counts, mode) {
+    filterButton.classList.toggle('is-accent', store.statusFilter !== 'all' || Boolean(store.hostFilter));
+    filterButton.setAttribute('aria-expanded', String(store.filterPopoverOpen));
+    const previous = filterWrap.querySelector('.filter-popover');
+    if (!store.filterPopoverOpen) {
+      if (previous) {
+        filterButton.removeAttribute('aria-controls');
+        if (!store.settingsOpen && !store.newSessionDialogOpen) retirePanel(previous, document.body);
+        if (previous.parentElement === filterWrap) previous.remove();
+      }
+      return;
+    }
+    const options = [
+      { host: '', label: '全部 Agent' },
+      ...hostEntries,
     ];
-
-    const section = (title, options) => el('section', { class: 'filter-section', 'aria-label': title },
-      el('div', { class: 'popover-label', text: title }),
-      el('div', { class: 'filter-options' }, ...options));
-
-    return el(
-      'div',
-      {
-        class: 'popover-panel filter-popover',
-        role: 'group',
-        'aria-label': '筛选会话',
-        onclick: (e) => e.stopPropagation(),
-      },
-      section('会话状态', Object.entries(statusLabels).map(([id, label]) => el('button', {
-        type: 'button', class: 'popover-option' + (store.statusFilter === id ? ' is-selected' : ''),
-        'data-filter': id, 'aria-pressed': String(store.statusFilter === id),
-        onclick: () => callbacks.onFilterChange?.({ statusFilter: id }),
-      }, el('span', { class: 'popover-option-title', text: label }),
-      el('span', { class: 'filter-count', text: String(counts[id]) })))),
-      section('Agent', hostOptions.map((opt) =>
-        el(
-          'button',
-          {
-            class: `popover-option${store.hostFilter === opt.id ? ' is-selected' : ''}`,
-            type: 'button',
-            'data-host-filter': opt.id, 'aria-pressed': String(store.hostFilter === opt.id),
-            onclick: () => callbacks.onFilterChange?.({ hostFilter: opt.id }),
-          },
-          opt.id ? agentIcon(opt.label, 15) : null,
-          el('span', { class: 'popover-option-title', text: opt.label, title: opt.label })
-        )
-      )),
-      el('button', { id: 'refresh-catalog-btn', class: 'popover-option',
-        type: 'button', onclick: () => callbacks.onRefresh?.() }, refreshIcon(16), '刷新会话目录')
-    );
+    const section = (label, items) => el('section', { class: 'filter-section', 'aria-label': label },
+      el('div', { class: 'popover-label', text: label }), el('div', { class: 'filter-options' }, ...items));
+    const option = (key, value, label, selected, choose, icon, count) => el('button', {
+      class: 'popover-option' + (selected ? ' is-selected' : ''), type: 'button',
+      ['data-' + key]: value, 'aria-pressed': String(selected), onclick: choose,
+    }, icon, el('span', { class: 'popover-option-title', text: label, title: label }),
+    count != null && el('span', { class: 'filter-count', text: count }), selected && checkIcon(15));
+    const panel = el('div', {
+      class: 'popover-panel filter-popover', id: 'sidebar-filter', role: 'group', 'aria-label': '筛选与分组',
+      onclick: event => event.stopPropagation(),
+    },
+      section('会话状态', Object.entries(statusLabels).map(([id, name]) => option('filter', id, name,
+        id === store.statusFilter, () => callbacks.onFilterChange({ statusFilter: id }), null, counts[id]))),
+      section('分组方式', SIDEBAR_GROUPS.map(({ value, label }) => option('grouping', value, label,
+        mode === value, () => {
+          setSidebarGrouping(value);
+          if (store.filterPopoverOpen) callbacks.onFilterChange({});
+        }))),
+      section('Agent', options.map(({ host, label }) => option('host-filter', host, label, host === store.hostFilter,
+        () => callbacks.onFilterChange({ hostFilter: host }), host && agentIcon(label, 15)))),
+      el('button', { id: 'refresh-catalog-btn', class: 'popover-option', type: 'button',
+        onclick: () => { callbacks.onClosePopovers?.(); callbacks.onRefresh?.(); } }, refreshIcon(16), '刷新会话目录'));
+    if (!previous) {
+      filterWrap.append(panel);
+      filterButton.setAttribute('aria-controls', panel.id);
+      return;
+    }
+    const focus = [...previous.querySelectorAll('button')].indexOf(document.activeElement);
+    const scroll = previous.scrollTop;
+    const inner = [...previous.querySelectorAll('.filter-options')].map(list => list.scrollTop);
+    previous.replaceWith(panel);
+    panel.scrollTop = scroll;
+    panel.querySelectorAll('.filter-options').forEach((list, i) => { list.scrollTop = inner[i]; });
+    if (focus >= 0) (panel.querySelectorAll('button')[focus] || filterButton).focus({ preventScroll: true });
   }
 
   function positionActions() {
@@ -299,19 +427,18 @@ export function createSidebarView(rootEl, callbacks) {
 
   function showRowActions(trigger, item, store, { point, restoreRow } = {}) {
     detachActionTrigger();
-    actionAnchor = { trigger, key: rowKeys.get(trigger), point, restoreRow };
+    actionAnchor = { trigger, key: sessionRowKey(item), point, restoreRow };
     trigger.popoverTargetElement = actions;
     trigger.setAttribute('aria-expanded', 'true');
     const active = Boolean(item.boundKey && item.boundKey === store.activeKey);
-    const host = getHostEntries(store.status, store.catalog).find(h => h.host === item.host);
-    const ready = store.sseConnected && gatewayReady(store.status) && host?.connected &&
-      (!active || store.bindingReady) && !store.selectingSession;
-    const directory = workspaceChoices(store.catalog.workspaces).find(dir => dir.key === item.groupKey);
+    const host = hosts.get(item.host);
+    const ready = enabled(item) && (!active || store.bindingReady) && !store.selectingSession;
+    const directory = directories.get(item.groupKey);
     const { workspaceId } = launchTarget(directory, host);
     const action = (icon, title, run) => actionButton(icon, title, run, !ready);
     const items = [
       el('div', { class: 'popover-label' }, agentIcon(host?.label, 16), host?.label || item.host),
-      active ? action(refreshIcon(17), '同步会话', () => callbacks.onSyncSession?.())
+      active ? action(conversationIcon(17), '返回当前会话', () => callbacks.onShowCurrent?.())
         : action(conversationIcon(17), '打开会话', () => callbacks.onSelectSession?.(item)),
       action(sidePanelIcon(17), '会话详情', () => callbacks.onSelectSession?.(item, 'activity')),
       action(fileTypeIcon('generic', 17), '文件收发箱', () => callbacks.onSelectSession?.(item, 'files')),
@@ -319,15 +446,35 @@ export function createSidebarView(rootEl, callbacks) {
     if (workspaceId && workspaceId === item.workspaceId && !store.catalogError) {
       items.push(action(plusIcon(17), '在此目录新建会话', () => callbacks.onCreateSession?.(item.host, workspaceId)));
     }
-    items.push(el('div', { class: 'action-limit', text: ready ? '重命名、归档暂不可用' : '等待会话连接就绪' }));
+    if (!ready) items.push(el('div', { class: 'action-limit', text: '等待会话连接就绪' }));
     showActions('会话操作', items);
+  }
+
+  function findGroupHead(id) {
+    return list.find(id)?.node.querySelector('.dir-group-head');
+  }
+
+  function hasContents(group) {
+    return Boolean(group.items.length || group.children?.length);
+  }
+
+  function destination(group) {
+    const store = currentStore;
+    return creationTarget(group, directories, hosts, store.sessions.get(store.activeKey)?.host, store.hostFilter);
+  }
+
+  function canCreate() {
+    const store = currentStore;
+    return store.sseConnected && store.status?.ready !== false &&
+      (!store.status?.gateway?.state || gatewayReady(store.status)) &&
+      !store.catalogError && !store.selectingSession && !store.updatingWorkspaces && !store.status?.connections?.updating;
   }
 
   function renderContextActions(store) {
     const { group } = actionAnchor;
     if (!group) {
       showActions('侧栏操作', [
-        actionButton(plusIcon(17), '新建会话', () => newButton.click(), newButton.disabled),
+        actionButton(startAction.icon(17), startAction.label, () => newButton.click(), newButton.disabled),
         actionButton(searchIcon(17), '搜索会话', () => {
           // A modal opened from a dismissed popover needs a durable return target.
           searchButton.focus({ preventScroll: true });
@@ -338,29 +485,28 @@ export function createSidebarView(rootEl, callbacks) {
       return;
     }
 
-    // Refreshes replace the header. Only the current directory's grants apply.
-    const trigger = groupHeads.get(group.id);
+    const trigger = findGroupHead(group.id);
     if (!trigger) return actions.hidePopover();
     actionAnchor.trigger = trigger;
-    const collapsed = store.collapsedGroups.has(group.id);
+    const closed = store.collapsedGroups.has(group.id);
+    const target = destination(group);
     const items = [];
-    const directory = !group.isGeneral && workspaceChoices(store.catalog?.workspaces)
-      .find(dir => dir.key === group.groupKey);
-    if (directory && [...directory.byHost.values()].some(Boolean)) {
-      const ready = store.sseConnected && gatewayReady(store.status) && !store.catalogError &&
-        !store.selectingSession && !store.updatingWorkspaces &&
-        getHostEntries(store.status, store.catalog).some(host => launchTarget(directory, host).workspaceId);
+    if (target) {
       items.push(actionButton(plusIcon(17), '在此目录新建会话', () => {
+        if (group.host) return callbacks.onCreateSession(target.host, target.workspaceId);
         launchGroupId = group.id;
-        callbacks.onNewSession(directory.key);
-      }, !ready));
+        callbacks.onNewSession(group.groupKey);
+      }, !canCreate() || !gatewayReady(store.status)));
     }
-    items.push(actionButton(chevronIcon(17, collapsed ? '' : 'is-open'),
-      collapsed ? '展开分组' : '收起分组', () => {
-        trigger.focus({ preventScroll: true });
-        trigger.click();
-      }));
-    showActions('工作区操作', items);
+    if (hasContents(group)) {
+      items.push(actionButton(chevronIcon(17, closed ? '' : 'is-open'),
+        closed ? '展开分组' : '收起分组', () => {
+          trigger.focus({ preventScroll: true });
+          trigger.click();
+        }));
+    }
+    if (!items.length) return actions.hidePopover();
+    showActions(group.agent ? 'Agent 操作' : '工作区操作', items);
   }
 
   function contextPoint(event, trigger) {
@@ -373,7 +519,7 @@ export function createSidebarView(rootEl, callbacks) {
     event.preventDefault();
     if (actionAnchor) actions.hidePopover();
     callbacks.onClosePopovers?.();
-    const trigger = group ? groupHeads.get(group.id) : searchButton;
+    const trigger = group ? findGroupHead(group.id) : searchButton;
     if (!trigger) return;
     actionAnchor = { trigger, point: contextPoint(event, trigger), group };
     renderContextActions(currentStore);
@@ -381,73 +527,172 @@ export function createSidebarView(rootEl, callbacks) {
 
   rootEl.addEventListener('contextmenu', event => {
     if (event.defaultPrevented || !event.target.matches(
-      '.sidebar, .sidebar-top, .sidebar-header-tools, .sidebar-brand-row, .sidebar-action-wrap, ' +
-      '.sidebar-scroll, .sidebar-empty, .dir-group, .dir-group-body, .dir-group-items, ' +
+      '.sidebar, .sidebar-top, .sidebar-brand-row, .sidebar-commands, ' +
+      '.sidebar-scroll, .sidebar-empty, .sidebar-collection, .sidebar-notices, .sidebar-list, ' +
       '.activity-shortcuts, .sidebar-more-wrap, .sidebar-footer'
     )) return;
     openContextActions(event);
   });
 
-  function renderSessionRow(item, store, search = false) {
-    const isActive = Boolean(item.boundKey && item.boundKey === store.activeKey);
+  function renderGroup(group, closed) {
+    const expandable = hasContents(group);
+    const toggle = () => {
+      const store = currentStore;
+      callbacks.onToggleGroup(group.id);
+      saveSidebarFolds(store.collapsedGroups);
+      visibleGroups = null;
+      render(store);
+      const head = findGroupHead(group.id);
+      reveal(head?.querySelector('.rw-chevron'), closed ? 'rotate(0deg)' : 'rotate(90deg)', true);
+      const next = head?.closest('.sidebar-entry')?.nextElementSibling;
+      if (next) reveal(next, closed ? 'translateY(-4px)' : 'translateY(4px)', true);
+    };
+    const awaiting = closed && group.items.some(item => item.awaiting);
+    const running = closed && group.items.some(item => item.running);
+    const head = el(expandable ? 'button' : 'div', {
+      class: 'dir-group-head',
+      title: group.fullPath || group.name,
+      type: expandable && 'button', 'aria-expanded': expandable && String(!closed),
+      oncontextmenu: event => openContextActions(event, group),
+      onclick: expandable && toggle,
+      onkeydown: event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          openContextActions(event, group);
+        } else if (expandable && event.key === (closed ? 'ArrowRight' : 'ArrowLeft')) {
+          event.preventDefault();
+          toggle();
+        }
+      },
+    },
+      el('span', { class: 'dir-icon' }, group.agent ? agentIcon(group.name, 16) : folderIcon(17),
+        expandable && chevronIcon(15, closed ? '' : 'is-open')),
+      el('span', { class: 'dir-group-name', text: group.name }),
+      (awaiting || running) && el('span', {
+        class: 'status-dot ' + (awaiting ? 'is-warn' : 'is-running'),
+        title: awaiting ? '待你处理' : '运行中',
+      }),
+      el('span', { class: 'dir-group-count', text: group.items.length }));
+    const target = destination(group);
+    const create = !group.isGeneral && group.groupKey && el('button', {
+      type: 'button', class: 'btn-ghost icon-only compact workspace-create',
+      disabled: !target || !canCreate(),
+      title: target ? '新建会话 · ' + hosts.get(target.host).label : '请先连接 Agent 并授权工作区',
+      'aria-label': '在 ' + group.name + ' 新建会话',
+      onclick: () => {
+        const latest = destination(group);
+        if (latest && canCreate()) callbacks.onCreateSession(latest.host, latest.workspaceId);
+      },
+    }, plusIcon(16));
+    return el('div', { class: 'dir-group' }, head, create);
+  }
 
-    let trailing = null;
+  function enabled(item) {
+    const store = currentStore;
+    const agent = hosts.get(item.host);
+    return store.sseConnected && gatewayReady(store.status) && agent?.connected === true &&
+      (!item.hostRef || item.hostRef === agent.hostRef);
+  }
+
+  function rowStatus(item, active, previous) {
     if (item.awaiting) {
-      trailing = el(
-        'span',
-        { class: 'session-trailing is-awaiting', title: '等待你处理' },
-        el('span', { class: 'status-dot is-warn' }),
-        el('span', { class: 'sr-only', text: '待处理' }),
-        item.pendingCount > 0 ? el('span', { class: 'trailing-count', text: String(item.pendingCount) }) : null
-      );
-    } else if (item.running) {
-      trailing = el(
-        'span',
-        { class: 'session-trailing is-running', title: item.queueCount > 0 ? `运行中 · 队列 ${item.queueCount}` : '运行中' },
-        el('span', { class: 'status-dot is-running' }),
-        el('span', { class: 'sr-only', text: '运行中' })
-      );
-    } else if (item.isReadOnly || item.occupancy?.startsWith('external_')) {
-      trailing = el('span', { class: 'session-readonly-tag', text: item.externalLabel || '只读' });
-    } else {
-      const rel = formatRelativeTime(item.lastActivity);
-      if (rel) trailing = el('span', { class: 'session-time', text: rel });
+      return el('span', { class: 'session-trailing is-awaiting', title: '等待你处理' },
+        el('span', { class: 'status-dot is-warn' }), el('span', { class: 'sr-only', text: '待处理' }),
+        item.pendingCount > 1 && el('span', { class: 'trailing-count', text: item.pendingCount }));
     }
+    if (item.externalRunning) {
+      return el('span', { class: 'session-readonly-tag', title: item.externalLabel, text: '外部运行中' });
+    }
+    if (item.running) {
+      const title = item.queueCount > 0 ? '运行中 · 队列 ' + item.queueCount : '运行中';
+      return el('span', { class: 'session-trailing is-running', title },
+        el('span', { class: 'status-dot is-running' }), el('span', { class: 'sr-only', text: title }));
+    }
+    if (item.isReadOnly) return el('span', { class: 'session-readonly-tag', text: '只读' });
+    const outcome = active && currentStore.sessions.get(item.boundKey)?.rows?.at(-1);
+    if (outcome?.kind === 'turn' && ['failed', 'completed'].includes(outcome.status)) {
+      const failed = outcome.status === 'failed';
+      const title = failed ? '上轮失败' : '已完成';
+      return el('span', { class: 'session-trailing ' + (failed ? 'is-failed' : 'is-completed'), title },
+        failed ? alertIcon(15) : checkIcon(15), el('span', { class: 'sr-only', text: title }));
+    }
+    const time = formatRelativeTime(item.lastActivity);
+    if (time && previous?.className === 'session-time') {
+      if (previous.textContent !== time) previous.textContent = time;
+      if (previous.dataset.time !== String(item.lastActivity)) previous.dataset.time = String(item.lastActivity);
+      return previous;
+    }
+    return time && el('span', { class: 'session-time', text: time, dataset: { time: item.lastActivity } });
+  }
 
-    const label = hostLabel(item.host, store.status);
-    const name = [item.displayTitle, item.displayHint].filter(Boolean).join(' ');
+  function activeRow(item) {
+    if (item.boundKey) return item.boundKey === currentStore.activeKey;
+    // Binding may finish before a catalog refresh provides the new boundKey.
+    const session = currentStore.sessions.get(currentStore.activeKey);
+    return Boolean(session && item.nativeHandle && item.nativeHandle === session.nativeHandle &&
+      item.host === session.host && item.hostRef === session.hostRef && item.workspaceId === session.workspaceId);
+  }
+
+  function renderSessionRow(initial, search = false) {
+    const { host } = initial.item;
+    const depth = initial.depth;
+    const label = hostLabel(host, currentStore.status);
+    const title = el('span', { class: 'session-row-title' });
+    const main = el('span', { class: 'session-row-main' });
+    let item, trailing, more;
     const row = el(
       'button',
       {
-        class: [
-          'session-row',
-          isActive ? 'is-active' : '',
-          item.isReadOnly ? 'is-readonly' : '',
-        ].filter(Boolean).join(' '),
-        type: 'button',
-        disabled: !store.sseConnected || !gatewayReady(store.status) || (store.status.agents ?? store.status.hosts)?.[item.host]?.connected === false,
-        'aria-current': isActive ? 'true' : null,
-        'data-host': item.host,
-        'data-mode': item.mode,
-        title: [`${label} · ${name}${item.isReadOnly ? '（外部只读）' : ''}`, forkOriginLabel(item)].filter(Boolean).join(' · '),
+        class: 'session-row', type: 'button', 'data-host': host,
         onclick: () => {
           if (search) toggleSearch(false);
           callbacks.onSelectSession?.(item);
         },
       },
-      el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
-      el(
-        'span',
-        { class: 'session-row-main' },
-        el('span', { class: 'session-row-title', text: item.displayTitle }),
-        item.displayHint && el('span', { class: 'session-hint', text: item.displayHint }),
-        item.hasDraft ? el('span', { class: 'session-draft-dot', title: '有未发送草稿' }) : null
-      ),
-      search && el('span', { class: 'search-host', text: label, title: label }),
-      trailing
+      !search && depth > 0 ? el('span', { class: 'sr-only', text: label })
+        : el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
+      main, search && el('span', { class: 'search-host', text: label, title: label })
     );
-    rowKeys.set(row, rowKey(item));
-    if (search) return row;
+
+    // Keep the Agent mark and event listeners. Every action reads the latest
+    // binding, including when a catalog response replaces a native handle.
+    function update(entry) {
+      const next = entry.item;
+      if (!next || entry.depth !== depth || next.host !== host || hostLabel(host, currentStore.status) !== label) return false;
+      if (more && actionAnchor?.trigger === more && actionAnchor.key !== entry.key) return false;
+      if (item && !row.isConnected && row.lastElementChild?.className === 'rw-ripple') return false;
+      const active = activeRow(next);
+      const name = [next.displayTitle, next.displayHint].filter(Boolean).join(' ');
+      const tooltip = [label + ' · ' + name + (next.isReadOnly ? '（外部只读）' : ''), forkOriginLabel(next)]
+        .filter(Boolean).join(' · ');
+      if (row.getAttribute('title') !== tooltip) row.setAttribute('title', tooltip);
+      if (row.classList.contains('is-active') !== active) {
+        row.classList.toggle('is-active', active);
+        if (active) row.setAttribute('aria-current', 'true');
+        else row.removeAttribute('aria-current');
+      }
+      if (item?.isReadOnly !== next.isReadOnly) row.classList.toggle('is-readonly', next.isReadOnly);
+      if (item?.mode !== next.mode) row.setAttribute('data-mode', next.mode);
+      const disabled = !enabled(next);
+      if (row.disabled !== disabled) row.disabled = disabled;
+      if (item?.displayTitle !== next.displayTitle) title.textContent = next.displayTitle;
+      if (!item || item.displayHint !== next.displayHint || item.hasDraft !== next.hasDraft) {
+        main.replaceChildren(title);
+        if (next.displayHint) main.append(el('span', { class: 'session-hint', text: next.displayHint }));
+        if (next.hasDraft) main.append(el('span', {
+          class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
+        }, draftIcon(13)));
+      }
+      if (more && more.getAttribute('aria-label') !== name + ' · 会话操作') more.setAttribute('aria-label', name + ' · 会话操作');
+      const status = rowStatus(next, active, trailing);
+      if (status !== trailing) {
+        if (trailing) trailing.remove();
+        if (status) row.append(status);
+        trailing = status;
+      }
+      item = next;
+      return true;
+    }
+
     function openActions(event) {
       event.preventDefault();
       event.stopPropagation();
@@ -456,276 +701,266 @@ export function createSidebarView(rootEl, callbacks) {
       if (actionAnchor) actions.hidePopover();
       const restoreRow = context && !more.contains(event.target);
       const point = context ? contextPoint(event, restoreRow ? row : more) : null;
-      showRowActions(more, item, store, { point, restoreRow });
+      showRowActions(more, item, currentStore, { point, restoreRow });
       // Closing a filter can rebuild the list. Bind its row key first.
       callbacks.onClosePopovers?.();
     }
-    const more = el('button', {
+    more = !search && el('button', {
       type: 'button', class: 'btn-ghost compact icon-only session-more', title: '会话操作',
-      'aria-label': name + ' · 会话操作', 'aria-expanded': 'false', 'aria-controls': actions.id,
+      'aria-expanded': 'false', 'aria-controls': actions.id,
       onclick: openActions,
     }, moreIcon(17));
-    rowKeys.set(more, rowKeys.get(row));
-    return el('div', {
+    const element = search ? row : el('div', {
       class: 'session-item', oncontextmenu: openActions,
       onkeydown: event => {
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openActions(event);
       },
     }, row, more);
-  }
-
-  function renderHostOfflineNotices(store) {
-    const hosts = store.catalog?.hosts;
-    if (!hosts) return [];
-    const notices = [];
-    for (const [key, info] of Object.entries(hosts)) {
-      if (!info) continue;
-      if (info.state === 'offline') {
-        notices.push(
-          el('div', { class: 'sidebar-notice is-offline', text: `${hostLabel(key, store.status)} 离线（${info.reason || '不可达'}）` })
-        );
-      } else if (info.state === 'error') {
-        notices.push(
-          el('div', { class: 'sidebar-notice is-warn', text: `${hostLabel(key, store.status)} 目录异常：${info.error?.message || info.error?.code || 'error'}` })
-        );
-      }
-    }
-    return notices;
+    update(initial);
+    return { element, update };
   }
 
   const quick = createQuickSettings(callbacks);
-  const settings = el('button', {
-    id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
-    'aria-controls': 'settings-root', onclick: callbacks.onToggleSettings,
-  }, settingsIcon(18), '设置');
-  const statusButton = el('button', {
-    id: 'sidebar-status-btn', class: 'btn-ghost sidebar-status-btn', type: 'button',
-    'aria-label': '连接与诊断',
-    onclick: event => callbacks.onToggleDiagnostics?.('overview', event.currentTarget.id),
-  });
-  const footer = el('div', { class: 'sidebar-footer' },
-    el('div', { class: 'settings-access', role: 'group', 'aria-label': '设置' }, settings, quick.trigger),
-    quick.panel, statusButton);
+  rootEl.append(header, listScrollEl, quick.footer);
 
-  function renderFooter(store, hosts) {
-    const online = hosts.filter(h => h.connected).length;
-    const warning = !store.sseConnected ? '正在重连' : !hosts.length ? '暂无接入'
-      : online === 0 ? 'Agent 离线' : online < hosts.length ? '部分 Agent 离线' : '';
-    const environment = store.catalog?.environment || store.status?.environment || '本机';
-    settings.setAttribute('aria-expanded', String(store.settingsOpen));
-    statusButton.title = warning || environment + ' · 连接与诊断';
-    statusButton.replaceChildren(
-      el('span', { class: 'status-dot ' + (warning ? 'is-warn' : 'is-good') }),
-      el('span', { class: 'sidebar-environment', text: warning || environment }),
-      ...(hosts.length && !warning ? [el('span', { class: 'footer-host-count', text: online + '/' + hosts.length })] : []));
-    quick.render(store);
-  }
-
-  function renderLoadMore(store, hostFilter) {
+  function renderLoadMore(target, store, hostFilter) {
+    const focused = target.contains(document.activeElement) && document.activeElement.dataset.pageHost;
     const buttons = [];
+    const blocked = !store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing;
+    if (target === searchMore && store.catalogError) {
+      buttons.push(el('button', { class: 'btn-ghost sidebar-more-btn', type: 'button',
+        text: '重新加载目录', disabled: Boolean(blocked), onclick: callbacks.onRefresh }));
+    }
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
-      if ((hostFilter && hostFilter !== host) || !info?.hasMore || !info.next) continue;
+      if (hostFilter && hostFilter !== host) continue;
+      const state = store.catalogPages?.get(host);
+      const refresh = info?.state === 'error';
+      if (!refresh && (!info?.hasMore || !info.next)) continue;
+      const disabled = Boolean(blocked || state === 'loading');
+      const label = hostLabel(host, store.status);
+      const text = refresh ? '重试加载 ' + label + ' 会话'
+        : state === 'error' ? '加载失败，重试 ' + label
+        : state === 'loading' ? '正在加载 ' + label + ' 会话…' : '加载更多 ' + label + ' 会话';
       buttons.push(el('button', {
-        class: 'btn-ghost sidebar-more-btn', type: 'button',
-        text: '加载更多 ' + hostLabel(host, store.status) + ' 会话',
-        onclick: () => callbacks.onLoadMore?.(host, info.next),
+        class: 'btn-ghost sidebar-more-btn', type: 'button', text, dataset: { pageHost: host },
+        'aria-disabled': String(disabled),
+        onclick: () => {
+          if (disabled) return;
+          if (refresh) callbacks.onRefresh?.();
+          else callbacks.onLoadMore?.(host, info.next);
+        },
       }));
     }
-    return buttons;
+    target.replaceChildren(...buttons);
+    if (focused) {
+      const fallback = target === searchMore ? searchInput : filterButton;
+      (buttons.find(button => button.dataset.pageHost === focused) || fallback).focus({ preventScroll: true });
+    }
   }
 
-  function render(store) {
-    currentStore = store;
-    const prevScroll = listScrollEl?.scrollTop || 0;
-    const focused = rootEl.querySelector('.session-item button:focus');
-    const focusedKey = rowKeys.get(focused);
-    let restoreFocus;
-    const hostEntries = getHostEntries(store.status, store.catalog);
-    const { groups, counts } = groupSessionsByWorkspace(
-      store.catalog?.sessions || [],
-      store.catalog?.workspaces || [],
-      {
-        boundSessions: store.sessions,
-        activeKey: store.activeKey,
-        drafts: store.drafts,
-        hostFilter: store.hostFilter,
-        statusFilter: store.statusFilter,
-      }
-    );
-
-    const previousFilter = store.filterPopoverOpen && filterWrap.querySelector('.filter-popover');
-    const filterScroll = previousFilter && [...previousFilter.querySelectorAll('.filter-options')].map(list => list.scrollTop);
-    const focusedFilter = previousFilter && previousFilter.querySelector('button:focus');
-    const filtered = store.statusFilter !== 'all' || store.hostFilter;
-    const filterButton = el('button', {
-      id: 'sidebar-filter-btn', type: 'button', title: '筛选会话', 'aria-label': '筛选会话',
-      class: 'btn-ghost icon-only compact' + (filtered ? ' is-accent' : ''),
-      'aria-expanded': String(store.filterPopoverOpen),
-      onclick: e => { e.stopPropagation(); callbacks.onToggleFilterPopover?.(); },
-    }, filterIcon(18));
-    groupHeads.clear();
-    const listChildren = [...renderHostOfflineNotices(store)];
-    if (!filtered && store.status?.connections) {
-      for (const directory of workspaceChoices(store.catalog?.workspaces)) {
-        if (!groups.some(group => group.groupKey === directory.key)) {
-          groups.push({ id: 'dir:' + directory.key, groupKey: directory.key, name: directory.label,
-            fullPath: directory.fullPath, items: [] });
-        }
-      }
-    }
-    let refreshedAction;
-    if (store.statusFilter === 'all' && (counts.awaiting || counts.running)) {
-      const shortcuts = ['awaiting', 'running'].filter(id => counts[id]).map(id =>
-        el('button', { type: 'button', class: 'btn-ghost compact',
-          onclick: () => callbacks.onFilterChange?.({ statusFilter: id }) },
-        el('span', { class: 'status-dot ' + (id === 'awaiting' ? 'is-warn' : 'is-running') }),
-        statusLabels[id] + ' ' + counts[id]));
-      listChildren.push(el('div', { class: 'activity-shortcuts' }, ...shortcuts));
-    }
+  function renderActivity(store, counts, mode) {
+    collectionTitle.textContent = mode === 'agent-workspace' ? 'Agent' : '工作区';
     if (store.statusFilter !== 'all') {
       const label = statusLabels[store.statusFilter];
-      listChildren.unshift(el('button', {
+      shortcuts.replaceChildren(el('button', {
         class: 'active-host-filter', type: 'button', 'aria-label': '清除' + label + '筛选',
-        onclick: () => callbacks.onFilterChange?.({ statusFilter: 'all' }),
-      }, label, closeIcon(14)));
+        onclick: () => callbacks.onFilterChange({ statusFilter: 'all' }),
+      }, label + ' ' + counts[store.statusFilter], closeIcon(14)));
+      return;
     }
+    shortcuts.replaceChildren(...['awaiting', 'running'].filter(id => counts[id]).map(id =>
+      el('button', { type: 'button', class: 'btn-ghost compact',
+        onclick: () => callbacks.onFilterChange({ statusFilter: id }) },
+      el('span', { class: 'status-dot ' + (id === 'awaiting' ? 'is-warn' : 'is-running') }),
+      statusLabels[id] + ' ' + counts[id])));
+  }
+
+  function renderNotices(store, groups) {
+    const items = [];
     if (store.hostFilter) {
       const label = hostLabel(store.hostFilter, store.status);
-      listChildren.unshift(el('button', {
-        class: 'active-host-filter',
-        type: 'button',
-        'aria-label': `清除 ${label} 筛选`,
-        onclick: () => callbacks.onFilterChange?.({ hostFilter: '' }),
+      items.push(el('button', {
+        class: 'active-host-filter', type: 'button', 'aria-label': '清除 ' + label + ' 筛选',
+        onclick: () => callbacks.onFilterChange({ hostFilter: '' }),
       }, agentIcon(label, 16), el('span', { text: label }), closeIcon(14)));
     }
     if (store.notice && store.narrowView === 'list') {
-      listChildren.unshift(el('div', {
-        class: 'launch-message mobile-notice',
-        role: store.notice.kind === 'error' ? 'alert' : 'status',
-        text: store.notice.text,
-      }, store.notice.retry && el('button', {
-        type: 'button', class: 'btn-secondary compact', text: '重试', onclick: store.notice.retry,
-      })));
+      items.push(el('div', {
+        class: 'launch-message mobile-notice', role: store.notice.kind === 'error' ? 'alert' : 'status',
+      }, el('span', { text: store.notice.text }), noticeButton(store.notice)));
     }
-
-    if (store.catalogError) {
-      listChildren.push(el('div', { class: 'sidebar-empty', role: 'alert', text: '目录刷新失败，请重试' }));
+    // Status can reach the client before the catalog refresh. Name each
+    // unavailable Agent once, even while the two sources are catching up.
+    const offline = new Set();
+    const failed = [];
+    for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
+      if (info?.state === 'offline') offline.add(hostLabel(host, store.status));
+      if (info?.state === 'error') failed.push(hostLabel(host, store.status));
     }
-    if (!store.catalog && !store.catalogError) {
-      listChildren.push(el('div', { class: 'sidebar-empty', text: '正在加载会话目录…' }));
-    } else if (store.catalog && !groups.length) {
-      const noDirectory = !filtered && store.status?.connections && !store.catalog.workspaces?.length;
-      const emptyMsg = workbenchHint(store.status) || (noDirectory
-        ? '选择工作目录后，会话会显示在这里。'
-        : store.statusFilter === 'awaiting'
-        ? '暂无待处理会话'
-        : store.statusFilter === 'running'
-          ? '当前没有运行中的对话'
-          : '暂无历史会话，点击上方「新建会话」开始');
-      const connect = store.status?.connections && waitingForAgent(store.status) && callbacks.onConnections;
-      listChildren.push(el('div', { class: 'sidebar-empty', text: emptyMsg },
-        connect && el('button', { type: 'button', class: 'btn-secondary', onclick: connect, text: 'Agent 与连接' })));
-    } else {
-      const choices = workspaceChoices(store.catalog.workspaces || []);
-      for (const group of groups) {
-        const collapsed = store.collapsedGroups.has(group.id);
-        const groupHead = el(
-          'button',
-          {
-            class: `dir-group-head${group.isGeneral ? ' is-general' : ''}`,
-            type: 'button',
-            title: group.fullPath || group.name,
-            'aria-expanded': String(!collapsed),
-            oncontextmenu: event => openContextActions(event, group),
-            onclick: () => {
-              callbacks.onToggleGroup?.(group.id);
-              const closed = store.collapsedGroups.has(group.id);
-              groupHead.setAttribute('aria-expanded', String(!closed));
-              groupHead.querySelector('.rw-chevron').classList.toggle('is-open', !closed);
-              itemsBox.inert = closed;
-            },
-          },
-          chevronIcon(16, collapsed ? '' : 'is-open'),
-          folderIcon(16),
-          el('span', { class: 'dir-group-name', text: group.name }),
-          el('span', { class: 'dir-group-count', text: String(group.items.length) })
-        );
-
-        groupHeads.set(group.id, groupHead);
-        const itemsBox = el('div', { class: 'dir-group-body', inert: collapsed },
-          el('div', { class: 'dir-group-items' },
-            ...group.items.map(item => {
-              const entry = renderSessionRow(item, store);
-              if (!collapsed && (focusedKey || actionAnchor)) {
-                const trigger = entry.querySelector('.session-more');
-                const key = rowKeys.get(trigger);
-                if (key === actionAnchor?.key) refreshedAction = { item, trigger };
-                if (key === focusedKey) restoreFocus = focused.classList.contains('session-more')
-                  ? trigger : entry.querySelector('.session-row');
-              }
-              return entry;
-            })));
-        const directory = choices.find(c => c.key === group.groupKey);
-        const hosts = directory?.byHost;
-        const activeHost = store.sessions.get(store.activeKey)?.host;
-        const host = [store.hostFilter, activeHost, ...group.items.map(i => i.host), ...(hosts?.keys() || [])]
-          .find(h => hosts?.get(h) && hostEntries.some(e => e.host === h && e.connected) && (!store.hostFilter || store.hostFilter === h));
-        const create = !group.isGeneral && el('button', {
-          type: 'button', class: 'btn-ghost icon-only compact workspace-create',
-          disabled: !host || store.selectingSession,
-          title: host ? '新建会话 · ' + hostLabel(host, store.status) : '请先连接 Agent 并授权工作区',
-          'aria-label': '在 ' + group.name + ' 新建会话',
-          onclick: () => callbacks.onCreateSession(host, hosts.get(host)),
-        }, plusIcon(15));
-        listChildren.push(el('div', { class: 'dir-group' }, groupHead, create, itemsBox));
-      }
-    }
-
-    const more = renderLoadMore(store, store.hostFilter);
-    if (more.length) listChildren.push(el('div', { class: 'sidebar-more-wrap' }, ...more));
-
-    listScrollEl = el('div', { class: 'sidebar-scroll', onscroll: positionActions }, ...listChildren);
-
-    renderFooter(store, hostEntries);
-    if (!store.settingsOpen && !store.newSessionDialogOpen && !store.filterPopoverOpen) {
-      retirePanel(filterWrap.querySelector('.filter-popover'), document.body);
-    }
-    const active = rootEl.querySelector('.session-row.is-active')?.title;
-    // Keep dialog and quick-settings triggers mounted across status updates.
-    if (!header.isConnected) rootEl.append(header, footer);
-    filterWrap.replaceChildren(filterButton);
-    if (store.filterPopoverOpen) {
-      const panel = renderFilterPopover(store, hostEntries, counts);
-      filterWrap.append(panel);
-      if (previousFilter) {
-        panel.querySelectorAll('.filter-options').forEach((list, i) => { list.scrollTop = filterScroll[i]; });
-        if (focusedFilter) {
-          const match = [...panel.querySelectorAll('button')].find(button =>
-            button.dataset.filter === focusedFilter.dataset.filter &&
-            button.dataset.hostFilter === focusedFilter.dataset.hostFilter);
-          (match || filterButton).focus({ preventScroll: true });
+    if (store.sseConnected && (!store.status?.gateway?.state || gatewayReady(store.status))) {
+      const agents = store.status?.agents ?? store.status?.hosts;
+      for (const [host, agent] of Object.entries(agents || {})) {
+        if (agent?.connected === false && store.catalog?.hosts?.[host]?.state !== 'error') {
+          offline.add(hostLabel(host, store.status));
         }
       }
     }
-    if (header.nextElementSibling === footer) footer.before(listScrollEl);
-    else header.nextElementSibling.replaceWith(listScrollEl);
-    const selected = rootEl.querySelector('.session-row.is-active');
-    if (selected && selected.title !== active) reveal(selected, 'none', true);
-    listScrollEl.scrollTop = prevScroll;
-    restoreFocus?.focus({ preventScroll: true });
-    renderNewSessionDialog(store);
+    if (offline.size) items.push(el('div', { class: 'sidebar-notice', role: 'status', text: [...offline].join('、') + ' 离线' }));
+    if (failed.length) items.push(el('div', { class: 'sidebar-notice', text: failed.join('、') + ' 目录不可用' }));
+    if (store.catalogError) {
+      items.push(el('div', { class: 'sidebar-empty', role: 'alert', text: '目录刷新失败' },
+        el('button', { type: 'button', class: 'btn-secondary compact', text: '重试', onclick: callbacks.onRefresh })));
+    } else if (!store.catalog) {
+      items.push(el('div', { class: 'sidebar-empty', text: '正在加载会话目录…' }));
+    } else if (!groups.length) {
+      const noDirectory = !store.hostFilter && store.status?.connections && !store.catalog.workspaces?.length;
+      const message = workbenchHint(store.status) || (store.statusFilter === 'awaiting' ? '暂无待处理会话'
+        : store.statusFilter === 'running' ? '当前没有运行中的对话'
+        : noDirectory ? '选择工作目录后，会话会显示在这里。' : '暂无会话');
+      items.push(el('div', {
+        class: 'sidebar-empty' + (waitingForAgent(store.status) ? ' is-setup' : ''), text: message,
+      }));
+    }
+    notices.replaceChildren(...items);
+  }
 
-    if (actionAnchor && !actionAnchor.key && !store.filterPopoverOpen && !store.newSessionDialogOpen) {
-      renderContextActions(store);
-    } else if (actionAnchor) {
-      if (!refreshedAction || store.selectingSession || store.filterPopoverOpen || store.newSessionDialogOpen) {
-        actions.hidePopover();
-      } else {
-        showRowActions(refreshedAction.trigger, refreshedAction.item, store, actionAnchor);
+  function reconcileActions(store) {
+    if (!actionAnchor) return;
+    if (store.filterPopoverOpen || store.newSessionDialogOpen || store.settingsOpen) return actions.hidePopover();
+    if (!actionAnchor.key) return renderContextActions(store);
+    const current = list.find(actionAnchor.key);
+    if (!current || store.selectingSession) return actions.hidePopover();
+    showRowActions(current.node.querySelector('.session-more'), current.row.item, store, actionAnchor);
+  }
+
+  let controlsVersion;
+  let previousNotice;
+  let previousNarrowView;
+  let previousSelection;
+  let locateSelection;
+  let restoringSession;
+
+  const sessionIdentity = session => session.nativeHandle ? sessionRowKey(session) : session.key;
+
+  function revealSelection(store, rows, restored) {
+    // Startup restores the catalog before its active binding arrives. Only
+    // that saved session should inherit the reader's original scroll offset.
+    if (restored && !store.bindingReady && !store.activeKey) {
+      const saved = store.loadActivePointer?.();
+      restoringSession = saved && sessionIdentity(saved);
+    }
+    if (store.activeKey !== previousSelection) {
+      previousSelection = store.activeKey;
+      const active = restoringSession && store.sessions.get(store.activeKey);
+      const resumed = active && sessionIdentity(active) === restoringSession;
+      locateSelection = Boolean(store.activeKey && !restored && !resumed);
+      if (locateSelection) pendingScroll = null;
+    }
+    if (store.bindingReady) restoringSession = null;
+    if (!locateSelection || !rows.length) return;
+    const index = rows.findIndex(row => row.item && activeRow(row.item));
+    if (index < 0) return;
+    locateSelection = false;
+    reveal(list.reveal(index)?.querySelector('.session-row'), 'none', true);
+  }
+
+  let lastMinute;
+
+  function render(store) {
+    if (!currentStore) for (const key of loadSidebarFolds()) store.collapsedGroups.add(key);
+    currentStore = store;
+    const mode = getSidebarGrouping();
+    const hostEntries = getHostEntries(store.status, store.catalog);
+    hosts = new Map(hostEntries.map(host => [host.host, host]));
+    const projection = project(store, mode);
+    const { groups, counts } = projection;
+    directories = projection.directories;
+    const pages = JSON.stringify([store.sseConnected, gatewayReady(store.status), store.catalogRefreshing, store.catalogError,
+      Object.entries(store.catalog?.hosts || {}).map(([host, info]) =>
+        [host, info?.state, info?.hasMore, info?.next, store.catalogPages?.get(host)])]);
+    const scope = store.catalog && groups.length && (store.hostFilter || store.statusFilter !== 'all'
+      ? JSON.stringify([mode, store.hostFilter, store.statusFilter]) : mode);
+    if (scope !== scrollScope) {
+      saveScroll();
+      pendingScroll = null;
+    }
+    const scroll = scope && scope !== scrollScope ? positions.get(scope) || 0 : null;
+    scrollScope = scope;
+    const count = store.catalog?.sessions?.length ?? 0;
+    catalogDepth = hosts.size === 1 ? count : 0;
+    // Removing the last page button can itself clamp the old list. Check
+    // for manual movement before changing any of the scroll box's contents.
+    const restore = scroll ?? (pendingScroll && count > pendingScroll.count ? waitingForPage()?.position : null);
+    const outcome = store.sessions.get(store.activeKey)?.rows?.at(-1);
+    const version = JSON.stringify([
+      store.sseConnected, gatewayReady(store.status), workbenchHint(store.status), canCreate(), store.bindingReady, store.catalogError,
+      outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.host, host.connected, host.hostRef, host.label]),
+    ]);
+    const controls = JSON.stringify([
+      counts, mode, store.filterPopoverOpen, store.statusFilter, store.hostFilter,
+      hostEntries.map(host => [host.host, host.label]),
+    ]);
+    if (controlsVersion !== controls) {
+      controlsVersion = controls;
+      renderFilter(store, hostEntries, counts, mode);
+      renderActivity(store, counts, mode);
+    }
+    if (groups !== visibleGroups || previousNotice !== store.notice || previousNarrowView !== store.narrowView ||
+        pages !== pageVersion || version !== listVersion) {
+      previousNotice = store.notice;
+      previousNarrowView = store.narrowView;
+      renderNotices(store, groups);
+    }
+    if (groups !== visibleGroups || pages !== pageVersion) {
+      pageVersion = pages;
+      renderLoadMore(pagination, store, store.hostFilter);
+    }
+    const rows = groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups);
+    const changed = rows !== list.rows || listVersion !== version;
+    visibleGroups = groups;
+    listVersion = version;
+    list.update(rows, version, restore);
+    if (restore > 0) {
+      const more = Object.entries(store.catalog.hosts ?? {}).some(([host, info]) =>
+        (!store.hostFilter || store.hostFilter === host) && info?.hasMore && info.next);
+      pendingScroll = more && list.position + 0.05 < restore ? { position: restore, top: listScrollEl.scrollTop, count } : null;
+    }
+    const minute = Math.floor(Date.now() / 60000);
+    if (minute !== lastMinute) {
+      lastMinute = minute;
+      if (!changed) {
+        for (const node of list.root.querySelectorAll('.session-time')) {
+          const time = formatRelativeTime(node.dataset.time);
+          if (node.textContent !== time) node.textContent = time;
+        }
       }
     }
+    if (changed || store.activeKey !== previousSelection) {
+      revealSelection(store, rows, scroll != null && positions.has(scope));
+    }
+    quick.render(store);
+    renderNewSessionDialog(store);
+    if (changed || store.newSessionDialogOpen || store.filterPopoverOpen || store.settingsOpen) reconcileActions(store);
     renderResults();
   }
 
-  return { render, toggleSearch };
+  function goBack() {
+    if (searchDialog.open) toggleSearch(false);
+    else if (actionAnchor) actions.hidePopover();
+    else if (quick.trigger.getAttribute('aria-expanded') === 'true') quick.panel.hidePopover();
+    else if (launchDialog.open) {
+      const picker = launchDialog.querySelector(':popover-open');
+      if (picker) picker.hidePopover();
+      else if (!launcher.goBack()) callbacks.onClosePopovers();
+    } else if (currentStore?.filterPopoverOpen) {
+      callbacks.onClosePopovers();
+      filterButton.focus({ preventScroll: true });
+    } else return false;
+    return true;
+  }
+
+  window.addEventListener('rw-sidebar-grouping', () => {
+    if (currentStore) render(currentStore);
+  });
+  return { render, toggleSearch, goBack };
 }

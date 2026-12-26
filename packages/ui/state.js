@@ -2,7 +2,8 @@ import { occupancyLabels, featureEnabled } from './session-stream.js';
 /**
  * Decoupled State Store, Dynamic Host Helpers & Path-Safe Workspace Grouping.
  */
-import { loadStorageJson, saveStorageJson, getThemePreference } from './dom.js';
+import { loadStorageJson, saveStorageJson } from './dom.js';
+import { getThemePreference } from './theme.js';
 
 export const STORAGE_KEYS = {
   ACTIVE: 'rw_local_active_session_v2',
@@ -21,6 +22,22 @@ const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 export function getHostEntries(status, catalog = null) {
   const statusHosts = status?.agents ?? status?.hosts;
   const catalogHosts = status?.agents ? null : catalog?.hosts;
+  // Local providers report booleans. A null value identifies host-managed
+  // credentials. Dynamic desktop installations omit the field entirely.
+  const installations = status?.connections?.installations;
+  let managed;
+  if (Array.isArray(installations) && installations.length) {
+    managed = new Set();
+    for (const row of installations) {
+      if (row?.connected === true || row?.selected === true) managed.add(row.agent);
+    }
+  }
+  function credentialState(info, hostKey) {
+    const value = info?.credentials;
+    if (typeof value === 'boolean' || value === null) return value;
+    if (value === undefined && managed?.has(info?.host || hostKey)) return null;
+    return undefined;
+  }
 
   const entries = [];
   const seen = new Set();
@@ -37,7 +54,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: info?.workspaceId ?? null,
         connected: Boolean(info?.connected),
         status: info?.status || 'starting',
-        credentials: info?.credentials === null ? null : Boolean(info?.credentials),
+        credentials: credentialState(info, hostKey),
         catalogModel: info?.catalogModel ?? null,
         proof: info?.proof ?? null,
         nativeUrl: info?.nativeUrl ?? null,
@@ -57,7 +74,7 @@ export function getHostEntries(status, catalog = null) {
         workspaceId: null,
         connected: info?.state === 'ready',
         status: info?.state || 'offline',
-        credentials: false,
+        credentials: credentialState(info, hostKey),
         catalogModel: null,
         proof: null,
         nativeUrl: null,
@@ -66,6 +83,25 @@ export function getHostEntries(status, catalog = null) {
   }
 
   return entries;
+}
+
+export function hostModelLabel(host, status) {
+  const model = host.catalogModel || (typeof host.credentials === 'boolean' && status?.model);
+  return typeof model === 'string' ? model : '';
+}
+
+const platformLabels = new Map([
+  ['linux', 'Linux'], ['win32', 'Windows'], ['darwin', 'macOS'], ['android', 'Android'],
+  ['freebsd', 'FreeBSD'], ['openbsd', 'OpenBSD'], ['netbsd', 'NetBSD'], ['aix', 'AIX'], ['sunos', 'SunOS'],
+]);
+
+// The local service reports process.platform. Remote environment descriptions
+// are supplied by their owners and may contain a custom name or a path.
+export function environmentLabel(value) {
+  if (typeof value !== 'string') return '';
+  const prefix = value.startsWith('本机 · ') ? '本机 · ' : '';
+  const display = platformLabels.get(value.slice(prefix.length));
+  return display ? prefix + display : value;
 }
 
 export function hostLabel(host, status = null) {
@@ -252,21 +288,65 @@ export function formatRelativeTime(timestamp, now = Date.now()) {
 
 const untitled = '新会话';
 
+// A second installation can list the same native file with a different grant.
+// Do not share its display name (or any message text) across bindings.
+export function matchesBoundSession(row, session) {
+  return Boolean(row?.boundKey && row.boundKey === session?.key && row.host === session.host &&
+    row.hostRef === session.hostRef && row.workspaceId === session.workspaceId &&
+    (!row.sessionId || row.sessionId === session.sessionId) &&
+    (!row.nativeHandle || !session.nativeHandle || row.nativeHandle === session.nativeHandle));
+}
+
 export function sessionTitle(session, snapshot) {
   const title = session?.title?.trim();
   if (title) return title;
-  if (session?.boundKey && snapshot?.key === session.boundKey && snapshot.host === session.host) {
+  if (matchesBoundSession(session, snapshot)) {
     return snapshot.title?.trim() || untitled;
   }
   return untitled;
 }
 
+// The header can render for each control update. Keep one position per
+// catalog, rechecking both identity and location after binding or a prepend.
+const activePositions = new WeakMap();
+function activePosition(session, items) {
+  if (!items || !session?.key) return;
+  const previous = activePositions.get(items);
+  if (previous && items[previous.index] === previous.row && matchesBoundSession(previous.row, session)) return previous;
+  const index = items.findIndex(item => matchesBoundSession(item, session));
+  if (index < 0) return;
+  const position = { index, row: items[index] };
+  activePositions.set(items, position);
+  return position;
+}
+
+export function activeSessionTitle(session, store) {
+  // The opened snapshot can still carry an older, nonempty name after
+  // a native rename. Use the same bound row as navigation and search.
+  const row = activePosition(session, store.catalog?.sessions)?.row;
+  return row ? sessionTitle(row, session) : sessionTitle(session);
+}
+
 // Resolve duplicate labels against the unfiltered catalog. Never expose a
 // native handle (which can be a path), or use the current activity sort order.
 function sessionLabels(sessions, workspaces, boundSessions) {
+  // A catalog can contain thousands of sessions for the same few directories.
+  // Resolve each host-local ID once, keeping the shared-workspace fallback.
+  const workspacesById = new Map();
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    const id = workspace.workspaceId;
+    if (!workspacesById.has(id)) workspacesById.set(id, { entries: [], resolved: new Map() });
+    workspacesById.get(id).entries.push(workspace);
+  }
   const duplicates = new Map();
   const rows = sessions.map(item => {
-    const groupInfo = resolveWorkspaceGroupKey(item.workspaceId, item.host, workspaces);
+    const id = typeof item.workspaceId === 'string' ? item.workspaceId.trim() : '';
+    const directory = workspacesById.get(id);
+    let groupInfo = directory?.resolved.get(item.host);
+    if (!groupInfo) {
+      groupInfo = resolveWorkspaceGroupKey(id, item.host, directory?.entries);
+      directory?.resolved.set(item.host, groupInfo);
+    }
     const displayTitle = sessionTitle(item, item.boundKey && boundSessions.get(item.boundKey));
     const row = { item, groupInfo, displayTitle, displayHint: '' };
     if (displayTitle === untitled) {
@@ -300,21 +380,38 @@ function sessionLabels(sessions, workspaces, boundSessions) {
   return rows;
 }
 
-export function activeSessionHint(session, store) {
-  if (!session || sessionTitle(session) !== untitled || !store.catalog?.sessions) return '';
-  const peers = store.catalog.sessions.filter(item => item.host === session.host);
-  if (peers.length < 2) return '';
-  const rows = sessionLabels(peers, store.catalog.workspaces, store.sessions);
-  return rows.find(({ item }) => (session.key && item.boundKey === session.key) ||
-    (session.nativeHandle && item.workspaceId === session.workspaceId && item.nativeHandle === session.nativeHandle))?.displayHint || '';
+export function activeSessionHint(session, store, title = activeSessionTitle(session, store)) {
+  if (!session || title !== untitled || !store.catalog?.sessions) return '';
+  const { sessions, workspaces } = store.catalog;
+  const selected = activePosition(session, sessions);
+  // Only unnamed siblings affect the suffix. A catalog change, a newly
+  // opened peer or its first name invalidates the cached result.
+  const names = JSON.stringify([sessions.length, Array.from(store.sessions ?? [], ([key, s]) =>
+    [key, s.hostRef, s.workspaceId, s.sessionId, s.nativeHandle, sessionTitle(s) === untitled])]);
+  if (selected && selected.names === names && selected.workspaces === workspaces) return selected.hint;
+  const peers = sessions.filter(item => item.host === session.host && item.hostRef === session.hostRef &&
+    sessionTitle(item, item.boundKey && store.sessions?.get(item.boundKey)) === untitled);
+  const rows = peers.length > 1 ? sessionLabels(peers, workspaces, store.sessions) : [];
+  const hint = rows.find(({ item }) => selected ? item === selected.row :
+    !item.boundKey && session.nativeHandle && item.workspaceId === session.workspaceId &&
+    item.nativeHandle === session.nativeHandle)?.displayHint || '';
+  if (selected) Object.assign(selected, { names, workspaces, hint });
+  return hint;
+}
+
+// A host can be claimable while idle. A known count outranks the cached
+// interaction.read result, which may finish after another client answers.
+export function hasPendingInteractions(session) {
+  const summary = session?.summary;
+  if (summary?.count != null) return summary.count > 0;
+  const kinds = summary?.kinds ?? session?.pendingKinds;
+  return Boolean(session?.pending?.length || kinds?.length || summary?.claimable || summary?.unclaimed || summary?.blocking);
 }
 
 export function getSessionStatus(item, boundSession) {
   const running = boundSession ? Boolean(boundSession.running) : Boolean(item.running);
   const pendingCount = boundSession ? (boundSession.summary?.count ?? boundSession.pending?.length ?? 0) : (item.pendingCount || 0);
-  const awaiting = pendingCount > 0 || (boundSession
-    ? Boolean(boundSession.pending?.length || boundSession.pendingKinds?.length)
-    : Boolean(item.awaiting));
+  const awaiting = boundSession ? hasPendingInteractions(boundSession) : pendingCount > 0 || Boolean(item.awaiting);
   const queueCount = boundSession ? (boundSession.queue?.length || 0) : (item.queueCount || 0);
   const mode = boundSession?.mode || item.mode || 'continue';
   const isReadOnly = mode === 'read';
@@ -338,9 +435,10 @@ export function getSessionStatus(item, boundSession) {
 }
 
 export function emptyConversationText(session, store) {
-  if (!store.sseConnected || !store.bindingReady) return '正在恢复连接，等待同步会话状态。';
+  if (!store.sseConnected || !store.bindingReady) return '正在恢复连接…';
   if (getSessionStatus({}, session).awaiting) return '有待处理的请求，请查看下方的操作。';
-  if (store.pendingRequests[session.key]) return '上一条消息的回执尚未确认。';
+  if (store.pendingRequests[session.key]?.mode === 'command') return '正在执行命令…';
+  if (store.pendingRequests[session.key]) return '正在发送消息…';
   if (session.mode === 'read') return '此会话为只读，暂无消息。';
   if (!(store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected || session.controls?.can_submit === false) {
     return '暂无消息，当前无法发送。';
@@ -479,6 +577,18 @@ export function sameModel(a, b) {
     (a.provider_id || a.provider) === (b.provider_id || b.provider));
 }
 
+// Acknowledged next-turn settings are distinct from the observed model,
+// permissions and mode. A generic receipt or notice does not identify a target.
+export function nextTurnSettings(session) {
+  const intent = session?.mode === 'continue' && session.pendingSettings;
+  const id = value => typeof value === 'string' && value.trim() ? value : undefined;
+  const model = id(intent?.model?.provider_id) && id(intent.model.model_id) ? intent.model : undefined;
+  return {
+    model, effort: model && id(intent.effort),
+    presetId: id(intent?.presetId), modeId: id(intent?.modeId),
+  };
+}
+
 // Report negotiated grants separately from temporary UI locks such as running turns.
 export function modelGrants(session) {
   return {
@@ -493,7 +603,8 @@ export function modelPickerState(session, models = []) {
   const editable = session.mode === 'continue' && !session.running && grants.list;
   const canSwitch = editable && grants.select;
   const canSetEffort = editable && grants.reasoning;
-  const current = models.find(model => sameModel(model, session.model));
+  const pending = nextTurnSettings(session);
+  const current = models.find(model => sameModel(model, pending.model ?? session.model));
   const available = canSwitch ? models : current ? [current] : [];
   const offersLevels = model => canSetEffort && model.available !== false &&
     Array.isArray(model.efforts) && model.efforts.length > 0;
@@ -508,7 +619,7 @@ export function modelPickerState(session, models = []) {
   } else if (canSetEffort && !current && available.length && !hasLevels) {
     effortNote = '这些模型未提供可选的思考等级。';
   }
-  return { current, available, canSwitch, canSetEffort, hasLevels, offersLevels, effortNote };
+  return { current, pending, available, canSwitch, canSetEffort, hasLevels, offersLevels, effortNote };
 }
 
 /**
@@ -581,8 +692,7 @@ export function resolveModelDisplay(session, modelState, hostStatus) {
   if (!resolved) return null;
   const models = Array.isArray(modelState?.models) ? modelState.models : [];
   const matching = models.filter(m => m?.model_id === resolved.modelId);
-  const current = matching.find(m => !resolved.provider || (m.provider_id || m.provider) === resolved.provider)
-    || matching[0] || null;
+  const current = matching.find(m => !resolved.provider || (m.provider_id || m.provider) === resolved.provider) || null;
   const provider = current?.provider || current?.provider_id || resolved.provider || '';
   const name = current?.name || current?.label || resolved.modelId;
   const ambiguous = Boolean(provider) && models.some(m => {
@@ -644,49 +754,65 @@ export function reconcileCancelNotice(notice, session) {
   return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
 }
 
+export const SESSION_CACHE_LIMIT = 16;
+
+function draftIdentity(instance, session) {
+  return JSON.stringify([instance, session.host, session.hostRef, session.workspaceId, session.nativeHandle]);
+}
+
+function readableWorkspace(store, row) {
+  const { status } = store;
+  const host = store.catalog?.hosts?.[row.host];
+  const agents = status.agents ?? status.hosts;
+  const dirs = status.connections?.directories;
+  if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
+      (agents && agents[row.host]?.hostRef !== row.hostRef) ||
+      (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
+  return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
+    w.workspaceId === row.workspaceId && w.canRead === true);
+}
+
+// A Back navigation can reopen an evicted session under a new key. Its
+// previous page may belong to a different session, so use only the hint
+// recorded when this exact native session left the local cache.
+export function restoreEvictedDraft(store, session) {
+  const instance = store.status?.instance;
+  if (!store.bindingReady || !store.sseConnected || !instance || !session.nativeHandle || session.mode !== 'continue') return;
+  const id = draftIdentity(instance, session);
+  const key = store.evictedDrafts.get(id);
+  if (!key || !readableWorkspace(store, session)?.canContinue ||
+      !store.catalog.sessions.some(row => draftIdentity(instance, row) === id && row.mode === 'continue')) return;
+  store.evictedDrafts.delete(id);
+  if (!store.sessions.has(key)) store.tryMoveDraft(key, session.key);
+}
+
 // A different tab may have exhausted the service's binding window. Read the
 // catalog again, but leave any new bind to an explicit user selection.
-export function watchCatalogSelection(store) {
+export function watchCatalogSelection(store, retire = (key, options) => store.retireSnapshot(key, options)) {
   const { catalog, selectionGen } = store;
   const instance = store.status?.instance;
   const snapshots = new Map(store.sessions);
   const current = () => store.selectionGen === selectionGen && store.bindingReady && store.sseConnected &&
     instance && instance === store.status?.instance;
-  const identity = s => JSON.stringify([instance, s.host, s.hostRef, s.workspaceId, s.nativeHandle]);
-
-  function access(row) {
-    const { status } = store;
-    const host = store.catalog?.hosts?.[row.host];
-    const agents = status.agents ?? status.hosts;
-    const dirs = status.connections?.directories;
-    if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
-        (agents && agents[row.host]?.hostRef !== row.hostRef) ||
-        (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
-    return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
-      w.workspaceId === row.workspaceId && w.canRead === true);
-  }
+  const identity = session => draftIdentity(instance, session);
 
   async function recheck(key, refresh) {
     const old = snapshots.get(key);
     const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old;
-    if (!valid() || catalog !== store.catalog || !catalog.sessions.some(row => row.boundKey === key)) return;
+    const before = store.catalog;
+    if (!valid() || !catalog?.sessions.some(row => row.boundKey === key)) return;
+    // A title or pagination refresh may have replaced the list during the read.
+    if (catalog !== before && (!old?.nativeHandle || !readableWorkspace(store, old) ||
+        !before.sessions.some(row => identity(row) === identity(old)))) return;
     await refresh();
     if (!valid()) return;
-    store.sessions.delete(key);
-    store.modelCatalog.delete(key);
-    store.permissionsCatalog.delete(key);
-    store.commandCache.delete(key);
-    for (const id of store.changesCache.keys()) if (id.startsWith(key + ':')) store.changesCache.delete(id);
-    if (old?.nativeHandle && store.drafts[key]) {
-      const drafts = store.evictedDrafts;
-      drafts.set(identity(old), key);
-      if (drafts.size > 16) drafts.delete(drafts.keys().next().value);
-    }
+    retire(key, { evicted: true });
     const fresh = store.catalog;
     if (!fresh) return;
     const sessions = fresh.sessions.flatMap(row => {
       if (row.boundKey !== key && (!old?.nativeHandle || identity(row) !== identity(old))) return [row];
-      const workspace = fresh !== catalog && access(row);
+      if (row.nativeHandle && old?.nativeHandle && identity(row) !== identity(old)) return [row];
+      const workspace = fresh !== before && readableWorkspace(store, row);
       if (!workspace || !row.nativeHandle) return [];
       const mode = workspace.canContinue === true && old?.mode !== 'read' ? row.mode : 'read';
       return [{ ...row, mode, boundKey: row.boundKey === key ? undefined : row.boundKey }];
@@ -695,17 +821,7 @@ export function watchCatalogSelection(store) {
   }
 
   function restoreDraft(session) {
-    if (!current() || !session.nativeHandle || session.mode !== 'continue') return;
-    const id = identity(session), key = store.evictedDrafts.get(id);
-    if (!key || !access(session)?.canContinue ||
-        !store.catalog.sessions.some(row => identity(row) === id && row.mode === 'continue')) return;
-    store.evictedDrafts.delete(id);
-    // Never move a request or an attachment grant across bindings.
-    if (session.key === key || store.sessions.has(key) || !store.drafts[key] || store.drafts[session.key] ||
-        store.pendingRequests[session.key] || store.selectedFiles[session.key]?.length) return;
-    const text = store.drafts[key];
-    delete store.drafts[key];
-    store.saveDraft(session.key, text);
+    if (current()) restoreEvictedDraft(store, session);
   }
 
   return { recheck, restoreDraft };
@@ -716,7 +832,106 @@ export function catalogSession(catalog, saved) {
     item.nativeHandle && item.nativeHandle === saved.nativeHandle);
 }
 
+// The launcher can open several tabs on the same origin. They have separate
+// editors but share the v2 storage maps. Keep only local mutations dirty,
+// including direct deletes during recovery. Never replace a live draft with
+// another tab's copy, or carry a file selection to a new binding.
+function bindingStorage(key) {
+  const edits = new Map();
+  let encoded, disk;
+  function latest() {
+    const raw = localStorage.getItem(key);
+    if (!disk || raw !== encoded) {
+      let data;
+      try { data = JSON.parse(raw); } catch { /* No valid snapshot yet. */ }
+      disk = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+      encoded = raw;
+    }
+    return disk;
+  }
+
+  let initial;
+  try { initial = latest(); } catch { initial = {}; }
+  const local = { ...initial };
+  const values = new Proxy(local, {
+    set(target, id, value) {
+      if (target[id] !== value) edits.set(id, undefined);
+      return Reflect.set(target, id, value);
+    },
+    deleteProperty(target, id) {
+      if (Object.hasOwn(target, id)) edits.set(id, target[id]?.requestId);
+      return Reflect.deleteProperty(target, id);
+    },
+  });
+
+  function flush() {
+    if (!edits.size) return;
+    try {
+      const merged = latest();
+      for (const [id, removedRequest] of edits) {
+        if (Object.hasOwn(values, id)) merged[id] = values[id];
+        // A late receipt cannot settle a different request in another tab.
+        else if (key !== STORAGE_KEYS.PENDING_REQ || merged[id]?.requestId === removedRequest) delete merged[id];
+      }
+      const next = JSON.stringify(merged);
+      if (next !== encoded) localStorage.setItem(key, next);
+      encoded = next;
+      edits.clear();
+    } catch {
+      // Keep the editor usable and retry only local changes at the next save.
+      disk = null;
+    }
+  }
+  function read(id) {
+    if (edits.has(id)) return local[id];
+    try { return latest()[id]; } catch { return local[id]; }
+  }
+
+  // A newly opened binding can already have a draft in another tab. Show it
+  // without marking it dirty or replacing a live local editor.
+  function adoptText(id) {
+    if (local[id]) return local[id];
+    const text = read(id);
+    if (typeof text === 'string' && text) local[id] = text;
+    return text;
+  }
+
+  return { values, flush, read, adoptText };
+}
+
+function deliveredFiles() {
+  const files = loadStorageJson(STORAGE_KEYS.DELIVERIES, []);
+  return Array.isArray(files) ? files.filter(file => file?.resource_id) : [];
+}
+
 export function createStore() {
+  const drafts = bindingStorage(STORAGE_KEYS.DRAFTS);
+  const requests = bindingStorage(STORAGE_KEYS.PENDING_REQ);
+  const selected = bindingStorage(STORAGE_KEYS.SELECTED_FILES);
+  const inbox = deliveredFiles();
+  let savedInbox = new Set(inbox);
+  let draftFrame = null;
+  let scheduled = false;
+
+  function writeTyping() {
+    draftFrame = null;
+    if (scheduled) return;
+    // Serialize concurrent typing across tabs where possible. Explicit saves,
+    // receipts and pagehide must complete without waiting for an async lock.
+    function commit() {
+      scheduled = false;
+      drafts.flush();
+    }
+    try {
+      if (globalThis.navigator?.locks?.request) {
+        scheduled = true;
+        navigator.locks.request(STORAGE_KEYS.DRAFTS, commit).catch(commit);
+        return;
+      }
+    } catch { /* Storage access may be restricted. */ }
+    commit();
+  }
+
   return {
     status: null,
     sseConnected: false,
@@ -745,14 +960,16 @@ export function createStore() {
     changesCache: new Map(), // `${key}:${seq}` -> { loading, availability, lifetime, data, error, diffs: Map }
     expandedChanges: new Map(), // `${key}:${seq}` -> boolean
     expandedChangeFiles: new Map(), // `${key}:${seq}:${index}` -> boolean
-    drafts: loadStorageJson(STORAGE_KEYS.DRAFTS, {}),
+    drafts: drafts.values,
     sending: new Set(),
     outgoing: new Map(),
-    pendingRequests: loadStorageJson(STORAGE_KEYS.PENDING_REQ, {}),
+    messageCopies: new Map(), // Read-only originals, separate from the next send.
+    pendingRequests: requests.values,
     activeKey: null,
     selectionGen: 0,
     cancelling: new Set(),
     answeredInteractions: new Set(),
+    respondingInteractions: new Set(),
     // Process-step manual expansion overrides (groupId/stepId -> boolean)
     expandedGroups: new Map(),
     expandedSteps: new Map(),
@@ -766,8 +983,8 @@ export function createStore() {
     queueConfirm: null, // { sessionKey, text, files, queueCount, queueRevision }
     notice: null, // { kind, text }
     // Files (Stage 3 local delivery & save copy)
-    inbox: loadStorageJson(STORAGE_KEYS.DELIVERIES, []),
-    selectedFiles: loadStorageJson(STORAGE_KEYS.SELECTED_FILES, {}),
+    inbox,
+    selectedFiles: selected.values,
     deliveryStatus: '',
     uploading: false,
     uploadKey: null,
@@ -775,6 +992,7 @@ export function createStore() {
 
     // Drawers & Popovers
     diagnosticsOpen: false,
+    backgroundTasks: null,
     diagnosticsTab: 'overview', // 'activity' | 'overview' | 'session' | 'files'
     newSessionDialogOpen: false,
     filterPopoverOpen: false,
@@ -783,19 +1001,77 @@ export function createStore() {
     effortModel: null,
     permissionsPopoverOpen: false,
 
-    saveDraft(key, text) {
+    retireSnapshot(key, { evicted = false } = {}) {
+      const old = this.sessions.get(key);
+      if (evicted && old?.mode === 'continue' && old.nativeHandle && this.drafts[key] && this.status?.instance) {
+        const id = draftIdentity(this.status.instance, old);
+        this.evictedDrafts.delete(id);
+        this.evictedDrafts.set(id, key);
+        if (this.evictedDrafts.size > SESSION_CACHE_LIMIT) this.evictedDrafts.delete(this.evictedDrafts.keys().next().value);
+      }
+      if (this.loadingHistory?.key === key) this.loadingHistory = null;
+      const outgoing = this.outgoing.get(key);
+      if (outgoing?.acceptedScope) this.outgoing.delete(key);
+      this.messageCopies.delete(key);
+      this.sessions.delete(key);
+      this.modelCatalog.delete(key);
+      this.permissionsCatalog.delete(key);
+      this.commandCache.delete(key);
+      for (const cache of [this.changesCache, this.expandedGroups, this.expandedSteps, this.expandedChanges, this.expandedChangeFiles]) {
+        for (const id of cache.keys()) if (id.startsWith(key + ':')) cache.delete(id);
+      }
+    },
+
+    // Move only unsent text. File grants and requests belong to one binding.
+    tryMoveDraft(from, to) {
+      if (from === to) return true;
+      if (drafts.adoptText(to) || this.pendingRequests[to] || requests.read(to) ||
+          this.selectedFiles[to]?.length || selected.read(to)?.length) return false;
+      const text = this.drafts[from];
+      if (text) {
+        if (drafts.read(from) !== text) return false;
+        delete this.drafts[from];
+        this.saveDraft(to, text);
+      }
+      return true;
+    },
+
+    saveDraft(key, text, { typing = false } = {}) {
       if (!key) return;
       this.drafts[key] = text;
-      saveStorageJson(STORAGE_KEYS.DRAFTS, this.drafts);
+      if (typing && globalThis.requestAnimationFrame) {
+        draftFrame ??= requestAnimationFrame(writeTyping);
+        return;
+      }
+      this.flushDrafts();
+    },
+
+    flushDrafts() {
+      if (draftFrame != null) cancelAnimationFrame(draftFrame);
+      draftFrame = null;
+      drafts.flush();
     },
 
     savePendingRequests() {
-      saveStorageJson(STORAGE_KEYS.PENDING_REQ, this.pendingRequests);
+      requests.flush();
     },
 
     saveFiles() {
-      saveStorageJson(STORAGE_KEYS.DELIVERIES, this.inbox);
-      saveStorageJson(STORAGE_KEYS.SELECTED_FILES, this.selectedFiles);
+      // Delivery metadata is append-only. Only replace rows actually delivered
+      // in this tab, preserving newer files and order from other tabs.
+      const added = this.inbox.filter(item => !savedInbox.has(item));
+      if (added.length) {
+        const ids = new Set(added.map(item => item.resource_id));
+        const prior = deliveredFiles().filter(item => !ids.has(item.resource_id));
+        try {
+          localStorage.setItem(STORAGE_KEYS.DELIVERIES, JSON.stringify([...added, ...prior]));
+        } catch {
+          // Keep the metadata for a retry. Do not persist dangling references.
+          return;
+        }
+        savedInbox = new Set(this.inbox);
+      }
+      selected.flush();
     },
 
     sessionPointer(session) {
@@ -820,6 +1096,11 @@ export function createStore() {
 
     loadActivePointer() {
       return loadStorageJson(STORAGE_KEYS.ACTIVE, null);
+    },
+
+    forgetActivePointer(key) {
+      // A different tab may have activated a new session in the meantime.
+      if (this.loadActivePointer()?.key === key) saveStorageJson(STORAGE_KEYS.ACTIVE, null);
     },
 
     restoreBinding(saved) {
@@ -851,8 +1132,10 @@ export function waitingForAgent(status) {
 
 export function workbenchHint(status) {
   if (!waitingForAgent(status)) return '';
-  if (status.gateway?.state === 'error') return '本机网关不可用，请打开「设置」中的「连接与诊断」查看原因。';
-  if (status.gateway?.state === 'starting') return '正在连接本机网关…';
-  if (status.agents && !Object.keys(status.agents).length) return '尚未配置 Agent。接入 Agent 后即可新建会话。';
+  if (status.gateway?.state === 'error') return '本机服务不可用，请查看连接诊断。';
+  if (status.gateway?.state === 'starting') return '正在连接本机服务…';
+  if (status.agents && !Object.keys(status.agents).length) return status.connections
+    ? '连接本机 Agent 后，即可添加工作区并开始会话。'
+    : '连接 Agent 后即可开始会话。';
   return '';
 }

@@ -195,14 +195,25 @@ export function attachmentPolicy(manifest) {
   return { images, files, fileBytes: Math.min(transferBytes, FILE_BYTES) };
 }
 
-function size(bytes) {
+export function size(bytes) {
   if (bytes >= MIB) return `${+(bytes / MIB).toFixed(1)} MiB`;
   if (bytes >= 1024) return `${+(bytes / 1024).toFixed(1)} KiB`;
   return `${bytes} B`;
 }
 
+export class AttachmentError extends Error {}
+
+// Only local validation supplies display copy. Native file and transport
+// errors can contain a private path or a browser-specific exception.
+export function attachmentProblem(error, step) {
+  if (error instanceof AttachmentError) return error.message;
+  if (step === 'save') return '未能另存文件，请检查保存位置是否可用。';
+  if (step === 'upload') return '未能添加文件，请在连接恢复后重新选择。';
+  return '无法读取所选文件，请确认文件仍可访问。';
+}
+
 function reject(message, code = 'unsupported_semantics') {
-  throw Object.assign(Error(message), { code });
+  throw Object.assign(new AttachmentError(message), { code });
 }
 
 export function checkAttachments(session, items) {

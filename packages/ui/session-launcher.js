@@ -1,7 +1,8 @@
-import { el } from './dom.js';
+import { el, reveal } from './dom.js';
 import { agentIcon, backIcon, checkIcon, chevronIcon, closeIcon, folderIcon, historyIcon, modelIcon, plusIcon, searchIcon, sendIcon } from './icons.js';
 import {
-  firstDraftKey, gatewayReady, getHostEntries, launchTarget, workbenchHint, workspaceChoices, workspaceParent,
+  environmentLabel, firstDraftKey, gatewayReady, getHostEntries, hostModelLabel, launchTarget,
+  workbenchHint, workspaceChoices, workspaceParent,
 } from './state.js';
 
 let listId = 0;
@@ -20,7 +21,7 @@ function createPicker(label, onChange, {
     onclick: event => {
       event.preventDefault();
       if (isOpen()) close();
-      else open();
+      else open(chosen, event.detail === 0 || !matchMedia('(pointer: coarse)').matches);
     },
     onkeydown: handleKey,
   }, searchable && folderIcon(17), caption, chevronIcon(16));
@@ -32,7 +33,8 @@ function createPicker(label, onChange, {
     type: 'text', role: 'combobox', 'aria-controls': id, 'aria-expanded': 'true',
     'aria-label': '搜索工作区', 'aria-autocomplete': 'list',
     autocomplete: 'off', spellcheck: 'false', placeholder: '搜索工作区',
-    oninput: filter, onkeydown: handleKey,
+    oninput: event => { if (!event.isComposing) filter(); },
+    oncompositionend: filter, onkeydown: handleKey,
   });
   const empty = searchable && el('div', {
     class: 'workspace-no-results', role: 'status', text: '没有匹配的工作区', hidden: true,
@@ -58,7 +60,15 @@ function createPicker(label, onChange, {
   let active = -1;
   let matches = [];
   let tracking;
-  const isOpen = () => popup.matches(':popover-open');
+  let frame;
+  const isOpen = () => trigger.getAttribute('aria-expanded') === 'true' && popup.matches(':popover-open');
+
+  function schedulePosition() {
+    frame ??= requestAnimationFrame(() => {
+      frame = null;
+      position();
+    });
+  }
 
   function position() {
     if (!popup.isConnected || !isOpen()) return tracking?.abort();
@@ -70,19 +80,23 @@ function createPicker(label, onChange, {
       return;
     }
     const gap = 6;
-    const above = rect.top - gap * 2;
-    const below = innerHeight - rect.bottom - gap * 2;
+    const viewport = window.visualViewport;
+    const keyboard = viewport && Math.abs(viewport.scale - 1) < 0.01 && viewport.height < innerHeight - 1;
+    const top = keyboard ? viewport.offsetTop : 0;
+    const height = keyboard ? viewport.height : innerHeight;
+    const above = rect.top - top - gap * 2;
+    const below = top + height - rect.bottom - gap * 2;
     const max = searchable ? 314 : 230;
     const upward = below < (searchable ? 162 : Math.min(max, popup.scrollHeight + 2)) && above > below;
     const width = Math.min(innerWidth - 16, Math.max(rect.width, minWidth));
     const room = upward ? above : below;
-    const overlay = searchable && room < 152;
+    const overlay = room < (searchable ? 152 : 60);
     Object.assign(popup.style, {
       width: width + 'px',
       left: Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + 'px',
-      top: overlay ? '8px' : upward ? 'auto' : rect.bottom + gap + 'px',
+      top: overlay ? top + 8 + 'px' : upward ? 'auto' : rect.bottom + gap + 'px',
       bottom: !overlay && upward ? innerHeight - rect.top + gap + 'px' : 'auto',
-      maxHeight: Math.min(max, overlay ? innerHeight - 16 : room) + 'px',
+      maxHeight: Math.min(max, overlay ? height - 16 : room) + 'px',
     });
   }
 
@@ -98,6 +112,7 @@ function createPicker(label, onChange, {
   }
 
   function filter() {
+    if (!isOpen()) return;
     const query = search.value.toLowerCase().trim();
     matches = [];
     for (const [index, entry] of entries.entries()) {
@@ -110,24 +125,36 @@ function createPicker(label, onChange, {
     highlight(matches[0] ?? -1);
   }
 
-  function open(index = chosen) {
+  // Only the trigger is needed until the chooser opens. An installation
+  // may have hundreds of workspaces, including in the hidden start page.
+  function populate() {
+    matches = entries.map((_, i) => i);
+    list.hidden = false;
+    if (empty) empty.hidden = true;
+    list.replaceChildren(...entries.map(({ label, title }, i) => el('div', {
+      id: id + '-' + i, class: 'workspace-option', role: 'option', title: title || label,
+      'aria-selected': String(chosen === i), onclick: () => choose(i),
+    }, searchable && folderIcon(16), optionIcon?.(label), el('span', { text: label }), checkIcon(15))));
+  }
+
+  function open(index = chosen, focusSearch = true) {
     if (trigger.disabled || !entries.length || isOpen()) return;
-    if (search) {
-      search.value = '';
-      filter();
-    }
+    if (search) search.value = '';
+    populate();
     popup.showPopover();
     tracking = new AbortController();
     const { signal } = tracking;
-    window.addEventListener('resize', position, { signal });
+    window.addEventListener('resize', schedulePosition, { signal });
+    window.visualViewport?.addEventListener('resize', schedulePosition, { signal });
+    window.visualViewport?.addEventListener('scroll', schedulePosition, { signal });
     document.addEventListener('focusin', event => {
       if (!root.contains(event.target)) close();
     }, { signal });
-    root.closest('.new-session-body, .empty-stage')?.addEventListener('scroll', position, { signal });
+    root.closest('.new-session-body, .empty-stage')?.addEventListener('scroll', schedulePosition, { signal });
     trigger.setAttribute('aria-expanded', 'true');
     position();
     if (!isOpen()) return;
-    if (search) search.focus({ preventScroll: true });
+    if (search && focusSearch) search.focus({ preventScroll: true });
     highlight(Math.max(0, index));
   }
 
@@ -138,6 +165,11 @@ function createPicker(label, onChange, {
   popup.addEventListener('beforetoggle', event => {
     if (event.newState !== 'closed') return;
     tracking?.abort();
+    if (frame != null) cancelAnimationFrame(frame);
+    frame = null;
+    active = -1;
+    matches = [];
+    list.replaceChildren();
     trigger.setAttribute('aria-expanded', 'false');
     (search || trigger).removeAttribute('aria-activedescendant');
   });
@@ -151,7 +183,7 @@ function createPicker(label, onChange, {
   }
 
   function handleKey(event) {
-    if (event.isComposing || event.metaKey || event.ctrlKey) return;
+    if (event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey) return;
     const expanded = isOpen();
     const editing = event.target === search;
     const index = matches.indexOf(active);
@@ -219,19 +251,19 @@ function createPicker(label, onChange, {
     if (history) history.hidden = !allowHistory;
     const changed = entries.length !== items.length || items.some((item, i) =>
       item.value !== entries[i].value || item.label !== entries[i].label || item.title !== entries[i].title);
-    if (changed) {
-      close();
-      entries = items;
-      matches = items.map((_, i) => i);
-      list.replaceChildren(...items.map(({ label, title }, i) => el('div', {
-        id: id + '-' + i, class: 'workspace-option', role: 'option', title: title || label,
-        onclick: () => choose(i),
-      }, searchable && folderIcon(16), optionIcon?.(label), el('span', { text: label }), checkIcon(15))));
-    }
+    const previous = entries[active]?.value;
+    if (changed) entries = items;
     const index = items.findIndex(entry => entry.value === value);
-    if (changed || index !== chosen) setValue(index);
     trigger.disabled = disabled || !items.length;
     if (trigger.disabled) close();
+    if (changed || index !== chosen) setValue(index);
+    if (changed && isOpen()) {
+      populate();
+      if (search) filter();
+      const next = entries.findIndex(entry => entry.value === previous);
+      highlight(matches.includes(next) ? next : matches[0] ?? -1);
+      schedulePosition();
+    }
   }
 
   return { root, update, close, trigger };
@@ -371,7 +403,7 @@ function createWorkspaceForm(submit, cancel, clearNotice) {
     if (badName) {
       hint.textContent = '名称应为单个文件夹名，不能包含路径或使用 . 和 ..。';
     } else if (folder.value && !validFolder(folder.value.trim(), create)) {
-      hint.textContent = '请输入宿主上的完整文件夹路径。';
+      hint.textContent = '请输入运行 Agent 的电脑上的完整文件夹路径。';
     } else if (input?.path.length > 4096) {
       hint.textContent = '路径过长，请缩短名称或路径。';
     } else if (create) {
@@ -410,7 +442,7 @@ function createWorkspaceForm(submit, cancel, clearNotice) {
       parentName.textContent = current?.label || '';
       useCurrent.title = suggestedParent;
       useCurrent.disabled = disabled;
-      location.textContent = store.status?.environment || store.catalog?.environment || '本机';
+      location.textContent = environmentLabel(store.status?.environment || store.catalog?.environment) || '本机';
       busy = disabled;
       existing.disabled = fresh.disabled = folder.disabled = clear.disabled = busy;
       name.disabled = !create || busy;
@@ -426,7 +458,7 @@ function createStartComposer(callbacks, folder, addFolder, importHistory) {
   const agent = createPicker('Agent', value => {
     store.newAgent = value;
     callbacks.onAgentChange();
-    input.focus({ preventScroll: true });
+    if (!matchMedia('(pointer: coarse)').matches) input.focus({ preventScroll: true });
   }, { minWidth: 208, optionIcon: label => agentIcon(label, 17) });
   const pick = el('button', {
     type: 'button', class: 'workspace-trigger start-pick',
@@ -510,14 +542,22 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
     class: 'btn-ghost icon-only', type: 'button', title: '返回新建会话', hidden: true, onclick: goBack,
   }, backIcon(18));
   const hostsList = el('div', { class: 'launch-hosts' });
+  let hostVersion;
   const connect = el('button', {
-    type: 'button', class: 'btn-secondary', text: 'Agent 与连接', onclick: () => callbacks.onConnections(),
+    type: 'button', class: 'btn-secondary', text: 'Agent 与连接', onclick: () => callbacks.onConnections(connect),
   });
   function addFolder() {
     if (currentStore.status?.connections) callbacks.onDirectory('workspace');
     else showStep('add');
   }
-  const message = el('div', { class: 'launch-message', role: 'status' });
+  const hintText = el('span');
+  const reload = el('button', { type: 'button', class: 'btn-secondary', text: '刷新目录', onclick: callbacks.onRefresh });
+  const diagnose = el('button', {
+    type: 'button', id: startPage ? 'launch-diagnose-btn' : null, class: 'btn-ghost', text: '查看诊断',
+    onclick: () => callbacks.onToggleDiagnostics('overview', diagnose.id),
+  });
+  const message = el('div', { class: 'launch-message launch-guidance', role: 'status' },
+    hintText, el('div', { class: 'launch-guidance-actions' }, connect, reload, diagnose));
   const folder = createPicker('工作目录', key => {
     currentStore.newWorkspaceKey = key;
     clearNotice();
@@ -565,15 +605,18 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
     history.hidden = step !== 'history';
     if (previous === 'add' || step === 'add') editor.reset();
     if (!focus) return;
+    const page = step === 'add' ? editor.root : step === 'history' ? history : launch;
+    reveal(page, step === 'launch' ? 'translateX(-10px)' : 'translateX(14px)', true);
     const scroller = root.closest('.new-session-body, .empty-stage');
     if (scroller) scroller.scrollTop = 0;
     if (step === 'add') editor.focus();
     else if (step === 'history') history.querySelector('button:enabled')?.focus({ preventScroll: true });
     else {
-      const target = !start.root.hidden ? start.root.querySelector('.start-input')
+      const target = !start.root.hidden ? start.root.querySelector(matchMedia('(pointer: coarse)').matches
+        ? '.workspace-picker:not([hidden]) .workspace-trigger:enabled, .start-pick:not([hidden]):enabled' : '.start-input')
         : previous === 'history' && !imports.hidden ? imports
         : folder.root.hidden ? add : folder.trigger;
-      target.focus({ preventScroll: true });
+      target?.focus({ preventScroll: true });
     }
   }
 
@@ -649,7 +692,10 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
     if (canStart) {
       startFolder.update(options, store.newWorkspaceKey, disabled, allowAdd, allowHistory);
       start.update(store, online, current, disabled, allowHistory);
-      hostsList.replaceChildren();
+      if (hostVersion) {
+        hostVersion = null;
+        hostsList.replaceChildren();
+      }
       showFeedback(store);
       return;
     }
@@ -658,36 +704,45 @@ export function createSessionLauncher(callbacks, { startPage = false } = {}) {
       folder.update([], '', true);
       const loading = !store.catalog && !store.catalogError;
       const hint = workbenchHint(store.status);
-      message.replaceChildren(hint || (store.catalogError ? '无法获取工作目录' : loading
-        ? '正在加载工作目录…' : managed ? '暂无可用的 Agent' : '尚未发现工作目录'));
-      if (managed && callbacks.onConnections && !store.catalogError) message.append(connect);
-      else if (!loading) message.append(el('button', {
-        type: 'button', class: 'btn-secondary', text: '重新加载', onclick: callbacks.onRefresh,
-      }));
-      hostsList.replaceChildren();
+      const text = hint || (store.catalogError ? '无法获取工作目录' : loading
+        ? '正在加载工作目录…' : managed ? '暂无可用的 Agent' : '尚未发现工作目录');
+      if (hintText.textContent !== text) hintText.textContent = text;
+      connect.hidden = !managed || !callbacks.onConnections || store.catalogError || !gatewayReady(store.status);
+      reload.hidden = !connect.hidden || loading || !gatewayReady(store.status);
+      diagnose.hidden = !startPage || !callbacks.onToggleDiagnostics || !connect.hidden ||
+        !(hint || store.catalogError) || store.status?.gateway?.state === 'starting';
+      if (hostVersion) {
+        hostVersion = null;
+        hostsList.replaceChildren();
+      }
       showFeedback(store);
       return;
     }
 
     folder.update(options, store.newWorkspaceKey, disabled, allowAdd);
-    const focused = hostsList.querySelector('button:focus')?.dataset.host;
-    hostsList.replaceChildren(...hosts.map(host => {
+    const choices = hosts.map(host => {
       const { workspaceId, reason } = launchTarget(current, host);
-      const hint = reason || host.catalogModel || (host.credentials !== null && store.status?.model) || '已连接';
-      return el('button', {
-        class: 'launch-host', type: 'button', 'data-host': host.host,
-        title: hint, disabled: !workspaceId || disabled,
-        onclick: () => callbacks.onCreateSession(host.host, workspaceId),
+      const hint = reason || hostModelLabel(host, store.status);
+      return { host: host.host, label: host.label, workspaceId, hint };
+    });
+    const version = JSON.stringify([disabled, choices]);
+    if (hostVersion !== version) {
+      hostVersion = version;
+      const focused = hostsList.querySelector('button:focus')?.dataset.host;
+      hostsList.replaceChildren(...choices.map(({ host, label, workspaceId, hint }) => el('button', {
+        class: 'launch-host', type: 'button', 'data-host': host,
+        title: hint || label, disabled: !workspaceId || disabled,
+        onclick: () => callbacks.onCreateSession(host, workspaceId),
       },
-      agentIcon(host.label || host.host, 21),
+      agentIcon(label || host, 21),
       el('span', { class: 'launch-details' },
-        el('strong', { text: host.label }),
-        el('span', { text: hint })
+        el('strong', { text: label }),
+        hint && el('span', { text: hint })
       ),
-      workspaceId && chevronIcon(16));
-    }));
-    if (!hosts.length) hostsList.append(el('div', { class: 'launch-message', text: '尚未发现可用的 Agent' }));
-    if (focused) [...hostsList.children].find(button => button.dataset.host === focused)?.focus({ preventScroll: true });
+      workspaceId && chevronIcon(16))));
+      if (!hosts.length) hostsList.append(el('div', { class: 'launch-message', text: '尚未发现可用的 Agent' }));
+      if (focused) [...hostsList.children].find(button => button.dataset.host === focused)?.focus({ preventScroll: true });
+    }
     showFeedback(store);
   }
 

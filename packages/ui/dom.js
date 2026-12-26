@@ -1,16 +1,26 @@
 /**
- * Safe DOM helpers, restrained micro-ripple feedback, and system/manual theme control.
+ * Safe DOM helpers and restrained motion feedback.
  */
 
-// Animate the arriving surface only. No layout interpolation or timeouts.
+import { motionTiming } from './theme.js';
+
+export function reducedMotion() {
+  return typeof window !== 'undefined' && (document.documentElement?.dataset.reducedMotion === 'true' ||
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
+
+// Resolve shared timing from the theme. Let the browser interpolate to the
+// underlying transform instead of flushing layout for every arriving child.
+const entrances = new WeakMap();
 export function reveal(node, from, quick = false, opacity = 0.55) {
-  if (!node?.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const timing = getComputedStyle(node);
-  const duration = parseFloat(timing.getPropertyValue(quick ? '--dur-tier1-in' : '--dur-tier2'));
-  const easing = timing.getPropertyValue(quick ? '--ease-tier1' : '--ease-tier2').trim();
-  node.getAnimations().find(a => a.id === 'rw-reveal')?.cancel();
-  return node.animate([{ transform: from, opacity },
-    { transform: timing.transform, opacity: 1 }], { id: 'rw-reveal', duration, easing });
+  if (!node?.animate || reducedMotion()) return;
+  entrances.get(node)?.cancel();
+  const animation = node.animate([{ transform: from, opacity }, {}], {
+    id: 'rw-reveal', ...motionTiming(quick ? 'tier1-in' : 'tier2'),
+  });
+  entrances.set(node, animation);
+  animation.onfinish = () => entrances.delete(node);
+  return animation;
 }
 
 // Keep the trigger in place when rendering a new list, even if the detail
@@ -39,12 +49,9 @@ export function toggleDisclosure(button, scroller, update) {
 // Popovers are replaced along with their triggers. Keep the outgoing panel
 // inert for the exit animation and release it even on interruption.
 export function retirePanel(panel, host) {
-  if (!panel || !panel.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!panel || !panel.animate || reducedMotion()) return;
   const rect = panel.getBoundingClientRect();
   if (!rect.width) return;
-  const css = getComputedStyle(panel);
-  const duration = parseFloat(css.getPropertyValue('--dur-tier1-out'));
-  const easing = css.getPropertyValue('--ease-tier1').trim();
   panel.inert = true;
   panel.removeAttribute('id');
   panel.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
@@ -54,11 +61,9 @@ export function retirePanel(panel, host) {
     width: rect.width + 'px', height: rect.height + 'px', margin: '0', pointerEvents: 'none',
   });
   host.append(panel);
-  const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], { duration, easing });
+  const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(4px)' }], motionTiming('tier1-out'));
   exit.finished.then(() => panel.remove(), () => panel.remove());
 }
-
-const STORAGE_THEME = 'rw_local_theme_v1';
 
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -85,6 +90,53 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// One notice can move between the list, start screen and conversation.
+export function noticeButton(notice) {
+  const action = notice?.retry || notice?.viewSessions;
+  return action && el('button', { type: 'button', class: 'btn-secondary compact',
+    text: notice.retry ? '重试' : '查看会话', onclick: action });
+}
+
+// A rendered Selection can omit offscreen chunks under content-visibility,
+// or drop a trailing newline. A Range reads the original text nodes. Only
+// handle a selection wholly within one preformatted source surface.
+export function copySourceSelection(event) {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+  const text = range.toString();
+  if (!text) return;
+  event.clipboardData.setData('text/plain', text);
+  event.preventDefault();
+}
+
+// Replacing a container with its own nodes would still interrupt text
+// selection, audio playback and keyboard focus. Move only changed elements.
+export function syncChildren(host, nodes) {
+  if (!host.firstElementChild) {
+    // Materialize a cold page with one insertion into the live document.
+    const fragment = document.createDocumentFragment();
+    for (const node of nodes) fragment.append(node);
+    host.append(fragment);
+    return;
+  }
+  const keep = new Set(nodes);
+  let current = host.firstElementChild;
+  while (current) {
+    const next = current.nextElementSibling;
+    if (!keep.has(current)) current.remove();
+    current = next;
+  }
+  current = host.firstElementChild;
+  for (const node of nodes) {
+    if (node === current) current = current.nextElementSibling;
+    else if (current) current.before(node);
+    else host.append(node);
+  }
+}
+
 export function svgEl(tag, attrs = {}, ...children) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
   for (const [key, val] of Object.entries(attrs || {})) {
@@ -105,9 +157,7 @@ export function svgEl(tag, attrs = {}, ...children) {
  */
 export function triggerRipple(hostEl, event) {
   if (!hostEl || hostEl.disabled) return;
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-    return;
-  }
+  if (reducedMotion()) return;
   const rect = hostEl.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
 
@@ -135,36 +185,6 @@ export function bindGlobalRipple(root = document) {
       triggerRipple(target, event);
     }
   });
-}
-
-export function getThemePreference() {
-  try {
-    const val = localStorage.getItem(STORAGE_THEME);
-    if (val === 'dark' || val === 'light' || val === 'system') return val;
-  } catch {
-    // Ignore storage issues.
-  }
-  return 'system';
-}
-
-export function setThemePreference(pref) {
-  const safe = pref === 'dark' || pref === 'light' ? pref : 'system';
-  try {
-    localStorage.setItem(STORAGE_THEME, safe);
-  } catch {
-    // Ignore storage issues.
-  }
-  applyTheme(safe);
-  return safe;
-}
-
-export function applyTheme(pref = getThemePreference()) {
-  const root = document.documentElement;
-  if (pref === 'dark' || pref === 'light') {
-    root.dataset.theme = pref;
-  } else {
-    delete root.dataset.theme;
-  }
 }
 
 export function loadStorageJson(key, fallback) {

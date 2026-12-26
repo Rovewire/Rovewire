@@ -29,6 +29,7 @@ Use the [local acceptance page](scripts/local-agents/README.md) with matching [h
 | Replica | [Replay, snapshots, and offline reads](docs/design/r1-a-replica-sync.md) |
 | Host Adapter | [Attempt lifecycle, projection, and recovery](docs/design/r1-a-host-adapter.md) |
 | Agent host connector | [R3 operations and limits](docs/design/host-session-r3.md), [local build instructions](https://github.com/Rovewire/Rovewire-Adapter) |
+| Workbench UI | [Responsive navigation, conversation rendering, settings and context sections](docs/design/workbench-ui.md) |
 
 To run the Rust workspace checks used by [CI](.github/workflows/protocol-interoperability.yml):
 
