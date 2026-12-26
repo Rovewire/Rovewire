@@ -28,7 +28,7 @@ for (const name of [
   'markdown', 'message-recovery',
   'session-actions', 'session-controls', 'session-launcher', 'session-readback', 'session-recovery', 'session-refresh',
   'session-settings', 'session-stream',
-  'settings-appearance', 'settings-page', 'settings-view',
+  'settings-appearance', 'settings-page', 'settings-pairing', 'settings-view',
   'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
   'workbench', 'workbench-layout', 'workbench-navigation', 'work-panel', 'workspace-tree', 'workspace-view',
 ]) {

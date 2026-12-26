@@ -1,5 +1,5 @@
 import { sameTarget } from './session-refresh.js';
-import { gatewayReady, matchesBoundSession, sessionTitle } from './state.js';
+import { gatewayReady, hasRemoteWorkspaceAccess, isRemoteHost, matchesBoundSession, sessionTitle } from './state.js';
 
 // /api/catalog returns one independent cursor per host. R3 allows up to
 // 256 entries per host. Never synthesize a cursor from a visible row count.
@@ -31,11 +31,31 @@ function authorized(data, status) {
   if (agents && Object.entries(data.hosts).some(([host, info]) =>
     info.hostRef && agents[host]?.hostRef !== info.hostRef)) return false;
   const directories = status?.connections?.directories;
-  if (!directories) return true;
-  const visible = new Map(directories.filter(item => !item.offline).map(item => [item.id, item.path]));
-  return data.workspaces.every(row => visible.has(row.workspaceId) &&
-    (!row.path || !visible.get(row.workspaceId) || visible.get(row.workspaceId) === row.path)) &&
-    data.sessions.every(row => visible.has(row.workspaceId));
+  const visible = new Map(directories?.filter(item => !item.offline).map(item => [item.id, item.path]));
+  const allowed = row => isRemoteHost(row.host)
+    ? hasRemoteWorkspaceAccess(row, status, {allowOffline:true})
+    : !directories || (visible.has(row.workspaceId) &&
+      (!row.path || !visible.get(row.workspaceId) || visible.get(row.workspaceId) === row.path));
+  return data.workspaces.every(allowed) && data.sessions.every(allowed);
+}
+
+// A LAN grant can shrink while the next catalog is in flight. Drop affected
+// rows immediately and never reuse a cursor issued for a broader scope.
+function remainingCatalog(data, status) {
+  if (!data || !Object.keys(data.hosts).some(isRemoteHost)) return null;
+  const keep = row => !isRemoteHost(row.host) || hasRemoteWorkspaceAccess(row, status, { allowOffline: true });
+  const workspaces = data.workspaces.filter(keep);
+  const sessions = data.sessions.filter(keep);
+  const hosts = { ...data.hosts };
+  for (const host of Object.keys(hosts).filter(isRemoteHost)) {
+    if (!workspaces.some(row => row.host === host)) delete hosts[host];
+    else {
+      const { hostRef, state } = hosts[host];
+      hosts[host] = { hostRef, state, count: count({ sessions }, host) };
+    }
+  }
+  const next = { ...data, hosts, workspaces, sessions };
+  return authorized(next, status) ? next : null;
 }
 
 // A temporary binding is repeated on every page until the host persists it.
@@ -135,9 +155,10 @@ export function createCatalogPages({ store, transport, commit, render }) {
   // Revoke the obsolete view before any subsequent request can fail. The
   // status event and a slow directory reply may arrive in either order.
   function checkAccess(status) {
-    if (status?.instance === store.status?.instance && (!store.catalog || authorized(store.catalog, status))) return;
+    const sameInstance = status?.instance === store.status?.instance;
+    if (sameInstance && (!store.catalog || authorized(store.catalog, status))) return;
     invalidate();
-    store.catalog = null;
+    store.catalog = sameInstance ? remainingCatalog(store.catalog, status) : null;
     render();
   }
 

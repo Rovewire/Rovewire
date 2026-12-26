@@ -1,7 +1,7 @@
 /* Session navigation. The shell owns the available width and panel position. */
 .sidebar {
-  --sidebar-gutter: 10px;
-  --row-size: max(var(--menu-row), calc(var(--ui-text) + 15px));
+  --sidebar-gutter: 12px;
+  --row-size: max(var(--menu-row), calc(var(--ui-text) + 22px + var(--density-step)));
   --sidebar-tool: 30px;
   --sidebar-top: 52px;
   --sidebar-bottom: 7px;
@@ -69,7 +69,7 @@
 }
 .sidebar-commands:not(:has(.sidebar-search-btn:not([hidden]))) .sidebar-new-btn { grid-column: 1 / -1; }
 .sidebar-search-btn { font-weight: 400; }
-.sidebar-collection-title, .dir-group-count, .session-time, .session-readonly-tag,
+.session-location, .dir-group-count, .session-time, .session-readonly-tag,
 .search-summary, .search-host, .sidebar-notice, .filter-count {
   font-size: var(--ui-caption);
   font-variant-numeric: tabular-nums;
@@ -80,11 +80,21 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  margin: 13px 0 2px var(--sidebar-inset);
-  min-height: 26px;
+  margin: 13px 0 7px;
+  min-height: 30px;
 }
-.sidebar-collection-title { font-weight: var(--weight-label); }
-.activity-shortcuts { display: flex; flex-wrap: wrap; }
+.sidebar-views, .activity-shortcuts { display: flex; align-items: center; }
+.sidebar-views { gap: 3px; }
+.sidebar-views .btn-ghost.compact {
+  padding-inline: 9px;
+  font-size: var(--ui-text);
+  min-height: 30px;
+}
+.sidebar-views .btn-ghost[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  font-weight: var(--weight-heading);
+}
 .activity-shortcuts .btn-ghost.compact, .active-host-filter {
   gap: 5px;
   padding-inline: 6px;
@@ -136,6 +146,9 @@
 .sidebar-list {
   position: relative;
 }
+.sidebar-list[data-view='recent'] {
+  --row-size: max(58px, calc(1.4 * (var(--ui-text) + var(--ui-caption)) + 27px + var(--density-step)));
+}
 .sidebar-entry {
   position: absolute;
   inset-inline: 0;
@@ -169,13 +182,21 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .dir-icon .rw-chevron { opacity: 0; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .rw-chevron { opacity: 1; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .dir-icon:has(.rw-chevron) > :first-child { opacity: 0; }
-.dir-group-count { margin-inline-start: auto; font-weight: 400; }
-.dir-group-name, .session-row-title, .active-host-filter > span, .sidebar-status, .search-folder span,
-.session-readonly-tag, .search-host {
+.dir-group-count { margin-inline-start: auto; min-width: 21px; text-align: end; font-weight: 400; }
+.dir-group-name, .dir-device, .session-row-title, .session-location, .active-host-filter > span, .sidebar-status, .search-folder span,
+.session-readonly-tag, .search-host, .sidebar-page-device {
   min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
+}
+.dir-device {
+  flex: none;
+  max-width: 42%;
+  margin-inline-start: -4px;
+  color: var(--text-muted);
+  font-size: var(--ui-caption);
+  font-weight: 400;
 }
 .session-row {
   padding-inline-start: calc(var(--sidebar-inset) + 15px + var(--indent));
@@ -184,7 +205,9 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .sidebar-entry[data-depth='1'] .session-item .session-row {
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent) + 25px);
 }
-.session-item .session-row { color: var(--text-secondary); }
+.session-item .session-row { color: var(--text-secondary); padding-inline-end: 31px; }
+/* Compact rows swap their time for the menu inside a fixed gutter. */
+.session-item .session-time { min-width: 22px; margin-inline-end: -22px; text-align: end; }
 .session-row:disabled { color: var(--text-muted); opacity: 1; }
 .session-row:disabled .session-agent-slot { filter: grayscale(1); }
 .session-item:hover .session-row:enabled,
@@ -193,11 +216,14 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   color: var(--text-primary);
 }
 .session-item .session-row.is-active, .session-row.is-active, .session-row.is-active:hover {
-  background: var(--surface-active);
+  background: var(--accent-soft);
   font-weight: var(--weight-label);
 }
 .session-item .session-row.is-active:enabled { color: var(--text-primary); }
 .session-row.is-readonly:not(.is-active, :hover, :focus-visible) { color: var(--text-muted); }
+.sidebar-list :is(.dir-group-head, .session-row).is-offline,
+.session-item .session-row.is-offline:is(:enabled, :disabled) { color: var(--text-muted); }
+.is-offline .session-agent-slot, .dir-group-head.is-offline .rw-agent-icon { filter: grayscale(1); }
 .session-agent-slot, .session-trailing { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .rw-agent-instance { position: relative; display: inline-flex; align-items: flex-end; flex: none; }
 .rw-agent-number {
@@ -224,8 +250,46 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .session-trailing.is-failed { color: var(--danger); }
 .session-trailing.is-completed { color: var(--text-muted); }
 .trailing-count { font-size: var(--ui-caption); color: var(--warn); }
-.session-time { flex: none; font-weight: 400; }
+.session-time { flex: none; font-weight: 400; white-space: nowrap; }
 .session-readonly-tag { max-width: 46%; }
+.sidebar-list[data-view='recent'] .session-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) minmax(24px, max-content);
+  grid-template-rows: auto auto;
+  grid-template-areas: 'avatar title time' 'avatar location signals';
+  align-content: center;
+  gap: 4px 11px;
+  padding-inline-start: var(--sidebar-inset);
+  line-height: 1.35;
+}
+.sidebar-list[data-view='recent'] .session-agent-slot { grid-area: avatar; justify-content: center; }
+.sidebar-list[data-view='recent'] .rw-agent-icon { width: 34px; height: 34px; }
+.sidebar-list[data-view='recent'] .rw-agent-number {
+  inset-inline-start: auto;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  padding: 1px 3px;
+  background: var(--surface-l1);
+  border-radius: var(--radius-full);
+}
+.sidebar-list[data-view='recent'] .session-row-main { grid-area: title; overflow: hidden; }
+.sidebar-list[data-view='recent'] .session-row-title { font-weight: var(--weight-label); }
+.sidebar-list[data-view='recent'] .session-time { grid-area: time; margin: 0; }
+.session-location { grid-area: location; font-weight: 400; }
+.session-row:has(.session-signals:empty) .session-location { grid-column-end: -1; }
+.session-signals:empty { display: none; }
+.session-signals {
+  grid-area: signals;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  max-width: 6em;
+  font-weight: 400;
+}
+.session-signals .session-readonly-tag { max-width: 100%; }
+.session-agent-slot .rw-agent-icon[data-agent='pi'] { background: var(--accent-soft); color: var(--accent-bright); }
 .session-item .session-more, .dir-group .workspace-create {
   position: absolute;
   inset: 50% 1px auto auto;
@@ -242,19 +306,34 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 /* Skip painting the contents of hidden trailing actions on a mouse-driven
    list. The button itself stays in tab order and owns its accessible name. */
 @media (hover: hover) and (pointer: fine) {
+  /* Reuse the time slot for actions while preserving the second line and
+     the measured width of the title. Touch input keeps a dedicated target. */
+  .sidebar-list[data-view='recent'] .session-row { padding-inline-end: 11px; }
+  .sidebar-list[data-view='recent'] .session-more {
+    inset: calc(50% - .7 * var(--ui-caption) - 2px) 5px auto auto;
+    width: 26px;
+    height: 22px;
+  }
   .session-item:not(:hover, :focus-within) .session-more[aria-expanded='false'],
   .dir-group:not(:hover, :focus-within) button.dir-group-head + .workspace-create {
     content-visibility: hidden;
   }
+  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
+  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
+  .dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { opacity: 0; }
 }
-.session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-row { padding-inline-end: 31px; }
-.session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
-.dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
-.dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { display: none; }
-.dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-head,
-.dir-group:has(.workspace-create:enabled) div.dir-group-head { padding-inline-end: 31px; }
-.sidebar-more-wrap { display: grid; gap: 4px; }
-.sidebar-more-btn { font-size: var(--ui-caption); }
+.sidebar-more-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.sidebar-more-btn {
+  flex-wrap: wrap;
+  gap: 0 6px;
+  height: auto;
+  min-height: 34px;
+  padding-block: 4px;
+  font-size: var(--ui-caption);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sidebar-page-device { max-width: 100%; color: var(--text-muted); }
 
 /* Popovers share the global surface tokens and focus treatment. */
 .filter-popover {
@@ -274,6 +353,12 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .filter-popover [data-grouping] .popover-option-title { white-space: normal; overflow-wrap: anywhere; }
 .filter-popover .popover-option.is-selected { background: var(--surface-hover); color: var(--text-primary); }
 .filter-popover .popover-option.is-selected > svg:last-child { color: var(--accent-bright); }
+.filter-popover [data-host-filter] .filter-count {
+  max-width: 44%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .session-actions.popover-panel {
   position: fixed;
   inset: auto;
@@ -414,19 +499,25 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
     pointer-events: auto;
   }
   .dir-group:has(.workspace-create:enabled) .dir-group-head,
-  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-head,
-  .session-item .session-row, .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-row {
-    padding-inline-end: 42px;
-  }
-  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time { display: inline; }
-  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count { display: inline; }
-  .activity-shortcuts .btn-ghost.compact, .active-host-filter { min-height: 36px; }
+  .session-item .session-row { padding-inline-end: 42px; }
+  .session-item .session-time { margin-inline-end: 0; }
+  .sidebar-views .btn-ghost.compact, .activity-shortcuts .btn-ghost.compact, .active-host-filter { min-height: 36px; }
   .filter-popover .popover-option, .session-actions .popover-option { min-height: max(38px, var(--menu-row)); }
+}
+@container sidebar (max-width: 310px) {
+  .activity-shortcuts:has(> :nth-child(2)) .activity-label { display: none; }
+  .activity-shortcuts .btn-ghost.compact { gap: 4px; padding-inline: 4px; }
+}
+@container sidebar (max-width: 270px) {
+  .sidebar-views .btn-ghost.compact { padding-inline: 6px; }
+  .sidebar-list[data-view='recent'] .session-row { column-gap: 7px; padding-inline-start: 6px; }
+  .session-item .session-row { padding-inline-start: calc(var(--sidebar-inset) + 10px + var(--indent)); }
 }
 @container sidebar (max-width: 230px) {
   .sidebar-brand-row .brand-mark { width: 116px; }
   .session-item .session-row { padding-inline-start: calc(var(--sidebar-inset) + 7px + var(--indent)); }
-  .activity-shortcuts .btn-ghost { padding-inline: 4px; }
+  .sidebar-views .btn-ghost.compact { padding-inline: 4px; }
+  .sidebar-list[data-view='recent'] .session-row { column-gap: 7px; }
 }
 @media (max-height: 480px) {
   .sidebar, #app-shell[data-layout='compact'] .sidebar {
@@ -441,6 +532,9 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
       gap: 6px;
+    }
+    .filter-popover:has([data-device-filter]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.35fr) minmax(0, 1fr);
     }
     .filter-section + .filter-section { margin-top: 0; padding-top: 0; border: none; }
     .filter-options { max-height: max(110px, calc(100dvh - var(--sidebar-top) - 108px)); }

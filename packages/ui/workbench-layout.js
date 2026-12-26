@@ -1,6 +1,6 @@
 import { loadStorageJson, saveStorageJson, reducedMotion, el } from './dom.js';
 import { sidePanelIcon } from './icons.js';
-import { motionTiming } from './theme.js';
+import { currentAppearance, defaultAppearance, motionTiming } from './theme.js';
 
 const preferenceKey = 'rw_workbench_layout_v1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
@@ -13,17 +13,22 @@ const toolMin = 352;
 // Keep preferred widths separate from the widths that fit this window. A
 // temporary split screen should not rewrite a layout chosen on a wide display.
 export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false,
-  manual = false, work = false, expanded = false, floating = false } = {}) {
+  manual = false, work = false, expanded = false, floating = false, textSize = defaultAppearance.size } = {}) {
   const compact = width <= 780;
   const sidebar = !compact && !prefs.collapsed;
+  // Keep the list stable across view switches. Automatic summaries may use
+  // spare room, but must not squeeze the wider device and conversation labels.
+  const typeAllowance = Math.max(0, textSize - defaultAppearance.size) * 10;
+  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(88 + width * .15, 264, 336) + typeAllowance;
   const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
   const canSplit = !compact && width >= splitMin + toolMin + (sidebar ? leftMin : 0);
   const panel = !session || !work ? 'closed' : canSplit && !expanded ? 'docked' : 'page';
   const tools = panel === 'docked';
-  const dock = session && !work && dockable && (overlay || manual || (prefs.context !== 'closed' && useful));
+  const fits = !sidebar || width >= centerMin + rightMin + clamp(preferredLeft, leftMin, 480);
+  const automatic = dockable && fits && prefs.context !== 'closed';
+  const dock = session && !work && (dockable && (overlay || manual) || automatic && useful);
   const context = tools && floating ? 'floating' : dock ? 'docked' : session && !work && overlay ? 'overlay' : 'closed';
   const maxLeft = Math.min(480, width - (tools ? splitMin + toolMin : dock ? rightMin + centerMin : splitMin));
-  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
   const left = clamp(preferredLeft, leftMin, compact ? 320 : maxLeft);
   const inset = sidebar ? left : 0;
   const minRight = tools ? toolMin : rightMin;
@@ -31,7 +36,7 @@ export function layoutFor(width, prefs = {}, { session = false, useful = false, 
   const fallback = tools ? clamp((width - inset) * .56, 548, 1120) : clamp(width * .186, 260, 340);
   const preference = tools ? prefs.work : prefs.right;
   const right = clamp(Number.isFinite(preference) ? preference : fallback, minRight, maxRight);
-  return { compact, sidebar, dockable, context, panel, canSplit, inset, left, right, maxLeft, minRight, maxRight };
+  return { compact, sidebar, dockable, automatic, context, panel, canSplit, inset, left, right, maxLeft, minRight, maxRight };
 }
 
 function resizer(handle, side, get, resize) {
@@ -170,7 +175,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     const max = side === 'left' ? current.maxLeft : current.maxRight;
     const name = side === 'right' && current.panel === 'docked' ? 'work' : side;
     prefs[name] = value == null ? undefined : clamp(value, side === 'left' ? leftMin : current.minRight, max);
-    apply();
+    adjust();
     if (persist) save();
   }
   const syncLeft = resizer(root.querySelector('#sidebar-divider'), 'left', () => current, resize);
@@ -178,7 +183,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
 
   function apply() {
     const before = current;
-    const next = layoutFor(width, prefs, state);
+    const next = layoutFor(width, prefs, {...state, textSize:currentAppearance()?.prefs?.size});
     const move = paneToggle && !next.compact && next.panel !== 'page' && capturePanes(stage);
     paneToggle = false;
     const overlay = next.context === 'overlay';
@@ -216,7 +221,8 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     const next = apply();
     if (before.compact !== next.compact || before.context !== next.context ||
         before.sidebar !== next.sidebar || before.dockable !== next.dockable ||
-        before.panel !== next.panel || before.canSplit !== next.canSplit) onModeChange();
+        before.panel !== next.panel || before.canSplit !== next.canSplit ||
+        before.automatic !== next.automatic) onModeChange();
   }
 
   function collapse(value = !prefs.collapsed) {
@@ -230,6 +236,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
 
   apply();
   bindViewport();
+  window.addEventListener('rw-appearance', adjust);
   const observer = new ResizeObserver(entries => {
     const size = Math.floor(entries[0].contentRect.width);
     if (width === size || size <= 0) return;
@@ -239,7 +246,6 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   observer.observe(root);
   return {
     get current() { return current; },
-    get automatic() { return prefs.context !== 'closed'; },
     update(next) {
       if (state.work !== next.work || state.expanded !== next.expanded) paneToggle = true;
       state = next;

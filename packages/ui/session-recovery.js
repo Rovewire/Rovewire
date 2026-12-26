@@ -1,4 +1,4 @@
-import { catalogSession, gatewayReady, restoreEvictedDraft, waitingForAgent } from './state.js';
+import { catalogSession, gatewayReady, hasRemoteWorkspaceAccess, restoreEvictedDraft, waitingForAgent } from './state.js';
 import { retainsAccess } from './session-refresh.js';
 import { sidebarCatalogDepth } from './sidebar-model.js';
 
@@ -118,6 +118,14 @@ function matches(session, saved, mode) {
 const changed = message => Object.assign(Error(message), { code: 'stale_binding' });
 const denied = code => ['grant_denied', 'workspace_unavailable', 'revoked'].includes(code);
 
+// A paired desktop can restart while this browser and its own service stay
+// alive. Reopen the native conversation instead of probing the old binding.
+function peerRestarted(session, status) {
+  const current = status?.agents?.[session?.host]?.deviceInstance;
+  return Boolean(session?.deviceInstance && current && session.deviceInstance !== current &&
+    hasRemoteWorkspaceAccess(session, status));
+}
+
 // A bind may be registered even when the first history read never returned.
 // Recover only from a fresh, authorized catalog row and its exact snapshot.
 async function readBoundSession(transport, catalog, pointer, mode, current, { knownRow, signal, search = true } = {}) {
@@ -151,6 +159,15 @@ function unknownBinding(error) {
 // A new catalog selection always starts a separate request.
 export function createCatalogOpen(store, transport, item) {
   const { host, hostRef, workspaceId, nativeHandle, title, mode, boundKey } = item;
+  if (item.offline) return async () => {
+    const session = store.sessions.get(boundKey);
+    if (!session || session.host !== host || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||
+        session.deviceId !== item.deviceId || session.shareId !== item.shareId ||
+        !hasRemoteWorkspaceAccess(session,store.status,{allowOffline:true})) {
+      throw changed('暂无可用的会话快照。');
+    }
+    return {session};
+  };
   const instance = store.status?.instance;
   const snapshot = boundKey && (store.sessions.has(boundKey) || !nativeHandle);
   const target = { host, hostRef, workspaceId, nativeHandle, mode };
@@ -203,7 +220,7 @@ export function createCatalogOpen(store, transport, item) {
   };
 }
 
-export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate, readLink,
+export function createSessionRecovery({ store, transport, applyCatalog, refreshCatalog, activate, render, invalidate, readLink,
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
   let saved = store.loadActivePointer();
@@ -221,6 +238,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     store.status = {
       ...previous,
       ...(agents && { agents, hosts: agents }),
+      ...(event.lan && { lan: event.lan }),
       ...(event.connections && { connections: event.connections }),
     };
     return store.status;
@@ -256,10 +274,11 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   function open(stale = false) {
     pause();
     store.sseConnected = true;
-    store.catalog = null;
+    const keepView = stale && saved?.deviceId && retainsAccess(saved, store.status);
+    if (!keepView) store.catalog = null;
     if (stale && saved) {
       saved.instance = null;
-      store.activeKey = null;
+      if (!keepView) store.activeKey = null;
     }
     render();
     return check();
@@ -289,7 +308,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     const selection = store.selectionGen;
     const initialView = store.narrowView;
     const current = () => connection === epoch && store.selectionGen === selection;
-    let binding = false, pointer = saved;
+    let binding = false, pointer = saved, localFirst = false;
     try {
       const revision = accessRevision;
       const status = await transport.getStatus();
@@ -301,6 +320,8 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       const restarted = store.status && status.instance !== store.status.instance;
       if (store.bindingReady && (restarted || !gatewayReady(status) || waitingForAgent(status))) return open();
       store.status = status;
+      if (store.bindingReady && !store.selectingSession &&
+          peerRestarted(store.sessions.get(store.activeKey), status)) return open(true);
       if (store.bindingReady) return render();
       if (restarted) {
         // A reused binding key starts with a fresh generation and a new view.
@@ -333,7 +354,23 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       // not multiply a previous page size across every connected Agent.
       const depth = Object.keys(status.agents ?? status.hosts ?? {}).length === 1 ? sidebarCatalogDepth() : 0;
       const options = depth > 50 ? { limit: Math.min(256, depth) } : undefined;
-      let catalog = await transport.getCatalog(options);
+      // A slow paired computer must not hold the local list or a local
+      // session hostage. Remote pointers still require the authorized list.
+      const peer = status.lan?.peer;
+      let catalog;
+      if (!store.catalog && peer?.role === 'controller' && peer.state === 'connected') {
+        const local = await transport.getCatalog({ ...options, localOnly: true });
+        if (!authorized()) return;
+        if (local.workspaces.length || local.sessions.length) {
+          const link = readLink?.();
+          if (refreshCatalog && (link ? Object.hasOwn(local.hosts, link.host)
+            : !pointer || Object.hasOwn(local.hosts, pointer.host))) {
+            catalog = local;
+            localFirst = true;
+          } else applyCatalog(local);
+        }
+      }
+      catalog ??= await transport.getCatalog(options);
       if (!authorized()) return;
       if (store.notice === failure) store.notice = null;
       applyCatalog(catalog);
@@ -373,7 +410,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       const identity = JSON.stringify([status.instance, pointer.host, pointer.hostRef, pointer.workspaceId, pointer.nativeHandle]);
       const previousBind = lastBind?.identity === identity ? lastBind : null;
       let mode = previousBind?.mode === 'read' ? 'read' : pointer.mode;
-      if (pointer.key && pointer.instance && pointer.instance === status.instance) {
+      if (pointer.key && pointer.instance && pointer.instance === status.instance && !peerRestarted(pointer, status)) {
         const scope = catalog.workspaces?.find(w => w.host === pointer.host && w.hostRef === pointer.hostRef &&
           w.workspaceId === pointer.workspaceId);
         if (scope?.canRead === false || !retainsAccess(pointer, store.status))
@@ -469,6 +506,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     } finally {
       if (connection === epoch) {
         checking = false;
+        if (localFirst && current() && store.catalog) void refreshCatalog();
         if (pendingCheck) {
           pendingCheck = false;
           void check();
