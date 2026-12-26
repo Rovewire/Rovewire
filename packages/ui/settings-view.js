@@ -9,6 +9,14 @@ import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sideba
 import { colorModeControl, createAppearancePage } from './settings-appearance.js';
 import { createSettingsPage, searchSettings, settingsButton, settingsSelect } from './settings-page.js';
 
+function connectionWarning(store) {
+  if (!store.status) return '';
+  if (store.status.gateway?.state === 'error') return '服务异常';
+  return store.sseConnected ? '' : '正在重连';
+}
+
+// The footer owns both actions and the menu anchor. Keep the list independent
+// of whether the primary action opens local settings or an account menu.
 export function createQuickSettings(callbacks) {
   const theme = colorModeControl('quick-theme', callbacks.onThemeChange);
   const trigger = el('button', {
@@ -28,6 +36,15 @@ export function createQuickSettings(callbacks) {
   }, theme,
     shortcut(pulseIcon(17), '连接与诊断', callbacks.onSettingsDiagnostics),
     shortcut(settingsIcon(17), '全部设置', callbacks.onOpenSettings));
+  const settings = el('button', {
+    id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
+    'aria-controls': 'settings-root', 'aria-describedby': 'sidebar-status', onclick: callbacks.onToggleSettings,
+  }, settingsIcon(18), '设置');
+  const warning = el('span', { id: 'sidebar-status', class: 'sidebar-status', role: 'status' });
+  const access = el('div', { class: 'settings-access', role: 'group', 'aria-label': '设置' },
+    settings, warning, trigger);
+  const footer = el('div', { class: 'sidebar-footer' }, access, panel);
+
   function position() {
     if (!panel.matches(':popover-open')) return;
     if (trigger.closest('[inert]')) return panel.hidePopover();
@@ -57,10 +74,13 @@ export function createQuickSettings(callbacks) {
   });
   window.addEventListener('resize', position);
   function render(store) {
+    const message = connectionWarning(store);
+    if (warning.textContent !== message) warning.textContent = message;
+    settings.setAttribute('aria-expanded', String(store.settingsOpen));
     for (const input of theme.elements) input.checked = input.value === store.theme;
     if (store.settingsOpen || store.newSessionDialogOpen || store.filterPopoverOpen) panel.hidePopover();
   }
-  return { trigger, panel, render };
+  return { footer, trigger, panel, render };
 }
 
 export function connectionSummary(store) {
@@ -94,8 +114,10 @@ function createGeneralPage(callbacks) {
   workbench.row('files', '文件收发箱', '查看、上传或另存本地文件。', files.button, '附件 下载');
   const service = page.section('本机服务');
   const diagnostic = link('overview', 'sidebar-diag-btn', '连接与诊断');
-  const connection = service.row('diagnostics', '连接与诊断', '检查运行环境和会话状态。',
-    diagnostic.button, '协议 日志 网关 Agent');
+  const defaultNote = '检查运行环境和会话状态。';
+  const connection = service.row('diagnostics', '连接与诊断', defaultNote,
+    diagnostic.button, '设备 系统 操作系统 平台 运行环境 协议 日志 网关 Agent');
+  const environmentNote = connection.querySelector('.setting-note');
   const failure = el('p', { class: 'setting-feedback', role: 'alert' });
   let stopping = false;
   let offline = false;
@@ -117,9 +139,8 @@ function createGeneralPage(callbacks) {
     grouping.querySelector('select').value = getSidebarGrouping();
     files.label.textContent = store.inbox.length + ' 个文件';
     diagnostic.label.textContent = connectionSummary(store);
-    const environment = environmentLabel(store.catalog?.environment || store.status?.environment);
-    connection.querySelector('.setting-note').textContent = environment
-      ? '当前环境为 ' + environment : '检查运行环境和会话状态。';
+    const environment = environmentLabel(store.catalog?.environment || store.status?.environment) || defaultNote;
+    if (environmentNote.textContent !== environment) environmentNote.textContent = environment;
     exit.hidden = !callbacks.onShutdown || !store.status;
     offline = !store.sseConnected || callbacks.connectionView?.sessionReady === false;
     shutdown.disabled = stopping || offline;

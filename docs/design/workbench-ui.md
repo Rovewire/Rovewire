@@ -188,6 +188,12 @@ the tree. Wrapped text and the line number gutter support that gesture.
 
 ## Adding a setting
 
+`createQuickSettings` owns the entire sidebar footer and its anchored menu.
+The primary button opens settings directly and the chevron opens shortcuts.
+Device information belongs in General under connection diagnostics. Keep
+the footer available for account actions when an identity source exists.
+Never infer an identity from the operating system, installation or host.
+
 Create a page with `createSettingsPage` in `settings-page.js`. Give the page
 a stable ID, category, icon, title and description. Call
 `page.section(name).row(key, label, note, control, keywords)` for each item.

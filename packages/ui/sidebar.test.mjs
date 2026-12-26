@@ -325,21 +325,37 @@ test('the filter only references a panel while its controls exist', t => {
   }
 });
 
-test('the footer formats known platforms while preserving environment data and custom names', t => {
+test('the footer provides direct and quick settings without exposing device or account placeholders', t => {
   const { root } = useFakeDom(t);
   const store = catalogStore();
   store.sseConnected = true;
-  const sidebar = createSidebarView(root, {});
-  for (const [source, display] of [
-    ['本机 · linux', '本机 · Linux'], ['本机 · win32', '本机 · Windows'], ['本机 · darwin', '本机 · macOS'],
-    ['android', 'Android'], ['远端 · linux', '远端 · linux'], ['本机 · linux / guest', '本机 · linux / guest'],
-    ['本机 · OtherOS', '本机 · OtherOS'],
-  ]) {
+  const calls = [];
+  const sidebar = createSidebarView(root, { onToggleSettings: event => calls.push(event.currentTarget.id) });
+  sidebar.render(store);
+  const row = root.querySelector('.settings-access');
+  const primary = row.querySelector('#settings-btn');
+  assert.equal(primary.textContent, '设置');
+  assert.equal(row.querySelector('#quick-settings-btn').getAttribute('aria-controls'), 'quick-settings');
+  primary.click();
+  assert.deepEqual(calls, ['settings-btn']);
+  for (const source of ['Windows', '本机 · linux', '远端 · macOS']) {
     store.catalog.environment = source;
     sidebar.render(store);
-    assert.equal(root.querySelector('.sidebar-environment').textContent, display);
-    assert.equal(store.catalog.environment, source);
+    assert.equal(root.querySelector('.settings-access'), row);
+    assert.equal(row.textContent, '设置');
+    assert.equal(root.querySelector('.sidebar-status').textContent, '');
+    assert.doesNotMatch(root.querySelector('.sidebar-footer').textContent, /Windows|linux|macOS|账户|登录/);
   }
+  store.sseConnected = false;
+  sidebar.render(store);
+  assert.equal(row.querySelector('[role="status"]').textContent, '正在重连');
+  store.sseConnected = true;
+  sidebar.render(store);
+  assert.equal(row.textContent, '设置');
+  assert.equal(row.querySelector('#settings-btn'), primary);
+  store.status.gateway = { state: 'error' };
+  sidebar.render(store);
+  assert.equal(row.querySelector('[role="status"]').textContent, '服务异常');
 });
 
 test('sidebar controls group new and search actions while offline status stays readable without management links', t => {
@@ -354,7 +370,16 @@ test('sidebar controls group new and search actions while offline status stays r
   assert.equal(root.querySelector('button.sidebar-status'), null);
   store.status.agents.pi.connected = false;
   sidebar.render(store);
-  assert.match(root.querySelector('.sidebar-status').textContent, /部分 Agent 离线/);
+  assert.equal(root.querySelector('.sidebar-status').textContent, '');
+  assert.equal(root.querySelector('.sidebar-notice').textContent, 'Pi 离线');
+  store.catalog.hosts = { pi: { state: 'offline' }, codex: { state: 'ready' } };
+  sidebar.render(store);
+  assert.equal(root.querySelectorAll('.sidebar-notice').length, 1);
+  assert.equal(root.querySelector('.sidebar-notice').textContent, 'Pi 离线');
+  store.status.agents.pi.connected = true;
+  store.catalog.hosts.pi.state = 'ready';
+  sidebar.render(store);
+  assert.equal(root.querySelector('.sidebar-notice'), null);
 });
 
 test('first run offers available setup actions and restores controls when sessions appear', t => {

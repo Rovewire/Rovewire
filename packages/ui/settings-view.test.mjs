@@ -109,6 +109,39 @@ test('settings drill-in preserves search, focus and scroll through status change
   assert.deepEqual(actions.at(-1), ['back', { exit: true }]);
 });
 
+test('device information stays in General and search tracks the current environment', t => {
+  const { doc, find, view, store, search } = settings(t, 'wide');
+  store.catalog = {};
+  for (const [source, display] of [
+    ['本机 · linux', '本机 · Linux'], ['本机 · win32', '本机 · Windows'], ['本机 · darwin', '本机 · macOS'],
+    ['android', 'Android'], ['远端 · linux', '远端 · linux'], ['本机 · linux / guest', '本机 · linux / guest'],
+    ['本机 · OtherOS', '本机 · OtherOS'],
+  ]) {
+    store.catalog.environment = source;
+    view.render(store);
+    assert.equal(find('#setting-general-diagnostics .setting-note').textContent, display);
+    assert.equal(store.catalog.environment, source);
+  }
+  store.catalog.environment = '本机 · win32';
+  view.render(store);
+  search('设备 Windows');
+  const result = find('.settings-result');
+  assert.match(result.textContent, /连接与诊断/);
+  result.click();
+  assert.equal(doc.activeElement, find('#setting-general-diagnostics'));
+  store.catalog = null;
+  store.status.environment = '本机 · darwin';
+  view.render(store);
+  assert.equal(find('.settings-result'), null);
+  assert.equal(find('#setting-general-diagnostics .setting-note').textContent, '本机 · macOS');
+  search('macOS');
+  assert.match(find('.settings-result').textContent, /连接与诊断/);
+  delete store.status.environment;
+  view.render(store);
+  assert.equal(find('.settings-result'), null);
+  assert.equal(find('#setting-general-diagnostics .setting-note').textContent, '检查运行环境和会话状态。');
+});
+
 test('settings filter real capabilities, refresh search and route each desktop action', t => {
   const { find, store, search, actions, view, callbacks } = settings(t, 'wide');
   assert.equal(find('#sidebar-diag-btn').textContent, '暂无 Agent');

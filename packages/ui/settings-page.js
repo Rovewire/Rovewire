@@ -25,7 +25,8 @@ export function createSettingsPage({ id, title, description, category, icon }) {
       if (note && field) field.setAttribute('aria-describedby', noteEl.id);
       control.classList.add('setting-control');
       group.append(node);
-      rows.push({ id: rowId, label, note, keywords, node, group, section: name });
+      // Search the visible description, including values supplied after mount.
+      rows.push({ id: rowId, label, get note() { return noteEl.textContent; }, keywords, node, group, section: name });
       return node;
     }
     return { group, row };

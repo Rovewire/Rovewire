@@ -23,11 +23,9 @@ import {
   pulseIcon,
   refreshIcon,
   searchIcon,
-  settingsIcon,
   sidePanelIcon,
 } from './icons.js';
 import {
-  environmentLabel,
   forkOriginLabel,
   formatRelativeTime,
   gatewayReady,
@@ -723,31 +721,7 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   const quick = createQuickSettings(callbacks);
-  const settings = el('button', {
-    id: 'settings-btn', class: 'btn-ghost settings-btn', type: 'button',
-    'aria-controls': 'settings-root', onclick: callbacks.onToggleSettings,
-  }, settingsIcon(18), '设置');
-  const connection = el('div', { class: 'sidebar-status', role: 'status' });
-  const footer = el('div', { class: 'sidebar-footer' }, connection,
-    el('div', { class: 'settings-access', role: 'group', 'aria-label': '设置' }, settings, quick.trigger), quick.panel);
-  rootEl.append(header, listScrollEl, footer);
-  let lastEnvironment, lastWarning;
-  function renderFooter(store, entries) {
-    const online = entries.filter(host => host.connected).length;
-    const warning = !store.sseConnected ? '正在重连' : !entries.length ? '暂无接入'
-      : online === 0 ? 'Agent 离线' : online < entries.length ? '部分 Agent 离线' : '';
-    const environment = environmentLabel(store.catalog?.environment || store.status?.environment) || '本机';
-    const label = warning || environment;
-    settings.setAttribute('aria-expanded', String(store.settingsOpen));
-    if (lastEnvironment !== environment || lastWarning !== warning) {
-      lastEnvironment = environment;
-      lastWarning = warning;
-      connection.title = warning ? environment + ' · ' + warning : environment;
-      connection.replaceChildren(el('span', { class: 'status-dot ' + (warning ? 'is-warn' : 'is-good') }),
-        el('span', { class: 'sidebar-environment', text: label }));
-    }
-    quick.render(store);
-  }
+  rootEl.append(header, listScrollEl, quick.footer);
 
   function renderLoadMore(target, store, hostFilter) {
     const focused = target.contains(document.activeElement) && document.activeElement.dataset.pageHost;
@@ -815,13 +789,23 @@ export function createSidebarView(rootEl, callbacks) {
         class: 'launch-message mobile-notice', role: store.notice.kind === 'error' ? 'alert' : 'status',
       }, el('span', { text: store.notice.text }), noticeButton(store.notice)));
     }
-    const offline = [];
+    // Status can reach the client before the catalog refresh. Name each
+    // unavailable Agent once, even while the two sources are catching up.
+    const offline = new Set();
     const failed = [];
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
-      if (info?.state === 'offline') offline.push(hostLabel(host, store.status));
+      if (info?.state === 'offline') offline.add(hostLabel(host, store.status));
       if (info?.state === 'error') failed.push(hostLabel(host, store.status));
     }
-    if (offline.length) items.push(el('div', { class: 'sidebar-notice', text: offline.join('、') + ' 离线' }));
+    if (store.sseConnected && (!store.status?.gateway?.state || gatewayReady(store.status))) {
+      const agents = store.status?.agents ?? store.status?.hosts;
+      for (const [host, agent] of Object.entries(agents || {})) {
+        if (agent?.connected === false && store.catalog?.hosts?.[host]?.state !== 'error') {
+          offline.add(hostLabel(host, store.status));
+        }
+      }
+    }
+    if (offline.size) items.push(el('div', { class: 'sidebar-notice', role: 'status', text: [...offline].join('、') + ' 离线' }));
     if (failed.length) items.push(el('div', { class: 'sidebar-notice', text: failed.join('、') + ' 目录不可用' }));
     if (store.catalogError) {
       items.push(el('div', { class: 'sidebar-empty', role: 'alert', text: '目录刷新失败' },
@@ -910,7 +894,7 @@ export function createSidebarView(rootEl, callbacks) {
     const outcome = store.sessions.get(store.activeKey)?.rows?.at(-1);
     const version = JSON.stringify([
       store.sseConnected, gatewayReady(store.status), workbenchHint(store.status), canCreate(), store.bindingReady, store.catalogError,
-      outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.connected, host.hostRef]),
+      outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.host, host.connected, host.hostRef, host.label]),
     ]);
     const controls = JSON.stringify([
       counts, mode, store.filterPopoverOpen, store.statusFilter, store.hostFilter,
@@ -954,7 +938,7 @@ export function createSidebarView(rootEl, callbacks) {
     if (changed || store.activeKey !== previousSelection) {
       revealSelection(store, rows, scroll != null && positions.has(scope));
     }
-    renderFooter(store, hostEntries);
+    quick.render(store);
     renderNewSessionDialog(store);
     if (changed || store.newSessionDialogOpen || store.filterPopoverOpen || store.settingsOpen) reconcileActions(store);
     renderResults();
