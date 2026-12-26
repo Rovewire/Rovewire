@@ -1020,7 +1020,8 @@ export class ManagedConnections {
     if(current){
       if(retry)return;
       // A registration needs a full check even if a monitor pass is in flight.
-      if(!current.retry&&(!current.skipOffline||skipOffline))return current.promise;
+      if(!current.retry&&(!current.skipOffline||skipOffline))
+        return this.waitForGrants(agent,await current.promise);
       await current.promise.catch(()=>{});
       return this.refreshDirectories(agent,skipOffline);
     }
@@ -1051,18 +1052,22 @@ export class ManagedConnections {
       }
       this.directories=items;
       this.changed(true);
-      await this.publishGrants(agent,true);
+      return this.startGrantUpdates(agent,true);
     };
+    // Share the observation and dispatch once. Each caller waits on its own
+    // host outside the shared refresh, even when another host started it.
     this.directoryRefresh={retry,skipOffline,promise:refresh()};
-    try{await this.directoryRefresh.promise;}
+    let updates;
+    try{updates=await this.directoryRefresh.promise;}
     finally{this.directoryRefresh=undefined;}
+    return this.waitForGrants(agent,updates);
   }
   withdrawsGrant(agent,items) {
     const active=new Map(items.filter(d=>!d.offline).map(d=>[d.workspace_id,d.identity]));
     return this.applied.get(agent)?.some(old=>!old.offline&&active.get(old.workspace_id)!==old.identity);
   }
-  async publishGrants(agent,changed) {
-    const required=[];
+  startGrantUpdates(agent,changed) {
+    const updates=new Map();
     for(const h of this.live.keys()){
       if(h!==agent && this.jobs.has(h))continue;
       if(!changed&&agent&&h!==agent)continue;
@@ -1080,14 +1085,24 @@ export class ManagedConnections {
       }
       if(!withdrawing && h==='pi' && this.busy(h)){
         this.deferred.add(h);
-        if(h===agent)required.push(Promise.reject(problem('wait_confirmation')));
+        updates.set(h,null); // Only a caller targeting Pi needs confirmation.
         continue;
       }
       const task=this.reconcile(h,!changed);
-      if(!agent||agent===h)required.push(task);
-      else task.catch(()=>{}); // failure is published against the affected installation
+      updates.set(h,task);
+      if(agent&&agent!==h)task.catch(()=>{}); // failure is published against the affected installation
     }
-    const failed=(await Promise.allSettled(required)).find(r=>r.status==='rejected');
+    return updates;
+  }
+  async waitForGrants(agent,updates) {
+    if(agent){
+      // A fresh lookup may see no change while the previous revision is in flight.
+      const task=updates ? updates.get(agent) : this.grantTasks.get(agent);
+      if(task===null)throw problem('wait_confirmation');
+      return task;
+    }
+    if(!updates)return;
+    const failed=(await Promise.allSettled(updates.values())).find(r=>r.status==='rejected');
     if(failed)throw failed.reason;
   }
   async workspace(agent,removeId,sync=false) {
@@ -1136,7 +1151,7 @@ export class ManagedConnections {
         this.persist(items);
         if(previous.some(d=>!d.offline&&!items.includes(d)))this.changed(true);
       }
-      await this.publishGrants(agent,changed);
+      await this.waitForGrants(agent,this.startGrantUpdates(agent,changed));
       return {workspaceId};
     }finally{
       if(agent){

@@ -600,6 +600,95 @@ test('a missing volume is isolated at registration and returns to all agents on 
   for(const id of ['kilo','cline'])assert.deepEqual(grants.get(id),manager.grants());
 });
 
+test('concurrent enables share one volume check but only wait for their own grant result',async t=>{
+  const f=managedFixture(t,['kilo','cline']);
+  const {manager,act,grants}=f;
+  f.project=join(f.dir,'portable');
+  mkdirSync(f.project);
+  await manager.scan();
+  await act('workspace');
+  await act('connect','kilo-1');
+  await act('connect','cline-1');
+  renameSync(f.project,join(f.dir,'detached'));
+  const check=t.mock.method(manager,'availability');
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  f.onCommand=async({op,agent_id})=>{
+    if(op==='host.update_grants'&&agent_id==='kilo'){
+      started.resolve();
+      await release.promise;
+      throw Object.assign(Error(),{code:'timeout'});
+    }
+  };
+  const slow=assert.rejects(act('enable','kilo'),{code:'timeout'});
+  const fast=act('enable','cline');
+  await started.promise;
+  let retry;
+  try{
+    await fast;
+    assert.equal(check.mock.callCount(),1);
+    assert.deepEqual(grants.get('cline'),[]);
+    assert.equal(manager.grantTasks.has('kilo'),true);
+    // A second observation sees no change but Kilo still owes its acknowledgement.
+    retry=assert.rejects(act('enable','kilo'),{code:'timeout'});
+    await act('enable','cline');
+    assert.equal(check.mock.callCount(),2);
+  }finally{
+    release.resolve();
+    await Promise.all([slow,retry]);
+  }
+  assert.equal(manager.errors.get('kilo-1'),'recovery_required');
+  assert.equal(manager.live.get('cline').state,'connected');
+  assert.equal(manager.errors.has('cline-1'),false);
+});
+
+test('a joining busy Pi needs confirmation and a revoke waits for a late grant revision',async t=>{
+  const f=managedFixture(t,['kilo','pi']);
+  const {manager,act,grants}=f;
+  f.project=join(f.dir,'portable');
+  const away=join(f.dir,'detached');
+  mkdirSync(f.project);
+  await manager.scan();
+  const {workspaceId}=await act('workspace');
+  renameSync(f.project,away);
+  await act('connect','kilo-1');
+  await act('connect','pi-1');
+  renameSync(away,f.project);
+  f.busy.add('pi');
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const revisions=[];
+  f.onCommand=async({op,agent_id,workspaces})=>{
+    if(op!=='host.update_grants'||agent_id!=='kilo')return;
+    revisions.push(workspaces.map(g=>g.workspace_id));
+    if(workspaces.length){
+      started.resolve();
+      await release.promise;
+    }
+  };
+  const enabling=act('enable','kilo');
+  const confirmation=assert.rejects(act('enable','pi'),{code:'wait_confirmation'});
+  await started.promise;
+  await confirmation;
+  assert.deepEqual(grants.get('pi'),[]);
+  const withdrawn=Promise.withResolvers();
+  t.mock.method(manager,'changed',()=>{
+    if(manager.revoking&&!manager.directories.length)withdrawn.resolve();
+  });
+  const removing=act('remove',workspaceId).then(()=>{
+    assert.equal(manager.applied.get('kilo'),manager.directories);
+    assert.deepEqual(grants.get('kilo'),[]);
+  });
+  await withdrawn.promise;
+  try{
+    assert.ok(manager.revoking);
+    assert.deepEqual(manager.grants(),[]);
+  }finally{
+    release.resolve();
+    await Promise.all([enabling,removing]);
+  }
+  assert.deepEqual(revisions,[[workspaceId],[]]);
+  assert.deepEqual(settings().directories,[]);
+});
+
 test('sync cannot silently repin a replacement and an explicit pick gives it a new ID',async t=>{
   const f=managedFixture(t,['kilo','cline']);
   const {manager,act,grants}=f;
