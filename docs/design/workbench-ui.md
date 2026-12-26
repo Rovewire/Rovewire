@@ -48,6 +48,15 @@ takes the narrow rendering path. A changed history, control, access scope or
 interaction must also update dependent views. Treat rows reused by history
 reconciliation as immutable. Context indexing relies on their identity.
 
+A saved session may still be unnamed. The header, sidebar and search use the
+same bound catalog row. An unchanged snapshot can repeat the name recorded
+at open, while a changed name on that binding supersedes older page reads.
+At the end of a turn and on returning to the app, `catalog-pages.js` checks
+the active installation's first page. It retains the loaded depth, activity
+order and cursors. A session outside that page can also receive a new name
+through a live snapshot or a refreshed directory. Never derive titles from
+the first message or match on a file handle across installations.
+
 The transcript measures pages of turns, keeps placeholders for unmounted
 history, and distinguishes following the output from reading earlier text.
 A live Markdown append reconsiders the unfinished block and its predecessor.

@@ -60,13 +60,52 @@ function append(data, host, { slices, reset }) {
   return { ...data, sessions, hosts: { ...data.hosts, [host]: info } };
 }
 
+function withTitle(data, index, row) {
+  const sessions = data.sessions.slice();
+  sessions[index] = row;
+  return { ...data, sessions };
+}
+
+// An older page may arrive after a name change delivered on the live binding.
+// Only carry a name across an exact match. Never copy the snapshot's messages,
+// mode, or grant into a catalog response.
+function applySnapshotTitle(data, session) {
+  if (!session?.title?.trim()) return data;
+  const index = data.sessions.findIndex(row => matchesBoundSession(row, session));
+  const row = data.sessions[index];
+  if (!row || row.mode !== session.mode || row.title === session.title) return data;
+  return withTitle(data, index, { ...row, title: session.title });
+}
+
 export function createCatalogPages({ store, transport, commit, render }) {
   let controller = new AbortController();
   const pages = store.catalogPages = new Map();
   // Never send a known expired token again, even if the recovery read fails.
   const expired = new WeakSet();
 
+  let titleRead;
+  let settledDuringRefresh;
+
+  function cancelTitleRead() {
+    titleRead?.abort();
+    titleRead = null;
+  }
+
+  function commitAfterRead() {
+    // Keep just the names of open bindings, without retaining transcripts.
+    const names = new Map(Array.from(store.sessions, ([key, item]) => [key, item.title]));
+    return data => {
+      for (const [key, title] of names) {
+        const current = store.sessions.get(key);
+        if (current && current.title !== title) data = applySnapshotTitle(data, current);
+      }
+      commit(data);
+    };
+  }
+
   function invalidate() {
+    cancelTitleRead();
+    settledDuringRefresh = null;
     controller.abort();
     controller = new AbortController();
     pages.clear();
@@ -160,6 +199,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
     checkAccess(store.status);
     invalidate();
     const { signal } = controller;
+    const publish = commitAfterRead();
     const before = store.catalog;
     const hosts = Object.keys(before?.hosts || {});
     const depth = new Map(hosts.map(host => [host, count(before, host)]));
@@ -189,7 +229,8 @@ export function createCatalogPages({ store, transport, commit, render }) {
         }
       }
       store.catalogRefreshing = false;
-      commit(data);
+      publish(data);
+      if (settledDuringRefresh && settledDuringRefresh === store.activeKey) await refreshTitle();
     } catch (error) {
       if (signal.aborted) return;
       if (pageFailure(error) === 'revoked') store.catalog = null;
@@ -206,6 +247,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
     if (!store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing ||
         info?.state !== 'ready' || !info.hasMore || !token || token !== info.next || pages.get(host) === 'loading') return;
     const { signal } = controller;
+    const publish = commitAfterRead();
     pages.set(host, 'loading');
     render();
     try {
@@ -213,7 +255,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
       if (signal.aborted || store.catalog?.hosts[host] !== info) return;
       pages.delete(host);
       // Other hosts can finish in either order. Merge into the current view.
-      commit(append(store.catalog, host, result));
+      publish(append(store.catalog, host, result));
     } catch (error) {
       if (signal.aborted) return;
       if (pageFailure(error) === 'revoked') {
@@ -226,30 +268,55 @@ export function createCatalogPages({ store, transport, commit, render }) {
     }
   }
 
-  // Some runtimes publish the native title only after the first turn. Refresh
-  // just that host's newest page without replacing other pages or their cursors.
-  async function resolveCreatedSession(session) {
+  // A host may persist a session before it chooses a name, or rename it many
+  // turns later. Read only its recent page and keep all pagination cursors.
+  async function refreshTitle() {
     const before = store.catalog;
-    const host = session.host;
-    if (!before || !store.bindingReady || !store.sseConnected || store.catalogError) return;
-    const index = before.sessions.findIndex(row => row.ephemeral && matchesBoundSession(row, session));
-    if (index < 0) return;
-    const { signal } = controller;
+    const session = store.sessions.get(store.activeKey);
+    if (!before || !session || !store.bindingReady || !store.sseConnected || store.catalogError ||
+        store.selectingSession || store.catalogRefreshing) return;
+    const { host, key } = session;
+    const index = before.sessions.findIndex(row => matchesBoundSession(row, session));
+    const existing = before.sessions[index];
+    if (!existing || existing.mode !== session.mode || before.hosts[host]?.state !== 'ready') return;
+    cancelTitleRead();
+    const read = titleRead = new AbortController();
     let data;
     try {
-      data = await transport.getCatalog({ host, limit: pageSize, signal });
+      data = await readPage(before, host, pageSize, read.signal, true);
     } catch {
-      // The regular catalog refresh can still recover the native title.
+      // A later turn, foreground visit or explicit refresh can recover the name.
       return;
+    } finally {
+      if (titleRead === read) titleRead = null;
     }
-    if (signal.aborted || store.catalog !== before || data.hosts?.[host]?.state !== 'ready' ||
-        !authorized(data, store.status) || scope(data, host) !== scope(before, host)) return;
+    if (read.signal.aborted || store.activeKey !== key || store.selectingSession ||
+        store.catalog?.sessions[index] !== existing || !matchesBoundSession(existing, store.sessions.get(key))) return;
     const row = data.sessions.find(item => !item.ephemeral && matchesBoundSession(item, session));
-    if (!row || row.mode !== before.sessions[index].mode) return;
-    const sessions = before.sessions.slice();
-    sessions[index] = row;
-    commit({ ...before, sessions });
+    if (!row || row.mode !== existing.mode) return;
+    // A title lookup must not roll back current activity or reorder a list.
+    const title = row.title?.trim() || existing.title;
+    if (!existing.ephemeral && title === existing.title) return;
+    commit(withTitle(store.catalog, index, { ...(existing.ephemeral ? row : existing), title }));
   }
 
-  return { refresh, more, replace, invalidate, checkAccess, resolveCreatedSession };
+  function observeSession(previous, session) {
+    if (store.activeKey !== session.key || !store.bindingReady || !store.sseConnected || store.catalogError) return;
+    // Newer services can publish an actual title change even during a stream.
+    // Older services repeat the name recorded at bind time on every snapshot.
+    if (previous.title !== session.title && session.title?.trim() && store.catalog) {
+      cancelTitleRead();
+      const next = applySnapshotTitle(store.catalog, session);
+      if (next !== store.catalog) commit(next);
+    }
+    if (session.running) return;
+    const last = session.rows?.at(-1);
+    const completed = previous.running || (previous.cut !== session.cut &&
+      (last?.kind === 'turn' || last?.kind === 'assistant') && last.cursor !== previous.rows?.at(-1)?.cursor);
+    if (!completed) return;
+    if (store.catalogRefreshing) settledDuringRefresh = session.key;
+    else return refreshTitle();
+  }
+
+  return { refresh, more, replace, invalidate, checkAccess, refreshTitle, observeSession };
 }

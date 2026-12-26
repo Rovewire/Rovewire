@@ -307,10 +307,10 @@ export function sessionTitle(session, snapshot) {
 }
 
 export function activeSessionTitle(session, store) {
-  const title = sessionTitle(session);
-  if (title !== untitled || !session?.key) return title;
-  const row = store.catalog?.sessions?.find(item => matchesBoundSession(item, session));
-  return row ? sessionTitle(row, session) : title;
+  // The opened snapshot can still carry an older, nonempty name after
+  // a native rename. Use the same bound row as navigation and search.
+  const row = session?.key && store.catalog?.sessions?.find(item => matchesBoundSession(item, session));
+  return row ? sessionTitle(row, session) : sessionTitle(session);
 }
 
 // Resolve duplicate labels against the unfiltered catalog. Never expose a

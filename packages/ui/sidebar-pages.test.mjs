@@ -65,7 +65,7 @@ test('the native title for a new binding reaches the header and search without c
     return result;
   };
   assert.equal(activeSessionTitle(session, store), '新会话');
-  await pages.resolveCreatedSession(session);
+  await pages.refreshTitle();
   assert.equal(activeSessionTitle(session, store), name);
   assert.equal(session.title, '新会话');
   assert.equal(store.catalog.sessions.length, 150);
@@ -84,11 +84,13 @@ test('a late title response cannot change a new grant or overwrite a newer catal
   const row = store.catalog.sessions[0];
   Object.assign(row, { ephemeral: true, boundKey: 'bound', sessionId: 'one' });
   const session = { ...row, key: 'bound' };
+  store.activeKey = session.key;
+  store.sessions.set(session.key, session);
   const next = page();
   next.sessions[0] = { ...row, ephemeral: false, title: '旧标题' };
   const delayed = pending();
   transport.getCatalog = () => delayed.result;
-  const resolving = pages.resolveCreatedSession(session);
+  const resolving = pages.refreshTitle();
   pages.replace(page());
   delayed.resolve(next);
   await resolving;
@@ -96,8 +98,132 @@ test('a late title response cannot change a new grant or overwrite a newer catal
   assert.notEqual(store.catalog.sessions[0].title, '旧标题');
   store.catalog.sessions[0] = row;
   next.sessions[0].mode = 'read';
-  await pages.resolveCreatedSession(session);
+  await pages.refreshTitle();
   assert.equal(commits.length, 1);
+});
+
+function boundPage(title = '新会话', names = ['pi']) {
+  const app = fixture(names);
+  const { store, page, pages } = app;
+  Object.assign(store.catalog.sessions[0], { boundKey: 'bound', sessionId: 'one', title });
+  let current = { ...store.catalog.sessions[0], key: 'bound', persisted: true, cut: '4', running: true };
+  store.activeKey = current.key;
+  store.sessions.set(current.key, current);
+  const observe = fields => {
+    const previous = current;
+    current = { ...previous, ...fields };
+    store.sessions.set(current.key, current);
+    return pages.observeSession(previous, current);
+  };
+  function response(nextTitle, host = 'pi') {
+    const data = page({ host });
+    Object.assign(data.sessions[0], { boundKey: 'bound', sessionId: 'one', title: nextTitle });
+    return data;
+  }
+  const displayed = () => activeSessionTitle(current, store);
+  return { ...app, observe, response, displayed };
+}
+
+test('persisting during a stream does not end discovery of later native names', async () => {
+  const { observe, response, displayed, transport, store, commits } = boundPage('新会话', ['pi', 'pi2']);
+  const other = store.catalog.sessions[50];
+  const requests = [];
+  let name = '新会话';
+  transport.getCatalog = async ({ host, limit }) => {
+    requests.push([host, limit]);
+    return response(name);
+  };
+  for (const title of ['新会话', '', '项目预览', '文件树与预览']) {
+    name = title;
+    await observe({ running: true });
+    await observe({ drafts: [{ text: '正在读取' }] });
+    await observe({ running: false });
+    await observe({ running: false, rows: [] });
+    assert.equal(displayed(), name || '新会话');
+    assert.equal(store.catalog.sessions[0].title, displayed());
+  }
+  assert.deepEqual(requests, Array(4).fill(['pi', 50]));
+  assert.equal(commits.length, 2);
+  assert.equal(store.catalog.sessions[50], other);
+  const initial = store.catalog;
+  name = '手动修改的名字';
+  await observe({ cut: '7', rows: [{ cursor: '7', kind: 'turn', status: 'completed' }] });
+  assert.equal(displayed(), name, 'a quick turn may have no visible running state');
+  assert.equal(store.catalog.hosts, initial.hosts);
+  assert.equal(store.catalog.sessions[0].boundKey, 'bound');
+});
+
+test('a returning user sees an external rename even when the opened title stays nonempty', async () => {
+  const { pages, transport, store, observe, response, displayed, commits } = boundPage('最初的标题');
+  const name = '用户重新命名';
+  transport.getCatalog = async () => response(name);
+  await pages.refreshTitle();
+  await observe({ drafts: [] });
+  assert.equal(displayed(), name);
+  assert.equal(store.sessions.get('bound').title, '最初的标题', 'do not modify the protocol snapshot');
+  assert.equal(commits.length, 1);
+  const { groups } = groupSessionsByWorkspace(store.catalog.sessions, store.catalog.workspaces,
+    { boundSessions: store.sessions, searchQuery: name });
+  assert.deepEqual(groups.flatMap(g => g.items.map(item => item.displayTitle)), [name]);
+  transport.getCatalog = async () => response('  ');
+  await pages.refreshTitle();
+  assert.equal(displayed(), name, 'an empty directory field is not a rename');
+});
+
+test('new live titles survive an older targeted read, refresh or pagination response', async () => {
+  for (const kind of ['title', 'refresh', 'page']) {
+    const { observe, response, displayed, pages, more, transport, store } = boundPage('原标题');
+    const delayed = pending();
+    transport.getCatalog = () => delayed.result;
+    const reading = kind === 'title' ? pages.refreshTitle() : kind === 'refresh' ? pages.refresh() : more();
+    await observe({ title: '运行中改名' });
+    assert.equal(displayed(), '运行中改名');
+    assert.equal(store.catalog.sessions[0].title, displayed());
+    const data = response('过时的名字');
+    if (kind === 'page') data.hosts.pi.next = 'pi/100';
+    delayed.resolve(data);
+    await reading;
+    assert.equal(displayed(), '运行中改名', kind);
+    assert.equal(store.catalog.sessions[0].title, displayed(), kind);
+  }
+});
+
+test('older title requests lose to a later turn, selection or grant', async () => {
+  const { observe, pages, response, displayed, store, transport } = boundPage('原始标题');
+  const delayed = pending();
+  transport.getCatalog = () => delayed.result;
+  const old = pages.refreshTitle();
+  transport.getCatalog = async () => response('第二轮');
+  await observe({ running: false });
+  delayed.resolve(response('第一轮'));
+  await old;
+  assert.equal(displayed(), '第二轮');
+  for (const change of [{ hostRef: 'ref-pi2' }, { workspaceId: 'other' }, { nativeHandle: 'other' },
+    { sessionId: 'other' }, { boundKey: 'other' }, { mode: 'read' }]) {
+    const next = response('不匹配');
+    Object.assign(next.sessions[0], change);
+    transport.getCatalog = async () => next;
+    await pages.refreshTitle();
+    assert.equal(displayed(), '第二轮');
+  }
+  const held = pending();
+  transport.getCatalog = () => held.result;
+  const reading = pages.refreshTitle();
+  store.activeKey = 'other';
+  held.resolve(response('切换后的旧数据'));
+  await reading;
+  assert.equal(displayed(), '第二轮');
+});
+
+test('a fast first turn during a post-bind refresh still reconciles the native name', async () => {
+  const { pages, observe, response, transport, displayed } = boundPage();
+  const delayed = pending();
+  transport.getCatalog = ({ host }) => host ? response('已生成的标题') : delayed.result;
+  const reading = pages.refresh();
+  await observe({ running: false });
+  delayed.resolve(response('新会话'));
+  await reading;
+  assert.equal(displayed(), '已生成的标题');
 });
 
 test('a post-bind refresh retains page 2 without issuing an oversized R3 request or publishing intermediate rows', async () => {
