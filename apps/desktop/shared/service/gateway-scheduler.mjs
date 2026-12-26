@@ -62,10 +62,9 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     job.waiters.clear();
   }
 
-  function run(op, task, body, key) {
+  function run(op, task, body, key, signal = clients.getStore()) {
     const waitMs = op === 'state.wait' ? body?.timeout_ms : op === 'live.pull' ? body?.wait_ms : 0;
     const poll = Number.isInteger(waitMs) && waitMs > 0;
-    const signal = clients.getStore();
     if (closed) return Promise.reject(stopping());
     if (signal?.aborted) return Promise.reject(abandoned());
     const queue = op === 'attempt.cancel' ? cancels : ordinary;
@@ -107,9 +106,9 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     return waiter.promise;
   }
 
-  function call(op, target, body = {}, request_id = randomUUID(), if_match) {
+  function call(op, target, body = {}, request_id = randomUUID(), if_match, signal) {
     const key = op === 'catalog.list' ? JSON.stringify([target, body, if_match]) : undefined;
-    return run(op, () => dispatch(op, target, body, request_id, if_match), body, key);
+    return run(op, () => dispatch(op, target, body, request_id, if_match), body, key, signal);
   }
 
   function close() {

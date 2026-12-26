@@ -85,6 +85,23 @@ test('zero and omitted waits can use the seventh ordinary slot', async t => {
   await finish(watches);
 });
 
+test('unsubscribe removes a queued poll before the next slot opens', async t => {
+  const {scheduler, started, finish} = fixture(t);
+  const running = watchSessions(scheduler, 6);
+  const subscription = new AbortController();
+  const queued = scheduler.call('live.pull', binding, {epoch:'live', after:'0', wait_ms:1500},
+    'unsubscribed', undefined, subscription.signal);
+  const aborted = assert.rejects(queued, {code:'aborted'});
+  const fresh = scheduler.call('state.wait', binding, {after:'1', timeout_ms:3000}, 'fresh');
+  assert.equal(started.length, 6);
+  subscription.abort();
+  started[0].resolve();
+  await running[0];
+  assert.equal(started[6].id, 'fresh');
+  await finish([...running, aborted, fresh]);
+  assert.equal(started.length, 7);
+});
+
 test('disconnect keeps active polls counted and a failed poll skips expired waiters', async t => {
   const {scheduler, started, advance, finish} = fixture(t);
   const client = new EventEmitter();

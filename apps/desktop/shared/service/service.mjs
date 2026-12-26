@@ -541,9 +541,8 @@ const web = http.createServer(async (req, res) => {
       const op = match[2];
 
       if (req.method === 'GET' && op === 'snapshot') {
-        const entry = await hub.restore(sessionKey);
-        await hub.syncSession(entry);
-        return sendJson(res, 200, { status: 'ok', session: hub.snapshot(entry) });
+        const session = await hub.readSnapshot(sessionKey, req.headers['x-rovewire-client']);
+        return sendJson(res, 200, {status:'ok',session});
       }
       if (req.method === 'GET' && op === 'history') {
         const result = await hub.historyOlder(sessionKey, {

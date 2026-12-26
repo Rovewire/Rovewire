@@ -666,6 +666,88 @@ test('a slow live baseline never holds the receipt or publishes a previous attem
   }
 });
 
+function liveBinding(dispatch) {
+  const capabilities = manifest();
+  for (const name of ['live.baseline','live.pull','state.wait']) capabilities.operations[name] = {enabled:true};
+  return rawBinding(async (op, target, body) => {
+    if (op === 'state.read') return sessionState('s',{capabilities,state:'busy',
+      controls:{turn_id:'turn',active_attempt_id:'attempt'}});
+    return dispatch(op,body);
+  });
+}
+
+const baseline = {active:true,epoch:'epoch',turn_id:'turn',attempt_id:'attempt',after:'0',blocks:[]};
+
+test('a subscriber can read successive live frames while the history refresh is stalled', async () => {
+  const blocked = Promise.withResolvers(), idle = Promise.withResolvers();
+  const history = {view_id:'view',records:[],cut:'0'};
+  let reads = 0;
+  const {hub,entry} = await liveBinding((op,body) => {
+    if (op === 'history.page') return ++reads === 1 ? history : blocked.promise;
+    if (op === 'live.baseline') return baseline;
+    assert.equal(op,'live.pull');
+    if (body.after === '2') return idle.promise;
+    const index = String(Number(body.after)+1);
+    return {epoch:'epoch',next:index,has_more:false,frames:[{index,through_index:index,epoch:'epoch',
+      turn_id:'turn',attempt_id:'attempt',entity_id:'a',kind:index==='1'?'content.started':'content.delta',
+      payload:{block_id:'a',kind:'text',text:index}}]};
+  });
+  const frames = [];
+  const res = Object.assign(new EventEmitter(),{write(line) {
+    if (line.startsWith('event: changed')) frames.push(hub.readSnapshot('b',id));
+    return true;
+  }});
+  await hub.syncSession(entry);
+  await new Promise(resolve => setImmediate(resolve));
+  hub.state.codex = {status:'connected'};
+  hub.getTargets = () => ({});
+  hub.addSseClient(res);
+  const id = [...hub.clients.keys()][0];
+  try {
+    hub.subscribe(id,{binding_id:'b',visible:true});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(frames.length,2);
+    const drafts = await Promise.race([Promise.all(frames),new Promise(resolve => setImmediate(resolve))]);
+    assert.deepEqual(drafts?.map(s=>s.drafts[0].text),['1','12']);
+    assert.equal(reads,2);
+    let unrelated = false;
+    const refreshing = hub.readSnapshot('b','other').then(() => { unrelated=true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(unrelated,false);
+    blocked.resolve(history);
+    await refreshing;
+  } finally {
+    res.emit('close');
+    blocked.resolve(history);
+    idle.resolve({rebaseline_required:true});
+  }
+});
+
+test('a late live baseline wakes a watcher before its state poll completes', async () => {
+  const poll = Promise.withResolvers(), live = Promise.withResolvers(), pull = Promise.withResolvers();
+  const calls = [];
+  const {hub,entry} = await liveBinding(op => {
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    if (op === 'live.baseline') return live.promise;
+    calls.push(op);
+    return op === 'live.pull' ? pull.promise : poll.promise;
+  });
+  await hub.syncSession(entry);
+  const controller = new AbortController();
+  const watching = hub.watch(entry,controller.signal);
+  try {
+    assert.deepEqual(calls,['state.wait']);
+    live.resolve(baseline);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls,['state.wait','live.pull']);
+  } finally {
+    controller.abort();
+    poll.resolve({});
+    pull.resolve({rebaseline_required:true});
+    await watching;
+  }
+});
+
 test('an unavailable baseline or a mismatched attempt cannot discard the committed snapshot', async () => {
   const capabilities = manifest();
   capabilities.operations['live.baseline'] = {enabled:true};

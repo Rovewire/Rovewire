@@ -448,6 +448,17 @@ export class SessionHub {
   }
   restore(key) { return this.requireSession(key); }
 
+  async readSnapshot(key, clientId) {
+    const e = this.requireSession(key);
+    const client = this.clients.get(clientId);
+    // Only a subscriber consuming its own live notification may use the
+    // already validated cut. Manual reads and other tabs still refresh.
+    if (client?.key === key && client.frame && e.running && e.live?.active) {
+      client.frame = false;
+    } else await this.syncSession(e);
+    return this.snapshot(e);
+  }
+
   async syncSession(e) {
     if (e.flight) return e.flight;
     // Tabs and subscription watchers share the entire refresh, including
@@ -696,6 +707,7 @@ export class SessionHub {
       if ((turn_id && base.turn_id !== turn_id) ||
           (active_attempt_id && base.attempt_id !== active_attempt_id)) return;
       e.live = base;
+      if (e.features.has('live.pull')) e.wake?.abort();
       this.hint(e);
     } finally {
       if (e.liveRead === request) e.liveRead = null;
@@ -876,7 +888,10 @@ export class SessionHub {
     if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', this.statusPayload());
   }
   hint(e) {
-    for (const c of this.clients.values()) if (c.key === e.key) this.event(c, 'changed', {binding_id:e.key});
+    for (const c of this.clients.values()) if (c.key === e.key) {
+      c.frame = !!e.live?.active;
+      this.event(c, 'changed', {binding_id:e.key});
+    }
   }
   subscribe(id, payload) {
     const client = this.clients.get(id);
@@ -890,6 +905,7 @@ export class SessionHub {
     const prev = client.key;
     if (!payload.visible && prev !== e.key) return;
     client.key = payload.visible ? e.key : null;
+    if (client.key !== prev) client.frame = false;
     this.unwatch(prev);
     if (client.key && !e.controller) {
       e.controller = new AbortController();
@@ -902,38 +918,68 @@ export class SessionHub {
     e?.controller?.abort();
     if (e) { e.controller = null; this.#forgetPending(e); }
   }
+  async #waitForLive(e, signal, wait) {
+    const wake = e.wake = new AbortController();
+    const until = AbortSignal.any([signal,wake.signal]);
+    // A poll already dispatched still owns its scheduler slot. Its reply
+    // need not delay the first live pull when a baseline becomes available.
+    const ready = Promise.withResolvers();
+    until.addEventListener('abort', ready.resolve, {once:true});
+    try { await Promise.race([ready.promise,wait(until)]); }
+    finally {
+      if (e.wake === wake) e.wake = null;
+      wake.abort();
+    }
+  }
   async watch(e, signal) {
     let backoff = 150;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
       e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
-      e.historyWindow?.view_id,e.historyWindow?.cut,e.live?.epoch,e.live?.after]);
+      e.historyWindow?.view_id,e.historyWindow?.cut]);
+    const streaming = () => e.live?.active && e.features.has('live.pull');
     while (!signal.aborted) {
       const before = signature();
       const start = Date.now();
+      const base = e.live;
       try {
-        const base = e.live;
-        if (base?.active && e.features.has('live.pull')) {
-          const page = await this.call('live.pull', e.target, {epoch:base.epoch,after:base.after,wait_ms:1500});
+        if (streaming()) {
+          const page = await this.call('live.pull', e.target,
+            {epoch:base.epoch,after:base.after,wait_ms:1500},undefined,undefined,signal);
           if (signal.aborted) return;
-          if (base === e.live) e.live = mergeLive(base, page);
-          if (!e.live || !page.frames?.length || !page.has_more) await this.syncSession(e);
+          if (base !== e.live) continue;
+          e.live = mergeLive(base, page);
+          if (e.live && page.frames.length) {
+            this.hint(e);
+            // Do not serialize successive frames behind the history read.
+            if (!page.has_more && !e.flight) {
+              void this.syncSession(e).then(() => {
+                if (!signal.aborted && signature() !== before) this.hint(e);
+              }).catch(() => {});
+            }
+            backoff = 150;
+            continue;
+          }
+          await this.syncSession(e);
         } else {
           if (e.state && e.features.has('state.wait')) {
-            await this.call('state.wait',e.target,{after:e.state.revision,timeout_ms:e.liveRead ? 500 : 3000});
+            await this.#waitForLive(e,signal,until => this.call('state.wait',e.target,
+              {after:e.state.revision,timeout_ms:e.liveRead ? 500 : 3000},undefined,undefined,until));
           }
-          if (!signal.aborted) await this.syncSession(e);
+          if (!signal.aborted && !streaming()) await this.syncSession(e);
         }
         if (signal.aborted) return;
-        if (signature() !== before) {
-          this.hint(e);
+        const changed = signature() !== before;
+        if (changed || e.live?.epoch !== base?.epoch) {
+          if (changed || !e.live) this.hint(e);
           backoff = 150;
           continue;
         }
       } catch {
-        if (!signal.aborted) e.live = null;
+        if (!signal.aborted && base === e.live) e.live = null;
       }
       const remaining = backoff - (Date.now()-start);
-      if (remaining > 0) await delay(remaining, null, {signal}).catch(() => {});
+      if (remaining > 0 && !signal.aborted)
+        await this.#waitForLive(e,signal,until => delay(remaining, null, {signal:until})).catch(() => {});
       backoff = Math.min(5000, backoff * 2);
     }
   }
