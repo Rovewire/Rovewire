@@ -92,12 +92,14 @@ async function withHandle(parent, name, directory, use) {
   try {
     const anchor = process.platform === 'linux' ? '/proc/self/fd/' + file.fd : full;
     async function confirm() {
-      if (!matches(await file.stat(options), stat, directory) ||
+      const opened = await file.stat(options);
+      if (!matches(opened, stat, directory) ||
           !matches(await lstat(full, options), stat, directory) ||
           await realpath(full) !== full || (anchor !== full && await realpath(anchor) !== full)) fail();
+      return opened;
     }
-    await confirm();
-    const result = await use({ full, anchor, stat, file });
+    const opened = await confirm();
+    const result = await use({ full, anchor, stat: opened, file });
     await confirm();
     return result;
   } finally {
@@ -306,9 +308,9 @@ async function preview({ file, stat }, path, check) {
 // The caller supplies an authorized canonical directory. No identity or
 // filesystem root may come from the browser's request body.
 export async function readWorkspaceFiles({ root, signal, verify, excludedRoots = [] }, input) {
-  function check() {
+  function check(openedRoot) {
     if (signal?.aborted) fail('cancelled');
-    try { if (verify() === false) fail(); } catch { fail(); }
+    try { if (verify(openedRoot) === false) fail(); } catch { fail(); }
     if (signal?.aborted) fail('cancelled');
   }
   check();
@@ -322,7 +324,8 @@ export async function readWorkspaceFiles({ root, signal, verify, excludedRoots =
   if (excluded(join(root, ...parts))) fail();
 
   function descend(dir, at) {
-    check();
+    // Bind the actual opened root to the grant before accessing any child.
+    check(at === 0 ? dir.stat : undefined);
     if (at === parts.length) {
       return input.action === 'preview' ? preview(dir, input.path, check) : browse(dir, input, { check, excluded });
     }

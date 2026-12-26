@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkspaceAccess } from './workspace-access.mjs';
 
-function fixture({ managed = false, read } = {}) {
-  const item = { id: 'project', root: '/project' };
+function fixture({ managed = false, read, root = '/project' } = {}) {
+  const item = { id: 'project', root };
   const workspace = { host: 'a', hostRef: 'installation', workspaceId: item.id, canRead: true };
   const session = { ...workspace, key: 'binding', mode: 'read', state: {},
     target: { binding_id: 'binding', session_id: 'thread' } };
@@ -45,6 +45,7 @@ test('only the authorized binding resolves the root and passes file arguments to
     }
     await assert.rejects(f.request({ clientId: 'expired' }), denied);
     await assert.rejects(f.request({ key: 'different' }), denied);
+    await assert.rejects(f.request({ body: null }), denied);
     assert.equal(f.calls.length, 0);
     await f.request();
     assert.equal(f.calls[0].context.root, '/project');
@@ -54,6 +55,28 @@ test('only the authorized binding resolves the root and passes file arguments to
     await assert.rejects(f.request(), denied);
     assert.equal(f.calls.length, 1);
   }
+});
+
+test('only the explicit development project can be a mount inside service storage', async () => {
+  for (const managed of [true, false]) {
+    for (const path of ['', '/config', '/gateway', '/workspace/tmp', '/workspace-logs', '/workspace']) {
+      const f = fixture({ managed, root: '/local/state' + path });
+      const demo = !managed && path === '/workspace';
+      assert.equal(f.access.canBrowse(f.workspace), demo);
+      if (demo) await f.request();
+      else await assert.rejects(f.request(), denied);
+    }
+  }
+});
+
+test('the opened directory must match the pin even if separate path checks still pass', async () => {
+  const f = fixture({ managed: true, read: ({ verify }) => {
+    verify({ dev: 1n, ino: 2n, birthtimeNs: 3n });
+    return { entries: [] };
+  } });
+  await assert.rejects(f.request(), denied);
+  f.actual.identity = f.manager.directories[0].identity = JSON.stringify(['', '1', '2', '3']);
+  assert.deepEqual(await f.request(), { entries: [] });
 });
 
 test('unapplied, offline and revoking workspace grants never enable the browser', async () => {
@@ -74,6 +97,7 @@ test('the service withholds an in-flight result after disconnect, replacement or
   for (const change of [
     f => f.hub.clients.delete('client'), f => f.hub.clients.get('client').key = 'other',
     f => f.hub.sessions.set('binding', { ...f.session }),
+    f => f.session.target.binding_id = 'other', f => f.session.state = null, f => f.session.mode = 'closed',
     f => f.manager.directories = [], f => f.manager.applied.clear(),
     f => f.actual.identity = 'replaced', f => f.state.a.status = 'offline',
   ]) {

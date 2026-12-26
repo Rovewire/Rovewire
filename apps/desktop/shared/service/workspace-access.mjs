@@ -1,4 +1,5 @@
-import { directory } from './workspaces.mjs';
+import { isAbsolute, relative, sep } from 'node:path';
+import { directory, directoryIdentity } from './workspaces.mjs';
 import { readWorkspaceFiles } from './workspace-files.mjs';
 
 const denied = () => Object.assign(Error('Workspace unavailable'), { code: 'grant_denied' });
@@ -30,6 +31,11 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
     const item = mounts[host]?.find(row => row.id === workspaceId);
     if (!item) return;
     const manager = managed();
+    // The isolated demo creates its example project directly under the
+    // local data directory. No other service storage is a file workspace.
+    const path = relative(serviceRoot, item.root);
+    if (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep) &&
+        (manager || path !== 'workspace')) return;
     if (!manager) return pins.get(item);
     const live = manager.live.get(host);
     if (manager.revoking || live?.host_ref !== hostRef || live.state !== 'connected') return;
@@ -49,16 +55,19 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
   async function request({ key, clientId, body, signal }) {
     const session = hub.sessions.get(key);
     const client = hub.clients.get(clientId);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw denied();
     const { sessionId, hostRef, workspaceId, ...input } = body;
     if (!session || client?.key !== key || !session.state || session.key !== key || session.target?.binding_id !== key ||
         !['read', 'continue'].includes(session.mode) || !sessionId || sessionId !== session.target.session_id ||
         session.hostRef !== hostRef || session.workspaceId !== workspaceId) throw denied();
     const pin = grant(session);
     if (!pin) throw denied();
-    const verify = () => {
+    const verify = openedRoot => {
       signal.throwIfAborted();
+      if (openedRoot && directoryIdentity(pin.path, openedRoot) !== pin.identity) throw denied();
       if (client.key !== key || client !== hub.clients.get(clientId) || session !== hub.sessions.get(key) ||
-          session.target.session_id !== sessionId || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||
+          session.target?.binding_id !== key || session.target.session_id !== sessionId || !session.state ||
+          !['read', 'continue'].includes(session.mode) || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||
           grant(session) !== pin) throw denied();
     };
     function checkRoot() {

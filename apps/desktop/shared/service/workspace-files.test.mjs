@@ -206,6 +206,21 @@ test('stops on revoke or abort during traversal and rechecks authority at the re
   }
 });
 
+test('file actions authorize the opened directory before descending into a path', async t => {
+  const { read, write, dir } = fixture(t);
+  dir('src');
+  write('src/example.txt');
+  for (const request of [list('src'), search('example'), preview('src/example.txt')]) {
+    let opened = 0;
+    await assert.rejects(read(request, { verify(stat) {
+      if (!stat) return;
+      if (stat.isDirectory() && stat.ino) opened++;
+      return false;
+    } }), denied);
+    assert.equal(opened, 1);
+  }
+});
+
 test('a replaced root or file invalidates the opened handle before returning data', async t => {
   for (const target of ['root', 'file']) {
     const { read, root, base, write } = fixture(t);
