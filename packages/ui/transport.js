@@ -113,8 +113,14 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return requestJson('POST','/api/sessions/bind', { requestId:crypto.randomUUID(), host, workspaceId, nativeHandle, title, mode },signal);
     },
 
-    getSnapshot(sessionKey, signal) {
-      return requestJson('GET',`/api/sessions/${encodeURIComponent(sessionKey)}/snapshot`,undefined,signal);
+    async getSnapshot(sessionKey, signal) {
+      try {
+        return await requestJson('GET',`/api/sessions/${encodeURIComponent(sessionKey)}/snapshot`,undefined,signal);
+      } catch (error) {
+        // Only an explicit rejection of this read identifies a retired binding.
+        if (error.code === 'stale_binding') error.staleSnapshotKey = sessionKey;
+        throw error;
+      }
     },
 
     forkSession(sessionKey) {
