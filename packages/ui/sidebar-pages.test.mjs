@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCatalogPages } from './catalog-pages.js';
 import { createSidebarView } from './sidebar-view.js';
-import { activeSessionTitle, createStore, groupSessionsByWorkspace } from './state.js';
+import { activeSessionHint, activeSessionTitle, createStore, groupSessionsByWorkspace } from './state.js';
 import { useFakeDom } from './test-dom.mjs';
 
 // Like SessionHub.catalog, each host has a distinct opaque token and a full
@@ -224,6 +224,45 @@ test('a fast first turn during a post-bind refresh still reconciles the native n
   delayed.resolve(response('新会话'));
   await reading;
   assert.equal(displayed(), '已生成的标题');
+});
+
+test('the header reuses the selected row but rechecks its binding and position after changes', () => {
+  const { store } = boundPage('新名字');
+  const active = store.sessions.get('bound');
+  const rows = store.catalog.sessions;
+  rows.push(rows.shift());
+  let inspected = 0;
+  store.catalog.sessions = new Proxy(rows, {
+    get(target, property, receiver) {
+      if (typeof property === 'string' && /^\d+$/.test(property)) inspected++;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  for (const title of ['新名字', '']) {
+    rows.at(-1).title = active.title = title;
+    function read() {
+      const label = activeSessionTitle({ ...active }, store);
+      assert.equal(label, title || '新会话');
+      assert.equal(activeSessionHint(active, store, label), '');
+    }
+    read();
+    inspected = 0;
+    for (let i = 0; i < 10; i++) read();
+    assert.ok(inspected <= 20, 'normal control updates do not rescan the catalog');
+  }
+  rows.unshift({ ...rows[0], title: '新分叉' });
+  rows.at(-1).title = '在原应用修改';
+  assert.equal(activeSessionTitle(active, store), '在原应用修改');
+  rows[rows.length - 1] = { ...rows.at(-1), hostRef: 'other' };
+  assert.equal(activeSessionTitle(active, store), '新会话');
+});
+
+test('an idle control update does not recheck the title of an unchanged final turn', async () => {
+  const { observe, calls } = boundPage();
+  const rows = [{ kind: 'turn', status: 'completed', cursor: '4' }];
+  await observe({ running: false, rows });
+  await observe({ cut: '5', rows: rows.slice() });
+  assert.equal(calls.length, 1);
 });
 
 test('a post-bind refresh retains page 2 without issuing an oversized R3 request or publishing intermediate rows', async () => {

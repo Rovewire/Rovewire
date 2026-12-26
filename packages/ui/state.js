@@ -306,10 +306,24 @@ export function sessionTitle(session, snapshot) {
   return untitled;
 }
 
+// The header can render for each control update. Keep one position per
+// catalog, rechecking both identity and location after binding or a prepend.
+const activePositions = new WeakMap();
+function activePosition(session, items) {
+  if (!items || !session?.key) return;
+  const previous = activePositions.get(items);
+  if (previous && items[previous.index] === previous.row && matchesBoundSession(previous.row, session)) return previous;
+  const index = items.findIndex(item => matchesBoundSession(item, session));
+  if (index < 0) return;
+  const position = { index, row: items[index] };
+  activePositions.set(items, position);
+  return position;
+}
+
 export function activeSessionTitle(session, store) {
   // The opened snapshot can still carry an older, nonempty name after
   // a native rename. Use the same bound row as navigation and search.
-  const row = session?.key && store.catalog?.sessions?.find(item => matchesBoundSession(item, session));
+  const row = activePosition(session, store.catalog?.sessions)?.row;
   return row ? sessionTitle(row, session) : sessionTitle(session);
 }
 
@@ -368,11 +382,21 @@ function sessionLabels(sessions, workspaces, boundSessions) {
 
 export function activeSessionHint(session, store, title = activeSessionTitle(session, store)) {
   if (!session || title !== untitled || !store.catalog?.sessions) return '';
-  const peers = store.catalog.sessions.filter(item => item.host === session.host);
-  if (peers.length < 2) return '';
-  const rows = sessionLabels(peers, store.catalog.workspaces, store.sessions);
-  return rows.find(({ item }) => (session.key && item.boundKey === session.key) ||
-    (session.nativeHandle && item.workspaceId === session.workspaceId && item.nativeHandle === session.nativeHandle))?.displayHint || '';
+  const { sessions, workspaces } = store.catalog;
+  const selected = activePosition(session, sessions);
+  // Only unnamed siblings affect the suffix. A catalog change, a newly
+  // opened peer or its first name invalidates the cached result.
+  const names = JSON.stringify([sessions.length, Array.from(store.sessions ?? [], ([key, s]) =>
+    [key, s.hostRef, s.workspaceId, s.sessionId, s.nativeHandle, sessionTitle(s) === untitled])]);
+  if (selected && selected.names === names && selected.workspaces === workspaces) return selected.hint;
+  const peers = sessions.filter(item => item.host === session.host && item.hostRef === session.hostRef &&
+    sessionTitle(item, item.boundKey && store.sessions?.get(item.boundKey)) === untitled);
+  const rows = peers.length > 1 ? sessionLabels(peers, workspaces, store.sessions) : [];
+  const hint = rows.find(({ item }) => selected ? item === selected.row :
+    !item.boundKey && session.nativeHandle && item.workspaceId === session.workspaceId &&
+    item.nativeHandle === session.nativeHandle)?.displayHint || '';
+  if (selected) Object.assign(selected, { names, workspaces, hint });
+  return hint;
 }
 
 // A host can be claimable while idle. A known count outranks the cached
