@@ -490,19 +490,19 @@ export class SessionHub {
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
     if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
-    let live = null;
-    if (running && features.has('live.baseline')) {
-      live = e.live?.active && e.live.turn_id === state.controls.turn_id ? e.live : null;
-      if (!live) live = await this.call('live.baseline', e.target);
-    }
+    const canStream = running && features.has('live.baseline');
+    const changedAttempt = state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
+      state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
+    // Read-only observers may have no attempt IDs. In that case never carry
+    // uncommitted output across a state change without a new baseline.
+    if (!canStream || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
+      e.live = e.liveRead = null;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
     }
     if ((!e.claiming && (!state.pending_interactions_summary.count || !state.controls.can_respond)) ||
-        state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
-        state.controls.turn_id !== e.state?.controls?.turn_id ||
-        state.profile_epoch !== e.state?.profile_epoch) {
+        changedAttempt) {
       this.#forgetPending(e);
     }
     // A host may support images while its generated provider profile only accepts text.
@@ -517,9 +517,11 @@ export class SessionHub {
       e.presets = e.presetRead = undefined;
       e.presetRetryAt = 0;
     }
-    Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
+    Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    // Committed history and the receipt are usable before transient output.
+    if (canStream && !e.live && !e.liveRead) void this.#loadLive(e).catch(() => {});
     // The effective setting comes from state.read. Fetch selectable options
     // separately so a slow native directory cannot delay a snapshot or receipt.
     if (canList && !e.presets && !e.presetRead && !(e.presetRetryAt > Date.now()))
@@ -681,6 +683,21 @@ export class SessionHub {
   invokeCommand(key, {commandId, arguments:args = '', requestId}) {
     const e = this.requireSession(key);
     return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:requireState(e).head});
+  }
+
+  async #loadLive(e) {
+    const request = e.liveRead = {};
+    try {
+      const base = await this.runShared(() => this.call('live.baseline', e.target));
+      if (e.liveRead !== request || this.sessions.get(e.key) !== e || !base?.active) return;
+      const {turn_id, active_attempt_id} = e.state.controls;
+      if ((turn_id && base.turn_id !== turn_id) ||
+          (active_attempt_id && base.attempt_id !== active_attempt_id)) return;
+      e.live = base;
+      this.hint(e);
+    } finally {
+      if (e.liveRead === request) e.liveRead = null;
+    }
   }
 
   #loadPresets(e) {
@@ -900,7 +917,7 @@ export class SessionHub {
           if (!e.live || !page.frames?.length || !page.has_more) await this.syncSession(e);
         } else {
           if (e.state && e.features.has('state.wait')) {
-            await this.call('state.wait',e.target,{after:e.state.revision,timeout_ms:3000});
+            await this.call('state.wait',e.target,{after:e.state.revision,timeout_ms:e.liveRead ? 500 : 3000});
           }
           if (!signal.aborted) await this.syncSession(e);
         }

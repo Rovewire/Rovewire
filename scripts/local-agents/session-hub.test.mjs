@@ -616,6 +616,77 @@ test('closing the first snapshot request during state.read preserves history for
   assert.equal(scheduler.busy,false);
 });
 
+test('a slow live baseline never holds the receipt or publishes a previous attempt over a retry', async () => {
+  const first = Promise.withResolvers(), next = Promise.withResolvers();
+  const reads = [], events = [];
+  let attempt;
+  const capabilities = manifest();
+  capabilities.operations['live.baseline'] = {enabled:true};
+  const {hub,entry} = await rawBinding(async op => {
+    if (op === 'message.submit') {
+      attempt = 'one';
+      return {receipt:{receipt_id:'send',state:'accepted',effect:'admitted',attempt_id:attempt}};
+    }
+    if (op === 'state.read') return sessionState('s',{capabilities,...(attempt && {
+      state:'busy', controls:{turn_id:'turn',active_attempt_id:attempt}})});
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    assert.equal(op,'live.baseline');
+    reads.push(attempt);
+    return attempt === 'one' ? first.promise : next.promise;
+  });
+  const live = id => ({active:true,epoch:id,turn_id:'turn',attempt_id:id,
+    after:'0',blocks:[{block_id:'text',kind:'text',text:id}]});
+  hub.hint = e => events.push(e.live?.epoch);
+  await hub.syncSession(entry);
+  const sending = hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    const ack = await Promise.race([sending,tick()]);
+    assert.equal(ack?.activeAttemptId,'one');
+    assert.equal(ack.snapshot.running,true);
+    assert.deepEqual(ack.snapshot.drafts,[]);
+    await hub.syncSession(entry);
+    assert.deepEqual(reads,['one']);
+    attempt = 'two';
+    await hub.syncSession(entry);
+    assert.deepEqual(reads,['one','two']);
+    next.resolve(live('two'));
+    await tick();
+    first.resolve(live('one'));
+    await tick();
+    assert.deepEqual(hub.snapshot(entry).drafts,live('two').blocks);
+    assert.deepEqual(events,[undefined,'two']);
+    attempt = undefined;
+    await hub.syncSession(entry);
+    assert.deepEqual(hub.snapshot(entry).drafts,[]);
+  } finally {
+    first.resolve(live('one'));
+    next.resolve(live('two'));
+    await sending;
+  }
+});
+
+test('an unavailable baseline or a mismatched attempt cannot discard the committed snapshot', async () => {
+  const capabilities = manifest();
+  capabilities.operations['live.baseline'] = {enabled:true};
+  let calls = 0;
+  const {hub,entry} = await rawBinding(async op => {
+    if (op === 'state.read') return sessionState('s',{capabilities,state:'busy',head:'2',
+      controls:{turn_id:'turn',active_attempt_id:'one'}});
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'2'};
+    assert.equal(op,'live.baseline');
+    if (++calls === 1) throw Error('not available');
+    return {active:true,turn_id:'turn',attempt_id:'previous',blocks:[{kind:'text',text:'stale'}]};
+  });
+  for (let i=1;i<=2;i++) {
+    await hub.syncSession(entry);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls,i);
+    assert.equal(hub.snapshot(entry).head,'2');
+    assert.deepEqual(hub.snapshot(entry).drafts,[]);
+  }
+});
+
 test('disconnect after dispatch preserves the refresh failure and recovery never resends the message', async () => {
   const reply = Promise.withResolvers();
   const failure = Error('history unavailable');
