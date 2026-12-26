@@ -163,6 +163,68 @@ test('list anchors follow new activity, density changes and restored positions a
   assert.equal(root.scrollTop, 7.5 * 28);
 });
 
+test('shrinking rows preserves the reading position even when layout clamps a long list before resize', t => {
+  const { root, doc } = useFakeDom(t);
+  let resize, frame;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+  };
+  const previous = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = fn => { frame = fn; return 1; };
+  t.after(() => {
+    if (previous) globalThis.requestAnimationFrame = previous;
+    else delete globalThis.requestAnimationFrame;
+  });
+  const list = createSidebarList(root, '会话', () => doc.createElement('button'));
+  root.append(list.root);
+  root.clientHeight = 400;
+  list.root.offsetTop = 30;
+  let top = 0;
+  const bottom = () => root.scrollHeight - root.clientHeight;
+  Object.defineProperty(root, 'scrollTop', {
+    get() { return top = Math.min(top, bottom()); },
+    set(value) { top = Math.min(value, bottom()); },
+  });
+  const rows = Array.from({ length: 200 }, (_, i) => ({ key: String(i) }));
+  const layout = track => {
+    list.root.offsetHeight = rows.length * track;
+    root.scrollHeight = list.root.offsetTop + list.root.offsetHeight + 12;
+  };
+  const notify = () => {
+    resize([{ target: list.root, contentRect: { height: list.root.offsetHeight } }]);
+    frame();
+  };
+  const scroll = value => {
+    root.scrollTop = value;
+    root.dispatchEvent({ type: 'scroll' });
+    frame();
+  };
+  layout(43);
+  list.update(rows, 1, 0, 'workspace');
+  notify();
+  scroll(bottom());
+  layout(36);
+  notify();
+  assert.equal(root.scrollTop, bottom());
+  assert.ok(list.find('199'));
+
+  // A clamped scroll event and virtual draw may precede the resize callback.
+  layout(74);
+  list.update(rows, 1, 174.5 + list.root.offsetTop / 74, 'recent');
+  notify();
+  layout(58);
+  scroll(root.scrollTop);
+  assert.equal(root.scrollTop, bottom());
+  notify();
+  assert.equal(root.scrollTop, list.root.offsetTop + 174.5 * 58);
+  assert.ok(list.find('174'));
+  scroll(list.root.offsetTop + 25.25 * 58);
+  layout(64);
+  notify();
+  assert.equal(root.scrollTop, list.root.offsetTop + 25.25 * 64);
+});
+
 test('revealing a retained selection reuses measurements until a notice moves the list', t => {
   const { root, doc } = useFakeDom(t);
   let resize;

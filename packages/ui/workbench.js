@@ -83,11 +83,6 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     const available = Boolean(workPanel && workPanel.discover(store));
     if (!available) work = expanded = floating = false;
     root.toggleAttribute('data-work-enabled', available);
-    // A narrow screen or an explicitly closed rail has no use for polling.
-    // Leave live task discovery independent of transcript and plan length.
-    updateTasks({ visible: Boolean(session && !store.settingsOpen && !page &&
-      (work ? floating && layout.current.panel !== 'page'
-        : overlay || (layout.current.dockable && (manual || layout.automatic)))) });
     const next = layout.update({
       session: Boolean(session), view: store.narrowView, settings: store.settingsOpen, page,
       useful: hasContext(session, store.backgroundTasks), overlay, manual, work, expanded, floating,
@@ -96,6 +91,9 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (workPanel) workPanel.render(next, Boolean(page || store.settingsOpen));
     if (compact && returningToList) queueMicrotask(focusList);
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
+    // Poll an empty summary only if a new task could actually open it.
+    updateTasks({ visible: Boolean(hasRail ||
+      (session && !store.settingsOpen && !page && !work && next.automatic)) });
     store.diagnosticsOpen = Boolean(page || hasRail);
     store.diagnosticsTab = page || 'activity';
     present(settingsRoot, store.settingsOpen, compact ? '100% 0' : '16px 0');
