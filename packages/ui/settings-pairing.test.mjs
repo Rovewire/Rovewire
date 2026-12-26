@@ -126,3 +126,151 @@ test('offline settings block changes, suppress stale failures and never echo ser
   render({ peer });
   assert.equal(notice.textContent, '');
 });
+
+const code = 'aB12eF34Gh56iJ78';
+const grouped = 'aB12-eF34-Gh56-iJ78';
+
+function typeCode(input, value) {
+  input.value = value;
+  input.setSelectionRange(value.length, value.length);
+  input.dispatchEvent({ type: 'input', inputType: 'insertFromPaste' });
+}
+
+test('discovery distinguishes identical names, keeps a live edit, and joins only the selected ID', async t => {
+  const other = { ...remote, id: 'another-laptop' };
+  const handshake = Promise.withResolvers();
+  const { doc, find, calls, button, render } = setup(t, {}, ({ action }) => {
+    if (action === 'join') return handshake.promise;
+    return Promise.resolve({ local, discovered: [local, remote, other, { ...remote }] });
+  });
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ action: 'discover' }]);
+  const list = find('#pairing-computers');
+  const devices = list.querySelectorAll('button');
+  assert.equal(devices.length, 2);
+  assert.match(devices[0].getAttribute('aria-label'), /书房电脑.*macOS.*laptop/);
+  assert.match(devices[1].getAttribute('aria-label'), /another-laptop/);
+  devices[1].click();
+  assert.match(find('dialog').textContent, /输入配对码.*another-laptop.*区分大小写/);
+  assert.equal(find('input[type="file"]'), null);
+  const input = find('.pairing-input');
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.getAttribute('autocomplete'), 'off');
+  const send = button('发送配对请求');
+  for (const invalid of [code.slice(1), code + '0', code.slice(1) + '!', '１２３４ ５６７８ ９０１２ ３４５６']) {
+    typeCode(input, invalid);
+    assert.equal(send.disabled, true);
+    send.click();
+  }
+  assert.equal(calls.length, 1);
+  for (const pasted of [code, grouped, ' aB12 eF34 Gh56 iJ78 ']) {
+    typeCode(input, pasted);
+    assert.equal(input.value, grouped);
+    assert.equal(send.disabled, false);
+  }
+  render();
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(find('.pairing-input'), input);
+  assert.equal(input.value, grouped);
+  assert.equal(list.querySelectorAll('button')[1], devices[1]);
+  input.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true });
+  assert.equal(find('.pairing-input'), input);
+  input.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  send.click();
+  assert.equal(input.value, '');
+  assert.equal(find('dialog'), null);
+  assert.equal(list.childElementCount, 0);
+  assert.deepEqual(calls.at(-1), { action: 'join', id: other.id, code });
+  t.mock.timers.tick(8000);
+  assert.deepEqual(calls.map(call => call.action), ['discover', 'inspect', 'join']);
+  handshake.resolve({ local, joining: other });
+  await handshake.promise;
+  assert.match(find('.pairing-progress').textContent, /等待.*确认/);
+  render({ peer: { ...peer, id: other.id } });
+  assert.equal(find('.pairing-status').textContent, '已连接');
+  assert.equal(button('连接其他电脑'), undefined);
+  t.mock.timers.tick(10000);
+  assert.equal(calls.length, 3);
+});
+
+test('only one inspection runs and a late snapshot cannot replace a newer handshake or reopen a cancelled page', async t => {
+  const snapshot = Promise.withResolvers();
+  const handshake = Promise.withResolvers();
+  const { find, page, button, calls } = setup(t, {}, ({ action }) => {
+    if (action === 'inspect') return snapshot.promise;
+    if (action === 'join') return handshake.promise;
+    return Promise.resolve({ local, discovered: [remote] });
+  });
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(10000);
+  assert.deepEqual(calls.map(c => c.action), ['discover', 'inspect']);
+  button('连接').click();
+  typeCode(find('.pairing-input'), code);
+  button('发送配对请求').click();
+  snapshot.resolve({ local, error: 'peer_unavailable' });
+  await snapshot.promise;
+  assert.match(find('.pairing-progress').textContent, /正在连接/);
+  assert.equal(find('[role="alert"]').textContent, '');
+  page.hide();
+  handshake.resolve({ local, joining: remote });
+  await handshake.promise;
+  t.mock.timers.tick(10000);
+  assert.deepEqual(calls.map(c => c.action), ['discover', 'inspect', 'join', 'cancel']);
+  assert.equal(find('.pairing-progress').textContent, '');
+  assert.equal(find('dialog'), null);
+});
+
+test('losing a discovery target clears the code instead of retargeting a same-name computer', async t => {
+  const { find, button, calls } = setup(t, {}, async ({ action }) =>
+    ({ local, discovered: action === 'discover' ? [remote] : [{ ...remote, id: 'replacement' }] }));
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  button('连接').click();
+  const oldInput = find('.pairing-input');
+  typeCode(oldInput, code);
+  const send = button('发送配对请求');
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(find('dialog'), null);
+  assert.equal(oldInput.value, '');
+  send.click();
+  assert.equal(calls.length, 2);
+  assert.match(find('#pairing-computers').textContent, /replacement/);
+  button('停止查找').click();
+  assert.equal(find('#pairing-computers').childElementCount, 0);
+  assert.deepEqual(calls.at(-1), { action: 'cancel' });
+});
+
+test('handshake and later inspection errors use actionable messages without echoing the code', async t => {
+  let failure;
+  const { find, calls, button } = setup(t, {}, async ({ action }) => {
+    if (action === 'discover') return { local, discovered: [remote] };
+    if (action === 'join') {
+      if (failure === 'invalid_code') throw { code: failure, message: code };
+      return { local, joining: remote };
+    }
+    return { local, error: failure };
+  });
+  for (const [reason, expected] of [
+    ['invalid_code', /大小写/], ['code_expired', /过期/], ['denied', /拒绝/],
+    ['rate_limited', /频繁/], ['invite_closed', /关闭/], ['disconnected', /中断/],
+  ]) {
+    failure = reason;
+    button('连接其他电脑').click();
+    await Promise.resolve();
+    button('连接').click();
+    typeCode(find('.pairing-input'), code);
+    button('发送配对请求').click();
+    await Promise.resolve();
+    t.mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.match(find('[role="alert"]').textContent, expected);
+    assert.equal(find('#settings-pairing').textContent.includes(code), false);
+    assert.equal(find('dialog'), null);
+    assert.equal(calls.at(-1).action, 'cancel');
+  }
+});

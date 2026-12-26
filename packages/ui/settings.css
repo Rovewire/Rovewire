@@ -235,6 +235,22 @@
   vertical-align: 0.1em;
 }
 .pairing-status.is-connected::before { background: var(--good); }
+.pairing-progress:not(:empty) { margin: 4px 0 14px; overflow-wrap: anywhere; }
+.pairing-input {
+  width: 100%;
+  min-width: 0;
+  min-height: max(42px, var(--menu-row));
+  border: 1px solid var(--border-l2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-l1);
+  padding: 6px 8px;
+  font: 500 max(16px, var(--ui-heading)) var(--font-mono);
+  text-align: center;
+}
+.pairing-input[aria-invalid="true"] { border-color: var(--danger); }
+.pairing-dialog .setting-feedback { margin-top: 0; }
+.pairing-dialog .agent-actions { flex-wrap: wrap; }
+.pairing-dialog .agent-actions button { height: auto; white-space: normal; padding-block: 6px; }
 .settings-agent-panel .sync-folders {
   align-items: start;
   color: var(--text-primary);
