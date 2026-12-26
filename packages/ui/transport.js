@@ -149,8 +149,8 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post(`/api/sessions/${encodeURIComponent(sessionKey)}/submit`, payload);
     },
 
-    lookupRequest(sessionKey, { requestId }) {
-      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/lookup`, { requestId });
+    lookupRequest(sessionKey, { requestId }, signal) {
+      return requestJson('POST', `/api/sessions/${encodeURIComponent(sessionKey)}/lookup`, { requestId }, signal);
     },
 
     cancelTurn(sessionKey, { attemptId } = {}) {

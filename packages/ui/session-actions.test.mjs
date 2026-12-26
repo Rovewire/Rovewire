@@ -101,6 +101,25 @@ test('matching typed commands are dispatched once with arguments and an independ
   assert.deepEqual(options.replies, [true]);
 });
 
+test('command errors keep the draft and describe uncertainty without exposing transport details', async () => {
+  for (const kind of ['list', 'rejected', 'unknown']) {
+    const options = commandFixture({ typed: true });
+    const fail = () => {
+      throw Object.assign(Error('internal details'), kind === 'unknown'
+        ? { code: 'outcome_unknown', effect: 'unknown' } : { code: 'invalid_request', effect: 'none' });
+    };
+    if (kind === 'list') options.transport.getCandidates = fail;
+    else options.transport.invokeCommand = fail;
+    await dispatchHostCommand(options);
+    const { notice, drafts } = options.store;
+    assert.equal(notice.kind, kind === 'unknown' ? 'warn' : 'error');
+    assert.doesNotMatch(notice.text, /internal details|outcome_unknown|invalid_request|回执|同步|刷新/);
+    if (kind === 'unknown') assert.match(notice.text, /暂时无法确认/);
+    assert.equal(drafts.a, '/summarize first');
+    assert.deepEqual(options.replies, []);
+  }
+});
+
 test('R3 lookup effects determine when a failed request can safely become an editable draft', () => {
   const classify = (state, effect) => receiptDisposition({ found: true, outcome: { state, effect } });
   for (const state of ['failed', 'expired']) assert.equal(classify(state, 'none'), 'unsent');
@@ -111,7 +130,7 @@ test('R3 lookup effects determine when a failed request can safely become an edi
   assert.equal(classify('outcome_unknown', 'unknown'), 'pending');
   assert.equal(receiptDisposition({ found: true, error: { effect: 'none' } }), 'unsent');
   assert.equal(receiptDisposition({ found: true, error: { effect: 'unknown' } }), 'pending');
-  assert.equal(receiptDisposition({ found: true }), 'pending');
+  assert.equal(receiptDisposition({ found: true }), 'invalid');
   assert.equal(receiptDisposition({ found: false }), 'pending');
 });
 
