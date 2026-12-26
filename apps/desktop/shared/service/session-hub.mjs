@@ -33,6 +33,12 @@ function permissionView(policy, items = []) {
   return { current:policy.preset_id ?? policy.current ?? policy.sandbox, live:policy.live === true, items };
 }
 const sameModel = (a,b) => a?.provider_id === b.provider_id && a?.model_id === b.model_id;
+function sameModelState(a,b) {
+  return a.head === b.head && a.profile_epoch === b.profile_epoch &&
+    a.state === b.state && a.occupancy === b.occupancy && !!a.model && !!b.model &&
+    sameModel(a.model,b.model) && a.model.thinking_level === b.model.thinking_level &&
+    a.model.reasoning_effort === b.model.reasoning_effort;
+}
 function pendingSettings(previous, op, body) {
   const settings = {...previous};
   if (op === 'model.select' || op === 'reasoning.select') {
@@ -757,8 +763,30 @@ export class SessionHub {
     return {current:first.current, items};
   }
 
+  #observeModelRevision(e, state) {
+    // A native model picker can finish between state.read and model.list.
+    // Refresh only the selection precondition, without delaying the list or
+    // replacing the snapshot. Never adopt a different model or effort.
+    const prior = state.model;
+    if (!prior?.revision || e.running || e.mode === 'read' || !sameModelState(e.state,state) ||
+        e.state.model.revision !== prior.revision ||
+        !(e.features.has('model.select') || e.features.has('reasoning.select'))) return;
+    const cancel = new AbortController();
+    const ready = Promise.withResolvers();
+    const timer = setTimeout(() => { ready.resolve(); cancel.abort(); }, 1000).unref();
+    e.modelCheck = {state, revision:ready.promise};
+    void this.runShared(async () => {
+      try {
+        const fresh = await this.call('state.read',e.target,{},undefined,undefined,cancel.signal);
+        if (fresh.capabilities.profile_epoch === state.profile_epoch && sameModelState(fresh,state))
+          ready.resolve(fresh.model.revision);
+      } catch { /* Keep the original precondition when the optional check is unavailable. */ }
+      finally { clearTimeout(timer); ready.resolve(); }
+    });
+  }
+
   async reasoningCatalog(e) {
-    const active = requireState(e).model;
+    const state = requireState(e), active = state.model;
     const pending = e.intent?.settings;
     const model = pending?.model ?? active;
     if (!model?.model_id || !model.provider_id || !e.features.has('model.list')) fail('unsupported_capability');
@@ -767,11 +795,14 @@ export class SessionHub {
     do {
       const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
       const selected = data.models.find(item => sameModel(item, model));
-      if (selected) return {
-        current:sameModel(active, model) ? active.thinking_level ?? active.reasoning_effort : null,
-        ...(pending?.effort !== undefined && {pending:pending.effort}),
-        efforts:selected.efforts, model:selected,
-      };
+      if (selected) {
+        this.#observeModelRevision(e,state);
+        return {
+          current:sameModel(active, model) ? active.thinking_level ?? active.reasoning_effort : null,
+          ...(pending?.effort !== undefined && {pending:pending.effort}),
+          efforts:selected.efforts, model:selected,
+        };
+      }
       if (!data.has_more) fail('model_unavailable');
       page = data.next;
       if (!page || seen.has(page)) fail('stale_cursor');
@@ -848,7 +879,7 @@ export class SessionHub {
       if (e.running) fail('session_busy');
       if (body.confirm !== true || !body.requestId) fail('invalid_request');
       const scopes = s.capabilities.operations[name+'.select']?.scopes;
-      const entity_revision = (name === 'permission' ? s.permissions : s.model)?.revision;
+      let entity_revision = (name === 'permission' ? s.permissions : s.model)?.revision;
       if (!scopes?.length || !entity_revision) fail('unsupported_capability');
       const scope = body.scope ?? scopes[0];
       if (!scopes.includes(scope)) fail('unsupported_semantics');
@@ -866,12 +897,20 @@ export class SessionHub {
           if (!validId(body.effort)) fail('invalid_request');
           input[s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
         }
+        const check = e.modelCheck;
+        if (check?.state.model.revision === entity_revision && sameModelState(s,check.state)) {
+          const checked = await check.revision;
+          if (this.sessions.get(key) !== e || !sameModelState(e.state,s) ||
+              ![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
+          entity_revision = checked ?? entity_revision;
+        }
       }
       return this.write(e, name+'.select', {scope,...input}, body.requestId, {entity_revision});
     }
     if (op === 'reasoning') return {result:await this.reasoningCatalog(e)};
     if (op === 'models') {
       const data = await this.call('model.list', e.target, body.page ? {page:body.page} : {});
+      if (!body.page) this.#observeModelRevision(e,s);
       return {result:{...data, models:data.models.map(m =>
         ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
     }

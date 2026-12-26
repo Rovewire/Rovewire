@@ -47,6 +47,8 @@ Use only an advertised scope. The wire format for `mode.select` accepts only `se
 
 Managed selections use `session` except for the existing DSH `model.select` operation when it advertises `session_and_host_default`. That explicit choice also changes the host's default model. Never widen a session request to that scope. The reply's `scope_effect` must equal the request's `scope`, and `revision` must equal `current.revision`. A successful `mode.select` also requires a `completed` receipt and the requested `current.mode_id`.
 
+A model directory can arrive after the first session snapshot. Read the current model revision after listing the choices. The desktop service checks it in the background and allows up to one second for the check. It keeps the original precondition if the check fails, the model or effort changed, or the session advanced. A stale selection requires a new observation and a fresh user action.
+
 ## Native approvals
 
 Expose every native permission preset with its ID, label, description and `selectable` flag. The agent decides which tools run and when approval is required. Rovewire adds no tool policy, preset filter or automatic answer. Changing a preset never answers a pending question.
@@ -68,6 +70,10 @@ Reserve a request identity and intent fingerprint before admission. For a lost r
 A history page is a recent window. Stage full snapshots by generation. Apply contiguous deltas and acknowledge only a durable prefix. On resync_required withdraw the old generation, discard late responses and reload history, state and live baseline. The baseline covers through its after index. An expired ring or changed epoch requires a new baseline. A live frame is never a durable event.
 
 Limits are defined in the [manifest schema](../schemas/host-session-r3/manifest.schema.json). The lower bound across layers wins. A live turn retains at most 512 KiB of blocks and 1 MiB of frames. Tool parameters and output each have separate 32 KiB limits. Truncation must be visible. Settlement releases the window regardless of subscribers. File transfers retain independent ownership, digest, offset and per-session grants.
+
+The desktop service reserves one of its eight dispatch slots for cancellation and limits long polls to six. A queued poll leaves the queue when its last subscriber disconnects. A dispatched poll keeps its slot through completion. A visible subscriber can read the validated live frame that triggered its notification while the service refreshes committed history. A manual snapshot request still synchronizes with the host.
+
+After an explicit request for pending questions, the desktop service refreshes that list in the background. A delayed refresh cannot restore a question after the user answered it or left the session. The original answer receipt remains usable even when a later card read stalls.
 
 ## Message attachments
 

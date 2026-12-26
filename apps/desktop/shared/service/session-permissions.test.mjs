@@ -53,6 +53,67 @@ test('native execution modes have their own directory and revision, separate fro
   await assert.rejects(hub.directory('session','modes',choose), /unsupported_capability/);
 });
 
+test('late model options supply the matching revision without holding the directory or mutating state', async () => {
+  const model = {provider_id:'p', model_id:'a', revision:'initial', reasoning_effort:'low'};
+  const other = {provider_id:'p', model_id:'b', available:true};
+  const operations = {'model.select':{enabled:true,scopes:['session']},'reasoning.select':{enabled:true,scopes:['session']}};
+  const state = {state:'idle',head:'0',profile_epoch:'p1',model,capabilities:{operations,profile_epoch:'p1'}};
+  const e = {key:'key',target:{},features:new Set([...Object.keys(operations),'model.list']), state};
+  const reads = [];
+  const hub = new SessionHub({call:async op => {
+    if (op === 'model.list') return {models:[{...model,efforts:['low','high']},other],has_more:false};
+    assert.equal(op,'state.read');
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  }});
+  hub.sessions.set(e.key,e);
+  hub.write = (_,op,body,id,match) => match.entity_revision;
+  const action = {action:'select',requestId:'id',scope:'session',confirm:true};
+  const list = hub.directory(e.key,'models');
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual((await Promise.race([list,tick()]))?.result.models.at(-1).model_id,'b');
+  assert.equal(reads.length,1);
+  const change = hub.directory(e.key,'models',{...action,model:other});
+  e.state = structuredClone(state); // A subscription published the same state again.
+  reads[0].resolve({...state,model:{...model,revision:'ready',image_input:true}});
+  assert.equal(await change,'ready');
+  assert.equal(e.state.model.revision,'initial');
+  await hub.directory(e.key,'reasoning');
+  reads[1].resolve({...state,model:{...model,revision:'different',reasoning_effort:'high'}});
+  assert.equal(await hub.directory(e.key,'reasoning',{...action,effort:'high'}),'initial');
+  await hub.directory(e.key,'models');
+  e.state = {...state,model:{...model,revision:'newer'}};
+  reads[2].resolve({...state,model:{...model,revision:'late'}});
+  assert.equal(await hub.directory(e.key,'models',{...action,model:other}),'newer');
+  await hub.directory(e.key,'models');
+  reads[3].reject(Error('offline'));
+  assert.equal(await hub.directory(e.key,'models',{...action,model:other}),'newer');
+});
+
+test('a slow optional model check cannot hold a choice or update a different session', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending = Promise.withResolvers();
+  const model = {provider_id:'p',model_id:'m',revision:'old'};
+  const operations = {'model.select':{enabled:true,scopes:['session']}};
+  const state = {state:'idle',head:'0',profile_epoch:'p',model,capabilities:{operations,profile_epoch:'p'}};
+  const entry = {key:'key',features:new Set(['model.select']),state};
+  const hub = new SessionHub({call:async op => op === 'model.list' ? {models:[model]} : pending.promise});
+  hub.sessions.set(entry.key,entry);
+  const select = () => hub.directory(entry.key,'models',{action:'select',confirm:true,requestId:'id',model});
+  hub.write = (_,op,body,id,match) => match.entity_revision;
+  await hub.directory(entry.key,'models');
+  const choice = select();
+  t.mock.timers.tick(1000);
+  assert.equal(await choice,'old');
+  pending.resolve({...state,model:{...model,revision:'late'}});
+  assert.equal(await select(),'old');
+  await hub.directory(entry.key,'models');
+  const superseded = select();
+  entry.state = {...state,model:{...model,model_id:'changed',revision:'newer'}};
+  await assert.rejects(superseded,/stale_revision/);
+});
+
 test('the current model supplies effort choices even on a later provider page', async () => {
   const model = {revision:'a', provider_id:'first', model_id:'m', reasoning_effort:'low'};
   const item = {provider_id:'first', model_id:'m', efforts:['low','high']};
