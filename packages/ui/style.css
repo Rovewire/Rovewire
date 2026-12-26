@@ -1426,13 +1426,14 @@ button.media-tile.is-video { cursor: pointer; }
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-sans);
   font-size: var(--ui-small);
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.process-group-summary:hover {
+.process-group-summary:is(:hover, :focus-visible) {
   color: var(--text-primary);
   background: var(--surface-hover);
 }
@@ -1459,7 +1460,7 @@ button.media-tile.is-video { cursor: pointer; }
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-family: var(--font-sans);
   font-size: var(--ui-small);
   line-height: 1.45;
@@ -1468,7 +1469,7 @@ button.media-tile.is-video { cursor: pointer; }
 .process-step.is-expandable {
   cursor: pointer;
 }
-.process-step.is-expandable:hover {
+.process-step.is-expandable:is(:hover, :focus-visible) {
   color: var(--text-primary);
   background: var(--surface-hover);
 }

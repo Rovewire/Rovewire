@@ -162,7 +162,6 @@
   font-size: var(--ui-text);
   font-weight: var(--weight-label);
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent));
-  color: var(--text-secondary);
 }
 button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .dir-icon { display: grid; min-width: 17px; place-items: center; }
@@ -185,9 +184,11 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .sidebar-entry[data-depth='1'] .session-item .session-row {
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent) + 25px);
 }
+.session-item .session-row { color: var(--text-secondary); }
 .session-row:disabled { color: var(--text-muted); opacity: 1; }
 .session-row:disabled .session-agent-slot { filter: grayscale(1); }
-.session-item:hover .session-row:enabled, .session-row:enabled:hover, .dir-group-head:hover {
+.session-item:hover .session-row:enabled,
+.session-row:enabled:is(:hover, :focus-visible), .dir-group-head:is(:hover, :focus-visible) {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
@@ -195,7 +196,8 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   background: var(--surface-active);
   font-weight: var(--weight-label);
 }
-.session-row.is-readonly:not(.is-active) { color: var(--text-secondary); }
+.session-item .session-row.is-active:enabled { color: var(--text-primary); }
+.session-row.is-readonly:not(.is-active, :hover, :focus-visible) { color: var(--text-muted); }
 .session-agent-slot, .session-trailing { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .rw-agent-instance { position: relative; display: inline-flex; align-items: flex-end; flex: none; }
 .rw-agent-number {
@@ -222,7 +224,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .session-trailing.is-failed { color: var(--danger); }
 .session-trailing.is-completed { color: var(--text-muted); }
 .trailing-count { font-size: var(--ui-caption); color: var(--warn); }
-.session-time { flex: none; }
+.session-time { flex: none; font-weight: 400; }
 .session-readonly-tag { max-width: 46%; }
 .session-item .session-more, .dir-group .workspace-create {
   position: absolute;
