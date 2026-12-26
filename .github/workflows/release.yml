@@ -34,10 +34,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Node.js 24.17.0
+      - name: Read the paired Windows runtime
+        id: node_pin
+        shell: pwsh
+        run: |
+          $version = (Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected an exact Node version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Set up the paired Node.js version
         uses: actions/setup-node@v7
         with:
-          node-version: '24.17.0'
+          node-version: ${{ steps.node_pin.outputs.version }}
 
       - name: Set up Rust stable MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
