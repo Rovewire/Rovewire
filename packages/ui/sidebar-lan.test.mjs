@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStore } from './state.js';
 import { createSidebarProjection, creationTarget, sidebarDevice } from './sidebar-model.js';
+import { createSidebarView } from './sidebar-view.js';
+import { useFakeDom } from './test-dom.mjs';
 
 function pairedStore() {
   const store = createStore();
@@ -121,4 +123,117 @@ test('a cached create grant cannot reopen an offline workspace or Agent', () => 
   hosts.get('otherPi').offline = false;
   directories.get(groups[0].groupKey).offline = true;
   assert.equal(target(), null);
+});
+
+function mountSidebar(t, store, callbacks = {}) {
+  const { root, doc } = useFakeDom(t);
+  const sidebar = createSidebarView(root, {
+    onFilterChange(filter) {
+      Object.assign(store, filter, { filterPopoverOpen: false });
+      sidebar.render(store);
+    },
+    onToggleGroup(id) {
+      if (store.collapsedGroups.has(id)) store.collapsedGroups.delete(id);
+      else store.collapsedGroups.add(id);
+    },
+    ...callbacks,
+  });
+  const render = () => sidebar.render(store);
+  render();
+  const dialog = doc.getElementById('session-search');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.dispatchEvent({ type: 'close' }); };
+  return { root, doc, dialog, render, find: selector => root.querySelector(selector) };
+}
+
+test('the device picker scopes status counts, search, pagination and a conflicting Agent selection', t => {
+  const store = pairedStore();
+  store.catalog.hosts = { pi: { hasMore: true, next: 'one' }, otherPi: { hasMore: true, next: 'two' } };
+  store.filterPopoverOpen = true;
+  store.hostFilter = 'pi';
+  const { root, dialog, render, find } = mountSidebar(t, store);
+  const option = find('[data-device-filter="peer"]');
+  assert.equal(option.textContent, '书房电脑');
+  option.click();
+  assert.equal(store.hostFilter, '');
+  assert.equal(root.querySelectorAll('.dir-group-head').length, 1);
+  assert.equal(find('.dir-device').textContent, '· 书房电脑');
+  assert.equal(find('.activity-shortcuts').textContent, '运行中 1');
+  assert.ok(find('[data-page-host="otherPi"]'));
+  assert.equal(find('[data-page-host="pi"]'), null);
+  find('#search-btn').click();
+  assert.equal(dialog.querySelectorAll('.session-row').length, 2);
+  assert.match(dialog.querySelector('.search-summary').textContent, /书房电脑.*2 个会话/);
+  assert.equal(dialog.querySelector('.search-folder .dir-device').textContent, '· 书房电脑');
+  assert.equal(dialog.querySelector('[data-page-host="pi"]'), null);
+  const input = dialog.querySelector('input');
+  input.value = '修复';
+  input.dispatchEvent({ type: 'input' });
+  assert.equal(dialog.querySelectorAll('.session-row').length, 1);
+  store.status.lan.peer.name = '书房新名称';
+  render();
+  assert.equal(find('.dir-device').textContent, '· 书房新名称');
+  assert.match(dialog.querySelector('.search-summary').textContent, /书房新名称.*1 个会话/);
+  dialog.close();
+  find('.active-host-filter').click();
+  assert.equal(root.querySelectorAll('.dir-group-head').length, 2);
+  assert.equal(root.querySelectorAll('.dir-device').length, 1);
+  assert.doesNotMatch(root.textContent, /在线/);
+  store.filterPopoverOpen = true;
+  render();
+  find('[data-device-filter="local"]').click();
+  assert.equal(find('.dir-device'), null);
+  assert.equal(root.querySelectorAll('.session-row').length, 2);
+  delete store.status.lan;
+  store.filterPopoverOpen = true;
+  render();
+  assert.equal(find('[data-device-filter]'), null);
+  assert.equal(find('.active-host-filter'), null);
+});
+
+test('a peer going offline revokes live actions in place and permits only available cached sessions', t => {
+  const store = pairedStore();
+  const opened = [], created = [];
+  const { doc, render, find } = mountSidebar(t, store, {
+    onCreateSession: (...args) => created.push(args),
+    onSelectSession: (item, tab) => opened.push([item.boundKey, item.offline, tab]),
+  });
+  const remote = find('.session-row[data-host="otherPi"]');
+  const more = remote.closest('.session-item').querySelector('.session-more');
+  const create = () => find('.dir-device').closest('.dir-group').querySelector('.workspace-create');
+  const menu = doc.getElementById('session-actions');
+  const action = label => menu.querySelectorAll('button').find(button => button.textContent === label);
+  create().click();
+  assert.deepEqual(created, [['otherPi', 'study']]);
+  more.click();
+  assert.equal(action('文件收发箱').disabled, false);
+  const staleCreate = action('在此目录新建会话');
+  store.status.lan.peer.state = 'retrying';
+  render();
+  assert.ok(remote.isConnected && more.isConnected && menu.popoverOpen);
+  assert.ok(remote.disabled && remote.classList.contains('is-offline'));
+  assert.ok(create().disabled);
+  assert.ok(menu.querySelectorAll('button').every(button => button.disabled));
+  assert.equal(action('在此目录新建会话'), undefined);
+  remote.click();
+  assert.deepEqual(opened, []);
+  store.sessions.set('b', { ...store.catalog.sessions[1], key: 'b', rows: [] });
+  render();
+  assert.equal(remote.disabled, false);
+  assert.ok(action('文件收发箱').disabled);
+  action('查看只读快照').click();
+  remote.click();
+  assert.deepEqual(opened, [['b', true, undefined], ['b', true, undefined]]);
+  staleCreate.click();
+  assert.equal(created.length, 1);
+  assert.equal(store.catalog.sessions[1].offline, false);
+  store.sessions.delete('b');
+  render();
+  assert.ok(remote.disabled);
+  store.status.lan.peer.state = 'connected';
+  render();
+  assert.ok(remote.isConnected && !remote.disabled && !remote.classList.contains('is-offline'));
+  assert.ok(!create().disabled);
+  remote.click();
+  assert.deepEqual(opened.at(-1), ['b', false, undefined]);
 });

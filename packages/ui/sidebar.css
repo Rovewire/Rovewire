@@ -170,12 +170,20 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .rw-chevron { opacity: 1; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .dir-icon:has(.rw-chevron) > :first-child { opacity: 0; }
 .dir-group-count { margin-inline-start: auto; font-weight: 400; }
-.dir-group-name, .session-row-title, .active-host-filter > span, .sidebar-status, .search-folder span,
+.dir-group-name, .dir-device, .session-row-title, .active-host-filter > span, .sidebar-status, .search-folder span,
 .session-readonly-tag, .search-host {
   min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
+}
+.dir-device {
+  flex: none;
+  max-width: 42%;
+  margin-inline-start: -4px;
+  color: var(--text-muted);
+  font-size: var(--ui-caption);
+  font-weight: 400;
 }
 .session-row {
   padding-inline-start: calc(var(--sidebar-inset) + 15px + var(--indent));
@@ -198,6 +206,9 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 }
 .session-item .session-row.is-active:enabled { color: var(--text-primary); }
 .session-row.is-readonly:not(.is-active, :hover, :focus-visible) { color: var(--text-muted); }
+.sidebar-list :is(.dir-group-head, .session-row).is-offline,
+.session-item .session-row.is-offline:is(:enabled, :disabled) { color: var(--text-muted); }
+.is-offline .session-agent-slot, .dir-group-head.is-offline .rw-agent-icon { filter: grayscale(1); }
 .session-agent-slot, .session-trailing { display: inline-flex; align-items: center; flex: none; gap: 4px; }
 .rw-agent-instance { position: relative; display: inline-flex; align-items: flex-end; flex: none; }
 .rw-agent-number {
@@ -274,6 +285,12 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .filter-popover [data-grouping] .popover-option-title { white-space: normal; overflow-wrap: anywhere; }
 .filter-popover .popover-option.is-selected { background: var(--surface-hover); color: var(--text-primary); }
 .filter-popover .popover-option.is-selected > svg:last-child { color: var(--accent-bright); }
+.filter-popover [data-host-filter] .filter-count {
+  max-width: 44%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .session-actions.popover-panel {
   position: fixed;
   inset: auto;
@@ -441,6 +458,9 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
       gap: 6px;
+    }
+    .filter-popover:has([data-device-filter]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.35fr) minmax(0, 1fr);
     }
     .filter-section + .filter-section { margin-top: 0; padding-top: 0; border: none; }
     .filter-options { max-height: max(110px, calc(100dvh - var(--sidebar-top) - 108px)); }
