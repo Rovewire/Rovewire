@@ -197,7 +197,8 @@ test('a failed removal can be retried explicitly, and a reply from a retired ser
   accept().click();
   pending[0].reject({ code: 'session_busy' });
   assert.equal(await last(), false);
-  assert.match(root.textContent, /session_busy/);
+  assert.match(root.textContent, /Agent 正忙/);
+  assert.doesNotMatch(root.textContent, /session_busy/);
   assert.equal(button('remove-adapter').disabled, false);
   button('remove-adapter').click();
   accept().click();
@@ -328,7 +329,8 @@ test('discovery progress does not suppress a failed scan or revive a superseded 
   sync({ ...snapshot(), scanning: false });
   request.reject({ code: 'permission_denied' });
   assert.equal(await scan, false);
-  assert.match(root.querySelector('[role="alert"]').textContent, /未能扫描本机安装.*permission_denied/);
+  assert.match(root.querySelector('[role="alert"]').textContent, /未能扫描本机安装.*权限/);
+  assert.doesNotMatch(root.textContent, /permission_denied/);
   const late = Promise.withResolvers();
   model.transport.connections = () => late.promise;
   const stale = model.act('scan');
@@ -390,7 +392,7 @@ test('reconnecting management waits for a verified /status even with no Agent bi
   const gate = Promise.withResolvers();
   response = gate.promise;
   const reconnect = hello('second');
-  assert.match(root.textContent, /本机服务授权尚未就绪/);
+  assert.match(root.textContent, /正在连接本机服务/);
   assert.equal(transport.sessionReady, false);
   assert.equal(root.querySelector('[data-focus="scan"]').disabled, true);
   await assert.rejects(transport.connections('scan'), { code: 'session_required' });
@@ -430,7 +432,7 @@ test('busy gateways get one local remedy and workspace errors keep their specifi
   for (const reason of ['Gateway busy', 'backpressure', 'Host exchange failed', 'HTTP 422']) {
     const message = hostProblem('backpressure', reason);
     assert.match(message, /工作台正忙/);
-    assert.doesNotMatch(message, /Gateway busy|登录|安装|切换模型/);
+    assert.doesNotMatch(message, /backpressure|Gateway busy|登录|安装|切换模型/);
     assert.equal(hostProblem('backpressure', message), message);
   }
   const detail = hostProblem('workspace_unavailable', '目录不可用');
@@ -438,6 +440,43 @@ test('busy gateways get one local remedy and workspace errors keep their specifi
   assert.equal(hostProblem('workspace_unavailable', detail), detail);
   // Only a session snapshot can offer a fork. A transport error has no capabilities.
   assert.doesNotMatch(hostProblem('external_locked'), /分叉/);
+});
+
+test('control errors keep only trusted local detail and still carry diagnostic data on the transport', async t => {
+  const cases = [
+    ['workspace_unavailable', '工作区导入失败', '工作区导入失败，请检查目录权限。'],
+    ['workspace_unavailable', '工作目录不可用，请检查路径和授权范围', '工作目录不可用，请检查路径和授权范围。'],
+    ['session_busy', '正在应用工作区设置', '正在应用工作区设置，请稍候。'],
+    ['workspace_unregistered', 'workspace_unregistered', '请在 Agent 中打开此目录后重试。'],
+  ];
+  for (const [code, reason, local] of cases) {
+    assert.equal(hostProblem(code, reason), local);
+    assert.equal(hostProblem(code, local), local);
+  }
+  for (const code of ['http_error', 'unexpected_error', 'constructor', 'timeout', undefined]) {
+    for (const reason of ['Service stopping', 'Gateway not connected', 'Error: EACCES /test',
+      '未知错误 /test', 'HTTP 404', '已受理，请刷新核对', null]) {
+      assert.equal(hostProblem(code, reason), hostProblem(code));
+      assert.doesNotMatch(hostProblem(code, reason), /http_error|unexpected_error|constructor|timeout|undefined/);
+    }
+  }
+  const data = { code: 'outcome_unknown', effect: 'unknown', message: '已受理，请刷新核对' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(data, { status: 422 }));
+  await assert.rejects(createHttpTransport().getStatus(), err => {
+    assert.equal(err.code, data.code);
+    assert.equal(err.effect, data.effect);
+    assert.deepEqual(err.data, data);
+    assert.equal(err.message, hostProblem(data.code));
+    assert.doesNotMatch(err.message, /outcome_unknown|刷新|已受理/);
+    return true;
+  });
+});
+
+test('an installation and adapter reporting the same failure present only one remedy', async t => {
+  const { root, last } = setup(t, snapshot({ error: 'invalid_package' }, { error: 'invalid_package' }));
+  await last();
+  assert.equal(root.textContent.match(/安装包校验失败/g)?.length, 1);
+  assert.doesNotMatch(root.textContent, /invalid_package/);
 });
 
 test('a rejected operation asks for a status check while a pending switch still offers confirmation', async t => {
@@ -480,6 +519,7 @@ test('signed offline guidance is scoped to newer configured pickers and visible 
   pending[0].reject({ code: 'invalid_index' });
   assert.equal(await last(), false);
   assert.match(root.querySelector('[role="alert"]').textContent, /索引校验失败.*index\.json/);
+  assert.doesNotMatch(root.textContent, /invalid_index/);
 
   offline().click();
   const repair = snapshot({ connected: false, error: 'invalid_package' });
@@ -488,6 +528,7 @@ test('signed offline guidance is scoped to newer configured pickers and visible 
   pending[1].reject({ code: 'invalid_package' });
   assert.equal(await last(), false);
   assert.match(root.querySelector('.agent-row .agent-error').textContent, /安装包校验失败.*index\.json/);
+  assert.doesNotMatch(root.textContent, /invalid_package/);
   assert.equal(root.querySelector('[role="alert"]'), null);
   for (const legacy of [
     { ...data, installations: [{ id: 'one', agent: 'kilo', error: 'invalid_package' }] },

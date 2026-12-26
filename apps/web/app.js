@@ -57,7 +57,7 @@ const modePicker = createModePicker({
     installSnapshot(snapshot);
     renderSidebarAndDrawer();
   },
-  notify: setNotice, sync: () => void syncActiveSession(),
+  notify: setNotice, sync: () => syncActiveSession({ quiet: true }),
 });
 
 const shellRoot = document.querySelector('#app-shell');
@@ -721,7 +721,7 @@ function openCatalogSession(item, tab) {
   return selectSession(item.host, '打开', createCatalogOpen(store, transport, item), tab);
 }
 
-async function syncActiveSession({ occupancyRetry = false, fromStream = false } = {}) {
+async function syncActiveSession({ occupancyRetry = false, fromStream = false, quiet = false } = {}) {
   if (!store.activeKey || !store.bindingReady || store.selectingSession) return null;
   const key = store.activeKey;
   const gen = store.selectionGen;
@@ -737,7 +737,7 @@ async function syncActiveSession({ occupancyRetry = false, fromStream = false } 
       conversationView.renderLive(store);
       return res.session;
     }
-    if (!fromStream) clearChanges(key);
+    if (!fromStream && !quiet) clearChanges(key);
     renderAll();
     if (occupancyRetry) {
       const current = store.sessions.get(key);
@@ -746,11 +746,11 @@ async function syncActiveSession({ occupancyRetry = false, fromStream = false } 
         setNotice(notice.kind, notice.text);
       }
     }
-    return res.session;
+    return store.sessions.get(key) ?? null;
   } catch (err) {
     if (gen !== store.selectionGen || store.activeKey !== key) return null;
     if (err.code === 'stale_binding') { void recovery.open(true); return null; }
-    setNotice('error', `同步失败（${err.code}）：${err.message}`);
+    if (!quiet && !fromStream) setNotice('error', '暂时无法获取最新消息。');
     return null;
   }
 }

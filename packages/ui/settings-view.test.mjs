@@ -310,7 +310,7 @@ test('quick settings keeps diagnostics and preferences separate from connection 
   quick.render(store);
   assert.equal(connectionSummary(store), '正在重连');
   store.status.gateway.state = 'error';
-  assert.equal(connectionSummary(store), '网关不可用');
+  assert.equal(connectionSummary(store), '本机服务不可用');
 });
 
 test('keyboard search navigates results and escapes search before leaving settings', t => {

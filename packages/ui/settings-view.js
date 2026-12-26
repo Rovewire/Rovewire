@@ -66,7 +66,7 @@ export function createQuickSettings(callbacks) {
 export function connectionSummary(store) {
   if (!store.status) return '正在连接';
   if (store.status.gateway?.state === 'starting') return '正在启动';
-  if (!gatewayReady(store.status)) return '网关不可用';
+  if (!gatewayReady(store.status)) return '本机服务不可用';
   if (!store.sseConnected) return '正在重连';
   const entries = getHostEntries(store.status, store.catalog);
   if (!entries.length) return store.catalogError ? '无法读取接入信息' : '暂无 Agent';

@@ -11,11 +11,11 @@ export function syncButton(row, run, disabled=false) {
 }
 
 const remedies = {
-  external_locked:'这段对话正在外部应用中运行，请在占用解除后重试。',
+  external_locked:'这段对话正在其他应用中运行，请等任务结束后再试。',
   backpressure:'工作台正忙，请稍后重试。',
-  timeout:'等待宿主响应超时，请检查本机 Agent 后重试。',
-  auth_timeout:'登录验证超时，请在本机 Agent 确认登录后重试。',
-  permission_denied:'访问被拒绝，请检查程序和数据目录的权限后重试。',
+  timeout:'Agent 暂时没有响应，请检查连接状态。',
+  auth_timeout:'登录超时，请在本机 Agent 中重新登录。',
+  permission_denied:'无法访问，请检查程序和数据目录的权限。',
   unauthorized:'授权无效，请重新登录 Agent 后重试。',
   grant_denied:'当前会话或目录没有所需权限，请重新授权工作区后重试。',
   provider_denied:'提供商拒绝访问，请检查账号权限或切换模型。',
@@ -24,14 +24,16 @@ const remedies = {
   model_unavailable:'当前模型不可用，请切换到可用模型。',
   context_length_exceeded:'上下文超出模型限制，请压缩对话或切换到支持更长上下文的模型。',
   rate_limited:'提供商限制了请求频率，请稍后重试或切换模型。',
-  bad_ready:'宿主未完成启动检查，请确认安装版本后重试。',
-  spawn_failed:'无法启动宿主，请检查安装路径和执行权限后重试。',
+  bad_ready:'Agent 启动未完成，请检查安装版本。',
+  spawn_failed:'无法启动 Agent，请检查安装路径和执行权限。',
   adapter_failed:'适配器未能启动，请检查安装并重新连接。',
-  disconnected:'宿主连接已断开，请重新连接后重试。',
-  outcome_unknown:'宿主尚未确认结果，请先刷新会话核对进度，避免重复操作。',
-  execution_failed:'宿主执行失败，请检查模型配置与访问权限后重试。',
-  store_busy:'会话库正在使用中，请稍后重试。',
-  workspace_unavailable:'请选择可访问的项目目录，避开主目录、系统目录和 Agent 配置。',
+  disconnected:'连接已断开，请等待连接恢复。',
+  outcome_unknown:'暂时无法确认操作结果，请先查看当前进度。',
+  execution_failed:'执行失败，请检查模型配置与访问权限。',
+  store_busy:'会话正在使用中，请稍后重试。',
+  workspace_unavailable:'目录不可用，请选择有访问权限的项目目录。',
+  workspace_unregistered:'请在 Agent 中打开此目录后重试。',
+  no_agents:'请先连接 Agent。',
   inventory_unavailable:'未能读取工作区，请检查 Agent 状态后重试。',
   download_failed:'下载失败，请检查网络或导入官方离线包。',
   installation_io:'无法写入适配器，请检查磁盘空间和目录权限。',
@@ -46,23 +48,41 @@ const remedies = {
   incompatible_store:'暂时无法安全读取已有会话，请检查版本和数据目录。',
   recovery_required:'连接需要恢复，请退出并重新打开 Rovewire。',
   release_pending:'原连接尚未完全断开，请在状态刷新后再试。',
-  stale_generation:'安装选择已变化，请重新检查当前连接。',
-  session_busy:'此 Agent 正在处理其他任务，请稍后重试。',
-  session_required:'本机服务授权尚未就绪，请等待重连或刷新页面。',
+  stale_generation:'所选安装已更改，请重新选择。',
+  stale_binding:'会话连接已失效，请重新打开会话。',
+  stale_revision:'会话已更新，请查看最新内容。',
+  stale_cursor:'内容已更新，请重新打开查看。',
+  session_busy:'Agent 正忙，请稍后重试。',
+  session_required:'正在连接本机服务，请稍候。',
+  unsupported_capability:'当前 Agent 不支持此操作。',
+  unsupported_semantics:'当前 Agent 不支持此选项。',
+  not_found:'未找到对应内容，请重新选择。',
+  payload_too_large:'内容过大，请分次提交。',
+  invalid_settings:'设置无效，请检查后重试。',
+  invalid_request:'无法处理本次操作，请检查所选内容。',
+  http_error:'暂时无法连接本机服务，请检查连接状态。',
+  cancelled:'操作已取消。',
   wait_confirmation:'仍有任务未结束。请先核对当前状态，再决定是否重试。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
-  gateway_unavailable:'本机网关已断开，请重启 Rovewire。',
+  gateway_unavailable:'本机服务不可用，请重新打开 Rovewire。',
+  gateway_missing:'本机服务缺少必要文件，请重新安装 Rovewire。',
+  incompatible_gateway:'本机服务版本不兼容，请更新 Rovewire。',
 };
-export function hostProblem(code, reason='') {
-  const known=Object.hasOwn(remedies,code) && remedies[code];
-  // Workspace actions can receive an error already localized by the transport.
-  if (known && typeof reason === 'string' && reason.endsWith(known + '（' + code + '）')) return reason;
-  const generic = /^(?:Host exchange failed|HTTP \d+|[a-z_]+)$/.test(reason) ||
-    (code === 'backpressure' && reason === 'Gateway busy');
-  const detail=reason && reason!==code && !generic ? reason : '';
-  const message=detail && known && !known.includes(detail) ? detail+' · '+known
-    : known || detail || '宿主未给出详细原因，请检查安装版本和登录状态后重试。';
-  return /^[a-z0-9_-]{1,60}$/i.test(code||'') ? message+'（'+code+'）' : message;
+
+// Only the local service's known explanations refine these codes. Other
+// messages can contain raw provider output, paths or credentials. Diagnostics
+// can still inspect the transport error's original code and response.
+const explanations = [
+  ['session_busy', '正在应用工作区设置', '正在应用工作区设置，请稍候。'],
+  ['workspace_unavailable', '工作区导入失败', '工作区导入失败，请检查目录权限。'],
+  ['workspace_unavailable', '工作目录不可用，请检查路径和授权范围', '工作目录不可用，请检查路径和授权范围。'],
+  ['workspace_unavailable', '无法应用工作区设置，请检查目录和插件状态', '无法应用工作区设置，请检查目录和插件状态。'],
+];
+
+export function hostProblem(code, reason = '') {
+  const detail = explanations.find(([key, source, local]) => key === code && (reason === source || reason === local));
+  if (detail) return detail[2];
+  return typeof code === 'string' && Object.hasOwn(remedies, code) ? remedies[code] : '无法完成操作，请稍后重试。';
 }
 const remedy = code => hostProblem(code);
 
@@ -74,12 +94,12 @@ function offlineIndexHint(row, updates) {
   return '首次离线安装非内置适配器或修复缺失的安装记录时，请将同版官方签名索引 index.json 与 ZIP 放在同一目录。';
 }
 
-function installationProblem(code, hint) {
+function installationProblem(code, hint, reason) {
   if (hint && (code === 'invalid_index' || code === 'invalid_package')) {
     const issue = code === 'invalid_index' ? '适配器索引校验失败。' : '安装包校验失败，请核对文件和版本。';
-    return issue + hint + '（' + code + '）';
+    return issue + hint;
   }
-  return remedy(code);
+  return hostProblem(code, reason);
 }
 
 const phaseLabel = {
@@ -191,9 +211,10 @@ export class AgentConnectionStore {
       // publishes their errors against the selected installation.
       const rowId = action === 'enable' || action === 'disable' ? target : id;
       const row = this.data?.installations?.find(r => r.id === rowId);
-      if (e.code !== 'cancelled' && !row?.error) {
+      const shown = e.code && row?.error === e.code && !row.phase;
+      if (e.code !== 'cancelled' && !shown) {
         const hint = action === 'offline' && offlineIndexHint(row, this.data?.adapters);
-        this.error = (action === 'scan' ? '未能扫描本机安装。' : '') + installationProblem(e.code, hint);
+        this.error = (action === 'scan' ? '未能扫描本机安装。' : '') + installationProblem(e.code, hint, e.message);
       }
       this.render?.();
       return false;
@@ -479,7 +500,7 @@ export class AgentConnectionsView {
           el('span',{class:'agent-copy'},identity,
             el('span',{class:'agent-path',title:r.path,text:r.path}),
             status && el('span',{class:'agent-state',text:status}),
-            r.connected && result(adapter),
+            r.connected && (!r.error || r.phase || r.error !== adapter?.error) && result(adapter),
             r.error && !r.phase && el('span',{class:'agent-error',text:installationProblem(r.error, indexHint)})));
         list.append(el('div',{class:'agent-row'},entry,actions));
       }
