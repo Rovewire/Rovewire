@@ -11,6 +11,7 @@
  */
 
 import { hostProblem } from './agent-connections.js';
+import { collectContext } from './context-index.js';
 
 const RESTRICTED_REASONING_MARKERS = new Set(['[思考内容受限]', 'restricted']);
 const FAILURE_GUIDANCE = new Map([
@@ -171,9 +172,11 @@ export function extractLiveDrafts(drafts, isRunning, liveTools = [], rows = []) 
 export function partitionTimelineRows(rows) {
   const visibleRows = [];
   const diagnosticsGaps = [];
+  const collect = collectContext(rows);
 
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || typeof row !== 'object') continue;
+    collect?.(row);
     if (row.kind === 'gap') {
       diagnosticsGaps.push({
         cursor: safeString(row.cursor),

@@ -3,48 +3,42 @@ import { attachmentDetails } from './attachments.js';
 import { formatFileReference } from './markdown.js';
 import { modeLabel } from './execution-mode.js';
 import { featureEnabled } from './session-stream.js';
+import { projectContext } from './context-index.js';
 import { getSessionStatus, hostLabel, resolveWorkspaceName } from './state.js';
 import {
   agentIcon, alertIcon, chevronIcon, conversationIcon, diffIcon, fileTypeIcon, folderIcon,
   modeIcon, modelIcon, pulseIcon, subagentIcon, taskIcon, terminalIcon,
 } from './icons.js';
 
-const records = new WeakMap();
 const neat = value => typeof value === 'string' ? value.trim() : '';
 
-// Only file inspection and diagnostics need transcript pointers. Opening
-// the task overview must never traverse the tool history or its arguments.
-export function indexContext(rows) {
-  if (records.has(rows)) return records.get(rows);
+// Materialize file metadata only when a file-bearing view requests it. The
+// task overview consumes pointers prepared by the existing timeline pass.
+export function indexContext(rows, cachedOnly = false) {
+  return projectContext(rows, materializeIndex, cachedOnly);
+}
+
+function materializeIndex(pointers) {
   const changes = new Map(), media = new Map(), references = new Map();
-  const gaps = { count: 0, recent: [] };
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i];
-    if (!row) continue;
-    const cursor = row.cursor;
-    if (row.kind === 'gap') {
-      gaps.count++;
-      if (gaps.recent.length < 20) gaps.recent.push({ cursor, code: neat(row.code) || 'gap' });
-    }
-    if (row.kind === 'event' && row.eventKey === 'workspace.changes') {
-      const seq = row.value?.seq ?? cursor;
-      if (seq != null && !changes.has(String(seq))) changes.set(String(seq), { cursor, seq });
-    }
-    if (row.kind !== 'user' && row.kind !== 'assistant') continue;
+  for (let i = pointers.changes.length - 1; i >= 0; i--) {
+    const { seq, cursor } = pointers.changes[i];
+    if (!changes.has(String(seq))) changes.set(String(seq), { cursor, seq });
+  }
+  for (let i = pointers.resources.length - 1; i >= 0; i--) {
+    const { row, reference } = pointers.resources[i];
+    const { cursor } = row;
     for (const item of row.media || []) {
-      if (item.availability !== 'available' || !item.resourceId || media.has(item.resourceId)) continue;
+      if (item?.availability !== 'available' || !item.resourceId || media.has(item.resourceId)) continue;
       media.set(item.resourceId, { item, cursor, output: row.kind === 'assistant' });
     }
-    if (row.text?.includes('[rovewire-ref:')) {
+    if (reference) {
       for (const [, path] of row.text.matchAll(/\[rovewire-ref:([^\]\r\n]{1,2048})\]/g)) {
         const file = formatFileReference(path);
         if (file && !references.has(file.fullPath)) references.set(file.fullPath, { file, cursor });
       }
     }
   }
-  const index = { changes, media, references, gaps };
-  records.set(rows, index);
-  return index;
+  return { changes, media, references, gaps: pointers.gaps, latest: pointers.latest };
 }
 
 function access(session, tasks, op) {
@@ -92,6 +86,22 @@ function jobs({ store, session }) {
   })), tasks.partialJobs);
 }
 
+// Keep a long-lived session legible without treating inactive children as
+// successfully completed tasks. The host's exact states survive expansion.
+function taskSummary(section, states) {
+  if (!section) return;
+  const { items } = section;
+  if (items.length <= 3) return { ...section, grouped: null };
+  const counts = new Map();
+  for (const item of items) counts.set(item.meta, (counts.get(item.meta) || 0) + 1);
+  const labels = Object.values(states).filter(label => counts.has(label))
+    .map(label => counts.get(label) + ' ' + label);
+  const meta = labels.length > 1 ? labels.pop() : '';
+  return { ...section, grouped: null, digest: {
+    icon: items[0].icon, label: labels.join(' · '), meta,
+  } };
+}
+
 const taskStates = { pending: '未开始', in_progress: '进行中', completed: '已完成' };
 function validPlan(plan) {
   return Array.isArray(plan?.items) && plan.items.length > 0 &&
@@ -114,11 +124,14 @@ function planProgress({ session }) {
   };
 }
 
-function changedFiles({ store, session, index }) {
-  if (!featureEnabled(session, 'changes.summary')) return;
+function changedFiles({ store, session, index }, latestOnly = false) {
+  if (!index || !featureEnabled(session, 'changes.summary')) return;
+  const turn = session.controls?.turn_id;
+  if (latestOnly && (!index.latest || (turn && turn !== index.latest.turn))) return;
   const items = [];
   let total;
-  for (const { seq, cursor } of index.changes.values()) {
+  const changes = latestOnly ? [index.latest] : index.changes.values();
+  for (const { seq, cursor } of changes) {
     const entry = store.changesCache.get(session.key + ':' + seq);
     if (entry?.availability !== 'available' || !entry.data?.files?.length) continue;
     const data = entry.data;
@@ -136,19 +149,45 @@ function changedFiles({ store, session, index }) {
   if (items.length) return { title: total.partial ? '最近文件变更（部分）' : '最近文件变更', ...total, items };
 }
 
+// Both inputs are replaced atomically. Polling worker progress should neither
+// walk every attachment again nor retain an outdated inbox snapshot.
+const inboxFiles = new WeakMap();
+const emptyInbox = [];
 function resources({ store, index }, output) {
-  const items = [];
-  for (const { item, cursor, output: generated } of index.media.values()) {
-    if (output !== generated) continue;
-    const info = attachmentDetails(item, store.inbox);
-    if (!info.unavailable) items.push({ icon: size => fileTypeIcon(info.type, size),
-      label: info.name, meta: info.size, target: { cursor }, focusKey: ['resource', item.resourceId] });
-  }
-  if (!output) for (const { file, cursor } of index.references.values()) {
-    items.push({ icon: size => fileTypeIcon(file.fileKind, size), label: file.shortName,
-      title: file.fullPath, meta: file.lineLabel, target: { cursor }, focusKey: ['reference', file.fullPath] });
-  }
+  if (!index || (!index.media.size && !index.references.size)) return;
+  let cache = inboxFiles.get(index);
+  if (!cache) inboxFiles.set(index, cache = new WeakMap());
+  const inbox = store.inbox ?? emptyInbox;
+  if (!cache.has(inbox)) cache.set(inbox, fileGroups(index, inbox));
+  const items = cache.get(inbox)[output ? 'outputs' : 'sources'];
   if (items.length) return { title: output ? '输出内容' : '附件与引用', meta: items.length, items };
+}
+
+function fileGroups(index, inbox) {
+  const sources = [], outputs = [], byId = new Map();
+  for (const entry of inbox) {
+    const id = entry.resource_id;
+    if (!index.media.has(id)) continue;
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push(entry);
+  }
+  for (const { item, cursor, output } of index.media.values()) {
+    const info = attachmentDetails(item, byId.get(item.resourceId));
+    if (!info.unavailable) (output ? outputs : sources).push({ icon: size => fileTypeIcon(info.type, size),
+      label: info.name, meta: info.size, target: cursor ? { cursor } : undefined, focusKey: ['resource', item.resourceId] });
+  }
+  for (const { file, cursor } of index.references.values()) {
+    sources.push({ icon: size => fileTypeIcon(file.fileKind, size), label: file.shortName,
+      title: file.fullPath, meta: file.lineLabel, target: cursor ? { cursor } : undefined, focusKey: ['reference', file.fullPath] });
+  }
+  return { outputs, sources };
+}
+
+function fileSummary(section, title = section?.title) {
+  if (!section) return;
+  const { items } = section;
+  return { ...section, title, grouped: items.length > 3 ? items.slice(0, 3) : null,
+    showAll: items.length > 20 ? '展开列表' : '查看全部', showLess: '收起', limit: 20 };
 }
 
 // Explicitly opening the rail in an ordinary chat still gives access to
@@ -184,15 +223,28 @@ export const contextModules = [
 export const fileModules = [
   ['changes', changedFiles], ['outputs', data => resources(data, true)], ['sources', data => resources(data, false)],
 ];
+export const summaryModules = [
+  ['outputs', data => fileSummary(resources(data, true))],
+  ['agents', data => taskSummary(children(data), childState)],
+  ['jobs', data => taskSummary(jobs(data), jobState)],
+  ['plan', planProgress],
+  ['sources', data => fileSummary(resources(data, false), '来源')],
+  ['changes', data => fileSummary(changedFiles(data, true))],
+  ['details', details],
+];
 
 export function contextSections(store, modules = contextModules) {
   const session = store.sessions.get(store.activeKey);
   if (!session) return [];
-  const data = { session, store, get index() { return indexContext(session.rows || []); } };
-  return modules.flatMap(([id, project]) => {
+  const cachedOnly = modules === summaryModules && hasContext(session, store.backgroundTasks);
+  const data = { session, store, get index() { return indexContext(session.rows || [], cachedOnly); } };
+  const sections = [];
+  for (const [id, project] of modules) {
+    if (project === details && sections.length) continue;
     const section = project(data);
-    return section?.items?.length ? [{ id, ...section }] : [];
-  });
+    if (section?.items?.length) sections.push({ id, ...section });
+  }
+  return sections;
 }
 
 function counts({ added, deleted, meta }) {
@@ -228,8 +280,9 @@ export function createContextView({ onLocate }, modules = contextModules) {
   }
 
   function sectionView(section) {
-    const { id, items, grouped } = section;
-    const body = el('div', { class: 'context-items', id: 'context-items-' + id });
+    const { id, items, grouped, digest } = section;
+    const prefix = modules === summaryModules ? 'summary-items-' : 'context-items-';
+    const body = el('div', { class: 'context-items', id: prefix + id });
     const toggle = el('button', { class: 'context-toggle', type: 'button',
       'aria-controls': body.id, onclick: () => {
         if (folded.has(id)) folded.delete(id);
@@ -240,34 +293,40 @@ export function createContextView({ onLocate }, modules = contextModules) {
       el('span', { text: section.title }), counts(section), chevronIcon(14));
     const more = el('button', { class: 'context-more', type: 'button', onclick: () => {
       const first = body.querySelectorAll('.context-row').length;
-      limits.set(id, first + 20);
+      limits.set(id, first - (digest ? 1 : 0) + 20);
       display();
       const added = body.children[first];
       if (!added) return toggle.focus();
       if (added.tagName !== 'BUTTON') added.tabIndex = -1;
       added.focus();
     } });
-    const mode = grouped && el('button', { class: 'context-more', type: 'button', onclick: () => {
+    const mode = (grouped || digest) && el('button', {
+      class: digest ? 'context-row context-digest' : 'context-more', type: 'button', onclick: () => {
       if (detailed.has(id)) detailed.delete(id);
       else detailed.add(id);
       limits.delete(id);
       display();
       mode.focus();
       reveal(body, 'translateY(-3px)', true);
-    } });
+    } }, digest?.icon(16), digest && el('span', { class: 'context-label', text: digest.label }),
+      digest && counts(digest));
     focusKeys.set(more, 'more');
     if (mode) focusKeys.set(mode, 'mode');
     function display() {
       body.hidden = folded.has(id);
       toggle.setAttribute('aria-expanded', String(!body.hidden));
       if (body.hidden) return body.replaceChildren();
+      if (mode) mode.setAttribute('aria-expanded', String(detailed.has(id)));
+      if (digest) mode.title = (detailed.has(id) ? '收起' : '查看') + section.title + '详情';
+      if (digest && !detailed.has(id)) return body.replaceChildren(mode);
       const compact = grouped && !detailed.has(id);
       const visible = compact ? grouped : items;
-      const limit = limits.get(id) || 6;
+      const limit = limits.get(id) || section.limit || 6;
       more.textContent = '再显示 ' + Math.min(20, visible.length - limit) + ' 项';
-      if (mode) mode.textContent = compact ? section.showAll : section.showLess;
+      if (grouped) mode.textContent = compact ? section.showAll : section.showLess;
       const nodes = visible.slice(0, limit).map(row);
-      body.replaceChildren(...nodes, ...(visible.length > limit ? [more] : []), ...(mode ? [mode] : []));
+      body.replaceChildren(...(digest ? [mode] : []), ...nodes, ...(visible.length > limit ? [more] : []),
+        ...(grouped ? [mode] : []));
     }
     display();
     return el('section', { class: 'context-section', dataset: { module: id } }, toggle, body);
@@ -293,7 +352,9 @@ export function createContextView({ onLocate }, modules = contextModules) {
     for (const [i, section] of sections.entries()) {
       const { id } = section;
       const previous = rendered.get(id);
-      const signature = JSON.stringify(section);
+      const isResourceList = (modules === fileModules || modules === summaryModules) &&
+        (id === 'outputs' || id === 'sources');
+      const signature = isResourceList ? section.items : JSON.stringify(section);
       if (previous?.signature === signature) continue;
       const node = sectionView(section);
       const focused = previous?.node.contains(document.activeElement) && document.activeElement;
