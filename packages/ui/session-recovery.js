@@ -221,6 +221,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     store.status = {
       ...previous,
       ...(agents && { agents, hosts: agents }),
+      ...(event.lan && { lan: event.lan }),
       ...(event.connections && { connections: event.connections }),
     };
     return store.status;

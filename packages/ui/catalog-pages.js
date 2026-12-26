@@ -1,5 +1,5 @@
 import { sameTarget } from './session-refresh.js';
-import { gatewayReady, matchesBoundSession, sessionTitle } from './state.js';
+import { gatewayReady, hasRemoteWorkspaceAccess, isRemoteHost, matchesBoundSession, sessionTitle } from './state.js';
 
 // /api/catalog returns one independent cursor per host. R3 allows up to
 // 256 entries per host. Never synthesize a cursor from a visible row count.
@@ -31,11 +31,12 @@ function authorized(data, status) {
   if (agents && Object.entries(data.hosts).some(([host, info]) =>
     info.hostRef && agents[host]?.hostRef !== info.hostRef)) return false;
   const directories = status?.connections?.directories;
-  if (!directories) return true;
-  const visible = new Map(directories.filter(item => !item.offline).map(item => [item.id, item.path]));
-  return data.workspaces.every(row => visible.has(row.workspaceId) &&
-    (!row.path || !visible.get(row.workspaceId) || visible.get(row.workspaceId) === row.path)) &&
-    data.sessions.every(row => visible.has(row.workspaceId));
+  const visible = new Map(directories?.filter(item => !item.offline).map(item => [item.id, item.path]));
+  const allowed = row => isRemoteHost(row.host)
+    ? hasRemoteWorkspaceAccess(row, status, {allowOffline:true})
+    : !directories || (visible.has(row.workspaceId) &&
+      (!row.path || !visible.get(row.workspaceId) || visible.get(row.workspaceId) === row.path));
+  return data.workspaces.every(allowed) && data.sessions.every(allowed);
 }
 
 // A temporary binding is repeated on every page until the host persists it.

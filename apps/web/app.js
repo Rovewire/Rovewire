@@ -1398,6 +1398,7 @@ const settingsActions = {
 };
 const settingsView = createSettingsView(settingsRoot, {
   ...settingsActions,
+  onPairing: input => transport.pairing(input),
   connectionView,
   onBack: options => workbench.backSettings(options),
   onSettingsNavigate: () => workbench.onSettingsNavigate(),
@@ -1791,7 +1792,7 @@ const events = transport.connectEvents({
       renderAll();
     } else if (type === 'status.changed') {
       checkAccess(recovery.observeAccess(msg));
-      void recovery.check().then(()=>{ if (msg.connections && store.bindingReady) return fetchCatalog(); });
+      void recovery.check().then(()=>{ if ((msg.connections || msg.lan) && store.bindingReady) return fetchCatalog(); });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
       liveRefresh.request();
     }

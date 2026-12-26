@@ -87,6 +87,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
   return {
     subscribe,
     get sessionReady() { return sessionReady(); },
+    pairing(input) { return manage('/api/pairing', input); },
     connections(action,id) { return manage('/api/connections',{action,id}); },
     pickWorkspace(agent) { return manage('/api/agents/'+encodeURIComponent(agent)+'/pick-workspace'); },
     shutdown() { return manage('/api/shutdown'); },

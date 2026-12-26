@@ -29,7 +29,8 @@ async function reference(dir, integration) {
   const files = new Map();
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
-    'paths','request-validation','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+    'lan-channel','lan-desktop','lan-discovery','lan-host','lan-index','lan-pairing','lan-trust','lan-wire',
+    'paths','request-validation','service','session-api','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
   add('service/mode-requests.json');
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{
@@ -53,6 +54,7 @@ async function reference(dir, integration) {
   }
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
   files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
+  files.set('licenses/qrcodegen-MIT.txt',readFileSync(join(root,'LICENSES/qrcodegen-MIT.txt')));
   const catalog = JSON.parse(readFileSync(join(dir, 'service/catalog.json')));
   checkAdapterPairing({lock: adapter, catalog});
   const ids = bundledAgentIds(catalog.adapters);

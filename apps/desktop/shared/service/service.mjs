@@ -1,4 +1,8 @@
-import { deliver, grantAttachments, saveCopy } from './files.mjs';
+import { deliver, grantAttachments, readDelivery, saveCopy } from './files.mjs';
+import { LanDesktop } from './lan-desktop.mjs';
+import { remoteId } from './lan-index.mjs';
+import { lanError } from './lan-trust.mjs';
+import { sessionAction, sessionRead } from './session-api.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { createGatewayScheduler } from './gateway-scheduler.mjs';
@@ -20,7 +24,7 @@ import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
 const claudeEnvironment = takeClaudeEnvironment();
-let manager, owner, promotion, desktop, verifyHost, originUrl, starting;
+let manager, owner, promotion, desktop, verifyHost, originUrl, starting, lan;
 const names = Object.keys(labels);
 const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: {state:'starting', protocol_revision:3}, model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
@@ -49,6 +53,7 @@ function gatewayError(error) {
   state.startupFailed = true;
   state.gateway = {state:'error', protocol_revision:3, error:code(error)};
   log('gateway', state.gateway.error);
+  lan?.publish();
   hub.broadcast('status');
 }
 
@@ -92,6 +97,25 @@ const hub = new SessionHub({
 const workspaceAccess = createWorkspaceAccess({
   hub, refs, state, mounts, managed: () => manager, serviceRoot: root,
 });
+
+function startLan(options) {
+  try {
+    lan = new LanDesktop({
+      root, gateway, hub, mounts, workspaceAccess, scheduler, ...options,
+      deliver:(meta,bytes)=>deliver(fileLink(transport),meta,bytes),
+      readFile:id=>readDelivery(fileLink(transport),id),
+      exchange:(input,verify)=>{
+        if (!validRequest?.(input)) throw lanError('invalid_request');
+        const {method,revision,...request} = input;
+        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request); },input.body);
+      },
+    });
+    lan.pairing.start();
+  } catch {
+    // A damaged identity must not disable access to the local workbench.
+    state.lan = {error:'invalid_identity'};
+  }
+}
 
 function reachable(port) {
   return new Promise((resolve) => {
@@ -239,6 +263,7 @@ async function start(prepared) {
   if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
   state.gateway = {state:'ready', protocol_revision:3};
   state.ready = true;
+  lan?.publish();
   hub.broadcast('status');
   log('gateway ready', 'agents', hosts.length);
 }
@@ -273,6 +298,7 @@ function publishConnections(refresh=false) {
     }
   }
   if (!state.ready) return;
+  if (refresh) lan?.publish();
   for (const client of hub.clients.values()) hub.event(client,'connections.changed',state.connections);
   if (refresh) hub.broadcast('status');
 }
@@ -311,6 +337,7 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
+  lan?.stop();
   scheduler.close();
   state.ready = false;
   hub.close();
@@ -391,7 +418,8 @@ const web = http.createServer(async (req, res) => {
       Connection: 'keep-alive',
     });
     res.flushHeaders?.();
-    hub.addSseClient(res);
+    const id = hub.addSseClient(res);
+    if (id) res.once('close',()=>lan?.closeClient(id));
     const keepalive = setInterval(() => {
       try { if (!res.write(': ping\n\n')) res.destroy(); } catch { clearInterval(keepalive); }
     }, 20000);
@@ -411,6 +439,13 @@ const web = http.createServer(async (req, res) => {
       await readJsonBody(req);
       res.once('finish', () => void stop());
       return sendJson(res, 202, {status:'stopping'});
+    }
+    if (req.method === 'POST' && pathname === '/api/pairing') {
+      const id = req.headers['x-rovewire-client'];
+      const input = await readJsonBody(req);
+      if (!lan) throw lanError('invalid_identity');
+      if (!hub.clients.get(id)?.res || typeof input?.action !== 'string') throw lanError('grant_denied');
+      return sendJson(res,200,await lan.pairing.action(input,id));
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
     const pick = /^\/api\/agents\/([a-z-]+)\/pick-workspace$/.exec(pathname);
@@ -445,7 +480,9 @@ const web = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'POST' && pathname === '/api/subscriptions') {
-      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
+      const id = req.headers['x-rovewire-client'], body = await readJsonBody(req);
+      if (lan) await lan.subscribe(id,body);
+      else hub.subscribe(id,body);
       return sendJson(res,200,{status:'ok'});
     }
     // Subscription watchers and service lifecycle work outlive the HTTP request.
@@ -469,18 +506,21 @@ const web = http.createServer(async (req, res) => {
   }
 
   async function sessionRequest() {
+    const client = req.headers['x-rovewire-client'];
     if (req.method === 'GET' && pathname === '/api/catalog') {
-      const data = await hub.catalog({
+      const query = {
         hostFilter: url.searchParams.get('host') || '',
         workspaceFilter: url.searchParams.get('workspace') || '',
         query: url.searchParams.get('q') || '',
         page: url.searchParams.get('page') || '',
         limit: Number(url.searchParams.get('limit') || 50),
-      });
+      };
+      const read = input => hub.catalog(input);
+      const data = await (lan ? lan.catalog(query,read) : read(query));
       if (manager) {
         // A catalog requested before a revoke or switch may arrive after it.
-        const visible = row => refs[row.host] === row.hostRef &&
-          mounts[row.host]?.some(m => m.id === row.workspaceId);
+        const visible = row => row.deviceId || (refs[row.host] === row.hostRef &&
+          mounts[row.host]?.some(m => m.id === row.workspaceId));
         data.workspaces = data.workspaces.filter(visible);
         data.sessions = data.sessions.filter(visible);
         for (const info of Object.values(data.hosts)) {
@@ -488,6 +528,7 @@ const web = http.createServer(async (req, res) => {
         }
       }
       for (const w of data.workspaces) {
+        if (w.deviceId) continue;
         const mount = mounts[w.host]?.find(m=>m.id===w.workspaceId);
         if(mount) Object.assign(w,{path:mount.root,groupId:mount.group,...(manager&&{label:mount.root.split(/[\\/]/).pop()})});
         if (workspaceAccess.canBrowse(w)) w.canBrowseFiles = true;
@@ -500,6 +541,10 @@ const web = http.createServer(async (req, res) => {
       const x = await readJsonBody(req, 1048576);
       const {method, revision, ...request} = x;
       try {
+        if (lan && remoteId(x.target?.binding_id)) {
+          const data = await lan.request('exchange',x.target.binding_id,x,client);
+          return sendJson(res,200,{status:'ok',body:{method,data}});
+        }
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
         const requireTarget = () => {
           manager?.requireWorkspace(x.target);
@@ -533,11 +578,13 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/sessions/create') {
       const body = await readJsonBody(req);
+      if (lan && remoteId(body.host)) return sendJson(res,200,await lan.request('create',null,body,client));
       return sendJson(res, 200, { status: 'ok', session: await hub.createSession(body) });
     }
 
     if (req.method === 'POST' && pathname === '/api/sessions/bind') {
       const body = await readJsonBody(req);
+      if (lan && remoteId(body.host)) return sendJson(res,200,await lan.request('bind',null,body,client));
       return sendJson(res, 200, { status: 'ok', session: await hub.bindSession(body) });
     }
 
@@ -545,12 +592,14 @@ const web = http.createServer(async (req, res) => {
     if (match) {
       const sessionKey = decodeURIComponent(match[1]);
       const op = match[2];
+      const remote = lan && remoteId(sessionKey);
 
       if (req.method === 'POST' && op === 'workspace') {
         const controller = new AbortController();
         res.once('close', () => controller.abort());
         try {
           const body = await readJsonBody(req, 16384);
+          if (remote) return sendJson(res,200,await lan.request(op,sessionKey,body,client));
           const result = await workspaceAccess.request({
             key: sessionKey, clientId: req.headers['x-rovewire-client'], body,
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
@@ -566,35 +615,19 @@ const web = http.createServer(async (req, res) => {
         }
       }
 
-      if (req.method === 'GET' && op === 'snapshot') {
-        const session = await hub.readSnapshot(sessionKey, req.headers['x-rovewire-client']);
-        return sendJson(res, 200, {status:'ok',session});
-      }
-      if (req.method === 'GET' && op === 'history') {
-        const result = await hub.historyOlder(sessionKey, {
-          before: url.searchParams.get('before') || '',
-          through: url.searchParams.get('through') || '',
-        });
-        return sendJson(res, 200, { status: 'ok', ...result });
-      }
-      if (req.method === 'GET' && op === 'candidates') {
-        const result = await hub.inputCandidates(sessionKey, {
-          kind: url.searchParams.get('kind') || 'file',
-          query: url.searchParams.get('query') || '',
-        });
-        return sendJson(res, 200, result);
+      if (req.method === 'GET' && ['snapshot','history','candidates'].includes(op)) {
+        const param = name=>url.searchParams.get(name) || '';
+        const query = op === 'history' ? {before:param('before'),through:param('through')} :
+          op === 'candidates' ? {kind:param('kind') || 'file',query:param('query')} : {};
+        const result = remote ? await lan.request(op,sessionKey,query,client)
+          : await sessionRead(hub,sessionKey,op,query,client);
+        return sendJson(res,200,result);
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
-        if (op === 'fork') return sendJson(res, 200, { status: 'ok', session: await hub.forkSession(sessionKey, body) });
-        if (['models', 'permissions', 'modes', 'changes', 'pending', 'release', 'resume', 'reasoning',
-          'rename', 'archive', 'compact'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
-        if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
-        if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));
-        if (op === 'cancel') return sendJson(res, 200, await hub.cancelTurn(sessionKey, body));
-        if (op === 'queue') return sendJson(res, 200, await hub.updateQueue(sessionKey, body));
-        if (op === 'respond') return sendJson(res, 200, await hub.respondInteraction(sessionKey, body));
-        if (op === 'command') return sendJson(res, 200, await hub.invokeCommand(sessionKey, body));
+        const result = remote ? await lan.request(op,sessionKey,body,client)
+          : await sessionAction(hub,sessionKey,op,body);
+        return sendJson(res,200,result);
       }
     }
 
@@ -644,6 +677,7 @@ const server = net.createServer((socket) => {
 export async function serve(options = {}) {
   ({desktop, verifyHost} = options);
   loadAssets();
+  startLan(options.lan);
   try {
     if (options.control) {
       server.listen(options.control);
