@@ -289,28 +289,103 @@ test('a row inserted ahead of the selection can push it one page beyond the prev
   assert.equal(store.catalog.hosts.codex.next, 'codex/50');
 });
 
-test('an expired or repeated token offers a fresh catalog read instead of retrying the same request', async t => {
-  const { root } = useFakeDom(t);
-  const { pages, store, transport, page, more } = fixture();
-  let reloads = 0;
-  const sidebar = createSidebarView(root, { onRefresh: () => reloads++ });
+test('an expired, repeated or missing cursor rebuilds only the requested host and depth', async () => {
+  for (const reason of ['stale_cursor', 'cursor_expired', 'repeated', 'missing']) {
+    const { store, transport, page, more, commits } = fixture(['pi', 'codex']);
+    const calls = [];
+    const other = store.catalog.hosts.codex;
+    transport.getCatalog = async request => {
+      calls.push([request.host, request.page, request.limit]);
+      const data = page(request);
+      if (request.page) {
+        if (reason === 'stale_cursor') return { hosts: { pi: { state: 'error', code: reason } } };
+        if (reason === 'cursor_expired') throw Object.assign(Error('stale'), { code: reason });
+        data.hosts.pi.next = reason === 'repeated' ? request.page : undefined;
+      } else data.sessions[0].nativeHandle = 'inserted';
+      return data;
+    };
+    await more();
+    assert.deepEqual(calls, [['pi', 'pi/50', 50], ['pi', undefined, 100]]);
+    assert.equal(commits.length, 1);
+    assert.equal(store.catalogPages.size, 0);
+    assert.equal(store.catalog.hosts.codex, other);
+    assert.equal(store.catalog.hosts.pi.next, 'pi/100');
+    const rows = store.catalog.sessions.filter(row => row.host === 'pi');
+    assert.equal(rows.length, 100);
+    assert.equal(rows[0].nativeHandle, 'inserted');
+    assert.ok(!rows.some(row => row.nativeHandle === 'n0'));
+  }
+});
+
+test('a failed recovery does not loop or ask the host for an expired cursor again', async () => {
+  const { store, transport, page, more } = fixture();
+  const before = store.catalog;
+  const requested = [];
   transport.getCatalog = async request => {
-    const data = page(request);
-    data.hosts.pi.next = request.page;
-    return data;
+    requested.push(request.page);
+    return { hosts: { pi: { state: 'error', code: 'stale_cursor' } } };
   };
   await more();
-  sidebar.render(store);
-  assert.equal(store.catalogPages.get('pi'), 'expired');
-  assert.equal(store.catalog.sessions.length, 50);
-  const retry = root.querySelector('.sidebar-more-btn');
-  assert.match(retry.textContent, /重新加载/);
-  retry.click();
-  assert.equal(reloads, 1);
-  transport.getCatalog = async request => page(request);
-  await pages.refresh();
+  assert.deepEqual(requested, ['pi/50', undefined]);
+  assert.equal(store.catalog, before);
+  assert.equal(store.catalogPages.get('pi'), 'error');
+  transport.getCatalog = async request => {
+    requested.push(request.page);
+    return page(request);
+  };
+  await more();
+  assert.deepEqual(requested, ['pi/50', undefined, undefined]);
   assert.equal(store.catalogPages.size, 0);
-  assert.equal(store.catalog.sessions.length, 50);
+  assert.equal(store.catalog.sessions.length, 100);
+});
+
+test('a concurrent host append survives recovery and a revoked scope rejects the late page', async () => {
+  for (const revoke of [false, true]) {
+    const { store, pages, transport, page, more } = fixture(['pi', 'codex']);
+    const gate = pending();
+    const started = pending();
+    transport.getCatalog = async request => {
+      if (request.host === 'codex') return page(request);
+      if (request.page) throw Error('stale_cursor');
+      started.resolve(request);
+      return gate.result;
+    };
+    const loading = more();
+    const request = await started.result;
+    await more('codex');
+    if (revoke) pages.checkAccess({ ...store.status, connections: { directories: [] } });
+    gate.resolve(page(request));
+    await loading;
+    if (revoke) {
+      assert.ok(request.signal.aborted);
+      assert.equal(store.catalog, null);
+    } else {
+      assert.equal(store.catalog.hosts.pi.next, 'pi/100');
+      assert.equal(store.catalog.hosts.codex.next, 'codex/100');
+      assert.equal(store.catalog.sessions.length, 200);
+    }
+    assert.equal(store.catalogPages.size, 0);
+  }
+});
+
+test('deep automatic catalog reads recover once with bounded fresh page sizes', async () => {
+  const { pages, store, transport, page, commits } = fixture();
+  store.catalog = page({ limit: 350 });
+  const requested = [];
+  transport.getCatalog = async request => {
+    requested.push([request.host, request.page, request.limit]);
+    if (requested.length === 2) throw Error('stale_cursor');
+    const data = page(request);
+    if (requested.length === 3) data.sessions[0].title = '更新后的标题';
+    return data;
+  };
+  await pages.refresh();
+  assert.deepEqual(requested, [[undefined, undefined, 256], ['pi', 'pi/256', 94],
+    ['pi', undefined, 256], ['pi', 'pi/256', 94]]);
+  assert.equal(commits.length, 1);
+  assert.equal(store.catalog.sessions[0].title, '更新后的标题');
+  assert.equal(store.catalog.sessions.length, 350);
+  assert.equal(store.catalogPages.size, 0);
 });
 
 test('a failed refresh keeps only authorized data and a service replacement cancels an outstanding read', async () => {
@@ -340,4 +415,17 @@ test('a denied host page clears the previous grant even if refreshing the direct
   assert.equal(store.catalog, null);
   assert.equal(store.catalogError, true);
   assert.equal(store.catalogPages.size, 0);
+});
+
+test('a late transient refresh failure preserves previously verified slices', async () => {
+  const { pages, store, transport, page } = fixture();
+  store.catalog = page({ limit: 600 });
+  transport.getCatalog = async request => {
+    if (request.page === 'pi/512') throw Error('backpressure');
+    return page(request);
+  };
+  await pages.refresh();
+  assert.equal(store.catalog.sessions.length, 512);
+  assert.equal(store.catalog.hosts.pi.next, 'pi/512');
+  assert.equal(store.catalogPages.get('pi'), 'error');
 });

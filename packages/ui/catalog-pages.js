@@ -20,9 +20,9 @@ function scope(data, host) {
 }
 
 function pageFailure(error) {
-  const code = error.code || error.message;
-  if (code === 'scope_changed' || code === 'grant_denied') return 'revoked';
-  return code === 'stale_cursor' ? 'expired' : 'error';
+  const code = error?.code || error?.message;
+  if (code === 'scope_changed' || code === 'grant_denied' || code === 'revoked') return 'revoked';
+  return code === 'stale_cursor' || code === 'cursor_expired' ? 'expired' : 'error';
 }
 
 function authorized(data, status) {
@@ -39,9 +39,10 @@ function authorized(data, status) {
 
 // A temporary binding is repeated on every page until the host persists it.
 // If it acquires a native handle mid-page, replace the temporary row in place.
-function append(data, slices, host) {
+function append(data, host, { slices, reset }) {
+  if (!slices.length) return data;
   const info = slices.at(-1).hosts[host];
-  const sessions = [...data.sessions];
+  const sessions = reset ? data.sessions.filter(row => row.host !== host) : [...data.sessions];
   const positions = new Map();
   const identities = row => [row.nativeHandle && ['native', row.nativeHandle], row.boundKey && ['bound', row.boundKey]]
     .filter(Boolean).map(id => JSON.stringify([row.workspaceId, ...id]));
@@ -62,6 +63,8 @@ function append(data, slices, host) {
 export function createCatalogPages({ store, transport, commit, render }) {
   let controller = new AbortController();
   const pages = store.catalogPages = new Map();
+  // Never send a known expired token again, even if the recovery read fails.
+  const expired = new WeakSet();
 
   function invalidate() {
     controller.abort();
@@ -88,9 +91,9 @@ export function createCatalogPages({ store, transport, commit, render }) {
     render();
   }
 
-  async function readPage(data, host, limit, signal) {
-    const prior = data.hosts[host];
-    const next = await transport.getCatalog({ host, page: prior.next, limit, signal });
+  async function readPage(data, host, limit, signal, restart = false) {
+    const page = restart ? undefined : data.hosts[host].next;
+    const next = await transport.getCatalog({ host, page, limit, signal });
     signal.throwIfAborted();
     const info = next.hosts[host];
     if (info?.state !== 'ready') throw Error(info?.code || 'host_unavailable');
@@ -98,8 +101,59 @@ export function createCatalogPages({ store, transport, commit, render }) {
         next.sessions.some(row => row.host !== host || row.hostRef !== info.hostRef)) {
       throw Error('scope_changed');
     }
-    if (info.hasMore && (!info.next || info.next === prior.next || !count(next, host))) throw Error('stale_cursor');
+    if (info.hasMore && (!info.next || info.next === page || !count(next, host))) throw Error('stale_cursor');
     return next;
+  }
+
+  // A list can change between pages. Rebuild only this host, up to the
+  // requested depth. Never mix slices from before and after a cursor reset.
+  async function readDepth(data, host, wanted, signal, active, restart = false) {
+    const limit = n => Math.min(Math.max(pageSize, n), maxLimit);
+    const slices = [];
+    const seen = new Set();
+    let cursor = data;
+    if (restart) {
+      cursor = await readPage(data, host, limit(wanted), signal, true);
+      slices.push(cursor);
+    }
+    let remaining = wanted - count(cursor, host);
+    // An insertion can push the selection just past the previous boundary.
+    let seek = active && !containsSession(cursor, active);
+    while ((remaining > 0 || seek) && cursor.hosts[host].hasMore) {
+      const token = cursor.hosts[host].next;
+      if (!token || seen.has(token)) throw Error('stale_cursor');
+      seen.add(token);
+      try {
+        cursor = await readPage(cursor, host, limit(remaining), signal);
+      } catch (error) {
+        // Keep verified slices on refresh. Failed cursor resets leave the
+        // prior host untouched until all replacement pages are available.
+        if (signal.aborted || restart || pageFailure(error) !== 'error') throw error;
+        pages.set(host, 'error');
+        break;
+      }
+      slices.push(cursor);
+      seek = seek && remaining > 0 && !containsSession(cursor, active);
+      remaining -= count(cursor, host);
+    }
+    return slices;
+  }
+
+  async function load(data, host, signal, wanted, active) {
+    const info = data.hosts[host];
+    if (!expired.has(info)) {
+      try {
+        const slices = wanted === undefined ? [await readPage(data, host, pageSize, signal)]
+          : await readDepth(data, host, wanted, signal, active);
+        return { slices, reset: false };
+      } catch (error) {
+        if (signal.aborted || pageFailure(error) !== 'expired') throw error;
+        expired.add(info);
+      }
+    }
+    const depth = wanted ?? count(data, host) + pageSize;
+    const slices = await readDepth(data, host, depth, signal, active, true);
+    return { slices, reset: true };
   }
 
   async function refresh() {
@@ -122,32 +176,17 @@ export function createCatalogPages({ store, transport, commit, render }) {
       // Publish once, so a first-page render cannot clamp a deep scroll anchor.
       for (const [host, wanted] of depth) {
         if (!data.hosts[host]?.hasMore || scope(data, host) !== scope(before, host)) continue;
-        let remaining = wanted - count(data, host);
         const active = store.sessions.get(store.activeKey);
-        // A newly inserted row may push the selected session just past the
-        // prior boundary. Probe one additional page, never the entire history.
-        let seek = active?.host === host && containsSession(before, active) && !containsSession(data, active);
-        const seen = new Set();
-        const slices = [];
-        let cursor = data;
-        while ((remaining > 0 || seek) && cursor.hosts[host].hasMore) {
-          const token = cursor.hosts[host].next;
-          try {
-            if (!token || seen.has(token)) throw Error('stale_cursor');
-            seen.add(token);
-            cursor = await readPage(cursor, host, Math.min(Math.max(pageSize, remaining), maxLimit), signal);
-            if (signal.aborted) return;
-            slices.push(cursor);
-            seek = seek && remaining > 0 && !containsSession(cursor, active);
-            remaining -= count(cursor, host);
-          } catch (error) {
-            if (signal.aborted) return;
-            if (pageFailure(error) === 'revoked') throw error;
-            pages.set(host, pageFailure(error));
-            break;
-          }
+        const seek = active?.host === host && containsSession(before, active) ? active : null;
+        try {
+          const result = await load(data, host, signal, wanted, seek);
+          if (signal.aborted) return;
+          data = append(data, host, result);
+        } catch (error) {
+          if (signal.aborted) return;
+          if (pageFailure(error) === 'revoked') throw error;
+          pages.set(host, 'error');
         }
-        if (slices.length) data = append(data, slices, host);
       }
       store.catalogRefreshing = false;
       commit(data);
@@ -164,17 +203,17 @@ export function createCatalogPages({ store, transport, commit, render }) {
     checkAccess(store.status);
     const data = store.catalog;
     const info = data?.hosts?.[host];
-    if (!store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing || pages.get(host) === 'expired' ||
+    if (!store.sseConnected || !gatewayReady(store.status) || store.catalogRefreshing ||
         info?.state !== 'ready' || !info.hasMore || !token || token !== info.next || pages.get(host) === 'loading') return;
     const { signal } = controller;
     pages.set(host, 'loading');
     render();
     try {
-      const next = await readPage(data, host, pageSize, signal);
+      const result = await load(data, host, signal);
       if (signal.aborted || store.catalog?.hosts[host] !== info) return;
       pages.delete(host);
       // Other hosts can finish in either order. Merge into the current view.
-      commit(append(store.catalog, [next], host));
+      commit(append(store.catalog, host, result));
     } catch (error) {
       if (signal.aborted) return;
       if (pageFailure(error) === 'revoked') {
@@ -182,7 +221,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
         render();
         return refresh();
       }
-      pages.set(host, pageFailure(error));
+      pages.set(host, 'error');
       render();
     }
   }

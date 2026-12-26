@@ -335,7 +335,7 @@ test('first run offers available setup actions and restores controls when sessio
   start.click();
   delete store.status.connections;
   sidebar.render(store);
-  assert.match(root.querySelector('.sidebar-empty').textContent, /刷新目录/);
+  assert.match(root.querySelector('.sidebar-empty').textContent, /连接 Agent/);
   assert.equal(start.getAttribute('aria-controls'), 'diagnostics-root');
   start.click();
   refresh.click();

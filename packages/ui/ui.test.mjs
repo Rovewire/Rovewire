@@ -104,10 +104,17 @@ function recoveryFixture(mode = 'continue', readLink) {
 
 test('manual open retries keep their bind receipt, while fresh selections and recovery start new requests', async t => {
   const { store, original, catalog } = recoveryFixture();
+  store.sseConnected = true;
   store.catalog = { ...catalog, workspaces: [{ ...original, canRead: true, canContinue: true }] };
   const transport = createHttpTransport();
   const requests = [];
+  let reads = 0;
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.startsWith('/api/catalog?')) {
+      assert.equal(options.method, 'GET');
+      reads++;
+      return Response.json(store.catalog);
+    }
     assert.equal(path, '/api/sessions/bind');
     requests.push(JSON.parse(options.body));
     if (requests.length === 1) return Response.json({ code: 'outcome_unknown', effect: 'unknown' }, { status: 409 });
@@ -115,6 +122,7 @@ test('manual open retries keep their bind receipt, while fresh selections and re
   });
   const open = createCatalogOpen(store, transport, original);
   await assert.rejects(open(), { code: 'outcome_unknown' });
+  assert.equal(reads, 1);
   assert.equal(requests.length, 1);
   assert.deepEqual((await open()).session, original);
   await createCatalogOpen(store, transport, original)();
@@ -122,6 +130,7 @@ test('manual open retries keep their bind receipt, while fresh selections and re
   assert.deepEqual(requests[0], requests[1]);
   assert.ok(requests.every(r => r.requestId));
   assert.equal(new Set(requests.map(r => r.requestId)).size, 3);
+  assert.equal(reads, 1);
 });
 
 test('an open retry cannot follow a changed grant, catalog entry or service instance', async () => {
@@ -2208,19 +2217,19 @@ test('conversation view renders the external-locked banner, keeps the draft, and
   assert.deepEqual(calls, ['retry', 'fork']);
 });
 
-test('an uncertain session change offers a catalog read, distinct from retrying an open', t => {
+test('an uncertain session change offers navigation, distinct from retrying an open', t => {
   const { root } = useFakeDom(t);
   const store = roomyStore(roomySession());
   const view = createConversationView(root, {});
   const calls = [];
-  for (const [key, label] of [['refresh', '刷新列表'], ['retry', '重试']]) {
+  for (const [key, label] of [['viewSessions', '查看会话'], ['retry', '重试']]) {
     store.notice = { kind: 'warn', text: '尚未确认', [key]: () => calls.push(key) };
     view.render(store);
     const action = root.querySelector('.composer-notice button');
     assert.equal(action.textContent, label);
     action.click();
   }
-  assert.deepEqual(calls, ['refresh', 'retry']);
+  assert.deepEqual(calls, ['viewSessions', 'retry']);
 });
 
 test('external_unknown renders as sendable, has no occupied banner, and shows the fork origin', async t => {

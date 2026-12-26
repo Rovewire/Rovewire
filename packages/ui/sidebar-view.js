@@ -738,11 +738,11 @@ export function createSidebarView(rootEl, callbacks) {
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
       if (hostFilter && hostFilter !== host) continue;
       const state = store.catalogPages?.get(host);
-      const refresh = info?.state === 'error' || state === 'expired';
+      const refresh = info?.state === 'error';
       if (!refresh && (!info?.hasMore || !info.next)) continue;
       const disabled = Boolean(blocked || state === 'loading');
       const label = hostLabel(host, store.status);
-      const text = refresh ? '重新加载 ' + label + ' 目录'
+      const text = refresh ? '重试加载 ' + label + ' 会话'
         : state === 'error' ? '加载失败，重试 ' + label
         : state === 'loading' ? '正在加载 ' + label + ' 会话…' : '加载更多 ' + label + ' 会话';
       buttons.push(el('button', {

@@ -207,24 +207,28 @@ function fetchCatalog() {
   return store.bindingReady ? catalogPages.refresh() : recovery.check();
 }
 
-// The service might already have created the session. The only follow-up
-// offered here is a catalog read, never a second create or fork.
+// A lost response can hide a successful write. Refresh only the catalog and
+// let the user choose the right conversation, never guess from a new title.
 function uncertainSessionChange(host, text) {
-  const warning = { kind: 'warn', text, refresh: async () => {
-    if (store.notice !== warning) return;
-    const pending = { kind: 'info', text: '正在刷新会话列表…' };
-    store.notice = pending;
+  const warning = store.notice = { kind: 'warn', text };
+  const instance = store.status?.instance;
+  const generation = store.selectionGen;
+  const before = store.catalog;
+  const current = () => store.notice === warning && instance === store.status?.instance &&
+    generation === store.selectionGen && store.bindingReady && store.sseConnected;
+  if (!current()) return;
+  void catalogPages.refresh().then(() => {
+    if (!current() || store.catalogError || store.catalog === before || store.catalog?.hosts?.[host]?.state !== 'ready') return;
+    warning.viewSessions = () => {
+      if (current() && !store.settingsOpen) workbench.revealList();
+    };
     renderAll();
-    const before = store.catalog;
-    if (store.sseConnected) await fetchCatalog();
-    if (store.notice !== pending) return;
-    const ready = store.catalog !== before && !store.catalogError && store.catalog?.hosts?.[host]?.state === 'ready';
-    if (!ready) warning.text = text + ' 列表刷新失败。';
-    store.notice = ready ? null : warning;
-    renderAll();
-    if (ready && !store.settingsOpen) workbench.revealList();
-  } };
-  return warning;
+  });
+}
+
+function ambiguousWrite(error) {
+  return error.effect !== 'none' && (!error.code || error.effect === 'unknown' ||
+    ['outcome_unknown', 'http_error', 'timeout'].includes(error.code));
 }
 
 async function loadSessionModels(sessionKey, force = false, page = null) {
@@ -479,22 +483,26 @@ function activateSession(session, view = 'conversation', push = false, tab) {
   if (!retainsAccess(session, store.status)) throw Error('工作区访问权限已变化，请重新打开会话。');
   liveRefresh.reset();
   installSnapshot(session);
-  closeTriggerMenu();
+  const keepEditor = !push && store.activeKey === session.key;
+  if (!keepEditor) closeTriggerMenu();
   store.activeKey = session.key;
   if (push) store.mainTab = 'chat';
   store.narrowView = view;
-  store.claimedCommand = null;
+  if (!keepEditor) store.claimedCommand = null;
   store.sendPopoverOpen = false;
   store.modelPopoverOpen = false;
   store.permissionsPopoverOpen = false;
   store.pendingModelConfirm = null;
   store.effortModel = null;
   store.queueConfirm = null;
-  store.newSessionDialogOpen = false;
-  store.filterPopoverOpen = false;
+  if (push) {
+    store.newSessionDialogOpen = false;
+    store.filterPopoverOpen = false;
+  }
   store.saveActivePointer(session);
   renderAll();
-  if (!push && store.mainTab !== 'chat' && document.activeElement === document.body) {
+  if (!push && store.mainTab !== 'chat' && !store.settingsOpen && !store.newSessionDialogOpen &&
+      !store.filterPopoverOpen && (!workbench.compact || view === 'conversation') && document.activeElement === document.body) {
     conversationRoot.querySelector('.conversation-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
   }
   void updateSessionLink(session, push, tab);
@@ -535,7 +543,7 @@ async function selectSession(host, action, request, tab) {
     // The previously active session may have finished while its refresh was suspended.
     if (store.activeKey) liveRefresh.request();
     const timedOut = controller?.signal.aborted || err.code === 'timeout';
-    const unknown = timedOut || err.code === 'outcome_unknown' || err.effect === 'unknown';
+    const unknown = timedOut || ambiguousWrite(err);
     if (opening && unknown) {
       store.notice = {
         kind: 'warn',
@@ -545,9 +553,9 @@ async function selectSession(host, action, request, tab) {
         },
       };
     } else if (unknown) {
-      store.notice = uncertainSessionChange(host, '新建结果尚未确认，请先核对列表。');
+      uncertainSessionChange(host, '暂时无法确认新会话是否已创建。');
     } else {
-      store.notice = { kind: 'error', text: action + '会话失败：' + err.message };
+      store.notice = { kind: 'error', text: hostProblem(err.code, err.message) };
     }
     renderAll();
   } finally {
@@ -560,24 +568,29 @@ async function updateWorkspaces(input) {
   if (store.status?.connections || store.updatingWorkspaces || store.selectingSession) return;
   store.updatingWorkspaces = true;
   const host = input.host;
+  const instance = store.status?.instance;
   store.workspaceNotice = { host, kind: 'info', text: '正在保存工作区设置…' };
   renderAll();
   try {
     const result = await transport.updateWorkspaces(input);
+    if (instance !== store.status?.instance) return;
     if (typeof result?.deferred !== 'boolean') throw new Error('Missing workspace receipt');
-    if (!result.deferred) await fetchCatalog();
+    if (!result.deferred && store.bindingReady) await catalogPages.refresh();
+    if (instance !== store.status?.instance) return;
     if (input.path && !result.deferred && !store.catalogError) {
       const key = addedWorkspaceKey(input.path, store.catalog?.workspaces);
       if (key) store.newWorkspaceKey = key;
     }
     const text = result.deferred ? '已保存，下次启动工作台时应用。'
-      : store.catalogError ? '设置已保存，目录刷新失败，请重试。'
+      : store.catalogError ? '设置已保存，工作区暂时无法显示。'
       : input.path ? '工作目录已更新。' : '历史导入范围已更新。';
     store.workspaceNotice = { host, kind: 'info', text, saved: true };
   } catch (error) {
+    if (instance !== store.status?.instance) return;
+    if (ambiguousWrite(error) && store.bindingReady && store.sseConnected) await catalogPages.refresh();
+    if (instance !== store.status?.instance) return;
     const text = error.code === 'session_busy' ? '工作台正忙，请稍后重试。'
-      : error.code === 'workspace_unavailable' ? '无法应用设置，请检查目录和接入状态。'
-      : '保存结果尚未确认，请先刷新工作目录。';
+      : ambiguousWrite(error) ? '暂时无法确认设置是否已保存。' : hostProblem(error.code, error.message);
     store.workspaceNotice = { host, kind: 'error', text };
   } finally {
     store.updatingWorkspaces = false;
@@ -836,10 +849,10 @@ async function handleForkSession() {
     return forked;
   } catch (err) {
     if (store.activeKey === sourceKey && store.selectionGen === generation) {
-      if (err?.code === 'outcome_unknown' || err?.effect === 'unknown' || err?.code === 'timeout') {
-        store.notice = uncertainSessionChange(source.host, '分叉结果尚未确认。草稿仍在原会话。');
+      if (ambiguousWrite(err)) {
+        uncertainSessionChange(source.host, '暂时无法确认是否已分叉。草稿仍在原会话。');
       } else {
-        setNotice('error', `分叉失败：${err?.message || err?.code || '请稍后重试'}（草稿已保留，原会话未改动）`);
+        setNotice('error', hostProblem(err.code, err.message) + '草稿仍在原会话。');
       }
     }
     return null;
@@ -876,8 +889,8 @@ async function readOlderHistory(session, request) {
     const res = await transport.getHistoryOlder(key, request);
     const active = current();
     if (!active) return;
-    if (res.cut != null && res.cut !== request.through) throw Error('历史范围已变化，请重新同步');
-    if (res.hasMore && (!res.next || res.next === request.before)) throw Error('历史游标未更新');
+    if (res.cut != null && res.cut !== request.through) throw Object.assign(Error(), { code: 'stale_cursor' });
+    if (res.hasMore && (!res.next || res.next === request.before)) throw Object.assign(Error(), { code: 'stale_cursor' });
     const existingCursors = new Set(active.rows.map(r => r.cursor));
     const older = (res.rows || []).filter((r) => !existingCursors.has(r.cursor));
     active.rows = older.concat(active.rows);
@@ -886,6 +899,12 @@ async function readOlderHistory(session, request) {
     active.next = res.next;
     return true;
   } catch (err) {
+    if (!current()) return;
+    if (!request.retried && ['stale_cursor', 'stale_revision', 'conflict'].includes(err.code)) {
+      request.retried = true;
+      await syncActiveSession({ quiet: true });
+      if (current()) return await readOlderHistory(session, request);
+    }
     if (current()) setNotice('error', '暂时无法加载更早的消息。');
   } finally {
     if (store.loadingHistory === request) {

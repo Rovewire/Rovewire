@@ -985,6 +985,6 @@ export function workbenchHint(status) {
   if (status.gateway?.state === 'starting') return '正在连接本机网关…';
   if (status.agents && !Object.keys(status.agents).length) return status.connections
     ? '连接本机 Agent 后，即可添加工作区并开始会话。'
-    : '当前服务尚未接入 Agent。接入后请刷新目录。';
+    : '连接 Agent 后即可开始会话。';
   return '';
 }

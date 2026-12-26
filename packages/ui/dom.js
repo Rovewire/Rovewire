@@ -92,9 +92,9 @@ export function el(tag, attrs = {}, ...children) {
 
 // One notice can move between the list, start screen and conversation.
 export function noticeButton(notice) {
-  const action = notice?.retry || notice?.refresh;
+  const action = notice?.retry || notice?.viewSessions;
   return action && el('button', { type: 'button', class: 'btn-secondary compact',
-    text: notice.retry ? '重试' : '刷新列表', onclick: action });
+    text: notice.retry ? '重试' : '查看会话', onclick: action });
 }
 
 // A rendered Selection can omit offscreen chunks under content-visibility,
