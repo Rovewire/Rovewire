@@ -36,6 +36,8 @@ use crate::{connector::Connection as LocalConnection, host_registry::Registry};
 mod control;
 #[cfg(feature = "node-core")]
 mod exchange;
+#[cfg(test)]
+pub(crate) mod stream_isolation;
 #[cfg(feature = "node-core")]
 pub use control::HostControl;
 use rovewire_protocol::exchange::{CAPABILITY, Exchange};
@@ -630,7 +632,8 @@ async fn serve_call(
     })
     .await;
     if sent.is_err() {
-        close(&link.conn);
+        // A requester can stop reading one reply while other calls are in flight.
+        let _ = send.reset(0u32.into());
     }
 }
 

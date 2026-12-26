@@ -30,7 +30,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::lifecycle::{InstanceLockRecord, active_instance};
-use crate::{ALPN, EndpointAddr, GatewayError, RelayMode, SecretKey};
+use crate::wire::{Reply, encode};
+use crate::{ALPN, ApiResponse, EndpointAddr, GatewayError, RelayMode, SecretKey};
+
+#[cfg(test)]
+mod stream_isolation;
 
 const HELLO_LIMIT: usize = 16 * 1024;
 const REQUEST_LIMIT: usize = 64 * 1024;
@@ -293,21 +297,36 @@ async fn relay(
         }
         return Ok(());
     }
+    relay_tagged(conn, requests, stdout).await
+}
+
+async fn relay_tagged(
+    conn: &iroh::endpoint::Connection,
+    requests: &mut mpsc::Receiver<Vec<u8>>,
+    stdout: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Only the private stdio reply carries the eight-byte sequence prefix.
     let mut calls = tokio::task::JoinSet::new();
     let mut seq = 0u32;
     loop {
         tokio::select! {
-            request=requests.recv(), if calls.len()<8 => {
-                let Some(request)=request else {return Ok(())};
-                seq=seq.wrapping_add(1);
-                let conn=conn.clone();
-                calls.spawn(async move {(seq,roundtrip(&conn,request,REPLY_LIMIT).await)});
+            request = requests.recv(), if calls.len() < 8 => {
+                let Some(request) = request else { return Ok(()) };
+                seq = seq.wrapping_add(1);
+                let conn = conn.clone();
+                calls.spawn(async move { (seq, roundtrip(&conn, request, REPLY_LIMIT).await) });
             }
-            Some(reply)=calls.join_next(), if !calls.is_empty() => {
-                let (id,reply)=reply?;
-                let reply=reply?;
-                stdout.write_u32((reply.len()+8) as u32).await?;
+            Some(reply) = calls.join_next(), if !calls.is_empty() => {
+                let (id, reply) = reply?;
+                let reply = match reply {
+                    Ok(body) => body,
+                    Err(error) if conn.close_reason().is_some() => return Err(error),
+                    Err(_) => encode(
+                        &Reply::<ApiResponse>::Error(GatewayError::disconnected()),
+                        REPLY_LIMIT,
+                    )?,
+                };
+                stdout.write_u32((reply.len() + 8) as u32).await?;
                 stdout.write_all(format!("{id:08x}").as_bytes()).await?;
                 stdout.write_all(&reply).await?;
                 stdout.flush().await?;
