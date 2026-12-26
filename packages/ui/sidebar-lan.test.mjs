@@ -1,30 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStore } from './state.js';
+import { createStore, getHostEntries, sessionDevice } from './state.js';
 import {
   createSidebarProjection, creationTarget, getSidebarGrouping, setSidebarGrouping,
-  sidebarCatalogDepth, sidebarDevice, sidebarPositionKey, sidebarViewKey,
+  sidebarCatalogDepth, sidebarPositionKey, sidebarViewKey,
 } from './sidebar-model.js';
 import { createSidebarView } from './sidebar-view.js';
 import { useFakeDom } from './test-dom.mjs';
 
+const peerHost = 'lan-0123456789abcdef-pi';
+
 function pairedStore() {
   const store = createStore();
-  const remote = { deviceId: 'other', deviceName: '书房电脑', offline: false };
+  const remote = { deviceId: 'other', deviceName: '书房电脑', offline: false, agentId: 'pi',
+    host: peerHost, hostRef: 'lan-0123456789abcdef-second' };
   store.status = {
     ready: true, connections: {},
     lan: {
       local: { id: 'here', name: '办公电脑' },
-      peer: { id: 'other', name: '书房电脑', state: 'connected', role: 'controller' },
+      peer: { id: 'other', name: '书房电脑', state: 'connected', role: 'controller',
+        workspaces: [{ id: 'shared', name: 'client' }] },
     },
     agents: {
       pi: { label: 'Pi', connected: true, hostRef: 'first' },
-      otherPi: { ...remote, label: 'Pi', connected: true, hostRef: 'second' },
+      [peerHost]: { ...remote, label: 'Pi', connected: true, shares: [{ workspaceId: 'study', shareId: 'shared' }] },
     },
   };
   store.sseConnected = store.bindingReady = true;
   const local = { host: 'pi', hostRef: 'first', workspaceId: 'desk' };
-  const peer = { ...remote, host: 'otherPi', hostRef: 'second', workspaceId: 'study' };
+  const peer = { ...remote, workspaceId: 'study', shareId: 'shared' };
   store.catalog = {
     workspaces: [
       { ...local, path: '/desk/client', canCreate: true },
@@ -103,27 +107,27 @@ test('live device status invalidates projections without scanning the catalog on
     const current = project(store, 'recent');
     assert.notEqual(current, previous);
     previous = current;
-    assert.equal(sidebarDevice(item, store.status).offline, state !== 'connected');
-    assert.equal(sidebarDevice(store.catalog.sessions[0], store.status).offline, false);
+    assert.equal(sessionDevice(item, store.status).offline, state !== 'connected');
+    assert.equal(sessionDevice(store.catalog.sessions[0], store.status).offline, false);
   }
   store.status.lan.peer.name = '新名称';
   assert.notEqual(project(store, 'recent'), previous);
-  assert.equal(sidebarDevice(item, store.status).name, '新名称');
+  assert.equal(sessionDevice(item, store.status).name, '新名称');
   store.status.lan.peer.id = 'replacement';
-  assert.deepEqual(sidebarDevice(item, store.status), { remote: true, name: '书房电脑', offline: true });
+  assert.deepEqual(sessionDevice(item, store.status), { remote: true, name: '书房电脑', offline: true });
   assert.equal(project(store, 'recent', null, 'peer').rows.length, 0);
-  assert.deepEqual(sidebarDevice({}, {}), { remote: false, name: '本机', offline: false });
+  assert.deepEqual(sessionDevice({}, {}), { remote: false, name: '本机', offline: false });
 });
 
 test('a cached create grant cannot reopen an offline workspace or Agent', () => {
   const store = pairedStore();
   const { groups, directories } = createSidebarProjection()(store, 'workspace', null, 'peer');
-  const hosts = new Map([['otherPi', { host: 'otherPi', connected: true }]]);
+  const hosts = new Map(getHostEntries(store.status).map(host => [host.host, host]));
   const target = () => creationTarget(groups[0], directories, hosts, 'pi');
-  assert.deepEqual(target(), { host: 'otherPi', workspaceId: 'study' });
-  hosts.get('otherPi').offline = true;
+  assert.deepEqual(target(), { host: peerHost, workspaceId: 'study' });
+  hosts.get(peerHost).offline = true;
   assert.equal(target(), null);
-  hosts.get('otherPi').offline = false;
+  hosts.get(peerHost).offline = false;
   directories.get(groups[0].groupKey).offline = true;
   assert.equal(target(), null);
 });
@@ -151,7 +155,7 @@ function mountSidebar(t, store, callbacks = {}) {
 
 test('the device picker scopes status counts, search, pagination and a conflicting Agent selection', t => {
   const store = pairedStore();
-  store.catalog.hosts = { pi: { hasMore: true, next: 'one' }, otherPi: { hasMore: true, next: 'two' } };
+  store.catalog.hosts = { pi: { hasMore: true, next: 'one' }, [peerHost]: { hasMore: true, next: 'two' } };
   store.filterPopoverOpen = true;
   store.hostFilter = 'pi';
   const { root, dialog, render, find } = mountSidebar(t, store);
@@ -162,7 +166,7 @@ test('the device picker scopes status counts, search, pagination and a conflicti
   assert.equal(root.querySelectorAll('.dir-group-head').length, 1);
   assert.equal(find('.dir-device').textContent, '· 书房电脑');
   assert.equal(find('.activity-shortcuts').textContent, '运行中 1');
-  assert.ok(find('[data-page-host="otherPi"]'));
+  assert.ok(find(`[data-page-host="${peerHost}"]`));
   assert.equal(find('[data-page-host="pi"]'), null);
   find('#search-btn').click();
   assert.equal(dialog.querySelectorAll('.session-row').length, 2);
@@ -196,18 +200,19 @@ test('the device picker scopes status counts, search, pagination and a conflicti
 
 test('a peer going offline revokes live actions in place and permits only available cached sessions', t => {
   const store = pairedStore();
+  store.catalog.sessions[1].lastActivity = 60;
   const opened = [], created = [];
   const { doc, render, find } = mountSidebar(t, store, {
     onCreateSession: (...args) => created.push(args),
     onSelectSession: (item, tab) => opened.push([item.boundKey, item.offline, tab]),
   });
-  const remote = find('.session-row[data-host="otherPi"]');
+  const remote = find(`.session-row[data-host="${peerHost}"]`);
   const more = remote.closest('.session-item').querySelector('.session-more');
   const create = () => find('.dir-device').closest('.dir-group').querySelector('.workspace-create');
   const menu = doc.getElementById('session-actions');
   const action = label => menu.querySelectorAll('button').find(button => button.textContent === label);
   create().click();
-  assert.deepEqual(created, [['otherPi', 'study']]);
+  assert.deepEqual(created, [[peerHost, 'study']]);
   more.click();
   assert.equal(action('文件收发箱').disabled, false);
   const staleCreate = action('在此目录新建会话');
@@ -258,13 +263,13 @@ test('recents keep time, task, draft, device and accessible avatar together whil
   const saved = preferences(t);
   const store = pairedStore();
   store.drafts.b = '未发送';
-  store.status.agents.otherPi.label = 'Codex';
+  store.status.agents[peerHost].label = 'Codex';
   const { root, doc, find, render } = mountSidebar(t, store);
   const recent = find('[data-sidebar-view="recent"]');
   const workspace = find('[data-sidebar-view="workspace"]');
   assert.equal(workspace.getAttribute('aria-pressed'), 'true');
   find('.dir-device').closest('.dir-group-head').click();
-  assert.equal(find('.session-row[data-host="otherPi"]'), null);
+  assert.equal(find(`.session-row[data-host="${peerHost}"]`), null);
   find('.sidebar-views').dispatchEvent({ type: 'keydown', target: workspace, key: 'ArrowRight' });
   assert.equal(doc.activeElement, recent);
   assert.equal(recent.getAttribute('aria-pressed'), 'true');
@@ -317,7 +322,7 @@ test('the view preference cannot replace a nested grouping and its links back to
     assert.equal(getSidebarGrouping(), 'agent-workspace');
     assert.equal(JSON.parse(saved.get('rw_sidebar_grouping_v1')), 'agent-workspace');
     find('.dir-device').closest('.dir-group').querySelector('.workspace-create').click();
-    assert.deepEqual(calls, [['otherPi', 'study']]);
+    assert.deepEqual(calls, [[peerHost, 'study']]);
     find('[data-sidebar-view="recent"]').click();
     store.filterPopoverOpen = true;
     render();
@@ -382,7 +387,7 @@ test('a large recent list restores a separate fractional position, pins focus an
   find('[data-sidebar-view="recent"]').click();
   assert.equal(scroll.scrollTop, 70.25 * 56);
   assert.equal(JSON.parse(saved.get(sidebarPositionKey)).workspace, 120.5);
-  assert.doesNotMatch([...saved.values()].join(''), /key-|otherPi|study|书房电脑/);
+  assert.doesNotMatch([...saved.values()].join(''), /key-|lan-|study|书房电脑/);
   store.catalog.sessions = [{ ...sessions[300], lastActivity: 2000 }, ...sessions.filter((_, i) => i !== 300)];
   render();
   assert.equal(scroll.scrollTop, 71.25 * 56);
@@ -417,6 +422,7 @@ test('keyboard and pointer menus follow the same recent session through reorderi
 
 test('search Enter skips unavailable rows and opens the first cached peer snapshot read-only', t => {
   const store = pairedStore();
+  store.catalog.sessions[1].lastActivity = 60;
   store.status.lan.peer.state = 'paused';
   store.sessions.set('d', { ...store.catalog.sessions[3], key: 'd', rows: [] });
   store.filterPopoverOpen = true;
@@ -433,4 +439,26 @@ test('search Enter skips unavailable rows and opens the first cached peer snapsh
   dialog.dispatchEvent({ type: 'keydown', target: input, key: 'Enter' });
   assert.deepEqual(calls, [['d', true]]);
   assert.equal(dialog.open, false);
+});
+
+test('offline catalog rows without handles stay distinct and cannot open a guessed binding', t => {
+  const store = pairedStore();
+  store.status.lan.peer.state = 'disconnected';
+  store.catalog.sessions = store.catalog.sessions.filter(item => item.host === peerHost)
+    .map(({ boundKey, ...item }) => ({ ...item, offline: true, mode: 'read' }));
+  const { doc, root, render } = mountSidebar(t, store, {
+    onSelectSession: () => assert.fail('a title is not an addressable session'),
+  });
+  const items = root.querySelectorAll('.session-item');
+  assert.equal(items.length, 2);
+  for (const item of items) {
+    assert.ok(item.querySelector('.session-row').disabled);
+    item.querySelector('.session-row').click();
+  }
+  items[1].querySelector('.session-more').click();
+  store.catalog = { ...store.catalog };
+  render();
+  assert.ok(doc.getElementById('session-actions').querySelectorAll('button').every(button => button.disabled));
+  assert.equal(items[1].querySelector('.session-more').getAttribute('aria-expanded'), 'true');
+  assert.ok(items[1].isConnected);
 });

@@ -3,7 +3,7 @@ import { createSessionLauncher } from './session-launcher.js';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, getSidebarGrouping,
   loadSidebarFolds, loadSidebarView, matchesDevice, saveSidebarFolds, sessionRowKey,
-  setSidebarGrouping, sidebarDevice, sidebarPositionKey, sidebarViewKey,
+  setSidebarGrouping, sidebarPositionKey, sidebarViewKey,
 } from './sidebar-model.js';
 import { createSidebarList } from './sidebar-list.js';
 import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
@@ -31,8 +31,11 @@ import {
   formatRelativeTime,
   gatewayReady,
   getHostEntries,
+  hasRemoteWorkspaceAccess,
   hostLabel,
+  isRemoteHost,
   launchTarget,
+  sessionDevice,
   waitingForAgent,
   workbenchHint,
 } from './state.js';
@@ -372,7 +375,7 @@ export function createSidebarView(rootEl, callbacks) {
 
   function deviceLabel(value) {
     if (!value) return '全部设备';
-    return value === 'local' ? '本机' : sidebarDevice({ deviceId: peerId }, currentStore.status).name;
+    return value === 'local' ? '本机' : sessionDevice({ deviceId: peerId }, currentStore.status).name;
   }
 
   function chooseDevice(value) {
@@ -384,7 +387,7 @@ export function createSidebarView(rootEl, callbacks) {
 
   function groupDevice(group) {
     const source = group.deviceId || group.offline ? group : group.items[0] || group;
-    return sidebarDevice(source, currentStore.status);
+    return sessionDevice(source, currentStore.status);
   }
 
   function groupTitle(group, device) {
@@ -434,7 +437,7 @@ export function createSidebarView(rootEl, callbacks) {
         }))),
       section('Agent', options.map(({ host, label }) => {
         const duplicate = peerId && options.some(other => other.host !== host && other.label === label);
-        const device = duplicate && sidebarDevice({ host }, store.status);
+        const device = duplicate && sessionDevice({ host }, store.status);
         return option('host-filter', host, label, host === store.hostFilter,
           () => callbacks.onFilterChange({ hostFilter: host }), host && agentIcon(label, 15),
           device ? device.remote ? device.name : '本机' : null);
@@ -664,12 +667,14 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   function isOffline(item) {
-    return Boolean(directories.get(item.groupKey)?.offline || sidebarDevice(item, currentStore.status).offline);
+    return Boolean(directories.get(item.groupKey)?.offline || sessionDevice(item, currentStore.status).offline);
   }
 
   function enabled(item, offline = isOffline(item)) {
     const store = currentStore;
-    if (offline) return Boolean(item.boundKey && store.sessions.get(item.boundKey));
+    if (offline && (!item.boundKey || !store.sessions.get(item.boundKey))) return false;
+    if (isRemoteHost(item.host) && !hasRemoteWorkspaceAccess(item, store.status, { allowOffline: offline })) return false;
+    if (offline) return true;
     const agent = hosts.get(item.host);
     return store.sseConnected && gatewayReady(store.status) && agent?.connected === true &&
       (!item.hostRef || item.hostRef === agent.hostRef);
@@ -758,7 +763,7 @@ export function createSidebarView(rootEl, callbacks) {
       if (more && actionAnchor?.trigger === more && actionAnchor.key !== entry.key) return false;
       if (item && !row.isConnected && row.lastElementChild?.className === 'rw-ripple') return false;
       const active = activeRow(next);
-      const device = sidebarDevice(next, currentStore.status);
+      const device = sessionDevice(next, currentStore.status);
       const offline = device.offline || Boolean(directories.get(next.groupKey)?.offline);
       const disabled = !enabled(next, offline);
       const name = [next.displayTitle, next.displayHint].filter(Boolean).join(' ');
@@ -838,7 +843,7 @@ export function createSidebarView(rootEl, callbacks) {
 
   function availableHost(host, info) {
     const row = { host, deviceId: info?.deviceId, offline: info?.offline };
-    return matchesDevice(row, currentStore.status, deviceFilter) && !sidebarDevice(row, currentStore.status).offline;
+    return matchesDevice(row, currentStore.status, deviceFilter) && !sessionDevice(row, currentStore.status).offline;
   }
 
   function renderLoadMore(target, store, hostFilter) {
@@ -1000,12 +1005,12 @@ export function createSidebarView(rootEl, callbacks) {
     if (!currentStore) for (const key of loadSidebarFolds()) store.collapsedGroups.add(key);
     currentStore = store;
     const mode = view === 'recent' ? view : getSidebarGrouping();
-    const peer = store.status?.lan?.peer;
+    const peer = store.status?.lan?.peer?.role === 'controller' ? store.status.lan.peer : null;
     if (peerId !== peer?.id) deviceFilter = '';
     peerId = peer?.id;
     const hostEntries = getHostEntries(store.status, store.catalog);
-    hosts = new Map(hostEntries.map(host => [host.host, { ...host, offline: sidebarDevice(host, store.status).offline }]));
-    const projection = project(store, mode, null, deviceFilter);
+    hosts = new Map(hostEntries.map(host => [host.host, host]));
+    const projection = project(store, mode, null, deviceFilter, hostEntries);
     const { groups, counts } = projection;
     directories = projection.directories;
     const pages = JSON.stringify([store.sseConnected, gatewayReady(store.status), store.catalogRefreshing, store.catalogError,

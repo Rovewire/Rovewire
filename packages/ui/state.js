@@ -14,6 +14,68 @@ export const STORAGE_KEYS = {
 };
 
 const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|local-[a-z0-9_-]+)$/i;
+const remoteHost = /^lan-[\w-]{16}-(.+)$/;
+
+export function isRemoteHost(host) {
+  return typeof host === 'string' && remoteHost.test(host);
+}
+
+function deviceName(name, id) {
+  const value = typeof name === 'string' ? name.trim() : '';
+  return value !== id && !UUID_OR_HASH_RE.test(value) ? value : '';
+}
+
+// Status can change before the next catalog. A replacement peer must not
+// supply its name or connection state to an older cached conversation.
+export function sessionDevice(row, status) {
+  const { local, peer } = status?.lan ?? {};
+  const agent = (status?.agents ?? status?.hosts)?.[row?.host];
+  const id = row?.deviceId || agent?.deviceId;
+  const remote = Boolean((id && id !== local?.id) || isRemoteHost(row?.host));
+  const device = remote ? (id && id === peer?.id ? peer : null) : local;
+  const name = deviceName(device?.name, id || local?.id) || deviceName(row?.deviceName, id) ||
+    (agent?.deviceId === id && deviceName(agent?.deviceName, id)) || (remote ? '远端设备' : '本机');
+  const offline = Boolean(row?.offline || agent?.offline || (remote && status && device?.state !== 'connected'));
+  return { remote, name, offline };
+}
+
+function controlsAgent(peer, agent) {
+  return peer?.role === 'controller' && peer.id && peer.id === agent?.deviceId &&
+    Array.isArray(peer.workspaces) && Array.isArray(agent.shares);
+}
+
+function sharedWorkspaces(agent, peer) {
+  if (!controlsAgent(peer, agent)) return [];
+  const granted = new Set(peer.workspaces.map(row => row.id));
+  // The launcher's selection can outlive an in-place grant refresh.
+  return agent.shares.filter(row => row.workspaceId && row.shareId && granted.has(row.shareId))
+    .map(({ workspaceId, shareId }) => ({ workspaceId, shareId }));
+}
+
+function matchingShare(row, agent) {
+  if (!row.workspaceId || !agent?.hostRef || !agent.agentId || !Array.isArray(agent.shares) ||
+      (row.hostRef && row.hostRef !== agent.hostRef) || (row.deviceId && row.deviceId !== agent.deviceId) ||
+      (row.agentId && row.agentId !== agent.agentId)) return;
+  let match;
+  for (const share of agent.shares) {
+    if (share.workspaceId !== row.workspaceId) continue;
+    if (match) return;
+    match = share;
+  }
+  if (!row.shareId || row.shareId === match?.shareId) return match?.shareId;
+}
+
+// A reconnect may retain read-only cache entries, but never authorizes a
+// write. A host-local workspace ID alone is not a grant on the other device.
+export function hasRemoteWorkspaceAccess(row, status, { allowOffline = false } = {}) {
+  if (!isRemoteHost(row?.host)) return false;
+  const peer = status?.lan?.peer;
+  const agent = status?.agents?.[row.host];
+  if (!controlsAgent(peer, agent) || (!allowOffline && (peer.state !== 'connected' || agent.connected !== true ||
+      agent.offline || row.offline))) return false;
+  const shareId = matchingShare(row, agent);
+  return Boolean(shareId && peer.workspaces.some(workspace => workspace.id === shareId));
+}
 
 /**
  * An explicit agents map supersedes previous catalogs, including when it is empty.
@@ -41,47 +103,34 @@ export function getHostEntries(status, catalog = null) {
 
   const entries = [];
   const seen = new Set();
-
-  if (statusHosts) {
-    for (const [hostKey, info] of Object.entries(statusHosts)) {
-      if (!hostKey) continue;
-      seen.add(hostKey);
+  function addHosts(source, fromCatalog) {
+    for (const [key, info] of Object.entries(source || {})) {
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const host = isRemoteHost(key) ? key : info?.host || key;
+      const device = sessionDevice({ host, deviceId: info?.deviceId, deviceName: info?.deviceName, offline: info?.offline }, status);
+      const connected = fromCatalog ? info?.state === 'ready' : Boolean(info?.connected);
       entries.push({
-        host: info?.host || hostKey,
-        label: info?.label || hostLabel(hostKey),
-        version: info?.version || '',
+        host,
+        label: info?.label || hostLabel(host, status),
+        version: fromCatalog ? '' : info?.version || '',
         hostRef: info?.hostRef || '',
-        workspaceId: info?.workspaceId ?? null,
-        connected: Boolean(info?.connected),
-        status: info?.status || 'starting',
-        credentials: credentialState(info, hostKey),
-        catalogModel: info?.catalogModel ?? null,
-        proof: info?.proof ?? null,
-        nativeUrl: info?.nativeUrl ?? null,
+        workspaceId: fromCatalog ? null : info?.workspaceId ?? null,
+        connected: connected && !device.offline && (!device.remote || status?.lan?.peer?.role === 'controller'),
+        status: device.offline ? 'offline' : fromCatalog ? info?.state || 'offline' : info?.status || 'starting',
+        credentials: credentialState(info, host),
+        catalogModel: fromCatalog ? null : info?.catalogModel ?? null,
+        proof: fromCatalog ? null : info?.proof ?? null,
+        nativeUrl: fromCatalog ? null : info?.nativeUrl ?? null,
+        ...(device.remote && {
+          deviceId: info?.deviceId, deviceName: device.name, offline: device.offline,
+          agentId: info?.agentId, shares: sharedWorkspaces(info, status?.lan?.peer),
+        }),
       });
     }
   }
-
-  if (catalogHosts) {
-    for (const [hostKey, info] of Object.entries(catalogHosts)) {
-      if (!hostKey || seen.has(hostKey)) continue;
-      seen.add(hostKey);
-      entries.push({
-        host: info?.host || hostKey,
-        label: info?.label || hostLabel(hostKey),
-        version: '',
-        hostRef: info?.hostRef || '',
-        workspaceId: null,
-        connected: info?.state === 'ready',
-        status: info?.state || 'offline',
-        credentials: credentialState(info, hostKey),
-        catalogModel: null,
-        proof: null,
-        nativeUrl: null,
-      });
-    }
-  }
-
+  addHosts(statusHosts, false);
+  addHosts(catalogHosts, true);
   return entries;
 }
 
@@ -109,7 +158,7 @@ export function hostLabel(host, status = null) {
   if (!raw) return 'Agent';
   const fromStatus = (status?.agents ?? status?.hosts)?.[raw]?.label;
   if (typeof fromStatus === 'string' && fromStatus.trim()) return fromStatus.trim();
-  return raw.toUpperCase();
+  return (remoteHost.exec(raw)?.[1] || raw).toUpperCase();
 }
 
 export function normalizeWorkspacePath(rawPath) {
@@ -139,14 +188,26 @@ function splitPathParts(normalizedPath) {
  *   expose filesystem paths (e.g. `First / Rovewire` & `Second / Rovewire` -> `Rovewire`).
  * - NEVER returns a raw UUID hash as display name.
  */
-export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
+export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = [], source) {
   const wsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
   if (!wsId) return null;
 
   const list = Array.isArray(workspaces) ? workspaces : [];
   // Host-local IDs such as "local" can overlap while a catalog is refreshing.
-  const exact = list.find((w) => w.workspaceId === wsId && (!host || w.host === host))
-    || list.find((w) => w.workspaceId === wsId && !w.host);
+  const exact = list.find(w => w.workspaceId === wsId && (!host || w.host === host))
+    || list.find(w => w.workspaceId === wsId && !w.host && !isRemoteHost(host) && w.deviceId === source?.deviceId);
+  const deviceId = exact?.deviceId || source?.deviceId;
+  const shareId = exact?.shareId || source?.shareId;
+  const remote = Boolean(deviceId || isRemoteHost(host));
+  const fallback = remote ? '远端工作区' : '本地工作区';
+  const scope = remote ? {
+    deviceId, deviceName: deviceName(exact?.deviceName || source?.deviceName, deviceId) || '远端设备',
+    offline: Boolean(exact?.offline), shareId,
+  } : {};
+  function groupKey(base) {
+    const key = exact?.groupId ? 'group:' + exact.groupId : shareId ? 'share:' + shareId : base;
+    return remote ? 'device:' + JSON.stringify([deviceId || host, key]) : key;
+  }
 
   const rawPath =
     (typeof exact?.path === 'string' && exact.path.trim()) ? exact.path.trim()
@@ -157,9 +218,10 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
   if (rawPath) {
     const fullPath = normalizeWorkspacePath(rawPath);
     const { baseName, parentName } = splitPathParts(fullPath);
-    const safeBase = baseName && !UUID_OR_HASH_RE.test(baseName) ? baseName : '本地工作区';
+    const safeBase = baseName && !UUID_OR_HASH_RE.test(baseName) ? baseName : fallback;
     return {
-      key: exact?.groupId ? `group:${exact.groupId}` : `path:${fullPath}`,
+      ...scope,
+      key: groupKey('path:' + fullPath),
       baseName: safeBase,
       parentName: parentName && !UUID_OR_HASH_RE.test(parentName) ? parentName : '',
       fullPath,
@@ -175,11 +237,13 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = []) {
       if (stripped) candidates.push(stripped);
     }
   }
-  if (!UUID_OR_HASH_RE.test(wsId)) candidates.push(wsId);
+  if (!remote && !UUID_OR_HASH_RE.test(wsId)) candidates.push(wsId);
 
-  const readable = candidates.find((c) => c && !UUID_OR_HASH_RE.test(c)) || '本地工作区';
+  const readable = candidates.find(c => c && !UUID_OR_HASH_RE.test(c) &&
+    (!remote || ![shareId, deviceId, exact?.groupId, exact?.hostRef].includes(c))) || fallback;
   return {
-    key: `name:${readable.toLowerCase()}`,
+    ...scope,
+    key: groupKey(remote ? 'workspace:' + wsId : 'name:' + readable.toLowerCase()),
     baseName: readable,
     parentName: '',
     fullPath: '',
@@ -195,70 +259,90 @@ export function workspaceChoices(workspaces = []) {
     const info = resolveWorkspaceGroupKey(workspaceId, host, [workspace]);
     if (!host || !info) continue;
     if (!groups.has(info.key)) {
-      groups.set(info.key, { ...info, byHost: new Map() });
+      groups.set(info.key, { ...info, byHost: new Map(), grants: new Map() });
     }
-    const { byHost } = groups.get(info.key);
+    const directory = groups.get(info.key);
+    const { byHost, grants } = directory;
+    if (workspace.offline) directory.offline = true;
+    if (info.deviceId) grants.set(host, { ...workspace });
     // A repeated host with two distinct IDs needs an unambiguous catalog entry.
-    if (byHost.has(host) && byHost.get(host) !== workspaceId) {
+    if (byHost.has(host) && (byHost.get(host) !== workspaceId || info.deviceId)) {
       byHost.set(host, null);
     } else {
-      byHost.set(host, canCreate === true ? workspaceId : null);
+      byHost.set(host, canCreate === true && !workspace.offline ? workspaceId : null);
     }
   }
 
   const directories = [...groups.values()];
   const names = new Map();
-  for (const { baseName } of directories) {
-    names.set(baseName, (names.get(baseName) || 0) + 1);
+  const nameKey = dir => JSON.stringify([dir.deviceId, dir.baseName]);
+  for (const dir of directories) {
+    const key = nameKey(dir);
+    names.set(key, (names.get(key) || 0) + 1);
   }
-  return directories.map((dir) => ({
-    ...dir,
-    label: names.get(dir.baseName) > 1 && dir.fullPath ? dir.fullPath : dir.baseName,
-  }));
+  return directories.map(dir => {
+    const label = names.get(nameKey(dir)) > 1 && dir.fullPath ? dir.fullPath : dir.baseName;
+    return { ...dir, label: dir.deviceName ? label + ' · ' + dir.deviceName : label };
+  });
 }
 
 // Only select an acknowledged path when the catalog resolves it unambiguously.
 export function addedWorkspaceKey(path, workspaces = []) {
   const target = normalizeWorkspacePath(path);
   if (!target) return null;
-  const matched = workspaceChoices(workspaces).filter(dir => dir.fullPath === target);
+  const matched = workspaceChoices(workspaces).filter(dir => !dir.deviceId && dir.fullPath === target);
   return matched.length === 1 ? matched[0].key : null;
 }
 
 // A display label, an inferred parent or a non-creatable mount must never
 // become the suggested destination for a new folder.
 export function workspaceParent(directory, workspaces = []) {
-  if (!directory?.fullPath) return '';
-  const source = workspaces.find(entry => entry.canCreate === true && entry.workspaceId &&
+  if (!directory?.fullPath || directory.deviceId || directory.offline) return '';
+  const source = workspaces.find(entry => !entry.deviceId && !entry.offline && entry.canCreate === true && entry.workspaceId &&
     directory.byHost.get(entry.host) === entry.workspaceId && normalizeWorkspacePath(entry.path) === directory.fullPath);
   return source?.path || '';
 }
 
 // A draft belongs to a single installation, even if a replacement uses the same agent name.
 export function firstDraftKey(status, host) {
-  return JSON.stringify([status?.instance, host.host, host.hostRef]);
+  const key = [status?.instance, host.host, host.hostRef];
+  if (host.deviceId || isRemoteHost(host.host)) key.push(host.deviceId, host.agentId);
+  return JSON.stringify(key);
 }
 
 export function firstMessageTarget(store, host, workspaceId) {
   if (!store.sseConnected || !gatewayReady(store.status) ||
       !store.bindingReady || store.catalogError || !workspaceId || !host?.hostRef) return null;
   const current = getHostEntries(store.status, store.catalog).find(entry => entry.host === host.host);
-  if (!current?.connected || current.hostRef !== host.hostRef) return null;
-  const managed = store.status.connections;
-  if (managed && !managed.directories?.some(dir => dir.id === workspaceId && !dir.offline)) return null;
+  if (!current?.connected || current.hostRef !== host.hostRef || host.offline) return null;
   const workspaces = store.catalog?.workspaces ?? [];
   const matches = workspaces.filter(row => row.host === host.host && row.workspaceId === workspaceId);
-  if (matches.length !== 1 || matches[0].hostRef !== host.hostRef || matches[0].canCreate !== true ||
-      matches[0].canRead === false || matches[0].canContinue === false) return null;
-  return workspaceChoices(workspaces).find(dir => dir.byHost.get(host.host) === workspaceId) ?? null;
+  const row = matches[0];
+  if (matches.length !== 1 || row.hostRef !== host.hostRef || row.canCreate !== true ||
+      row.canRead === false || row.canContinue === false || row.offline) return null;
+  if (isRemoteHost(host.host) || row.deviceId || host.deviceId) {
+    if (!row.deviceId || !row.shareId || !row.agentId || !hasRemoteWorkspaceAccess(row, store.status) ||
+        !matchingShare(row, host)) return null;
+  } else {
+    const managed = store.status.connections;
+    if (managed && !managed.directories?.some(dir => dir.id === workspaceId && !dir.offline)) return null;
+  }
+  return workspaceChoices(workspaces).find(dir => launchTarget(dir, current).workspaceId === workspaceId) ?? null;
 }
 
 export function launchTarget(directory, host) {
+  if (directory?.offline || host?.offline) return { reason: '设备离线' };
   if (!host?.connected) return { reason: '未连接' };
   if (!directory) return { reason: '请先选择工作目录' };
   if (!directory.byHost.has(host.host)) return { reason: '此目录不可用' };
   const workspaceId = directory.byHost.get(host.host);
   if (!workspaceId) return { reason: '此目录不允许新建会话' };
+  if (isRemoteHost(host.host) || directory.deviceId || host.deviceId) {
+    const grant = directory.grants?.get(host.host);
+    if (!grant?.shareId || !grant.deviceId || !grant.agentId || grant.workspaceId !== workspaceId ||
+        grant.hostRef !== host.hostRef || grant.canRead === false || grant.canContinue === false ||
+        !matchingShare(grant, host)) return { reason: '此工作区未获授权' };
+  }
   return { workspaceId };
 }
 
@@ -272,8 +356,8 @@ export function resolveWorkspaceName(workspaceId, host, workspaces = []) {
 }
 
 export function formatRelativeTime(timestamp, now = Date.now()) {
-  const ts = Number(timestamp);
-  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const ts = activityTime(timestamp);
+  if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 60) return '刚刚';
   const diffMin = Math.floor(diffSec / 60);
@@ -286,6 +370,11 @@ export function formatRelativeTime(timestamp, now = Date.now()) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+function activityTime(value) {
+  const time = Number(value);
+  return time > 0 && time <= 8.64e15 ? time : 0;
+}
+
 const untitled = '新会话';
 
 // A second installation can list the same native file with a different grant.
@@ -293,6 +382,7 @@ const untitled = '新会话';
 export function matchesBoundSession(row, session) {
   return Boolean(row?.boundKey && row.boundKey === session?.key && row.host === session.host &&
     row.hostRef === session.hostRef && row.workspaceId === session.workspaceId &&
+    (!session.deviceId || row.deviceId === session.deviceId) && (!session.shareId || row.shareId === session.shareId) &&
     (!row.sessionId || row.sessionId === session.sessionId) &&
     (!row.nativeHandle || !session.nativeHandle || row.nativeHandle === session.nativeHandle));
 }
@@ -344,7 +434,7 @@ function sessionLabels(sessions, workspaces, boundSessions) {
     const directory = workspacesById.get(id);
     let groupInfo = directory?.resolved.get(item.host);
     if (!groupInfo) {
-      groupInfo = resolveWorkspaceGroupKey(id, item.host, directory?.entries);
+      groupInfo = resolveWorkspaceGroupKey(id, item.host, directory?.entries, item);
       directory?.resolved.set(item.host, groupInfo);
     }
     const displayTitle = sessionTitle(item, item.boundKey && boundSessions.get(item.boundKey));
@@ -417,7 +507,7 @@ export function getSessionStatus(item, boundSession) {
   const isReadOnly = mode === 'read';
   const occupancy = boundSession?.occupancy ?? item.occupancy;
   const externalRunning = occupancy === 'external_locked' || (isReadOnly && item.catalogState === 'busy');
-  const lastActivity = boundSession?.lastActivity || item.lastActivity || 0;
+  const lastActivity = activityTime(boundSession?.lastActivity) || activityTime(item.lastActivity);
   const forkedFrom = boundSession?.forkedFrom ?? item.forkedFrom ?? boundSession?.forked_from ?? item.forked_from ?? null;
 
   return {
@@ -435,6 +525,7 @@ export function getSessionStatus(item, boundSession) {
 }
 
 export function emptyConversationText(session, store) {
+  if (sessionDevice(session, store.status).offline) return '设备离线，当前仅可查看已缓存的消息。';
   if (!store.sseConnected || !store.bindingReady) return '正在恢复连接…';
   if (getSessionStatus({}, session).awaiting) return '有待处理的请求，请查看下方的操作。';
   if (store.pendingRequests[session.key]?.mode === 'command') return '正在执行命令…';
@@ -461,16 +552,29 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
   status = null,
 } = {}) {
   const labels = sessionLabels(Array.isArray(sessions) ? sessions : [], workspaces, boundSessions);
-  const enriched = labels.map(({ item, groupInfo, displayTitle, displayHint }) => {
+  const enriched = labels.map(({ item, groupInfo, displayTitle, displayHint }, catalogIndex) => {
     // Only the active binding is subscribed. On a catalog refresh, an inactive
     // snapshot may still describe an earlier turn. Ephemeral rows have no catalog state.
     const useSnapshot = activeKey === undefined || item.boundKey === activeKey || !item.catalogState;
     const bound = useSnapshot && item.boundKey ? boundSessions.get(item.boundKey) : null;
     const activity = getSessionStatus(item, bound);
+    const deviceId = item.deviceId || groupInfo?.deviceId;
+    if (deviceId || isRemoteHost(item.host)) {
+      const device = sessionDevice(item.deviceId ? item : groupInfo || item, status);
+      activity.deviceId = deviceId;
+      activity.deviceName = device.name;
+      activity.offline = Boolean(device.offline || groupInfo?.offline);
+      if (activity.offline) {
+        // Cached activity still orders recents, but it cannot describe a live task.
+        activity.running = activity.awaiting = activity.externalRunning = false;
+        activity.isReadOnly = true;
+      }
+    }
     const draftKey = item.boundKey || `${item.host}:${item.nativeHandle}`;
     return {
       ...item,
       ...activity,
+      catalogIndex,
       displayTitle,
       displayHint,
       groupKey: groupInfo?.key || null,
@@ -489,6 +593,8 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
       `${s.displayTitle} ${s.displayHint}`.toLowerCase().includes(q) ||
       String(s.dirName || '').toLowerCase().includes(q) ||
       String(s.fullPath || '').toLowerCase().includes(q) ||
+      (s.deviceName || status?.lan?.local?.name || '').toLowerCase().includes(q) ||
+      (s.deviceId && s.deviceId !== status?.lan?.local?.id ? '远端' : '本机').includes(q) ||
       String(s.host || '').toLowerCase().includes(q) ||
       hostLabel(s.host, status).toLowerCase().includes(q) ||
       String(s.sessionId || '').toLowerCase().includes(q)
@@ -513,59 +619,49 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
   });
 
   const map = new Map();
-  const general = [];
+  const general = new Map();
 
   for (const item of filtered) {
-    if (!item.groupKey) {
-      general.push(item);
-      continue;
-    }
-    let group = map.get(item.groupKey);
+    const isGeneral = !item.groupKey;
+    const target = isGeneral ? general : map;
+    const groupKey = item.groupKey || (item.deviceId ? '__general__:' + item.deviceId : '__general__');
+    let group = target.get(groupKey);
     if (!group) {
+      const baseName = isGeneral ? '通用会话' : item.dirName;
       group = {
-        id: `dir:${item.groupKey}`,
-        groupKey: item.groupKey,
-        baseName: item.dirName,
+        id: `dir:${groupKey}`,
+        groupKey,
+        baseName,
         parentName: item.parentName,
         fullPath: item.fullPath,
-        name: item.dirName,
+        name: baseName,
         disambiguator: '',
-        isGeneral: false,
+        isGeneral,
+        deviceId: item.deviceId, deviceName: item.deviceName, offline: Boolean(item.offline),
         items: [],
       };
-      map.set(item.groupKey, group);
+      target.set(groupKey, group);
     }
     group.items.push(item);
   }
 
   const groups = [...map.values()];
 
-  // Detect basename collisions across distinct normalized paths and append parent directory
+  // A device suffix already distinguishes equal names on different machines.
   const baseCounts = new Map();
+  const nameKey = group => JSON.stringify([group.deviceId, group.baseName.toLowerCase()]);
   for (const g of groups) {
-    const k = g.baseName.toLowerCase();
+    const k = nameKey(g);
     baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
   }
   for (const g of groups) {
-    if ((baseCounts.get(g.baseName.toLowerCase()) || 0) > 1 && g.parentName) {
+    if (baseCounts.get(nameKey(g)) > 1 && g.parentName) {
       g.disambiguator = g.parentName;
       g.name = `${g.baseName} (${g.parentName})`;
     }
   }
 
-  if (general.length > 0) {
-    groups.push({
-      id: 'dir:__general__',
-      groupKey: '__general__',
-      baseName: '通用会话',
-      parentName: '',
-      fullPath: '',
-      name: '通用会话',
-      disambiguator: '',
-      isGeneral: true,
-      items: general,
-    });
-  }
+  groups.push(...general.values());
 
   return { groups, counts, totalFiltered: filtered.length };
 }
@@ -666,7 +762,7 @@ export function resolveSessionModel(session, modelState, hostStatus) {
 // through the operations map. A legacy capabilities.modelSelect remains a
 // fallback for older snapshots; an explicit operations flag always wins.
 export function canSelectSessionModel(session) {
-  if (!session || session.mode === 'read') return false;
+  if (!session || session.offline || session.mode === 'read') return false;
   const op = session.capabilities?.operations?.['model.select'];
   if (op && typeof op.enabled === 'boolean') return op.enabled;
   if (typeof session.capabilities?.modelSelect === 'boolean') return session.capabilities.modelSelect;
@@ -678,11 +774,11 @@ export function canSwitchSessionModel(session) {
 }
 
 export function canSetSessionEffort(session) {
-  return session?.mode !== 'read' && featureEnabled(session, 'reasoning.select');
+  return !session?.offline && session?.mode !== 'read' && featureEnabled(session, 'reasoning.select');
 }
 
 export function canListSessionModels(session) {
-  return featureEnabled(session, 'model.list');
+  return !session?.offline && featureEnabled(session, 'model.list');
 }
 
 // The capsule always names the effective model. Provider is appended only
@@ -757,7 +853,8 @@ export function reconcileCancelNotice(notice, session) {
 export const SESSION_CACHE_LIMIT = 16;
 
 function draftIdentity(instance, session) {
-  return JSON.stringify([instance, session.host, session.hostRef, session.workspaceId, session.nativeHandle]);
+  return JSON.stringify([instance, session.host, session.hostRef, session.workspaceId, session.nativeHandle,
+    session.deviceId, session.agentId, session.shareId]);
 }
 
 function readableWorkspace(store, row) {
@@ -766,10 +863,17 @@ function readableWorkspace(store, row) {
   const agents = status.agents ?? status.hosts;
   const dirs = status.connections?.directories;
   if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
-      (agents && agents[row.host]?.hostRef !== row.hostRef) ||
-      (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
-  return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
-    w.workspaceId === row.workspaceId && w.canRead === true);
+      (agents && agents[row.host]?.hostRef !== row.hostRef)) return;
+  const matches = store.catalog.workspaces?.filter(w => w.host === row.host && w.hostRef === row.hostRef &&
+    w.workspaceId === row.workspaceId);
+  const workspace = matches?.[0];
+  if (matches?.length !== 1 || workspace.canRead !== true || workspace.offline) return;
+  if (isRemoteHost(row.host) || workspace.deviceId || row.deviceId) {
+    if (!row.deviceId || !row.agentId || !row.shareId || row.deviceId !== workspace.deviceId ||
+        row.agentId !== workspace.agentId || row.shareId !== workspace.shareId ||
+        !hasRemoteWorkspaceAccess(row, status)) return;
+  } else if (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline)) return;
+  return workspace;
 }
 
 // A Back navigation can reopen an evicted session under a new key. Its
@@ -781,7 +885,7 @@ export function restoreEvictedDraft(store, session) {
   const id = draftIdentity(instance, session);
   const key = store.evictedDrafts.get(id);
   if (!key || !readableWorkspace(store, session)?.canContinue ||
-      !store.catalog.sessions.some(row => draftIdentity(instance, row) === id && row.mode === 'continue')) return;
+      !store.catalog.sessions.some(row => !row.offline && draftIdentity(instance, row) === id && row.mode === 'continue')) return;
   store.evictedDrafts.delete(id);
   if (!store.sessions.has(key)) store.tryMoveDraft(key, session.key);
 }
@@ -798,7 +902,9 @@ export function watchCatalogSelection(store, retire = (key, options) => store.re
 
   async function recheck(key, refresh) {
     const old = snapshots.get(key);
-    const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old;
+    const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old &&
+      !(isRemoteHost(old?.host) && sessionDevice(old, store.status).offline &&
+        hasRemoteWorkspaceAccess(old, store.status, { allowOffline: true }));
     const before = store.catalog;
     if (!valid() || !catalog?.sessions.some(row => row.boundKey === key)) return;
     // A title or pagination refresh may have replaced the list during the read.
@@ -829,6 +935,7 @@ export function watchCatalogSelection(store, retire = (key, options) => store.re
 
 export function catalogSession(catalog, saved) {
   return catalog.sessions.find(item => item?.host === saved.host && item.workspaceId === saved.workspaceId &&
+    (!saved.deviceId || (item.deviceId === saved.deviceId && item.agentId === saved.agentId && item.shareId === saved.shareId)) &&
     item.nativeHandle && item.nativeHandle === saved.nativeHandle);
 }
 
@@ -1080,6 +1187,7 @@ export function createStore() {
         key: session.key,
         host: session.host,
         hostRef: session.hostRef,
+        ...(session.deviceId && { deviceId: session.deviceId, agentId: session.agentId, shareId: session.shareId }),
         mode: session.mode,
         workspaceId: session.workspaceId,
         nativeHandle: session.nativeHandle,
@@ -1107,10 +1215,13 @@ export function createStore() {
       if (!saved?.nativeHandle || !saved.host || !saved.workspaceId) return null;
       const host = this.catalog?.hosts?.[saved.host];
       if (!host || host.state !== 'ready' || (saved.hostRef && host.hostRef !== saved.hostRef)) return null;
-      const workspace = this.catalog.workspaces?.find(item => item.host === saved.host &&
-        item.workspaceId === saved.workspaceId && item.hostRef === host.hostRef);
+      const remote = isRemoteHost(saved.host) || saved.deviceId;
+      const workspace = remote ? readableWorkspace(this, saved) : this.catalog.workspaces?.find(item =>
+        item.host === saved.host && item.workspaceId === saved.workspaceId && item.hostRef === host.hostRef);
+      if (remote && !workspace) return null;
       if (workspace?.canRead === false) return null;
       const entry = catalogSession(this.catalog, saved);
+      if (entry?.offline) return null;
       if (entry?.hostRef && entry.hostRef !== host.hostRef) return null;
       if (!entry && !host.hasMore) return null;
       // An older pointer without a recorded mode cannot authorize a continuation.
