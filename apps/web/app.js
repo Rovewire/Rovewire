@@ -33,7 +33,7 @@ import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
 import {
   activeSessionTitle, addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget,
-  gatewayReady, getHostEntries,
+  gatewayReady, getHostEntries, SESSION_CACHE_LIMIT,
   hasUserEcho, hostLabel, launchTarget,
   reconcileCancelNotice, resolveWorkspaceGroupKey, watchCatalogSelection, workspaceChoices,
 } from '../../packages/ui/state.js';
@@ -381,22 +381,11 @@ function clearChanges(key) {
   }
 }
 
-function retireSession(key) {
+function retireSession(key, options) {
   interactionReplies.retire(key);
   sessionControls.retire(key);
   sessionSettings.retire(key);
-  if (store.loadingHistory?.key === key) store.loadingHistory = null;
-  const outgoing = store.outgoing.get(key);
-  if (outgoing?.acceptedScope) store.outgoing.delete(key);
-  store.messageCopies.delete(key);
-  store.sessions.delete(key);
-  store.modelCatalog.delete(key);
-  store.permissionsCatalog.delete(key);
-  store.commandCache.delete(key);
-  clearChanges(key);
-  for (const cache of [store.expandedGroups, store.expandedSteps, store.expandedChanges, store.expandedChangeFiles]) {
-    for (const id of cache.keys()) if (id.startsWith(key + ':')) cache.delete(id);
-  }
+  store.retireSnapshot(key, options);
 }
 
 function installSnapshot(session, { resetAccess = false } = {}) {
@@ -426,9 +415,9 @@ function installSnapshot(session, { resetAccess = false } = {}) {
     void promoteSessionLink(session);
   }
   void catalogPages.observeSession(current, session);
-  if (store.sessions.size > 16) {
+  if (store.sessions.size > SESSION_CACHE_LIMIT) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
-    retireSession(retired);
+    retireSession(retired, { evicted: true });
   }
   const pending = messageRecovery.pending(session);
   if (pending?.cut && !pending.queued && pending.mode !== 'command') store.outgoing.set(session.key, pending);
@@ -545,12 +534,12 @@ async function selectSession(host, action, request, tab) {
   recovery.select();
   sessionSettings.retire();
   const gen = ++store.selectionGen;
-  const selection = action === '打开' && watchCatalogSelection(store);
+  const opening = action === '打开';
+  const selection = opening && watchCatalogSelection(store, retireSession);
   store.selectingSession = true;
   workbench.resetPanels();
   closeAllPopovers();
   store.notice = { kind: 'info', text: `正在${action} ${hostLabel(host, store.status)} 会话…` };
-  const opening = action === '打开';
   // A completed bind should not keep a long-lived timeout signal per click.
   const controller = opening ? new AbortController() : null;
   const timeout = opening ? setTimeout(() => controller.abort(), 150_000) : undefined;

@@ -307,6 +307,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         store.activeKey = null;
         store.catalog = null;
         store.sessions.clear();
+        store.evictedDrafts.clear();
         store.modelCatalog.clear();
         store.permissionsCatalog.clear();
         store.changesCache.clear();
@@ -433,8 +434,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       if (!authorized()) return;
       if (!matches(session, pointer, mode) || !retainsAccess(session, store.status))
         throw changed('无法确认会话身份，请从列表重新选择。');
-      if (!linked && session.key !== pointer.key && (store.drafts[session.key] || store.pendingRequests[session.key] ||
-          store.selectedFiles[session.key]?.length)) {
+      if (!linked && !store.tryMoveDraft(pointer.key, session.key)) {
         return unavailable('此会话已有未发送的内容，无法合并。请从列表重新打开。', pointer);
       }
       if (binding && !linked) store.sessions.delete(pointer.key);
@@ -446,13 +446,6 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         catalog.sessions.push({ ...(paged || linked), mode: session.mode, boundKey: session.key, sessionId: session.sessionId });
       }
 
-      // A new binding may inherit only unsent text. Keep requests and file
-      // resources tied to their original keys, even if their outcome is unknown.
-      const text = !linked && store.drafts[pointer.key];
-      if (pointer.key !== session.key && text) {
-        delete store.drafts[pointer.key];
-        store.saveDraft(session.key, text);
-      }
       // A list reached via Back may point to a different session URL.
       // Only a fresh deep link should override that history position.
       const view = restoringList || store.narrowView !== initialView ? store.narrowView
