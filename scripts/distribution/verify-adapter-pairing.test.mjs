@@ -162,7 +162,8 @@ test('DSH runtime follows the paired rule and rejects an unknown override before
   delete engines.node_by_version;
   const legacy = pair();
   assert.equal(legacy.version, '24.17.0');
-  engines.node_by_version = { '0.3.0-rc.5': '^24.22.3 || >=26.13.1' };
+  const range = '^24.22.3 || >=26.13.1';
+  engines.node_by_version = { '0.3.0-rc.4': range, '0.3.0-rc.5': range };
   const candidate = pair();
   assert.equal(candidate.version, '24.24.0');
   assert.equal(candidate.bytes, 91081032);
@@ -172,7 +173,8 @@ test('DSH runtime follows the paired rule and rejects an unknown override before
 
   const pins = () => [lock, dsh, runtime].map(file => readFileSync(file, 'utf8'));
   const saved = pins();
-  for (const value of [null, {}, { '*': '*' }, { '0.3.0-rc.5': '>=24' }]) {
+  for (const value of [null, {}, { '*': '*' }, { '0.3.0-rc.5': range }, { '0.3.0-rc.4': range },
+    { '0.3.0-rc.4': range, '0.3.0-rc.5': '>=24' }, { ...engines.node_by_version, '0.4.0-alpha.2': range }]) {
     engines.node_by_version = value;
     assert.throws(pair, /Unreviewed DSH engine override/);
     assert.deepEqual(pins(), saved);

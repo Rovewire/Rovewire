@@ -1250,11 +1250,14 @@ fn dsh_discovery_requires_a_paired_rule_and_an_owned_entry() {
     };
     assert!(find(&rule, &pkg).is_empty());
     rule["platforms"][0]["identity"]["engines"]["node_by_version"] =
-        json!({"0.3.0-rc.5":"^24.22.3 || >=26.13.1"});
-    let rows = find(&rule, &pkg);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["version"], "0.3.0-rc.5");
-    assert_eq!(rows[0]["qualification"], "unverified");
+        json!({"0.3.0-rc.4":"^24.22.3 || >=26.13.1", "0.3.0-rc.5":"^24.22.3 || >=26.13.1"});
+    for version in ["0.3.0-rc.4", "0.3.0-rc.5"] {
+        pkg["version"] = json!(version);
+        let rows = find(&rule, &pkg);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["version"], version);
+        assert_eq!(rows[0]["qualification"], "unverified");
+    }
     pkg["bin"]["dsh"] = json!("lib/other.js");
     assert!(find(&rule, &pkg).is_empty());
 }

@@ -116,7 +116,7 @@ save. Configure the reviewers before running with `dry_run=false`.
 
 - Pairing selects a reviewed Windows runtime from `dsh-runtime.mjs` and writes
   `node-windows-x64.json` alongside the launcher rules. The existing DSH rule
-  keeps Node 24.17.0. The exact 0.3.0-rc.5 override requires Node 24.24.0.
+  keeps Node 24.17.0. The paired 0.3.0-rc.4 and 0.3.0-rc.5 rules require Node 24.24.0.
   Review the [Windows x64 checksum](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
   and [license](https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE)
   when changing that pin. The workflow uses the selected version for setup and

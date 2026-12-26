@@ -10,7 +10,7 @@ const legacy = {
   "license_sha256": "4573185d56580da2b890ba34a85a409257640f1c5632eade4300137266194d18"
 };
 
-const rc5 = {
+const harness03 = {
   "version": "24.24.0",
   "bytes": 91081032,
   "sha256": "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
@@ -27,7 +27,9 @@ export function runtimeForDsh(rule) {
   assert.equal(platform.identity?.package, '@deepseek-ai/dsh', 'Unexpected DSH package');
   assert.equal(engines?.node, '>=24.9.0', 'Unexpected legacy DSH engine');
   if (engines.node_by_version === undefined) return legacy;
-  assert.deepEqual(engines.node_by_version, { '0.3.0-rc.5': '^24.22.3 || >=26.13.1' },
-    'Unreviewed DSH engine override');
-  return rc5;
+  assert.deepEqual(engines.node_by_version, {
+    '0.3.0-rc.4': '^24.22.3 || >=26.13.1',
+    '0.3.0-rc.5': '^24.22.3 || >=26.13.1',
+  }, 'Unreviewed DSH engine override');
+  return harness03;
 }
