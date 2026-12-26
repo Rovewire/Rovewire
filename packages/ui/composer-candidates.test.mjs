@@ -16,12 +16,53 @@ function fixture(capabilities = { files: true }) {
         reply(id) { resolve({ supported: true, candidates: [{ id }] }); } }));
     } },
   });
-  const type = text => {
+  const type = (text, cursor) => {
     store.drafts.a = text;
-    return candidates.update(text);
+    return candidates.update(text, cursor);
   };
   return { store, calls, candidates, type };
 }
+
+test('slash completion stays available for a bare command but cannot replace its arguments', async () => {
+  const { store, calls, candidates, type } = fixture();
+  const bare = type('/S');
+  calls[0].reply('summarize');
+  await bare;
+  assert.deepEqual(store.trigger.items.map(item => item.id), ['summarize', 'sync']);
+  const edit = type('/summarize', 3);
+  calls[1].reply('summarize');
+  await edit;
+  assert.equal(store.trigger.open, true);
+
+  for (const draft of ['/summarize 保留这段话', '/summarize\t目录', '/summarize\n第一行\n第二行']) {
+    for (const cursor of [1, 3, '/summarize'.length]) {
+      const change = type(draft, cursor);
+      assert.equal(calls.length, 2);
+      await change;
+      assert.equal(candidates.pending, false);
+      assert.equal(store.trigger.open, false);
+      assert.equal(store.drafts.a, draft);
+    }
+  }
+});
+
+test('adding arguments cancels a late slash menu and still permits file mentions', async () => {
+  const { store, calls, candidates, type } = fixture();
+  const search = type('/sum');
+  const draft = '/summarize @readme';
+  const change = type(draft, 4);
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].reply('summarize');
+  await Promise.all([search, change]);
+  assert.equal(candidates.pending, false);
+  assert.equal(store.trigger.open, false);
+  const mention = type(draft);
+  assert.equal(calls[1].kind, 'file');
+  calls[1].reply('README.md');
+  await mention;
+  assert.equal(store.trigger.kind, 'at');
+  assert.equal(store.trigger.start, draft.indexOf('@'));
+});
 
 test('stale paths cannot be selected or overwrite newer results when requests finish in reverse order', async () => {
   const { store, calls, candidates, type } = fixture();

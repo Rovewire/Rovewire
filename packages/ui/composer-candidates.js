@@ -3,7 +3,9 @@ import { sameScope } from './session-refresh.js';
 function matchTrigger(text, cursor) {
   const end = cursor ?? text.length;
   const before = text.slice(0, end);
-  if (/^\/[^\s]*$/.test(before)) {
+  // Picking a slash command replaces the whole draft. Moving the caret back
+  // into its name must not offer that replacement over existing arguments.
+  if (/^\/\S*$/.test(before) && /^\/\S*\s*$/.test(text)) {
     return { kind: 'slash', query: before.slice(1).toLowerCase(), start: 0, end };
   }
   const at = /(^|\s)@([^\s]*)$/.exec(before);
