@@ -85,7 +85,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
   const expired = new WeakSet();
 
   let titleRead;
-  let settledDuringRefresh;
+  let pendingTitleKey;
 
   function cancelTitleRead() {
     titleRead?.abort();
@@ -116,7 +116,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
   function invalidate() {
     readers.clear();
     cancelTitleRead();
-    settledDuringRefresh = null;
+    pendingTitleKey = null;
     controller.abort();
     controller = new AbortController();
     pages.clear();
@@ -241,7 +241,9 @@ export function createCatalogPages({ store, transport, commit, render }) {
       }
       store.catalogRefreshing = false;
       publish(data, changes);
-      if (settledDuringRefresh && settledDuringRefresh === store.activeKey) await refreshTitle();
+      const requested = pendingTitleKey;
+      pendingTitleKey = null;
+      if (requested && requested === store.activeKey) await refreshTitle();
     } catch (error) {
       if (signal.aborted) return;
       if (pageFailure(error) === 'revoked') store.catalog = null;
@@ -291,7 +293,13 @@ export function createCatalogPages({ store, transport, commit, render }) {
     const before = store.catalog;
     const session = store.sessions.get(store.activeKey);
     if (!before || !session || !store.bindingReady || !store.sseConnected || store.catalogError ||
-        store.selectingSession || store.catalogRefreshing) return;
+        store.selectingSession) return;
+    // A different host may still be loading after this one was read. Coalesce
+    // foreground visits and completed turns until the combined page is visible.
+    if (store.catalogRefreshing) {
+      pendingTitleKey = session.key;
+      return;
+    }
     const { host, key } = session;
     const index = before.sessions.findIndex(row => matchesBoundSession(row, session));
     const existing = before.sessions[index];
@@ -340,8 +348,7 @@ export function createCatalogPages({ store, transport, commit, render }) {
       store.catalog?.sessions.some(row => matchesBoundSession(row, session) &&
         (row.ephemeral || sessionTitle(row, session) === '新会话'));
     if (!completed && !justSaved) return;
-    if (store.catalogRefreshing) settledDuringRefresh = session.key;
-    else return refreshTitle();
+    return refreshTitle();
   }
 
   return { refresh, more, replace, invalidate, checkAccess, refreshTitle, observeSession };

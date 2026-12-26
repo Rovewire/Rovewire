@@ -226,6 +226,31 @@ test('a fast first turn during a post-bind refresh still reconciles the native n
   assert.equal(displayed(), '已生成的标题');
 });
 
+test('returning during a slow directory refresh rechecks the native name once after publication', async () => {
+  for (const leave of [false, true]) {
+    const { pages, page, store, transport, response, displayed } = boundPage('原标题', ['pi', 'pi2']);
+    const held = pending();
+    const targeted = [];
+    transport.getCatalog = ({ host, limit }) => {
+      if (!host) return held.result;
+      targeted.push([host, limit]);
+      return response('外部改名', host);
+    };
+    const stale = page();
+    stale.sessions[0] = { ...store.catalog.sessions[0] };
+    const reading = pages.refresh();
+    await pages.refreshTitle();
+    await pages.refreshTitle();
+    assert.deepEqual(targeted, []);
+    if (leave) store.activeKey = null;
+    held.resolve(stale);
+    await reading;
+    assert.deepEqual(targeted, leave ? [] : [['pi', 50]]);
+    assert.equal(displayed(), leave ? '原标题' : '外部改名');
+    assert.equal(store.catalog.sessions[50], stale.sessions[50]);
+  }
+});
+
 test('a stale cursor rebuild cannot undo an intervening native rename on an older service', async () => {
   const { more, pages, response, transport, displayed, store } = boundPage('初始名字');
   const held = pending();
