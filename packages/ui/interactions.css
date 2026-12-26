@@ -173,18 +173,14 @@
 }
 .answer-option-label, .answer-option-detail { white-space: pre-wrap; unicode-bidi: plaintext; }
 .answer-option-detail { color: var(--text-secondary); font-size: var(--ui-small); }
-.answer-other {
-  cursor: text;
-  margin-top: 2px;
-}
-.answer-other:has(:checked),
-.answer-other:not(:has(:checked)):hover { background: transparent; }
+.answer-other { cursor: text; }
 .answer-other .interaction-input {
-  padding-block-end: 5px;
-  margin-block-end: -6px;
+  padding-block-end: 3px;
+  margin-block-end: -4px;
   border-bottom: 1px solid var(--border-l2);
   transition: border-color var(--dur-tier1-in) var(--ease-tier1);
 }
+.answer-other:has(:checked) .interaction-input:not(:focus) { border-color: transparent; }
 .answer-other .interaction-input:focus { border-color: var(--accent-bright); }
 .interaction-input {
   border: 0;
