@@ -396,6 +396,63 @@ test('a large recent list restores a separate fractional position, pins focus an
   assert.equal(scroll.scrollTop, 120.5 * 32);
 });
 
+test('a long Pi title, menu, draft and task leave the recent timestamp intact across refreshes', t => {
+  preferences(t, { [sidebarViewKey]: 'recent' });
+  let now = Date.UTC(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
+  const store = pairedStore();
+  const session = store.catalog.sessions[1];
+  const timestamp = now - 180000;
+  session.lastActivity = String(timestamp);
+  session.title = '检查项目变更'.repeat(100);
+  store.activeKey = session.boundKey;
+  const snapshot = { ...session, key: session.boundKey, lastActivity: 'unknown' };
+  store.sessions.set(snapshot.key, snapshot);
+  store.drafts[snapshot.key] = '下一轮';
+  const { find, doc, render } = mountSidebar(t, store);
+  const row = find('.session-row');
+  const time = row.querySelector('.session-time');
+  assert.equal(row.querySelector('.session-row-title').textContent, session.title);
+  assert.equal(time.textContent, '3m');
+  assert.equal(time.dataset.time, String(timestamp));
+  assert.equal(time.parentNode, row);
+  assert.ok(row.querySelector('.session-signals .is-running'));
+  assert.ok(row.querySelector('.session-signals .session-draft'));
+  row.focus();
+  row.closest('.session-item').querySelector('.session-more').click();
+  assert.equal(doc.getElementById('session-actions').popoverOpen, true);
+  now += 60000;
+  render();
+  assert.equal(time.textContent, '4m');
+  snapshot.lastActivity = now;
+  snapshot.summary = { count: 2 };
+  render();
+  assert.equal(row.querySelector('.session-time'), time);
+  assert.equal(time.textContent, '刚刚');
+  assert.equal(row.querySelector('.session-signals .trailing-count').textContent, '2');
+  store.status.lan.peer.state = 'retrying';
+  render();
+  assert.equal(time.textContent, '刚刚');
+  assert.equal(row.querySelector('.session-signals .session-readonly-tag').textContent, '离线');
+});
+
+test('when catalog time is absent only the matching snapshot supplies a time, without reviving a stale task', t => {
+  preferences(t, { [sidebarViewKey]: 'recent' });
+  const store = pairedStore();
+  const session = store.catalog.sessions[3];
+  session.lastActivity = 0;
+  const snapshot = { ...session, key: session.boundKey, running: true, lastActivity: Date.now() };
+  store.sessions.set(snapshot.key, snapshot);
+  const { find, render } = mountSidebar(t, store);
+  assert.equal(find('.session-row-title').textContent, session.title);
+  assert.equal(find('.session-row').querySelector('.session-time').textContent, '刚刚');
+  assert.equal(find('.session-row').querySelector('.is-running'), null);
+  store.catalog.sessions = [{ ...session, shareId: 'other' }];
+  render();
+  assert.equal(find('.session-time'), null);
+  assert.equal(find('.session-row').disabled, true);
+});
+
 test('keyboard and pointer menus follow the same recent session through reordering and return focus on Escape', t => {
   preferences(t, { [sidebarViewKey]: 'recent' });
   const store = pairedStore();

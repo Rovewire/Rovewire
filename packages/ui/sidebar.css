@@ -202,8 +202,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent) + 25px);
 }
 .session-item .session-row { color: var(--text-secondary); padding-inline-end: 31px; }
-/* The menu replaces the time in the same space. Keep the text column
-   identical throughout hover, keyboard focus and popover dismissal. */
+/* Compact rows swap their time for the menu inside a fixed gutter. */
 .session-item .session-time { min-width: 22px; margin-inline-end: -22px; text-align: end; }
 .session-row:disabled { color: var(--text-muted); opacity: 1; }
 .session-row:disabled .session-agent-slot { filter: grayscale(1); }
@@ -247,16 +246,17 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .session-trailing.is-failed { color: var(--danger); }
 .session-trailing.is-completed { color: var(--text-muted); }
 .trailing-count { font-size: var(--ui-caption); color: var(--warn); }
-.session-time { flex: none; font-weight: 400; }
+.session-time { flex: none; font-weight: 400; white-space: nowrap; }
 .session-readonly-tag { max-width: 46%; }
 .sidebar-list[data-view='recent'] .session-row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) minmax(22px, max-content);
+  grid-template-columns: 30px minmax(0, 1fr) max-content;
   grid-template-rows: auto auto;
   grid-template-areas: 'avatar title time' 'avatar location signals';
   align-content: center;
   gap: 2px 9px;
-  padding-inline: var(--sidebar-inset);
+  /* Keep time and task visible beside the menu even with keyboard focus. */
+  padding-inline-start: var(--sidebar-inset);
   line-height: 1.35;
 }
 .sidebar-list[data-view='recent'] .session-agent-slot { grid-area: avatar; }
@@ -268,7 +268,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   background: var(--surface-l1);
   border-radius: var(--radius-full);
 }
-.sidebar-list[data-view='recent'] .session-row-main { grid-area: title; }
+.sidebar-list[data-view='recent'] .session-row-main { grid-area: title; overflow: hidden; }
 .sidebar-list[data-view='recent'] .session-row-title { font-weight: var(--weight-label); }
 .sidebar-list[data-view='recent'] .session-time { grid-area: time; margin: 0; }
 .session-location { grid-area: location; font-weight: 400; }
@@ -284,7 +284,6 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 }
 .session-signals .session-readonly-tag { max-width: 100%; }
 .session-agent-slot .rw-agent-icon[data-agent='pi'] { background: var(--accent-soft); color: var(--accent-bright); }
-.sidebar-list[data-view='recent'] .session-more { top: calc(50% - 10px); }
 .session-item .session-more, .dir-group .workspace-create {
   position: absolute;
   inset: 50% 1px auto auto;
@@ -305,7 +304,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   .dir-group:not(:hover, :focus-within) button.dir-group-head + .workspace-create {
     content-visibility: hidden;
   }
-  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
+  .sidebar-list:not([data-view='recent']) .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
   .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
   .dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { opacity: 0; }
 }
@@ -476,9 +475,8 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
     pointer-events: auto;
   }
   .dir-group:has(.workspace-create:enabled) .dir-group-head,
-  .session-item .session-row, .sidebar-list[data-view='recent'] .session-row { padding-inline-end: 42px; }
+  .session-item .session-row { padding-inline-end: 42px; }
   .session-item .session-time { margin-inline-end: 0; }
-  .sidebar-list[data-view='recent'] .session-more { top: 50%; }
   .sidebar-views .btn-ghost.compact, .activity-shortcuts .btn-ghost.compact, .active-host-filter { min-height: 36px; }
   .filter-popover .popover-option, .session-actions .popover-option { min-height: max(38px, var(--menu-row)); }
 }

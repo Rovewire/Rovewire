@@ -560,8 +560,13 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
     // Only the active binding is subscribed. On a catalog refresh, an inactive
     // snapshot may still describe an earlier turn. Ephemeral rows have no catalog state.
     const useSnapshot = activeKey === undefined || item.boundKey === activeKey || !item.catalogState;
-    const bound = useSnapshot && item.boundKey ? boundSessions.get(item.boundKey) : null;
-    const activity = getSessionStatus(item, bound);
+    const snapshot = item.boundKey && boundSessions.get(item.boundKey);
+    const activity = getSessionStatus(item, useSnapshot ? snapshot : null);
+    // An older catalog can omit the timestamp. A matching snapshot still
+    // records real activity, even when its live task status is stale.
+    if (!activity.lastActivity && !useSnapshot && matchesBoundSession(item, snapshot)) {
+      activity.lastActivity = activityTime(snapshot.lastActivity);
+    }
     const deviceId = item.deviceId || groupInfo?.deviceId;
     if (deviceId || isRemoteHost(item.host)) {
       const device = sessionDevice(item.deviceId ? item : groupInfo || item, status);
