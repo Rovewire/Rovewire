@@ -619,6 +619,9 @@ export class SessionHub {
 
   #activity(entry) {
     this.activity.record(entry);
+    // An idle watcher may be several seconds into its backoff. The first
+    // post-admission state read can still say idle, before the agent starts.
+    if (!entry.live?.active) entry.wake?.abort();
     this.onActivity?.(entry);
   }
 
@@ -1018,6 +1021,7 @@ export class SessionHub {
   }
   async watch(e, signal) {
     let backoff = 150;
+    let lastActivity = e.lastActivity;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
       e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
       e.historyWindow?.view_id,e.historyWindow?.cut]);
@@ -1061,6 +1065,10 @@ export class SessionHub {
         }
       } catch {
         if (!signal.aborted && base === e.live) e.live = null;
+      }
+      if (lastActivity !== e.lastActivity) {
+        lastActivity = e.lastActivity;
+        backoff = 150;
       }
       const remaining = backoff - (Date.now()-start);
       if (remaining > 0 && !signal.aborted)
