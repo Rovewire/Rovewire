@@ -235,6 +235,7 @@
   vertical-align: 0.1em;
 }
 .pairing-status.is-connected::before { background: var(--good); }
+.pairing-local { display: block; overflow-wrap: anywhere; }
 .pairing-progress:not(:empty) { margin: 4px 0 14px; overflow-wrap: anywhere; }
 .pairing-input {
   width: 100%;
@@ -251,6 +252,32 @@
 .pairing-dialog .setting-feedback { margin-top: 0; }
 .pairing-dialog .agent-actions { flex-wrap: wrap; }
 .pairing-dialog .agent-actions button { height: auto; white-space: normal; padding-block: 6px; }
+.pairing-qr {
+  width: min(184px, 40%);
+  height: auto;
+  flex: none;
+  forced-color-adjust: none;
+}
+.pairing-code {
+  display: block;
+  margin-block: 6px;
+  font-family: var(--font-mono);
+  font-weight: var(--weight-label);
+  font-size: calc(var(--ui-heading) + 3px);
+  user-select: all;
+}
+.pairing-countdown { font-variant-numeric: tabular-nums; }
+.pairing-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
+.pairing-choices legend { padding: 0; margin-block-end: 8px; }
+.pairing-choices label { min-height: max(38px, var(--menu-row)); padding-block: 7px; cursor: pointer; }
+.pairing-choices input { flex: none; width: 16px; height: 16px; margin: 0; }
+.pairing-choices label svg { color: var(--text-secondary); }
+.pairing-choices + .setting-actions { display: flex; margin-block-start: 14px; }
+@container settings-detail (width < 540px) {
+  .pairing-credentials { flex-direction: column; align-items: start; }
+  .pairing-qr { width: min(184px, 100%); }
+  .pairing-code { font-size: var(--ui-heading); }
+}
 .settings-agent-panel .sync-folders {
   align-items: start;
   color: var(--text-primary);

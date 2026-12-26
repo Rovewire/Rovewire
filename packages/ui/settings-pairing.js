@@ -1,5 +1,5 @@
-import { el, reveal, syncChildren } from './dom.js';
-import { shieldIcon } from './icons.js';
+import { el, reveal, svgEl, syncChildren } from './dom.js';
+import { folderIcon, shieldIcon } from './icons.js';
 import { createSettingsPage, settingsButton } from './settings-page.js';
 import { environmentLabel } from './state.js';
 
@@ -13,6 +13,7 @@ const messages = new Map([
   ['invite_closed', '配对信息已关闭，请重新显示配对信息。'],
   ['pairing_busy', '已有配对请求正在处理，请稍后再试。'],
   ['no_workspaces', '暂无可用工作区，请检查本机的工作区授权。'],
+  ['workspace_unavailable', '工作区已变更，请重新选择。'],
   ['peer_unavailable', '无法连接这台电脑，请确认双方在同一局域网内。'],
   ['already_paired', '已有配对设备，请先解除原有配对。'],
   ['lan_unavailable', '局域网连接暂不可用，请检查网络后重试。'],
@@ -28,19 +29,26 @@ function setText(node, value) {
 }
 
 function identity(device) {
-  return [environmentLabel(device.platform), device.id].filter(Boolean).join(' · ');
+  const id = device.id;
+  const short = id.length > 16 ? id.slice(0, 4) + '…' + id.slice(-4) : id;
+  return [environmentLabel(device.platform), short].filter(Boolean).join(' · ');
+}
+
+function deviceCopy(device) {
+  return el('div', { class: 'setting-copy' },
+    el('bdi', { class: 'setting-name', text: device.name }),
+    el('bdi', { class: 'setting-note', text: identity(device), title: device.id }));
 }
 
 function pairingDialog(title, device, note, ...children) {
+  const copy = deviceCopy(device);
+  copy.id = 'pairing-device';
   const dialog = el('dialog', {
     class: 'agent-dialog pairing-dialog', 'aria-labelledby': 'pairing-title',
     'aria-describedby': 'pairing-device pairing-note',
     oncancel: event => { event.preventDefault(); close(); },
     onclose: close,
-  }, el('h2', { id: 'pairing-title', text: title }),
-  el('div', { id: 'pairing-device', class: 'setting-copy' },
-    el('bdi', { class: 'setting-name', text: device.name }),
-    el('bdi', { class: 'setting-note', text: identity(device) })),
+  }, el('h2', { id: 'pairing-title', text: title }), copy,
   el('p', { id: 'pairing-note', text: note }), ...children);
   function close() {
     const input = dialog.querySelector('input');
@@ -119,16 +127,62 @@ function deviceList(container, connect) {
       button.classList.add('setting-control');
       button.setAttribute('aria-haspopup', 'dialog');
       button.setAttribute('aria-label', '连接 ' + name + ' · ' + identity(device));
-      const node = el('div', { class: 'setting-row' },
-        el('div', { class: 'setting-copy' },
-          el('bdi', { class: 'setting-name', text: name }),
-          el('bdi', { class: 'setting-note', text: identity(device) })), button);
+      const node = el('div', { class: 'setting-row' }, deviceCopy(device), button);
       rows.set(id, { device, node });
     }
     for (const id of rows.keys()) if (!ids.has(id)) rows.delete(id);
     syncChildren(container, [...rows.values()].map(row => row.node));
     return rows;
   };
+}
+
+// Draw the matrix locally. A white margin of four modules surrounds every
+// edge, independent of the theme and of the display's pixel ratio.
+function pairingQR(rows) {
+  const size = rows?.length;
+  if (!Array.isArray(rows) || !size || size > 177 ||
+      rows.some(row => typeof row !== 'string' || row.length !== size || /[^01]/.test(row))) return null;
+  const path = [];
+  rows.forEach((row, y) => {
+    for (const run of row.matchAll(/1+/g)) {
+      path.push('M' + (run.index + 4) + ' ' + (y + 4) + 'h' + run[0].length + 'v1h-' + run[0].length + 'z');
+    }
+  });
+  const width = size + 8;
+  return svgEl('svg', {
+    class: 'pairing-qr', viewBox: '0 0 ' + width + ' ' + width, 'shape-rendering': 'crispEdges',
+    role: 'img', 'aria-label': '本机配对二维码',
+  }, svgEl('rect', { width, height: width, fill: 'white' }), svgEl('path', { d: path.join(''), fill: 'black' }));
+}
+
+function workspaceChoices() {
+  const list = el('div');
+  const hint = el('span', { class: 'setting-note' });
+  const element = el('fieldset', { class: 'pairing-choices' },
+    el('legend', { class: 'setting-name', text: '允许访问的工作区' }), list, hint);
+  const choices = new Map();
+  function selected() {
+    return [...choices.keys()].filter(id => choices.get(id).input.checked);
+  }
+  function explain() {
+    setText(hint, selected().length ? '对方只能访问选中的工作区。' :
+      (choices.size ? '未选择工作区。' : '暂无可用工作区。') + '对方无法访问任何目录，配对后可调整授权。');
+  }
+  function update(workspaces, granted = []) {
+    const ids = new Set(workspaces.map(row => row.id));
+    for (const id of choices.keys()) if (!ids.has(id)) choices.delete(id);
+    for (const { id, name } of workspaces) {
+      if (choices.get(id)?.name === name) continue;
+      const input = el('input', { type: 'checkbox', value: id, onchange: explain });
+      input.checked = granted.some(row => row.id === id);
+      const label = el('label', { class: 'setting-directory' }, input, folderIcon(16),
+        el('bdi', { class: 'setting-path', text: name }));
+      choices.set(id, { name, label, input });
+    }
+    syncChildren(list, [...choices.values()].map(choice => choice.label));
+    explain();
+  }
+  return { element, selected, update };
 }
 
 const descriptions = {
@@ -155,9 +209,11 @@ function connectionStatus(peer, seconds) {
 export function createPairingPage(callbacks) {
   const page = createSettingsPage({
     id: 'pairing', title: '配对与连接', category: '工作台', icon: () => shieldIcon(18),
-    description: '在同一局域网内连接两台电脑。每台电脑只能配对一台设备。',
+    description: '每台电脑只能配对一台设备。',
   });
   page.keywords = '局域网 电脑 设备';
+  const local = el('bdi', { class: 'pairing-local' });
+  page.intro.append(local);
   const notice = el('p', { class: 'setting-feedback', role: 'alert' });
   page.content.append(notice);
   const setup = page.section('局域网配对');
@@ -168,6 +224,14 @@ export function createPairingPage(callbacks) {
   const computers = el('div', { id: 'pairing-computers' });
   discover.setAttribute('aria-controls', computers.id);
   setup.group.append(progress, computers);
+  const invite = settingsButton('显示配对信息', () => start('invite'));
+  setup.row('invite', '允许其他电脑连接本机', '请先核对设备，再选择允许对方访问的工作区。', invite,
+    '被控端 配对码 配对信息 二维码 授权');
+  const hosting = el('div', { id: 'pairing-host' });
+  const hostStatus = el('p', { class: 'setting-feedback pairing-progress', role: 'status' });
+  const countdown = el('span', { class: 'setting-note pairing-countdown', role: 'timer' });
+  invite.setAttribute('aria-controls', hosting.id);
+  setup.group.append(hostStatus, hosting);
 
   const paired = page.section('已配对设备');
   const toggle = settingsButton('断开', () => manage(canDisconnect() ? 'disconnect' : 'retry'));
@@ -186,18 +250,25 @@ export function createPairingPage(callbacks) {
   let flow, poll, inspecting;
 
   function updateActions() {
-    discover.disabled = blocked || Boolean(peer);
-    discover.setAttribute('aria-expanded', String(Boolean(flow)));
-    setText(discover, flow?.target ? '取消连接' : flow ? '停止查找' : '连接其他电脑');
+    const searching = flow?.action === 'discover';
+    const showing = flow?.action === 'invite';
+    discover.disabled = blocked || Boolean(peer) || showing;
+    invite.disabled = blocked || Boolean(peer) || searching;
+    discover.setAttribute('aria-expanded', String(searching));
+    invite.setAttribute('aria-expanded', String(showing));
+    setText(discover, flow?.target ? '取消连接' : searching ? '停止查找' : '连接其他电脑');
+    setText(invite, showing ? '隐藏配对信息' : '显示配对信息');
   }
 
   function stop(cancel = true) {
     clearTimeout(poll);
     const previous = flow;
+    clearInvitation();
     flow = null;
     modal?.close();
     modal = null;
     progress.textContent = '';
+    hostStatus.textContent = '';
     computers.replaceChildren();
     updateActions();
     if (cancel && previous) {
@@ -210,9 +281,14 @@ export function createPairingPage(callbacks) {
     if (!active || document.hidden || blocked || peer) return;
     if (flow) return stop();
     notice.textContent = '';
-    flow = { action, updateList: deviceList(computers, openCode) };
+    flow = { action };
     updateActions();
-    progress.textContent = '正在查找局域网内的电脑…';
+    if (action === 'discover') {
+      flow.updateList = deviceList(computers, openCode);
+      progress.textContent = '正在查找局域网内的电脑…';
+    } else {
+      hostStatus.textContent = '正在生成配对信息…';
+    }
     void request({ action });
   }
 
@@ -243,6 +319,81 @@ export function createPairingPage(callbacks) {
     }
     setText(progress, rows.size ? '已发现 ' + rows.size + ' 台电脑' :
       '正在查找电脑…请在对方电脑上打开「显示配对信息」。');
+  }
+
+  function clearInvitation() {
+    clearTimeout(timer);
+    // The article stays mounted even when leaving settings. Drop both
+    // representations, including the timer's reference to the old subtree.
+    countdown.remove();
+    hosting.replaceChildren();
+    if (flow) {
+      flow.expiresAt = null;
+      flow.approval = null;
+    }
+  }
+
+  function tickInvitation() {
+    clearTimeout(timer);
+    const remaining = flow.expiresAt - Date.now();
+    if (remaining <= 0) {
+      clearInvitation();
+      hostStatus.textContent = '正在更新配对信息…';
+      return;
+    }
+    const seconds = Math.ceil(remaining / 1000);
+    const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    setText(countdown, flow.approval ? '请在 ' + time + ' 内确认' : time + ' 后自动更新');
+    timer = setTimeout(tickInvitation, (remaining - 1) % 1000 + 1);
+  }
+
+  function showRequest(device, workspaces) {
+    if (flow.approval?.id !== device.id) {
+      const picker = workspaceChoices();
+      const approval = flow.approval = { id: device.id, picker };
+      function respond(action) {
+        if (flow?.approval !== approval || document.hidden || Date.now() >= flow.expiresAt) return;
+        const input = { action, id: device.id };
+        if (action === 'accept') input.workspaces = picker.selected();
+        clearInvitation();
+        hostStatus.textContent = action === 'accept' ? '正在确认配对…' : '正在拒绝请求…';
+        void request(input);
+      }
+      const actions = el('div', { class: 'setting-actions' },
+        settingsButton('拒绝', () => respond('deny')),
+        settingsButton('确认配对', () => respond('accept'), 'btn-primary'));
+      hosting.replaceChildren(el('div', { class: 'setting-row' }, deviceCopy(device), countdown),
+        picker.element, actions);
+      hostStatus.textContent = '收到配对请求，请核对对方的电脑名称和设备标识。';
+      reveal(hosting, 'translateY(4px)', true);
+    }
+    flow.approval.picker.update(workspaces);
+  }
+
+  function showInvitation({ invite, pending, workspaces = [] }) {
+    const expiresAt = invite?.expiresAt ?? (pending && flow.expiresAt);
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      clearInvitation();
+      setText(hostStatus, '正在更新配对信息…');
+      return;
+    }
+    if (expiresAt !== flow.expiresAt) clearInvitation();
+    flow.expiresAt = expiresAt;
+    if (pending) {
+      showRequest(pending, workspaces);
+    } else if (flow.approval || !hosting.firstElementChild) {
+      flow.approval = null;
+      const qr = pairingQR(invite.qr);
+      if (!qr || !validCode.test(invite.code)) return fail('invite_closed');
+      hostStatus.textContent = '';
+      const copy = el('div', { class: 'setting-copy' },
+        el('span', { class: 'setting-name', text: '一次性配对码' }),
+        el('code', { class: 'pairing-code', dir: 'ltr', text: grouped(invite.code) }),
+        el('span', { class: 'setting-note', text: '字母区分大小写。配对码和二维码每 3 分钟同时更新。' }),
+        countdown);
+      hosting.replaceChildren(el('div', { class: 'setting-row pairing-credentials' }, copy, qr));
+    }
+    tickInvitation();
   }
 
   function fail(error) {
@@ -282,7 +433,8 @@ export function createPairingPage(callbacks) {
       progress.textContent = '配对已完成，正在同步连接状态…';
       return;
     }
-    showDiscovery(result);
+    if (flow.action === 'invite') showInvitation(result);
+    else showDiscovery(result);
     if (flow?.ticket === ticket) poll = setTimeout(inspect, 1000);
   }
 
@@ -364,6 +516,8 @@ export function createPairingPage(callbacks) {
         blocked !== offline) reset(!lan.peer);
     active = true;
     localId = lan.local.id;
+    setText(local, '本机 · ' + lan.local.name + ' · ' + identity(lan.local));
+    local.setAttribute('title', localId);
     instance = store.status.instance;
     peer = lan.peer;
     blocked = offline;
@@ -375,6 +529,7 @@ export function createPairingPage(callbacks) {
     if (!peer) return;
     setText(name, peer.name);
     setText(details, identity(peer) + (peer.role === 'host' ? ' · 本机是被控端' : ' · 本机是控制端'));
+    details.setAttribute('title', peer.id);
     setText(grants, peer.workspaces.map(workspace => workspace.name).join('、') || '暂无授权');
     setText(note, descriptions[peer.state] || descriptions.disconnected);
     setText(toggle, canDisconnect() ? '断开' : peer.state === 'paused' ? '连接' : '重试');

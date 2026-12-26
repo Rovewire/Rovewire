@@ -274,3 +274,175 @@ test('handshake and later inspection errors use actionable messages without echo
     assert.equal(calls.at(-1).action, 'cancel');
   }
 });
+
+function invitation(value = code) {
+  return { code: value, expiresAt: Date.now() + 180000, qr: ['101', '011', '100'] };
+}
+
+test('a host renders a white four-module margin and retires both credentials on time even during a slow inspect', async t => {
+  const slow = Promise.withResolvers();
+  let snapshot;
+  const { calls, find, button, render } = setup(t, {}, ({ action }) => {
+    if (action === 'invite') return Promise.resolve({ local, invite: initial });
+    return snapshot ? Promise.resolve(snapshot) : slow.promise;
+  });
+  const initial = invitation();
+  button('显示配对信息').click();
+  assert.equal(button('连接其他电脑').disabled, true);
+  await Promise.resolve();
+  const qr = find('.pairing-qr');
+  assert.equal(qr.getAttribute('viewBox'), '0 0 11 11');
+  assert.equal(qr.querySelector('rect').getAttribute('fill'), 'white');
+  assert.equal(qr.querySelector('rect').getAttribute('width'), '11');
+  assert.equal(qr.querySelector('path').getAttribute('d'), 'M4 4h1v1h-1zM6 4h1v1h-1zM5 5h2v1h-2zM4 6h1v1h-1z');
+  assert.equal(find('.pairing-credentials .pairing-code').textContent, grouped);
+  assert.match(find('.pairing-countdown').textContent, /3:00/);
+  render();
+  assert.equal(find('.pairing-qr'), qr);
+  t.mock.timers.tick(1000);
+  assert.match(find('.pairing-countdown').textContent, /2:59/);
+  t.mock.timers.tick(178999);
+  assert.match(find('.pairing-countdown').textContent, /0:01/);
+  t.mock.timers.tick(1);
+  assert.equal(find('.pairing-qr'), null);
+  assert.equal(find('.pairing-code'), null);
+  assert.deepEqual(calls, [{ action: 'invite' }, { action: 'inspect' }]);
+  slow.resolve({ local, invite: initial });
+  await slow.promise;
+  assert.equal(find('.pairing-credentials'), null);
+  snapshot = { local, workspaces };
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(find('.pairing-credentials'), null);
+  snapshot = { local, invite: { ...invitation('Ab9cDE01F2gh34iJ'), qr: ['11', '01'] } };
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(find('.pairing-code').textContent, 'Ab9c-DE01-F2gh-34iJ');
+  assert.equal(find('.pairing-qr').getAttribute('viewBox'), '0 0 10 10');
+  button('隐藏配对信息').click();
+  t.mock.timers.tick(180000);
+  assert.deepEqual(calls.map(c => c.action), ['invite', 'inspect', 'inspect', 'inspect', 'cancel']);
+  assert.equal(find('.pairing-credentials'), null);
+  assert.equal(button('连接其他电脑').disabled, false);
+});
+
+test('host confirmation follows the current pending device and only grants explicitly selected, still available IDs', async t => {
+  const { calls, find, button, render } = setup(t, {}, async () => snapshot);
+  let snapshot = { local, invite: invitation(), pending: remote, workspaces };
+  button('显示配对信息').click();
+  await Promise.resolve();
+  assert.equal(find('.pairing-credentials'), null);
+  assert.match(find('#pairing-host').textContent, /书房电脑.*macOS.*无法访问任何目录/);
+  const first = find('input[value="a"]');
+  const second = find('input[value="b"]');
+  assert.equal(first.checked, false);
+  first.checked = second.checked = true;
+  second.dispatchEvent({ type: 'change' });
+  assert.match(find('.pairing-choices').textContent, /只能访问选中/);
+  snapshot = { ...snapshot, workspaces: [{ ...workspaces[1] }, { id: 'new', name: '项目' }] };
+  render();
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(find('input[value="a"]'), null);
+  assert.equal(find('input[value="b"]'), second);
+  assert.equal(second.checked, true);
+  assert.equal(find('input[value="new"]').checked, false);
+  const confirm = button('确认配对');
+  snapshot = { local, peer: { ...peer, role: 'host', workspaces: [workspaces[1]] } };
+  confirm.click();
+  confirm.click();
+  assert.deepEqual(calls.at(-1), { action: 'accept', id: remote.id, workspaces: ['b'] });
+  await Promise.resolve();
+  render(snapshot);
+  assert.equal(find('.pairing-status').textContent, '已连接');
+  assert.equal(find('#setting-pairing-workspaces .setting-note').textContent, '资料');
+  assert.equal(button('显示配对信息'), undefined);
+  assert.equal(find('.pairing-choices'), null);
+  t.mock.timers.tick(180000);
+  assert.equal(calls.length, 3);
+});
+
+test('a replacement request never inherits grants, denial targets its ID and an empty grant is explicit', async t => {
+  const { calls, find, button } = setup(t, {}, async () => snapshot);
+  let snapshot = { local, invite: invitation(), pending: remote, workspaces };
+  button('显示配对信息').click();
+  await Promise.resolve();
+  find('input[value="a"]').checked = true;
+  const approve = button('确认配对');
+  snapshot = { ...snapshot, pending: { ...remote, id: 'other' } };
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  approve.click();
+  assert.equal(calls.length, 2);
+  assert.equal(find('input[value="a"]').checked, false);
+  snapshot = { local, workspaces };
+  button('拒绝').click();
+  await Promise.resolve();
+  assert.deepEqual(calls.at(-1), { action: 'deny', id: 'other' });
+  assert.equal(find('.pairing-choices'), null);
+  assert.equal(find('.pairing-code'), null);
+  snapshot = { local, invite: invitation(), pending: remote, workspaces: [] };
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.match(find('.pairing-choices').textContent, /暂无可用工作区.*无法访问任何目录/);
+  button('确认配对').click();
+  assert.deepEqual(calls.at(-1), { action: 'accept', id: remote.id, workspaces: [] });
+});
+
+test('an expired request and hidden or disconnected pages reject old approvals and late credentials', async t => {
+  const deferred = Promise.withResolvers();
+  const { doc, render, find, calls, button, store } = setup(t, {}, ({ action }) =>
+    action === 'cancel' ? Promise.resolve({ local }) : next);
+  let next = Promise.resolve({ local, invite: { ...invitation(), expiresAt: Date.now() + 500 }, pending: remote, workspaces });
+  button('显示配对信息').click();
+  await next;
+  const confirm = button('确认配对');
+  t.mock.timers.tick(500);
+  assert.equal(find('.pairing-choices'), null);
+  confirm.click();
+  assert.equal(calls.length, 1);
+  next = deferred.promise;
+  t.mock.timers.tick(500);
+  doc.hidden = true;
+  doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.deepEqual(calls.at(-1), { action: 'cancel' });
+  doc.hidden = false;
+  doc.dispatchEvent({ type: 'visibilitychange' });
+  deferred.resolve({ local, invite: invitation() });
+  await next;
+  assert.equal(find('.pairing-code'), null);
+  t.mock.timers.tick(5000);
+  assert.equal(calls.length, 3);
+  button('显示配对信息').click();
+  await next;
+  assert.equal(find('.pairing-code').textContent, grouped);
+  store.sseConnected = false;
+  render();
+  assert.equal(find('.pairing-code'), null);
+  assert.equal(find('.pairing-qr'), null);
+  assert.equal(button('显示配对信息').disabled, true);
+  assert.equal(calls.at(-1).action, 'cancel');
+});
+
+test('device lists and settings abbreviate real identities but commands and tooltips keep the full ID', async t => {
+  const first = { ...remote, id: 'fa29' + '0'.repeat(56) + '234a' };
+  const other = { ...first, id: 'fa29' + 'b'.repeat(56) + '234a' };
+  const { find, button, calls, render } = setup(t, {}, async () => ({ local, discovered: [first, other] }));
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  const rows = find('#pairing-computers').querySelectorAll('.setting-row');
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /fa29…234a/);
+  assert.equal(rows[0].querySelector('.setting-note').getAttribute('title'), first.id);
+  assert.equal(rows[1].querySelector('.setting-note').getAttribute('title'), other.id);
+  rows[1].querySelector('button').click();
+  assert.equal(find('#pairing-device .setting-note').getAttribute('title'), other.id);
+  assert.doesNotMatch(find('dialog').textContent, /[a-f0-9]{64}/);
+  typeCode(find('.pairing-input'), code);
+  button('发送配对请求').click();
+  assert.equal(calls.at(-1).id, other.id);
+  render({ local: first, peer: { ...peer, id: other.id } });
+  assert.equal(find('.pairing-local').getAttribute('title'), first.id);
+  assert.equal(find('#setting-pairing-peer .setting-note').getAttribute('title'), other.id);
+  assert.doesNotMatch(find('#settings-pairing').textContent, /[a-f0-9]{64}/);
+});
