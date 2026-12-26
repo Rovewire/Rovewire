@@ -69,6 +69,16 @@ impl Pipe {
 
 pub(super) struct Wake {
     pipe: Pipe,
+    // Keep the installer's running marker alive through service shutdown.
+    _running: OwnedHandle,
+}
+
+fn scoped_mutex_name(platform: &Windows, name: &str) -> Vec<u16> {
+    if cfg!(test) {
+        wide(format!("{name}.{}", platform.sid))
+    } else {
+        wide(name)
+    }
 }
 
 impl Drop for Wake {
@@ -118,9 +128,39 @@ fn elect(platform: &Windows) -> io::Result<Instance<Wake>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
+    // Publish Running before checking Maintenance. Setup does the reverse
+    // before changing any files. Its own Setup mutex outlives maintenance
+    // and must not block a launch from the finish page.
+    let running = unsafe {
+        handle(CreateMutexW(
+            &platform.security,
+            0,
+            scoped_mutex_name(platform, r"Local\Rovewire.Desktop.Running").as_ptr(),
+        ))?
+    };
+    let maintenance = scoped_mutex_name(platform, r"Local\Rovewire.Desktop.Maintenance");
+    match unsafe {
+        handle(OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            maintenance.as_ptr(),
+        ))
+    } {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Rovewire is being installed or removed. Try again when setup finishes.",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
     let mut pipe = Pipe::new(&name, platform)?;
     pipe.connect()?;
-    Ok(Instance::Primary(Wake { pipe }))
+    Ok(Instance::Primary(Wake {
+        pipe,
+        _running: running,
+    }))
 }
 
 pub(super) struct Service {

@@ -1,0 +1,92 @@
+#Requires -Version 7.2
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$PortableZip,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9]{1,6}(\.[0-9]{1,6}){5}$')][string]$ReleaseVersion,
+    [Parameter(Mandatory)][string]$OutDir,
+    [Parameter(Mandatory)][string]$Integration,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
+    [Parameter(Mandatory)][string]$Dumpbin,
+    [Parameter(Mandatory)][string]$CompilerDir,
+    [string]$TestRoot,
+    [switch]$TestUpgradeChain,
+    [switch]$DevelopmentOverride
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell on Windows' }
+$root = (Resolve-Path "$PSScriptRoot\..\..\..\..").ProviderPath
+$tools = "$root\scripts\distribution"
+$pub = "$root\apps\desktop\shared\update-public-keys\adapter-index-public.pem"
+$PortableZip = (Resolve-Path -LiteralPath $PortableZip).ProviderPath
+$Integration = (Resolve-Path -LiteralPath $Integration).ProviderPath
+$compiler = (Resolve-Path -LiteralPath "$CompilerDir\ISCC.exe").ProviderPath
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
+if ((Test-Path -LiteralPath $OutDir) -and (Get-ChildItem -LiteralPath $OutDir -Force)) {
+    throw 'Use an empty installer output directory'
+}
+if (($DevelopmentOverride -or $TestUpgradeChain) -and !$TestRoot) { throw 'Test builds require an isolated test root' }
+if ((& $compiler --version) -cne '7.1.1' -or $LASTEXITCODE) { throw 'Use the pinned Inno Setup 7.1.1 compiler' }
+$defines = @("--define=BrandDir=$root\assets\brand\kit\02-Icon-sizes")
+$product = 'Rovewire'
+$name = "Rovewire-$ReleaseVersion-windows-amd64-setup"
+if ($TestRoot) {
+    $TestRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestRoot)
+    if ($TestRoot -notmatch '^[A-Za-z]:\\' -or $TestRoot -match '[{}";]' -or (Test-Path -LiteralPath $TestRoot) -or
+        [IO.Path]::GetFileName($TestRoot) -cnotmatch '^rovewire-qa-([a-f0-9]{32})$') {
+        throw 'TestRoot must be a fresh local rovewire-qa-<GUID N> directory'
+    }
+    $id = $Matches[1]
+    $defines += @("--define=TestRoot=$TestRoot", "--define=TestId=$id")
+    $name = 'Rovewire-Test-Setup'
+    $product = "Rovewire Installer Test $id"
+}
+
+# Keep the verified archive open without write or delete sharing until staging
+# finishes. No unverified directory or wildcard from the checkout is packaged.
+$stage = Join-Path ([IO.Path]::GetTempPath()) ('rovewire-stage-' + [guid]::NewGuid())
+$payload = Join-Path $stage 'payload'
+$archive = [IO.File]::OpenRead($PortableZip)
+try {
+    node "$tools\verify-adapter-pairing.mjs" --adapter-version $ReleaseVersion --integration $Integration
+    if ($LASTEXITCODE) { throw 'Release version or adapter mismatch' }
+    $options = @('--zip', $PortableZip, '--integration', $Integration, '--git', $Commit, '--dumpbin', $Dumpbin)
+    if ($DevelopmentOverride) { $options += '--development' }
+    node "$tools\verify-package.mjs" @options
+    if ($LASTEXITCODE) { throw 'Payload verification failed' }
+    node "$tools\verify-portable-trusted-keys.mjs" --zip $PortableZip --public-key $pub
+    if ($LASTEXITCODE) { throw 'Trusted update key verification failed' }
+    [IO.Compression.ZipFile]::ExtractToDirectory($PortableZip, $payload)
+    $launcher = [Diagnostics.FileVersionInfo]::GetVersionInfo("$payload\Rovewire.exe")
+    if ($launcher.ProductVersion -cne $ReleaseVersion -or $launcher.FileVersion -cne $ReleaseVersion) {
+        throw 'Launcher version does not match the paired release'
+    }
+    $manifest = (Get-FileHash -LiteralPath "$payload\resources\build.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+    $bytes = (Get-ChildItem -LiteralPath $payload -Recurse -Force -File | Measure-Object Length -Sum).Sum
+    $defines += @("--define=Payload=$payload", "--define=ManifestHash=$manifest",
+        "--define=PayloadBytes=$bytes")
+    $builds = [ordered]@{}
+    if ($TestUpgradeChain) {
+        # Synthetic prior installer versions exercise numeric ordering, using
+        # the same verified application files and an isolated uninstall key.
+        $builds['Rovewire-Test-Previous-1'] = '0.0.0.25.1230.2'
+        $builds['Rovewire-Test-Previous-2'] = '0.0.0.25.1230.10'
+    }
+    $builds[$name] = $ReleaseVersion
+    foreach ($item in $builds.GetEnumerator()) {
+        $base = $item.Key
+        $version = $item.Value
+        & $compiler --quiet --no-ide-signtools "--output-dir=$OutDir" "--output-filename=$base" "--define=ReleaseVersion=$version" @defines "$PSScriptRoot\Rovewire.iss"
+        if ($LASTEXITCODE) { throw 'Installer compilation failed' }
+        $exe = Join-Path $OutDir "$base.exe"
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+        if ($info.ProductName.TrimEnd() -cne $product -or $info.ProductVersion.TrimEnd() -cne $version) {
+            throw 'Unexpected installer identity'
+        }
+        Get-FileHash -LiteralPath $exe -Algorithm SHA256
+    }
+    if (@(Get-ChildItem -LiteralPath $OutDir -Force).Count -ne $builds.Count) { throw 'Unexpected additional output' }
+} finally {
+    $archive.Dispose()
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}

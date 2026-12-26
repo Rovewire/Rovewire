@@ -18,11 +18,41 @@ fn isolated() -> io::Result<Windows> {
 fn instance_guard_publishes_and_releases_wake_pipe() -> io::Result<()> {
     let os = isolated()?;
     assert!(os.user_data_dir()?.ends_with("Rovewire"));
+    let name = wide(format!(r"Local\Rovewire.Desktop.Running.{}", os.sid));
+    let running = || unsafe { handle(OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr())) };
+    assert_eq!(running().unwrap_err().kind(), io::ErrorKind::NotFound);
     let Instance::Primary(guard) = os.acquire_instance()? else {
         panic!()
     };
+    drop(running()?);
     assert!(matches!(os.acquire_instance()?, Instance::Notified));
+    drop(running()?);
     drop(guard);
+    assert_eq!(running().unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(matches!(os.acquire_instance()?, Instance::Primary(_)));
+    Ok(())
+}
+
+#[test]
+fn maintenance_blocks_startup_but_the_setup_finish_page_can_launch() -> io::Result<()> {
+    let os = isolated()?;
+    let name = |purpose| wide(format!(r"Local\Rovewire.Desktop.{purpose}.{}", os.sid));
+    let _setup = unsafe { handle(CreateMutexW(&os.security, 0, name("Setup").as_ptr()))? };
+    let maintenance =
+        unsafe { handle(CreateMutexW(&os.security, 0, name("Maintenance").as_ptr()))? };
+    let Err(error) = os.acquire_instance() else {
+        panic!("A primary instance must not start during file replacement");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    let running = unsafe {
+        handle(OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            name("Running").as_ptr(),
+        ))
+    };
+    assert_eq!(running.unwrap_err().kind(), io::ErrorKind::NotFound);
+    drop(maintenance);
     assert!(matches!(os.acquire_instance()?, Instance::Primary(_)));
     Ok(())
 }

@@ -9,6 +9,31 @@ Rovewire is an open-source project for communication between devices and the age
 
 The original reference workflow is a remote project test run. One peer offers its test runner and grants another peer access to a workspace. The requesting peer can disconnect while the tests run, then reconnect to retrieve the exit status and verify the report against the digest in the receipt.
 
+## Install Rovewire on Windows
+
+1. Download the **Windows x64 setup EXE** from the [desktop releases](https://github.com/Rovewire/Rovewire/releases).
+   Check the SHA-256 shown in that release's notes if you want to verify your download.
+2. Run the installer and choose a folder. If you used a ZIP release, select
+   the folder containing the original `Rovewire.exe`, or pick an empty folder.
+   Both choices keep your existing settings and connections.
+3. Choose whether to create a desktop shortcut. Setup also adds Rovewire to
+   Start. To pin it to the taskbar or Start, select **Show shortcut** on the
+   last page, then right-click the selected shortcut and choose the pin action.
+   On Windows 11, you may need **Show more options**. You can also search
+   for **Rovewire** in Start and right-click it there.
+
+Rovewire opens the workbench in your default browser. To stop the local
+service before an update or removal, use **Settings → Exit Rovewire**.
+The next installer shows the current and new versions and remembers your
+folder. You can change it during an upgrade. Running the same version
+again repairs the installation.
+
+To uninstall, open **Windows Settings → Apps**, find **Rovewire** and
+choose **Uninstall**. Keep local data to reuse it after reinstallation.
+If you choose to erase it, confirm the removal of local settings,
+connections, history, adapters and logs. This leaves external project
+folders, browser data and separately installed host tools alone.
+
 ## Installing adapters
 
 The Windows app checks the [latest signed index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json) on first connection.

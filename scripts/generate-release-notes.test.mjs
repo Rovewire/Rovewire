@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildEnglishNotes,
+  buildReleaseNotes,
   groupCommits,
   isReleaseTag,
 } from './generate-release-notes.mjs';
@@ -51,17 +52,30 @@ test('groupCommits classifies Conventional Commits, omits empty groups and resol
   assert.ok(bodyPr.includes('https://github.com/Rovewire/Rovewire/pull/99'));
 });
 
-test('CLI emits only the English body and changelog with hashes and links', t => {
+test('CLI writes only the release body with the verified installer download, SHA-256 and changes', t => {
   const dir = mkdtempSync(join(tmpdir(), 'release-notes-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const version = '0.0.1.26.1225.1';
+  const name = `Rovewire-${version}-windows-amd64-setup.exe`;
+  const repository = 'Rovewire/Rovewire';
+  const url = `https://github.com/${repository}/releases/download/v${version}/${name}`;
+  const sha256 = 'cd'.repeat(32);
+  const manifest = {
+    repository, release_version: version, adapter_version: version,
+    packages: [{ name, kind: 'desktop-installer', version, release_tag: 'v' + version, url, sha256 }],
+  };
   const input = join(dir, 'commits.json');
   writeFileSync(input, JSON.stringify(commits));
-  const out = join(dir, 'out');
+  writeFileSync(join(dir, 'release-manifest.json'), JSON.stringify(manifest));
   execFileSync(process.execPath, [join(import.meta.dirname, 'generate-release-notes.mjs'),
-    '--release-version', '0.0.1.26.1225.1', '--commits-json', input, '--out-dir', out]);
-  assert.deepEqual(readdirSync(out).sort(), ['CHANGELOG.md', 'release-notes.md']);
-  for (const name of readdirSync(out)) {
-    assert.equal(readFileSync(join(out, name), 'utf8'),
-      'Platform: Windows AMD64 (x64)\n\n' + buildEnglishNotes({ commits }) + '\n');
-  }
+    '--commits-json', input, '--metadata-dir', dir]);
+  assert.deepEqual(readdirSync(dir).sort(), ['commits.json', 'release-manifest.json', 'release-notes.md']);
+  const notes = readFileSync(join(dir, 'release-notes.md'), 'utf8');
+  assert.ok(notes.includes(`[Download ${name}](${url})`));
+  assert.ok(notes.includes('select the extracted folder containing the original Rovewire.exe'));
+  assert.ok(notes.includes('SHA-256 `' + sha256 + '`'));
+  assert.ok(notes.endsWith(buildEnglishNotes({ commits }) + '\n'));
+  assert.doesNotMatch(notes, /SHA256SUMS|CHANGELOG\.md|release-manifest|\.zip/);
+  manifest.packages[0].sha256 = 'incomplete';
+  assert.throws(() => buildReleaseNotes({ manifest, commits }));
 });

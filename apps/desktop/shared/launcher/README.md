@@ -117,7 +117,7 @@ Node version before publishing files. A missing or untrusted offer stops the
 online install. Explicit offline imports remain available. Successful connections
 persist the signed selection for offline recovery and later explicit updates.
 
-For Windows portable assembly and verification, set ROVEWIRE_UPDATE_PUBLIC_KEYS
+For Windows installer payload assembly and verification, set ROVEWIRE_UPDATE_PUBLIC_KEYS
 to a JSON array of absolute paths to Ed25519 SPKI public PEM files. Supply the
 same files in the same order to both steps. The package verifier embeds the
 normalized public keys in the Local Service and covers the module in the build

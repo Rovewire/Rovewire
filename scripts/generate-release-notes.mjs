@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { installerEntry } from './distribution/build-release-manifest.mjs';
 
 export const DEFAULT_REPOSITORY = 'Rovewire/Rovewire';
 export function isReleaseTag(tag) {
@@ -60,8 +61,7 @@ export function groupCommits(commits = []) {
   return groups;
 }
 
-export function buildEnglishNotes({ commits, releaseVersion, repository = DEFAULT_REPOSITORY }) {
-  void releaseVersion;
+export function buildEnglishNotes({ commits, repository = DEFAULT_REPOSITORY }) {
   const grouped = groupCommits(commits);
   const repo = repository || DEFAULT_REPOSITORY;
   const sections = [];
@@ -105,25 +105,32 @@ export async function collectCommits({ prevTag, repository = DEFAULT_REPOSITORY,
   return { prevTag: tag || null, commits };
 }
 
+export function buildReleaseNotes({ manifest, commits }) {
+  const installer = installerEntry(manifest);
+  const changes = buildEnglishNotes({ commits, repository: manifest.repository });
+  return [
+    '## Windows x64',
+    `[Download ${installer.name}](${installer.url})`,
+    'Run the installer to choose an installation folder. Upgrades use your previous folder by default.',
+    'Coming from a ZIP release? Exit Rovewire from Settings and select the extracted folder containing the original Rovewire.exe. Your settings and connections are kept.',
+    'SHA-256 `' + installer.sha256 + '`',
+    '## Changes',
+    changes,
+  ].join('\n\n') + '\n';
+}
+
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
-    'release-version': { type: 'string' },
-    'out-dir': { type: 'string' },
+    'metadata-dir': { type: 'string' },
     'prev-tag': { type: 'string' },
     'commits-json': { type: 'string' },
   } });
-  if (!values['release-version'] || !values['out-dir']) {
-    throw new Error('Provide --release-version and --out-dir');
-  }
-  const releaseVersion = values['release-version'];
-  const outDir = values['out-dir'];
+  const dir = values['metadata-dir'];
+  if (!dir) throw new Error('Provide --metadata-dir with a local release-manifest.json');
+  const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
   const commits = values['commits-json']
     ? JSON.parse(readFileSync(values['commits-json'], 'utf8'))
-    : (await collectCommits({ prevTag: values['prev-tag'] })).commits;
-  const enBody = buildEnglishNotes({ commits, releaseVersion });
-  mkdirSync(outDir, { recursive: true });
-  const notes = 'Platform: Windows AMD64 (x64)\n\n' + enBody + '\n';
-  writeFileSync(join(outDir, 'CHANGELOG.md'), notes);
-  writeFileSync(join(outDir, 'release-notes.md'), notes);
-  console.log('Generated English release notes for ' + values['release-version']);
+    : (await collectCommits({ prevTag: values['prev-tag'], repository: manifest.repository })).commits;
+  writeFileSync(join(dir, 'release-notes.md'), buildReleaseNotes({ manifest, commits }));
+  console.log('Generated English release notes for ' + manifest.release_version);
 }

@@ -1,0 +1,26 @@
+1 ICON "Rovewire.ico"
+
+1 VERSIONINFO
+FILEVERSION @BASE@,0
+PRODUCTVERSION @BASE@,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Rovewire\0"
+            VALUE "FileDescription", "Rovewire\0"
+            VALUE "FileVersion", "@VERSION@\0"
+            VALUE "InternalName", "Rovewire\0"
+            VALUE "OriginalFilename", "Rovewire.exe\0"
+            VALUE "ProductName", "Rovewire\0"
+            VALUE "ProductVersion", "@VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
