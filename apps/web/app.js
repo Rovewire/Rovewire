@@ -109,6 +109,7 @@ function visibility() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     store.flushDrafts();
+    workbench.pauseTools();
     readback.disconnect();
     backgroundTasks.disconnect();
   }

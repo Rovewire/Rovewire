@@ -111,6 +111,7 @@ function createWorkspaceView({ label, read, open }) {
     if (!entry.contentRect.width || disposed) return;
     const single = entry.contentRect.width < 530;
     if (single === narrow) return;
+    if (single && tree.element.contains(document.activeElement)) picking = true;
     narrow = single;
     layout();
   });
@@ -258,13 +259,14 @@ function createWorkspaceView({ label, read, open }) {
       preview.removeAttribute('aria-busy');
       preview.replaceChildren(message('打开文件', '从工作区目录树中选择文件', filesIcon(34)));
     }
-    if (narrow && current && fromTree) preview.focus({ preventScroll: true });
+    if (current && fromTree && tree.element.hidden) preview.focus({ preventScroll: true });
   }
 
   function suspend() {
     savePosition();
     if (tab) tab.picking = picking && narrow;
     request?.abort();
+    tree.pause();
     tab = file = current = undefined;
     resetCopy();
   }

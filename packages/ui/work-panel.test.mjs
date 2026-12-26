@@ -75,7 +75,7 @@ test('a registered tool shares the same tabs, reuses a matching target and retir
   const { root, doc } = useFakeDom(t);
   root.hidden = true;
   const scope = { first: { key: '1' }, second: { key: '2' } };
-  const retired = [], mounted = [], open = {};
+  const retired = [], mounted = [], open = {}, invalidate = {};
   const providers = Object.keys(scope).map(id => {
     const icon = () => doc.createElement('svg');
     return {
@@ -84,6 +84,7 @@ test('a registered tool shares the same tabs, reuses a matching target and retir
       create(value, api) {
         mounted.push(value.key);
         open[id] = api.open;
+        invalidate[id] = api.invalidate;
         const element = doc.createElement('section');
         return {
           element, select(target) { element.textContent = id + ' ' + (target || 'start'); },
@@ -93,7 +94,7 @@ test('a registered tool shares the same tabs, reuses a matching target and retir
     };
   });
   let closed = 0;
-  const panel = createWorkPanel(root, providers, { onClose() { closed++; } });
+  const panel = createWorkPanel(root, providers, { onClose() { closed++; }, onUnavailable() { closed++; } });
   assert.equal(panel.discover(scope), true);
   assert.deepEqual(mounted, []);
   const render = () => panel.render({ panel: 'docked', canSplit: true });
@@ -108,17 +109,27 @@ test('a registered tool shares the same tabs, reuses a matching target and retir
   open.second('a');
   assert.equal(tabs().length, 3);
   assert.deepEqual(mounted, ['1', '2']);
+  invalidate.first();
+  assert.equal(closed, 0);
+  assert.equal(tabs().length, 1);
+  assert.equal(tabs()[0].getAttribute('aria-selected'), 'true');
+  assert.match(root.textContent, /second a/);
+  assert.equal(panel.discover(scope), true);
+  root.querySelectorAll('#work-menu button')[1].click();
+  open.first('a');
+  open.first('b');
+  open.second('a');
   const stale = open.second;
   delete scope.second;
   assert.equal(panel.discover(scope), true);
   render();
   stale('stale');
-  assert.deepEqual(retired, ['2']);
+  assert.deepEqual(retired, ['1', '2']);
   assert.equal(tabs().length, 2);
   assert.doesNotMatch(root.textContent, /stale|second/);
   assert.equal(panel.discover({}), false);
   assert.equal(tabs().length, 0);
-  assert.deepEqual(retired, ['2', '1']);
+  assert.deepEqual(retired, ['1', '2', '1']);
   assert.equal(closed, 0);
 });
 

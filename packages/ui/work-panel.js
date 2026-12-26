@@ -14,7 +14,7 @@ export function panelButton(label, icon, activate, attrs = {}) {
 export function createWorkPanel(root, providers, { onClose, onExpand, onUnavailable }) {
   const tools = new Map();
   const tabs = [];
-  let active, visible = false, sequence = 0;
+  let active, visible = false, paused = false, sequence = 0;
   const tabList = el('div', { class: 'work-tabs', role: 'tablist', 'aria-label': '工作栏标签' });
   const menu = el('div', { id: 'work-menu', popover: 'auto', class: 'popover-panel work-menu',
     role: 'group', 'aria-label': '添加工具' });
@@ -123,7 +123,8 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
           forget(tool);
           refreshMenu();
           if (!active) body.replaceChildren();
-          onUnavailable();
+          if (!tools.size) onUnavailable();
+          else if (!active && visible && !paused) activate();
         },
       });
     }
@@ -198,32 +199,44 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
     focusTab(target);
   });
 
+  function activate() {
+    if (active || tabs.length) select(active || tabs[0]);
+    else open(tools.values().next().value);
+  }
+
+  // Aborting before the SSE subscription is released distinguishes a
+  // backgrounded tab from a real authorization failure.
+  function pause() {
+    if (paused || !visible) return;
+    paused = true;
+    active?.tool.view?.suspend?.();
+  }
+
   function render({ panel, canSplit }, covered = false) {
     const opening = panel !== 'closed' && tools.size > 0;
-    root.inert = covered || !opening;
     if (opening) {
       const full = panel === 'page' && canSplit;
-      expand.hidden = !canSplit;
+      if (expand.hidden === canSplit) expand.hidden = !canSplit;
       if (expand.getAttribute('aria-pressed') !== String(full)) {
         expand.setAttribute('aria-pressed', String(full));
         expand.title = full ? '恢复分栏' : '展开工作栏';
         expand.setAttribute('aria-label', expand.title);
         expand.replaceChildren(expandPanelIcon(full));
       }
-      root.dataset.mode = panel;
+      if (root.dataset.mode !== panel) root.dataset.mode = panel;
     }
     if (visible !== opening) {
-      visible = opening;
-      if (!visible) {
+      if (!opening) {
         menu.hidePopover();
-        active?.tool.view?.suspend?.();
+        pause();
       }
+      visible = opening;
       present(root, visible, root.dataset.mode === 'page' ? '100% 0' : '24px 0');
-      if (visible && active) select(active);
     }
-    if (visible && !active) {
-      if (tabs.length) select(tabs[0]);
-      else open(tools.values().next().value);
+    if (root.inert !== (covered || !opening)) root.inert = covered || !opening;
+    if (visible && !document.hidden && (paused || !active)) {
+      paused = false;
+      activate();
     }
   }
 
@@ -236,7 +249,7 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
   }
 
   return {
-    discover, render, reset, element: root,
+    discover, render, reset, pause, element: root,
     back: () => visible && active?.tool.view?.back?.(),
     focus: () => active && focusTab(active),
     focusSearch: () => active?.tool.view?.focusSearch?.(),

@@ -138,6 +138,18 @@ test('long-running workers collapse to accurate counts and retain keyboard focus
   assert.equal(root.querySelector('#summary-items-agents'), null);
 });
 
+test('a live task replacing focused details returns focus to the summary region', t => {
+  const { store } = setup();
+  const { root, doc, render } = mount(t, store);
+  root.setAttribute('role', 'region');
+  root.setAttribute('tabindex', '0');
+  root.querySelector('#summary-items-details .context-row').focus();
+  store.backgroundTasks = { key: 's', agents: [], jobs: [{ kind: '导出', state: 'running' }] };
+  render();
+  assert.equal(root.querySelector('#summary-items-details'), null);
+  assert.equal(doc.activeElement, root);
+});
+
 test('file groups show three clickable rows, while an empty overview falls back to session details', t => {
   const { store, session, sections } = setup([change('old'), { kind: 'user', cursor: '2' }]);
   store.changesCache.set('s:old', snapshot('old.js'));

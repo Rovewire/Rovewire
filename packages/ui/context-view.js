@@ -344,7 +344,8 @@ export function createContextView({ onLocate }, modules = contextModules) {
     const ids = new Set(sections.map(s => s.id));
     for (const [id, record] of rendered) if (!ids.has(id)) {
       if (record.node.contains(document.activeElement)) {
-        panel.closest('[role="tabpanel"]')?.focus({ preventScroll: true });
+        const container = panel.closest('[role="tabpanel"]') || panel.closest('[role="region"]');
+        container?.focus({ preventScroll: true });
       }
       record.node.remove();
       rendered.delete(id);

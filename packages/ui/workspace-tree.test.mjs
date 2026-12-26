@@ -142,6 +142,32 @@ test('clearing a filter after a slow folder expands restores the same file and s
   assert.deepEqual(opened, ['note-21']);
 });
 
+test('an inactive document pauses deferred filters and reissues interrupted reads once on resume', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { view, row, calls, input, filter, resolve } = setup(t);
+  await resolve([dir('src')]);
+  row('src').click();
+  const first = calls.at(-1);
+  filter('work');
+  view.pause();
+  t.mock.timers.tick(500);
+  assert.equal(first.signal.aborted, true);
+  assert.equal(calls.length, 2);
+  view.open();
+  view.open();
+  assert.deepEqual(calls.slice(2).map(c => c.request), [
+    { action: 'list', path: 'src' }, { action: 'search', query: 'work' },
+  ]);
+  first.reject(error('grant_denied'));
+  calls[2].resolve({ entries: [file('src/old.md')] });
+  await resolve([file('work.md')]);
+  assert.equal(input.value, 'work');
+  assert.ok(row('work.md'));
+  view.pause();
+  view.open();
+  assert.equal(calls.length, 4);
+});
+
 test('late searches and late reads after teardown cannot update the active view', async t => {
   const { calls, view, filter, input, row, key, resolve, tree } = setup(t);
   await resolve([file('original')]);

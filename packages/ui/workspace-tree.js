@@ -88,7 +88,7 @@ export function createWorkspaceTree({ read, onOpen }) {
       el('div', { class: 'workspace-tree-filter' }, searchIcon(16), input, clear), reload), tree, status);
 
   let root, search, selected, rows = [], cursor = 0, saved;
-  let disposed = false, composing = false, delay, frame, range;
+  let disposed = false, composing = false, delay, frame, range, paused;
   const requests = new Map();
   const mounted = new Map();
   const current = () => search ?? root;
@@ -207,7 +207,7 @@ export function createWorkspaceTree({ read, onOpen }) {
   }
 
   function cancel(owner) {
-    for (const [controller, mode] of requests) {
+    for (const [controller, { mode }] of requests) {
       if (!owner || owner === mode) {
         controller.abort();
         requests.delete(controller);
@@ -229,9 +229,9 @@ export function createWorkspaceTree({ read, onOpen }) {
   }
 
   async function load(folder, mode, cursorToken) {
-    if (disposed || folder.loading) return;
+    if (disposed || paused || folder.loading) return;
     const controller = new AbortController();
-    requests.set(controller, mode);
+    requests.set(controller, { folder, mode, cursorToken });
     folder.loading = true;
     folder.error = null;
     if (current() === mode) render();
@@ -334,7 +334,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     // additional pages, or open a path which the new listing no longer grants.
     const queue = [fresh];
     for (const folder of queue) {
-      if (current() !== fresh) break;
+      if (paused || current() !== fresh) break;
       if (folder !== fresh && (folder.loading || folder.loaded || !rows.some(row => row.item === folder))) continue;
       folder.open = true;
       await load(folder, fresh);
@@ -407,9 +407,26 @@ export function createWorkspaceTree({ read, onOpen }) {
     draw();
   }
 
+  function pause() {
+    if (disposed || paused) return;
+    paused = [...requests.values()];
+    if (delay != null && search) paused.push({ folder: search, mode: search });
+    clearTimeout(delay);
+    delay = null;
+    for (const { folder } of paused) folder.loading = false;
+    cancel();
+  }
+
   function open(label) {
     if (disposed) return;
     tree.setAttribute('aria-label', label || '工作区文件');
+    if (paused) {
+      const interrupted = paused;
+      paused = null;
+      for (const { folder, mode, cursorToken } of interrupted) {
+        if (mode === root || mode === search) void load(folder, mode, cursorToken);
+      }
+    }
     if (root) return;
     root = directory('');
     return load(root, root);
@@ -425,11 +442,11 @@ export function createWorkspaceTree({ read, onOpen }) {
     canvas.replaceChildren();
     input.value = status.textContent = '';
     rows = [];
-    saved = root = search = selected = null;
+    paused = saved = root = search = selected = null;
     element.replaceChildren();
   }
 
-  return { element, open, destroy, select,
+  return { element, open, pause, destroy, select,
     focus() { if (!disposed) tree.focus({ preventScroll: true }); },
     focusSearch() { if (!disposed) { input.focus({ preventScroll: true }); input.select(); } } };
 }
