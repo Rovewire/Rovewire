@@ -39,6 +39,8 @@ $lock = Get-Content -Raw "$root\apps\desktop\shared\adapter-assets.lock.json" | 
 Assert-InputFile $NodeExe $node.bytes $node.sha256
 Assert-InputFile $NodeLicense $node.license_bytes $node.license_sha256
 Assert-InputFile $Integration $lock.bytes $lock.sha256
+& $NodeExe "$tools\verify-adapter-pairing.mjs" --integration $Integration
+if ($LASTEXITCODE) { throw 'Integration ZIP, catalog and frozen discovery rules must be paired before packaging' }
 
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location -LiteralPath $root

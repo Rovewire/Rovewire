@@ -386,9 +386,11 @@ impl Exchange {
                         Some("interrupted" | "aborted_by_user")
                     ))
             }
-            "model.select" | "permission.select" | "reasoning.select" => {
+            "model.select" | "permission.select" | "reasoning.select" | "mode.select" => {
                 result["scope_effect"] == self.body["scope"]
                     && result["revision"] == result["current"]["revision"]
+                    && (self.op != "mode.select"
+                        || result["current"]["mode_id"] == self.body["mode_id"])
             }
             "session.release" => state != "completed" || r["evidence"]["kind"] == "process_exit",
             _ => true,

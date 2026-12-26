@@ -36,6 +36,8 @@ use crate::{connector::Connection as LocalConnection, host_registry::Registry};
 mod control;
 #[cfg(feature = "node-core")]
 mod exchange;
+#[cfg(test)]
+pub(crate) mod stream_isolation;
 #[cfg(feature = "node-core")]
 pub use control::HostControl;
 use rovewire_protocol::exchange::{CAPABILITY, Exchange};
@@ -558,12 +560,37 @@ async fn serve_link(link: Arc<Link>, state: Arc<State>, _slot: OwnedSemaphorePer
     }
 }
 
+// These operations may open a native CLI, including restoring a cooled
+// session to apply a setting. Keep both ends and the local RPC in sync.
+pub(crate) fn loads_session(op: &str) -> bool {
+    matches!(
+        op,
+        "session.create"
+            | "session.bind"
+            | "session.resume"
+            | "session.fork_latest"
+            | "session.rename"
+            | "model.select"
+            | "reasoning.select"
+            | "permission.select"
+            | "mode.select"
+            // A detached import may need fresh native history before
+            // deciding whether a prompt still has the current head.
+            | "message.submit"
+            // A queue edit may have to resume the native writer and recheck history.
+            | "queue.update"
+            | "command.invoke"
+            | "context.compact"
+            | "history.page"
+            | "sync.pull"
+            | "sync.snapshot"
+            | "state.read"
+    )
+}
+
 fn request_deadline(link: &Link, request: &ApiRequest) -> Duration {
     if let ApiRequest::HostExchange(x) = request
-        && matches!(
-            x.op.as_str(),
-            "session.bind" | "history.page" | "sync.pull" | "sync.snapshot" | "state.read"
-        )
+        && loads_session(&x.op)
         && link.deadline == DEFAULT_DEADLINE
     {
         return Duration::from_secs(105);
@@ -605,7 +632,8 @@ async fn serve_call(
     })
     .await;
     if sent.is_err() {
-        close(&link.conn);
+        // A requester can stop reading one reply while other calls are in flight.
+        let _ = send.reset(0u32.into());
     }
 }
 

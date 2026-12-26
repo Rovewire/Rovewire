@@ -759,6 +759,9 @@
                 "permissions": {
                   "$ref": "#/$defs/Policy"
                 },
+                "mode": {
+                  "$ref": "#/$defs/SessionMode"
+                },
                 "plan": {
                   "type": "object",
                   "properties": {
@@ -2552,6 +2555,98 @@
               "$ref": "#/$defs/U"
             },
             "op": {
+              "const": "mode.list"
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "next": {
+                  "$ref": "#/$defs/I"
+                },
+                "has_more": {
+                  "$ref": "#/$defs/B"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Preset"
+                  }
+                },
+                "current": {
+                  "$ref": "#/$defs/SessionMode"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "has_more",
+                "items",
+                "current"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "revision",
+            "request_id",
+            "op",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "const": 3
+            },
+            "request_id": {
+              "$ref": "#/$defs/U"
+            },
+            "op": {
+              "const": "mode.select"
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "$ref": "#/$defs/Receipt"
+                },
+                "scope_effect": {
+                  "const": "session"
+                },
+                "current": {
+                  "$ref": "#/$defs/SessionMode"
+                },
+                "revision": {
+                  "$ref": "#/$defs/I"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "receipt",
+                "scope_effect",
+                "current",
+                "revision"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "revision",
+            "request_id",
+            "op",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "const": 3
+            },
+            "request_id": {
+              "$ref": "#/$defs/U"
+            },
+            "op": {
               "enum": [
                 "host.describe",
                 "catalog.list",
@@ -2604,7 +2699,9 @@
                 "resource.write",
                 "resource.finish",
                 "resource.read",
-                "extension.invoke"
+                "extension.invoke",
+                "mode.list",
+                "mode.select"
               ]
             },
             "error": {
@@ -2800,6 +2897,12 @@
               "$ref": "#/$defs/Feature"
             },
             "extension.invoke": {
+              "$ref": "#/$defs/Feature"
+            },
+            "mode.list": {
+              "$ref": "#/$defs/Feature"
+            },
+            "mode.select": {
               "$ref": "#/$defs/Feature"
             }
           },
@@ -4829,6 +4932,9 @@
             }
           ]
         },
+        "image_input": {
+          "$ref": "#/$defs/B"
+        },
         "source": {
           "enum": [
             "effective",
@@ -6175,6 +6281,9 @@
         "permissions": {
           "$ref": "#/$defs/Policy"
         },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
+        },
         "plan": {
           "type": "object",
           "properties": {
@@ -6521,6 +6630,37 @@
         "label",
         "type",
         "required"
+      ]
+    },
+    "SessionMode": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/I"
+        },
+        "mode_id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/I"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "source": {
+          "enum": [
+            "effective",
+            "cached",
+            "unknown"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "mode_id",
+        "source"
       ]
     },
     "Rct": {
@@ -7318,6 +7458,30 @@
             "resource_id",
             "bytes",
             "sha256"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "$ref": "#/$defs/Receipt"
+            },
+            "scope_effect": {
+              "const": "session"
+            },
+            "current": {
+              "$ref": "#/$defs/SessionMode"
+            },
+            "revision": {
+              "$ref": "#/$defs/I"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "receipt",
+            "scope_effect",
+            "current",
+            "revision"
           ]
         }
       ]

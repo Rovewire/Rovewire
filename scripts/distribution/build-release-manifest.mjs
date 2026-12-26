@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { bundledAgentIds, catalogAgentIds } from './adapter-catalog.mjs';
 
-export const AGENT_IDS = ['codex', 'claude-code', 'antigravity', 'dsh', 'pi'];
+export { AGENT_IDS } from './adapter-catalog.mjs';
 const sha256Hex = data => createHash('sha256').update(data).digest('hex');
 
 export function packageEntry({ filePath, name, kind, agentId = null, os = 'windows', arch = 'amd64', version, releaseTag, url, extra }) {
@@ -25,7 +26,19 @@ export function packageEntry({ filePath, name, kind, agentId = null, os = 'windo
   return entry;
 }
 
+function checkBundledAdapters(packages, adapterVersion) {
+  const portable = packages.filter(entry => entry.kind === 'desktop-portable');
+  assert.ok(portable.length, 'Missing desktop portable package');
+  for (const entry of portable) {
+    for (const id of bundledAgentIds(entry.bundled_adapters)) {
+      assert.equal(entry.bundled_adapters[id], adapterVersion, 'Bundled adapter version mismatch for ' + id);
+    }
+  }
+}
+
 export function buildReleaseManifest({ repository = 'Rovewire/Rovewire', releaseVersion, adapterVersion, commit, createdAt = new Date().toISOString(), packages }) {
+  assert.equal(adapterVersion, releaseVersion, 'Adapter and desktop release versions must match');
+  checkBundledAdapters(packages, adapterVersion);
   return {
     schema_version: 1,
     repository,
@@ -58,8 +71,10 @@ export function writeSha256Sums(entriesOrFiles, outPath) {
 }
 
 export function verifyLocalAssets(manifest, dir) {
+  assert.equal(manifest.adapter_version, manifest.release_version, 'Adapter and desktop release versions must match');
+  checkBundledAdapters(manifest.packages, manifest.adapter_version);
   let verified = 0;
-  for (const entry of manifest.packages || []) {
+  for (const entry of manifest.packages) {
     if (entry.name === 'release-manifest.json') continue;
     const file = join(dir, entry.name);
     if (!existsSync(file)) throw new Error('Missing release asset: ' + entry.name);
@@ -71,14 +86,9 @@ export function verifyLocalAssets(manifest, dir) {
   return { ok: true, verified };
 }
 
-function bundledFromCatalog(catalog) {
-  const result = {};
-  for (const id of AGENT_IDS) {
-    const url = catalog.adapters && catalog.adapters[id] && catalog.adapters[id].artifacts && catalog.adapters[id].artifacts[0] && catalog.adapters[id].artifacts[0].url;
-    const m = url && url.match(/-v([^/]+)\.zip$/);
-    result[id] = (m ? m[1] : '') || catalog.catalog_version;
-  }
-  return result;
+function bundledFromCatalog(catalog, version) {
+  assert.equal(catalog.catalog_version, version, 'Catalog and adapter versions must match');
+  return Object.fromEntries(catalogAgentIds(catalog, version).map(id => [id, version]));
 }
 
 export function prepareReleaseAssets({
@@ -93,15 +103,19 @@ export function prepareReleaseAssets({
   releaseTag = 'v' + releaseVersion,
   createdAt,
 }) {
+  if (catalogPath) {
+    const paired = bundledFromCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')), adapterVersion);
+    if (bundledAdapters) assert.deepEqual(bundledAdapters, paired, 'Bundled adapters must match the catalog');
+    bundledAdapters = paired;
+  }
   mkdirSync(assetsDir, { recursive: true });
   const zipName = 'Rovewire-' + releaseVersion + '-windows-amd64.zip';
   const destZip = join(assetsDir, zipName);
   if (resolve(portableZipPath) !== resolve(destZip)) copyFileSync(portableZipPath, destZip);
-  if (!bundledAdapters && catalogPath) bundledAdapters = bundledFromCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')));
   const releaseUrl = name => 'https://github.com/' + repository + '/releases/download/' + releaseTag + '/' + name;
   const portable = packageEntry({
     filePath: destZip, name: zipName, kind: 'desktop-portable', os: 'windows', arch: 'amd64', version: releaseVersion,
-    releaseTag, url: releaseUrl(zipName), extra: bundledAdapters ? { bundled_adapters: bundledAdapters } : {},
+    releaseTag, url: releaseUrl(zipName), extra: { bundled_adapters: bundledAdapters },
   });
   const name = 'CHANGELOG.md';
   const changelog = packageEntry({

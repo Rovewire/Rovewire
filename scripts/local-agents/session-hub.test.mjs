@@ -2,6 +2,7 @@ import './test-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {createGatewayScheduler} from '../../apps/desktop/shared/service/gateway-scheduler.mjs';
 import {SessionHub, renderHistoryRecords} from '../../apps/desktop/shared/service/session-hub.mjs';
 import {grantAttachments} from '../../apps/desktop/shared/service/files.mjs';
 import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
@@ -37,6 +38,57 @@ test('catalog paging preserves the original host, workspace, opaque cursor and r
     {workspace_ids:['local+docs'],page:'a/b?c&d=e',limit:50}]]);
   assert.deepEqual(Object.keys(data.hosts),['agent']);
   assert.equal(data.sessions[0].mode,'read');
+});
+
+test('a targeted refresh preserves the other hosts and never asks them for capabilities', async () => {
+  const refs = {one:'host-1', two:'host-2'};
+  const operations = {'session.create':{enabled:true}, 'message.submit':{enabled:true}};
+  const initial = {host_ref:refs.two, operations};
+  const failures = [{host_ref:'host-3',error:{code:'timeout'}}];
+  const hub = new SessionHub({refs, call:async (op,target,body) => {
+    if (op === 'host.describe') {
+      assert.deepEqual(body,{host_refs:['host-1']});
+      return {hosts:[{host_ref:'host-1',operations}], failures:[]};
+    }
+    assert.equal(op, 'catalog.list');
+    assert.equal(target.host_ref, 'host-1');
+    return {sessions:[], workspaces:[]};
+  }});
+  hub.manifests.set(refs.two,initial);
+  hub.failures = [...failures,{host_ref:refs.one,error:{code:'timeout'}}];
+  const page = await hub.catalog({hostFilter:'one'});
+  assert.equal(page.hosts.one.state, 'ready');
+  assert.equal(hub.manifests.get(refs.two), initial);
+  assert.deepEqual(hub.failures, failures);
+});
+
+test('a stalled catalog does not serialize other hosts or reorder the visible list', async () => {
+  const refs = {a:'one', b:'two', c:'three', d:'four', e:'five'};
+  const operations = {'session.create':{enabled:true}, 'message.submit':{enabled:true}};
+  const holds = Object.values(refs).map(() => Promise.withResolvers());
+  const calls = [];
+  const hub = new SessionHub({refs, call:async (op,{host_ref}) => {
+    if (op === 'host.describe') return {hosts:Object.values(refs).map(host_ref => ({host_ref,operations}))};
+    assert.equal(op, 'catalog.list');
+    calls.push(host_ref);
+    await holds[Object.values(refs).indexOf(host_ref)].promise;
+    return {sessions:[],workspaces:[{workspace_id:host_ref, label:host_ref}]};
+  }});
+  const page = hub.catalog();
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    await turn();
+    assert.deepEqual(calls, ['one','two','three']);
+    holds[1].reject(Object.assign(new Error(), {code:'timeout'}));
+    holds[2].resolve();
+    await turn();
+    assert.deepEqual(calls,Object.values(refs));
+  } finally {
+    for (const hold of holds) hold.resolve();
+  }
+  const {hosts, workspaces} = await page;
+  assert.deepEqual(hosts.b,{state:'error', code:'timeout'});
+  assert.deepEqual(workspaces.map(w => w.host),['a','c','d','e']);
 });
 
 test('restricted image projections retire only the matching optimistic send and keep repeated turns', () => {
@@ -162,6 +214,37 @@ test('R3 submits a verified screenshot only to its binding and refreshes limits 
   assert.equal(messages.length,1);
 });
 
+test('attachment grants cannot submit across a local or external model, head or epoch change', async () => {
+  const capabilities = {...manifest(),content:['text','file'],limits:{transfer_bytes:8388608}};
+  const initial = sessionState('s',{capabilities,model:{provider_id:'p',model_id:'m',revision:'1'}});
+  const input = {requestId:'send',text:'read',mode:'start',files:['file']};
+  const file = {resource_id:'file',kind:'file',media_type:'application/octet-stream',bytes:'16',sha256:'digest'};
+  for (const change of [
+    {model:{...initial.model,revision:'2'}}, {head:'1'},
+    {profile_epoch:'next',capabilities:{...capabilities,profile_epoch:'next'}},
+  ]) {
+    let state = initial;
+    const transfer = async op => {
+      if (op === 'finish') return file;
+      assert.equal(op,'grant');
+      state = {...initial,...change};
+      // Only one change has already reached the hub through a concurrent refresh.
+      if (change.head) await hub.syncSession(entry);
+      return file;
+    };
+    const hub = new SessionHub({refs:{codex:'codex:host'},
+      attachments:(e,ids) => grantAttachments({transfer},e,ids),call:async op => {
+      if (op === 'state.read') return state;
+      if (op === 'history.page') return {records:[],cut:'0',view_id:'v'};
+      assert.fail('unexpected '+op);
+    }});
+    const entry = hub.register({host_ref:'codex:host',workspace_id:'w'},
+      {binding_id:'b',session_id:'s',manifest:capabilities,mode:'continue',session:{}});
+    await hub.syncSession(entry);
+    await assert.rejects(hub.submitMessage('b',input),{code:'stale_revision'});
+  }
+});
+
 test('arbitrary host names have the same read-only handshake and no inferred modes', async () => {
   const operations = {'session.create':{enabled:false},'message.submit':{enabled:true}};
   const calls = [];
@@ -255,6 +338,25 @@ function capacityFixture() {
   return {hub,target,create,opened,writes};
 }
 
+test('a failed description is retried on demand without waiting for a global refresh', async () => {
+  const {hub,create,writes} = capacityFixture();
+  const manifest = hub.manifests.get('host');
+  const call = hub.call;
+  let count = 0;
+  hub.call = async (...args) => {
+    if (args[0] !== 'host.describe') return call(...args);
+    assert.deepEqual(args[2],{host_refs:['host']});
+    if (++count === 1) return {hosts:[],failures:[{host_ref:'host',code:'timeout'}]};
+    return {hosts:[{...manifest,host_ref:'host'}]};
+  };
+  await hub.describe('host');
+  assert.equal(hub.manifests.has('host'),false);
+  assert.equal((await create('after-timeout')).key,'after-timeout');
+  assert.equal(count,2);
+  assert.deepEqual(writes,[['session.create','after-timeout']]);
+  assert.deepEqual(hub.failures,[]);
+});
+
 test('a full non-evictable workbench rejects creation before the host writes but can reopen a binding', async () => {
   const {hub,create,writes} = capacityFixture();
   for (let i=0;i<16;i++) await create(String(i));
@@ -285,19 +387,49 @@ test('raw exchange and workbench opens contend for the same final slot without b
   assert.equal(hub.sessions.size,16);
 });
 
-test('a failed exchange releases its empty slot, while an accepted open survives a subsequent read failure', async () => {
+test('an accepted create retries only the receipt and sync even with all slots occupied', async () => {
   const {hub,target,opened,create,writes} = capacityFixture();
   for (let i=0;i<15;i++) hub.register(target,opened(String(i)));
   await assert.rejects(hub.openExchange({op:'session.create',target},async () => { throw Error('denied'); }),/denied/);
+  hub.manifests.set('host',{...hub.manifests.get('host'),profile_epoch:'discovery'});
+  const receipt = {receipt_id:'accepted',state:'completed',effect:'applied'};
+  const unknown = {code:'outcome_unknown',effect:'unknown',requestId:'accepted'};
   const call = hub.call;
+  let saved, lookup;
   hub.call = async (...args) => {
-    if (args[0] === 'state.read') throw Error('offline');
+    if (args[0] === 'session.create') {
+      assert.deepEqual(args[4],{profile_epoch:'discovery'});
+      saved = {...await call(...args),receipt};
+      return saved;
+    }
+    if (args[0] === 'request.lookup') {
+      assert.deepEqual(args.slice(1),[{}, {original_request_id:'accepted'}]);
+      return lookup;
+    }
+    if (args[0] === 'state.read' && !lookup) throw Error('offline');
     return call(...args);
   };
-  await assert.rejects(create('accepted'),/offline/);
-  assert.equal(hub.requireSession('accepted').key,'accepted');
+  await assert.rejects(create('accepted'),{...unknown,stage:'refresh',
+    confirmed:{bindingId:'accepted', sessionId:'accepted', receipt}});
+  const entry = hub.requireSession('accepted');
   assert.equal(hub.sessions.size,16);
   await assert.rejects(create('overflow'),{code:'backpressure'});
+  for (const response of [
+    {found:false}, {found:true,receipt:{...receipt,effect:'unknown'}},
+    {found:true,result:{...saved,receipt:{...receipt,receipt_id:'wrong'}}},
+    {found:true,result:{...saved,binding_id:'wrong'}},
+  ]) {
+    lookup = response;
+    await assert.rejects(create('accepted'),error => {
+      assert.equal(error.code,'outcome_unknown');
+      assert.equal(error.requestId,'accepted');
+      assert.equal(error.confirmed,undefined);
+      return true;
+    });
+  }
+  lookup = {found:true,result:saved};
+  assert.equal((await create('accepted')).key,'accepted');
+  assert.equal(hub.requireSession('accepted'),entry);
   assert.deepEqual(writes,[['session.create','accepted']]);
 });
 
@@ -441,7 +573,358 @@ function sessionState(sessionId, extra = {}) {
   };
 }
 
+async function rawBinding(dispatch) {
+  const scheduler = createGatewayScheduler(dispatch);
+  const hub = new SessionHub({refs:{codex:'codex:host'},call:scheduler.call,runShared:scheduler.runShared});
+  const request = {op:'session.bind',request_id:'bind',target:{host_ref:'codex:host',workspace_id:'w'},
+    body:{native_handle:'native',mode:'continue'}};
+  const data = {result:{binding_id:'b',session_id:'s',manifest:manifest(),session:{native_handle:'native'},
+    mode:'continue',persisted:true}};
+  const opened = await hub.openExchange(request, () => scheduler.run(request.op, () => data));
+  assert.equal(opened.data,data);
+  assert.equal(hub.requireSession('b'),opened.entry);
+  return {hub,scheduler,entry:opened.entry};
+}
+
+test('closing the first snapshot request during state.read preserves history for another tab', async () => {
+  const state = Promise.withResolvers();
+  const calls = [];
+  const {hub,scheduler,entry} = await rawBinding(async (op,target) => {
+    calls.push(op);
+    assert.deepEqual(target,{binding_id:'b',session_id:'s'});
+    if (op === 'state.read') return state.promise;
+    assert.equal(op,'history.page');
+    return {view_id:'view',records:[],cut:'0'};
+  });
+  const snapshot = async () => {
+    const binding = hub.restore('b');
+    await hub.syncSession(binding);
+    return hub.snapshot(binding);
+  };
+  const first = new EventEmitter();
+  const opening = scheduler.forClient(first,snapshot);
+  const joined = scheduler.forClient(new EventEmitter(),snapshot);
+  assert.deepEqual(calls,['state.read']);
+  first.emit('close');
+  state.resolve(sessionState('s'));
+  const [original,other] = await Promise.all([opening,joined]);
+  assert.equal(other.viewId,'view');
+  assert.equal(other.generation,1);
+  assert.deepEqual(original,other);
+  assert.deepEqual(calls,['state.read','history.page']);
+  assert.equal(entry.flight,null);
+  assert.equal(scheduler.busy,false);
+});
+
+test('a slow live baseline never holds the receipt or publishes a previous attempt over a retry', async () => {
+  const first = Promise.withResolvers(), next = Promise.withResolvers();
+  const reads = [], events = [];
+  let attempt;
+  const capabilities = manifest();
+  capabilities.operations['live.baseline'] = {enabled:true};
+  const {hub,entry} = await rawBinding(async op => {
+    if (op === 'message.submit') {
+      attempt = 'one';
+      return {receipt:{receipt_id:'send',state:'accepted',effect:'admitted',attempt_id:attempt}};
+    }
+    if (op === 'state.read') return sessionState('s',{capabilities,...(attempt && {
+      state:'busy', controls:{turn_id:'turn',active_attempt_id:attempt}})});
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    assert.equal(op,'live.baseline');
+    reads.push(attempt);
+    return attempt === 'one' ? first.promise : next.promise;
+  });
+  const live = id => ({active:true,epoch:id,turn_id:'turn',attempt_id:id,
+    after:'0',blocks:[{block_id:'text',kind:'text',text:id}]});
+  hub.hint = e => events.push(e.live?.epoch);
+  await hub.syncSession(entry);
+  const sending = hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'});
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    const ack = await Promise.race([sending,tick()]);
+    assert.equal(ack?.activeAttemptId,'one');
+    assert.equal(ack.snapshot.running,true);
+    assert.deepEqual(ack.snapshot.drafts,[]);
+    await hub.syncSession(entry);
+    assert.deepEqual(reads,['one']);
+    attempt = 'two';
+    await hub.syncSession(entry);
+    assert.deepEqual(reads,['one','two']);
+    next.resolve(live('two'));
+    await tick();
+    first.resolve(live('one'));
+    await tick();
+    assert.deepEqual(hub.snapshot(entry).drafts,live('two').blocks);
+    assert.deepEqual(events,[undefined,'two']);
+    attempt = undefined;
+    await hub.syncSession(entry);
+    assert.deepEqual(hub.snapshot(entry).drafts,[]);
+  } finally {
+    first.resolve(live('one'));
+    next.resolve(live('two'));
+    await sending;
+  }
+});
+
+function liveBinding(dispatch) {
+  const capabilities = manifest();
+  for (const name of ['live.baseline','live.pull','state.wait']) capabilities.operations[name] = {enabled:true};
+  return rawBinding(async (op, target, body) => {
+    if (op === 'state.read') return sessionState('s',{capabilities,state:'busy',
+      controls:{turn_id:'turn',active_attempt_id:'attempt'}});
+    return dispatch(op,body);
+  });
+}
+
+const baseline = {active:true,epoch:'epoch',turn_id:'turn',attempt_id:'attempt',after:'0',blocks:[]};
+
+test('a subscriber can read successive live frames while the history refresh is stalled', async () => {
+  const blocked = Promise.withResolvers(), idle = Promise.withResolvers();
+  const history = {view_id:'view',records:[],cut:'0'};
+  let reads = 0;
+  const {hub,entry} = await liveBinding((op,body) => {
+    if (op === 'history.page') return ++reads === 1 ? history : blocked.promise;
+    if (op === 'live.baseline') return baseline;
+    assert.equal(op,'live.pull');
+    if (body.after === '2') return idle.promise;
+    const index = String(Number(body.after)+1);
+    return {epoch:'epoch',next:index,has_more:false,frames:[{index,through_index:index,epoch:'epoch',
+      turn_id:'turn',attempt_id:'attempt',entity_id:'a',kind:index==='1'?'content.started':'content.delta',
+      payload:{block_id:'a',kind:'text',text:index}}]};
+  });
+  const frames = [];
+  const res = Object.assign(new EventEmitter(),{write(line) {
+    if (line.startsWith('event: changed')) frames.push(hub.readSnapshot('b',id));
+    return true;
+  }});
+  await hub.syncSession(entry);
+  await new Promise(resolve => setImmediate(resolve));
+  hub.state.codex = {status:'connected'};
+  hub.getTargets = () => ({});
+  hub.addSseClient(res);
+  const id = [...hub.clients.keys()][0];
+  try {
+    hub.subscribe(id,{binding_id:'b',visible:true});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(frames.length,2);
+    const drafts = await Promise.race([Promise.all(frames),new Promise(resolve => setImmediate(resolve))]);
+    assert.deepEqual(drafts?.map(s=>s.drafts[0].text),['1','12']);
+    assert.equal(reads,2);
+    let unrelated = false;
+    const refreshing = hub.readSnapshot('b','other').then(() => { unrelated=true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(unrelated,false);
+    blocked.resolve(history);
+    await refreshing;
+  } finally {
+    res.emit('close');
+    blocked.resolve(history);
+    idle.resolve({rebaseline_required:true});
+  }
+});
+
+test('a late live baseline wakes a watcher before its state poll completes', async () => {
+  const poll = Promise.withResolvers(), live = Promise.withResolvers(), pull = Promise.withResolvers();
+  const calls = [];
+  const {hub,entry} = await liveBinding(op => {
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    if (op === 'live.baseline') return live.promise;
+    calls.push(op);
+    return op === 'live.pull' ? pull.promise : poll.promise;
+  });
+  await hub.syncSession(entry);
+  const controller = new AbortController();
+  const watching = hub.watch(entry,controller.signal);
+  try {
+    assert.deepEqual(calls,['state.wait']);
+    live.resolve(baseline);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls,['state.wait','live.pull']);
+  } finally {
+    controller.abort();
+    poll.resolve({});
+    pull.resolve({rebaseline_required:true});
+    await watching;
+  }
+});
+
+test('an unavailable baseline or a mismatched attempt cannot discard the committed snapshot', async () => {
+  const capabilities = manifest();
+  capabilities.operations['live.baseline'] = {enabled:true};
+  let calls = 0;
+  const {hub,entry} = await rawBinding(async op => {
+    if (op === 'state.read') return sessionState('s',{capabilities,state:'busy',head:'2',
+      controls:{turn_id:'turn',active_attempt_id:'one'}});
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'2'};
+    assert.equal(op,'live.baseline');
+    if (++calls === 1) throw Error('not available');
+    return {active:true,turn_id:'turn',attempt_id:'previous',blocks:[{kind:'text',text:'stale'}]};
+  });
+  for (let i=1;i<=2;i++) {
+    await hub.syncSession(entry);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls,i);
+    assert.equal(hub.snapshot(entry).head,'2');
+    assert.deepEqual(hub.snapshot(entry).drafts,[]);
+  }
+});
+
+test('disconnect after dispatch preserves the refresh failure and recovery never resends the message', async () => {
+  const reply = Promise.withResolvers();
+  const failure = Error('history unavailable');
+  const calls = [];
+  let head = '0', offline = false;
+  const {hub,scheduler,entry} = await rawBinding(async op => {
+    calls.push(op);
+    if (op === 'message.submit') return reply.promise;
+    if (op === 'state.read') return sessionState('s',{head});
+    assert.equal(op,'history.page');
+    if (offline) throw failure;
+    return {view_id:'view',records:[],cut:'0'};
+  });
+  await hub.syncSession(entry);
+  const client = new EventEmitter();
+  const sending = scheduler.forClient(client, () =>
+    hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'}));
+  assert.equal(calls.at(-1),'message.submit');
+  client.emit('close');
+  head = '1';
+  offline = true;
+  const receipt = {state:'accepted',effect:'admitted',receipt_id:'send'};
+  reply.resolve({receipt:{...receipt,internal:'private detail'}});
+  await assert.rejects(sending,{code:'outcome_unknown',effect:'unknown',requestId:'send',cause:failure,
+    stage:'refresh',confirmed:{bindingId:'b',sessionId:'s',receipt}});
+  assert.equal(entry.flight,null);
+  assert.equal(hub.snapshot(entry).head,'0');
+  offline = false;
+  await scheduler.forClient(new EventEmitter(), () => hub.syncSession(entry));
+  assert.equal(hub.snapshot(entry).head,'1');
+  assert.deepEqual(calls,['state.read','history.page','message.submit','state.read','history.page',
+    'state.read','history.page']);
+});
+
+test('a raw binding stays available for refresh but actions wait for the first complete history', async () => {
+  const started = Promise.withResolvers(), history = Promise.withResolvers();
+  const calls = [];
+  let first = true;
+  const {hub,entry} = await rawBinding(async (op,target,body,id,match) => {
+    calls.push(op);
+    if (op === 'state.read') return sessionState('s');
+    if (op === 'history.page') {
+      if (first) {
+        first = false;
+        started.resolve();
+        return history.promise;
+      }
+      return {view_id:'view',records:[],cut:'0'};
+    }
+    assert.equal(op,'message.submit');
+    assert.equal(id,'send');
+    assert.deepEqual(match,{head:'0',profile_epoch:'epoch-1'});
+    return {receipt:{state:'accepted'}};
+  });
+  assert.deepEqual(calls,[]);
+  const opening = hub.syncSession(entry);
+  await started.promise;
+  const busy = {code:'session_busy'};
+  const submit = () => hub.submitMessage('b',{requestId:'send',text:'hello',mode:'start'});
+  await assert.rejects(submit(),busy);
+  await assert.rejects(hub.historyOlder('b',{before:'1',through:'1'}),busy);
+  await assert.rejects(hub.inputCandidates('b',{kind:'command',query:''}),busy);
+  await assert.rejects(hub.directory('b','pending'),busy);
+  await assert.rejects(hub.directory('b','resume',{requestId:'resume'}),busy);
+  await assert.rejects(hub.respondInteraction('b',{interactionId:'q',revision:'1',requestId:'reply'}),busy);
+  assert.throws(() => hub.cancelTurn('b',{attemptId:'a',requestId:'stop'}),busy);
+  assert.throws(() => hub.updateQueue('b',{action:'steer',itemId:'i',queueRevision:'1'}),busy);
+  assert.throws(() => hub.invokeCommand('b',{commandId:'cmd',requestId:'run'}),busy);
+  assert.throws(() => hub.snapshot(entry),busy);
+  history.reject(Error('history unavailable'));
+  await assert.rejects(opening,/history unavailable/);
+  await assert.rejects(submit(),busy);
+  assert.deepEqual(calls,['state.read','history.page']);
+  await hub.syncSession(hub.restore('b'));
+  const sent = await submit();
+  assert.equal(sent.snapshot.generation,2);
+  assert.deepEqual(calls.slice(2),['state.read','history.page','message.submit','state.read','history.page']);
+});
+
 const lineage = {title:'Parent session', native_id:'parent-native'};
+
+test('catalog and rebind titles follow the same native session across access modes only', async () => {
+  const capabilities = manifest();
+  const target = {host_ref:'codex:host',workspace_id:'workspace'};
+  const opened = (key,mode = 'continue',title = 'old') => ({binding_id:key,session_id:key,mode,
+    manifest:capabilities,session:{native_handle:'same',title},persisted:false});
+  const hub = new SessionHub({refs:{codex:'codex:host',other:'other:host'},call:async op => {
+    if (op === 'host.describe') return {hosts:[capabilities]};
+    if (op === 'catalog.list') return {workspaces:[],sessions:[{native_handle:'same',workspace_id:'workspace',
+      title:'catalog title',pending_interactions_summary:summary}]};
+    if (op === 'session.bind') return opened('writer','continue','rebound title');
+    if (op === 'state.read') return sessionState('writer');
+    assert.equal(op,'history.page');
+    return {records:[],cut:'0',view_id:'v'};
+  }});
+  const writer = hub.register(target,opened('writer'));
+  const reader = hub.register(target,opened('reader','read'));
+  const other = hub.register({...target,host_ref:'other:host'},opened('other'));
+  const elsewhere = hub.register({...target,workspace_id:'elsewhere'},opened('elsewhere'));
+  const {sessions} = await hub.catalog({hostFilter:'codex',workspaceFilter:'workspace'});
+  assert.equal(sessions.length,1);
+  assert.deepEqual([writer.title,reader.title],['catalog title','catalog title']);
+  const view = await hub.bindSession({host:'codex',workspaceId:'workspace',nativeHandle:'same',
+    mode:'continue',requestId:'rebind'});
+  assert.equal(view.title,'rebound title');
+  assert.equal(hub.requireSession('writer'),writer);
+  assert.equal(reader.title,'rebound title');
+  assert.equal(reader.mode,'read');
+  assert.deepEqual([other.title,elsewhere.title],['old','old']);
+});
+
+for (const op of ['session.bind','session.fork_latest']) {
+  test(`${op} recovers a failed history read by request ID and rechecks the original grant`, async () => {
+    const target = {host_ref:'codex:host',workspace_id:'workspace'};
+    const capabilities = manifest();
+    const opened = key => ({binding_id:key,session_id:key+'-session',mode:'continue',manifest:capabilities,
+      session:{workspace_id:'workspace',native_handle:key,title:key},persisted:true});
+    const result = {...opened('child'),receipt:{receipt_id:'request',state:'completed',effect:'applied'}};
+    const calls = [];
+    let offline = true, revoked = false;
+    const hub = new SessionHub({refs:{codex:target.host_ref},call:async (name, where, body, id) => {
+      if (name === 'state.read') return sessionState(where.session_id);
+      if (name === 'history.page') {
+        if (offline && where.binding_id === 'child') throw Error('offline');
+        return {records:[],view_id:'view',cut:'0'};
+      }
+      calls.push(name);
+      if (name === 'request.lookup') {
+        assert.deepEqual(body,{original_request_id:'request'});
+        if (revoked) throw Object.assign(Error('revoked'),{code:'grant_denied'});
+        return {found:true,result};
+      }
+      assert.equal(name,op);
+      assert.equal(id,'request');
+      return result;
+    }});
+    hub.manifests.set(target.host_ref,capabilities);
+    const parent = hub.register(target,opened('parent'));
+    await hub.syncSession(parent);
+    const open = () => op === 'session.bind'
+      ? hub.bindSession({host:'codex',workspaceId:'workspace',nativeHandle:'child',mode:'continue',requestId:'request'})
+      : hub.forkSession('parent',{requestId:'request'});
+    await assert.rejects(open(),{code:'outcome_unknown',effect:'unknown',requestId:'request'});
+    const child = hub.requireSession('child');
+    hub.register(target,{...result,session:{...result.session,title:'later title'}});
+    offline = false;
+    revoked = true;
+    await assert.rejects(open(),{code:'grant_denied'});
+    revoked = false;
+    const view = await open();
+    assert.equal(view.key,'child');
+    assert.equal(view.title,'later title');
+    assert.equal(hub.requireSession('child'),child);
+    assert.deepEqual(calls,[op,'request.lookup','request.lookup']);
+  });
+}
 
 test('forkSession registers a new binding, syncs it, and returns a snapshot with lineage', async () => {
   const capabilities = manifest();

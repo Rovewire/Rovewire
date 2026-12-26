@@ -6,8 +6,12 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { stage } from '../local-agents/stage.mjs';
 import { webAssets } from '../../apps/desktop/shared/service/web-assets.mjs';
+import { checkAdapterPairing } from './verify-adapter-pairing.mjs';
+import { bundledAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
+import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
+import { runtimeForDsh } from './dsh-runtime.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
 const version = '0.0.1';
@@ -24,8 +28,9 @@ async function reference(dir, integration) {
   await stage(dir, integration);
   const files = new Map();
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
-  for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
-    'paths','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+  for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
+    'paths','request-validation','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+  add('service/mode-requests.json');
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{
     const pem=readFileSync(file,'utf8');
@@ -46,11 +51,18 @@ async function reference(dir, integration) {
   }
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
   files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
-  for (const id of ['catalog','codex','claude-code','antigravity','dsh','pi']) {
+  const catalog = JSON.parse(readFileSync(join(dir, 'service/catalog.json')));
+  checkAdapterPairing({lock: adapter, catalog});
+  const ids = bundledAgentIds(catalog.adapters);
+  if (ids.some(id => SESSION_HOST_IDS.includes(id))) checkCommonRuntime(files, 'service/common');
+  const discovery = readdirSync(join(dir, 'service/discovery')).sort();
+  assert.deepEqual(discovery, ids.map(id => id + '.json').sort(), 'Discovery files must match the catalog');
+  for (const id of ['catalog', ...ids]) {
     const name = (id==='catalog' ? '' : 'discovery/') + id + '.json';
     const source = readFileSync(join(dir,'service',name));
     const rule = readFileSync(join(root,'apps/desktop/shared/launcher/rules',id+'.json'),'utf8');
     assert.equal(source.toString(),rule.replaceAll('\r\n','\n'),'Frozen rule mismatch: '+id);
+    if (id === 'dsh') assert.deepEqual(node, runtimeForDsh(JSON.parse(rule)), 'Unpaired DSH runtime');
     files.set('resources/'+name,source);
   }
   return files;

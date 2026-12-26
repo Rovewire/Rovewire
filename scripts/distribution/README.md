@@ -5,8 +5,9 @@ x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
 dumpbin, and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
 build directory outside the checkout. Use a fresh output directory.
 
-The Node executable is pinned to the [Windows x64 checksum](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt).
-Supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
+Use the executable and license in `node-windows-x64.json` for the paired version.
+For the original [Windows x64 pin](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt),
+supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
 with its original line endings. No npm install or network access during
 staging is required. Cargo needs its locked dependencies available.
 
@@ -104,20 +105,22 @@ save. Configure the reviewers before running with `dry_run=false`.
   `adapter_version` are both the same six-part version (for example
   `0.0.1.26.1224.1`). The `desktop-portable` package entry has `name` equal to
   `Rovewire-<release_version>-windows-amd64.zip`, `os: "windows"`,
-  `arch: "amd64"`, and records `bundled_adapters` (the six-part bundled
-  version of each of the five agents).
+  `arch: "amd64"`, and records `bundled_adapters` with the six-part version of
+  each adapter in the paired catalog. The portable ZIP includes the catalog
+  and its discovery rules. Users download each adapter ZIP independently.
 - Release assets are attached flat to the release page: the renamed portable
   zip, `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md`. Draft releases are downloaded back and checked against
   `release-manifest.json` before the release is switched from draft to public.
 
 ### Runtime pin and trusted update key
 
-- Node.js is pinned by `scripts/distribution/node-windows-x64.json` to version
-  `24.17.0`. The workflow downloads `node.exe` (falling back to the official
-  `node-v24.17.0-win-x64.zip`) and `LICENSE`, then checks exact byte lengths
-  and lowercase SHA-256 digests from that JSON file. `setup-node` also runs
-  Node `24.17.0` so `verify-package.mjs` and post-package verification run on
-  the exact pinned Node version.
+- Pairing selects a reviewed Windows runtime from `dsh-runtime.mjs` and writes
+  `node-windows-x64.json` alongside the launcher rules. The existing DSH rule
+  keeps Node 24.17.0. The paired 0.3.0-rc.4 and 0.3.0-rc.5 rules require Node 24.24.0.
+  Review the [Windows x64 checksum](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
+  and [license](https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE)
+  when changing that pin. The workflow uses the selected version for setup and
+  verifies the executable and license lengths and SHA-256 digests before packaging.
 - Formal adapter-update verification is enabled with
   `apps/desktop/shared/update-public-keys/adapter-index-public.pem`. The
   workflow sets `ROVEWIRE_UPDATE_PUBLIC_KEYS` to a JSON array containing that
@@ -131,9 +134,24 @@ save. Configure the reviewers before running with `dry_run=false`.
 
 A desktop build pins its Adapter integration bundle in
 `apps/desktop/shared/adapter-assets.lock.json` and its offline adapter catalog
-and discovery rules in `apps/desktop/shared/launcher/rules/`. First online installs fetch the latest signed index and verify the same versioned ZIPs as updates. The bundled catalog sets the minimum version for first installs. For a given
-six-part `release_version`, used as both the desktop and Adapter version (for
-example `0.0.1.26.1224.1`), all of the following must hold:
+and discovery rules in `apps/desktop/shared/launcher/rules/`.
+
+The published five-adapter catalog contains `codex`, `claude-code`,
+`antigravity`, `dsh` and `pi`. The expanded catalog adds `zcode`,
+`kimi-code`, `opencode`, `copilot`, `hermes`, `minimax-code`, `cline`,
+`kilo`, `qoder` and `cursor`. Both complete sets are accepted. Missing
+members and unknown IDs fail release verification. The launcher and release
+scripts share the supported IDs in `scripts/distribution/adapter-ids.json`.
+
+First online installs fetch the latest signed index and verify the same
+versioned ZIPs as updates. The bundled catalog sets the minimum version for
+first installs. A signed entry can supply a supported adapter that is absent
+from an older catalog. Offline import requires either the built-in artifact
+or an authenticated selection for that adapter. Installing an update does
+not change the pinned catalog or other installed adapters.
+
+The desktop and Adapter releases share a six-part `release_version`, such
+as `0.0.1.26.1224.1`. The following rules apply to each release.
 
 - `lock.tag` equals `v<release_version>` (for example `v0.0.1.26.1224.1`) and
   `lock.asset` equals `rovewire-integration-v<release_version>.zip` (for example
@@ -149,6 +167,16 @@ example `0.0.1.26.1224.1`), all of the following must hold:
   and its normalized text is byte-for-byte identical to both the release's
   `catalog.json` and the integration zip's `catalog.json` (`verify-package.mjs`
   requires this).
+- Each adapter's signed `index.json` entry matches its catalog version, byte
+  length and SHA-256. Each ZIP contains matching identities in `adapter.json`,
+  the `launch.mjs` entry and the same R3 contract data as the integration ZIP.
+  The ten additional adapters ship the same top-level `session-host/*.mjs`
+  modules, including `session-host/index.mjs`. Their common package provides
+  the `./journal` and `./server` exports. They have no adapter-level `dist/`.
+- The integration ZIP supplies the R3 digest for that specific pairing.
+  Staging recomputes the digest from its registry and both schemas. When
+  optional operations change these files, publish a new integration bundle
+  and pair it as a unit. Keep each older bundle with its own lock and rules.
 
 If pairing files do not match, the release fails early with instructions to
 open a pairing PR. Never hand-edit lock hashes. Prepare a pairing branch on
@@ -158,7 +186,7 @@ your computer with GitHub CLI (`gh`) authenticated:
 git switch -c chore/pair-adapters-<release_version> main
 node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>
 # Review the lock and rules changes, run tests, then commit:
-git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules
+git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules scripts/distribution/node-windows-x64.json
 git commit -m "chore: pair v<release_version>"
 git push -u origin chore/pair-adapters-<release_version>
 gh pr create --base main --title "chore: pair v<release_version>" --body "Update Adapter release pairing."
@@ -166,11 +194,27 @@ gh pr create --base main --title "chore: pair v<release_version>" --body "Update
 
 `update-adapter-pairing.mjs` accepts the full six-part `--adapter-version`
 (the shared `release_version`; `--release-version` may also be passed
-explicitly), downloads `catalog.json` and
-`rovewire-integration-v<release_version>.zip` from the public `v<release_version>`
-summary release (or reads them locally with `--from-dir <dir>`), verifies their
-metadata and matching catalog text, and writes `lock` and `rules/` files. For
-compatibility, a legacy three-part `--adapter-version` still derives the
+explicitly). It downloads the catalog, integration ZIP, signed index and
+individual adapter ZIPs from the public `v<release_version>` release. It
+verifies the index with the desktop update public key, matches each ZIP to
+its signed digest and validates the discovery rules before writing any files.
+
+Use `--from-dir <dir>` to read local pairing inputs. A development directory
+may contain only `catalog.json` and `rovewire-integration-v<release_version>.zip`.
+If `index.json` is present, supply every adapter ZIP and the index signed
+with the release key. The release workflow always checks the signed downloads.
+To repeat the full verification against a downloaded release without updating
+the pairing, run
+
+```sh
+dir=./release-downloads
+version=0.0.1.26.1224.1
+node scripts/distribution/verify-adapter-pairing.mjs \
+  --catalog "$dir/catalog.json" --integration "$dir/rovewire-integration-v$version.zip" \
+  --adapters-dir "$dir"
+```
+
+For compatibility, a legacy three-part `--adapter-version` still derives the
 six-part release version from `base_version` in `release.config.json`. After
 review, merge this PR into `main`.
 

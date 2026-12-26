@@ -146,20 +146,12 @@ impl LocalRequest<'_> {
     fn response_start_timeout(&self) -> Duration {
         match self {
             Self::Submit { .. } | Self::Open { .. } | Self::Read { .. } => SUBMIT_TIMEOUT,
-            Self::HostExchange { exchange, .. }
-                if matches!(
-                    exchange["op"].as_str(),
-                    Some(
-                        "session.bind"
-                            | "history.page"
-                            | "sync.pull"
-                            | "sync.snapshot"
-                            | "state.read"
-                    )
-                ) =>
-            {
-                SUBMIT_TIMEOUT
-            }
+            Self::HostExchange { exchange, .. } => match exchange["op"].as_str() {
+                Some(op) if crate::transport::loads_session(op) => SUBMIT_TIMEOUT,
+                // R3 permits a long poll of up to 25 seconds.
+                Some("state.wait" | "live.pull") => Duration::from_secs(28),
+                _ => RPC_TIMEOUT,
+            },
             _ => RPC_TIMEOUT,
         }
     }
@@ -524,6 +516,7 @@ pub struct HostRuntime(Arc<Inner>, Vec<HostRuntime>);
 struct Inner {
     managed: bool,
     jobs: Arc<()>,
+    requests: Arc<tokio::sync::Mutex<()>>,
     settings: Arc<PiHostSettings>,
     bridge: PiBridge,
     sessions: Arc<Mutex<HashMap<String, AdapterBinding>>>,
@@ -564,6 +557,7 @@ impl HostRuntime {
                 managed,
                 settings,
                 jobs: Arc::new(()),
+                requests: Arc::default(),
                 bridge,
                 sessions: Arc::default(),
                 host_ref: Mutex::new(None),
@@ -583,6 +577,7 @@ impl HostRuntime {
         let inner = Arc::get_mut(&mut next.0).ok_or_else(GatewayError::unavailable)?;
         inner.sessions = self.0.sessions.clone();
         inner.jobs = self.0.jobs.clone();
+        inner.requests = self.0.requests.clone();
         Ok(next)
     }
 
@@ -607,6 +602,12 @@ impl HostRuntime {
         self.instances()
             .find(|h| h.expected_ref() == reference)
             .ok_or_else(|| GatewayError::new(ErrorCode::NotFound, "unknown Pi installation"))
+    }
+
+    // Serialize native catalog, open and create calls per installation, including
+    // the Core commit. Other installations and member checks stay independent.
+    pub(crate) async fn reserve_request(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.0.requests.clone().lock_owned().await
     }
 
     pub(crate) fn pin_job(&self) -> Arc<()> {
@@ -984,6 +985,45 @@ mod tests {
             max_entries: 128,
         };
         assert_eq!(read.response_start_timeout(), SUBMIT_TIMEOUT);
+    }
+
+    #[test]
+    fn local_host_deadline_covers_cold_start_and_protocol_long_polls() {
+        let deadline = |op: &str| {
+            LocalRequest::HostExchange {
+                gateway_composed: true,
+                exchange: &serde_json::json!({"op":op}),
+            }
+            .response_start_timeout()
+        };
+        for op in [
+            "session.create",
+            "session.bind",
+            "session.resume",
+            "session.fork_latest",
+            "model.select",
+            "permission.select",
+            "mode.select",
+            "reasoning.select",
+            "session.rename",
+            "message.submit",
+            "queue.update",
+            "command.invoke",
+            "context.compact",
+        ] {
+            assert_eq!(deadline(op), SUBMIT_TIMEOUT, "{op}");
+        }
+        for op in ["live.pull", "state.wait"] {
+            assert!(deadline(op) > Duration::from_secs(25));
+        }
+        for op in [
+            "host.describe",
+            "interaction.respond",
+            "attempt.cancel",
+            "model.list",
+        ] {
+            assert_eq!(deadline(op), RPC_TIMEOUT);
+        }
     }
 
     #[test]

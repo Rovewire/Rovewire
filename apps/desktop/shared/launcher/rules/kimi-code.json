@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "agent_id": "kimi-code",
+  "adapter_id": "kimi-code",
+  "display_name": "Kimi Code",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "~/.kimi-code/bin/kimi.exe"},
+        {"type": "known_path", "path": "${KIMI_INSTALL_DIR}/bin/kimi.exe"},
+        {"type": "known_path", "path": "~/.kimi-code/versions", "version_depth": 1, "entry": "kimi.exe"},
+        {"type": "known_path", "path": "~/.kimi-code/bin", "version_depth": 1, "entry": "kimi.exe"},
+        {"type": "npm", "package": "@moonshot-ai/kimi-code", "bin_key": "kimi", "entries": ["dist/main.mjs"]},
+        {"type": "path", "names": ["kimi.exe", "kimi-code-win32-x64.exe", "kimi.cmd", "kimi.ps1"]}
+      ],
+      "identity": {"executable": "kimi.exe", "package": "@moonshot-ai/kimi-code"}
+    }
+  ]
+}

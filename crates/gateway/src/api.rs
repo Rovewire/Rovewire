@@ -66,16 +66,6 @@ pub enum ApiResponse {
 #[derive(Debug)]
 pub(crate) enum Command {
     Local(CoreAction),
-    Catalog {
-        host_refs: Vec<String>,
-        workspace_ids: Vec<String>,
-    },
-    Create {
-        request_id: String,
-        host_ref: String,
-        workspace_id: String,
-        profile_json: String,
-    },
     /// Admit a Core-backed host turn and return its durable receipt immediately.
     Submit {
         #[cfg(feature = "node-core")]

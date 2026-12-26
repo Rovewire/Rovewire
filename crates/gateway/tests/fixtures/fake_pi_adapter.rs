@@ -26,7 +26,15 @@ use rovewire_host_adapter::{AdapterLifecycleAck, AdapterLifecycleFrame};
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
+mod managed;
+
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|path| std::path::Path::new(&path).ends_with("managed-fixture"))
+    {
+        return managed::serve();
+    }
     if let Ok(path) = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_ARGV_FILE") {
         let argv: Vec<String> = std::env::args_os()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -81,6 +89,15 @@ fn serve_rpc(address: &str, scenario: &str) {
     let state = Arc::new(Mutex::new(state));
     let listener = TcpListener::bind(address).expect("fake Pi adapter address");
     let started = Instant::now();
+    if address == "127.0.0.1:0" {
+        // Report the assigned port only after binding. The listener stays open.
+        let port = listener.local_addr().expect("bound fake Pi adapter").port();
+        let mut ready = std::io::stdout().lock();
+        ready
+            .write_all(&port.to_be_bytes())
+            .expect("report fake Pi port");
+        ready.flush().expect("flush fake Pi port");
+    }
     loop {
         if started.elapsed() > Duration::from_secs(120) {
             return;
@@ -146,10 +163,24 @@ fn handle(
     if request["token"].as_str() != Some(token) {
         return reply(&mut stream, Err(("authentication", "bad token")));
     }
-    let result = {
+    let (result, gate) = {
         let mut held = state.lock().expect("fake adapter state");
-        held.dispatch(&request)
+        let gate = held
+            .scenario
+            .strip_prefix("hold-open:")
+            .and_then(|s| s.parse::<u16>().ok());
+        (held.dispatch(&request), gate)
     };
+    // Hold just this RPC. Other connections can still reach the same process.
+    if request["command"]["op"] == "open"
+        && let Some(port) = gate
+    {
+        let mut release = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        release
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        release.read_exact(&mut [0]).unwrap();
+    }
     match result {
         Ok(data) => reply(&mut stream, Ok(data)),
         Err((code, message)) => reply(&mut stream, Err((code, message))),

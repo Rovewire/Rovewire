@@ -6475,5 +6475,71 @@
         }
       }
     }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "mode.list",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {}
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "mode.list",
+      "result": {
+        "has_more": false,
+        "items": [],
+        "current": {
+          "revision": "x",
+          "mode_id": "x",
+          "source": "effective"
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "host_exchange",
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "mode.select",
+      "target": {
+        "session_id": "x",
+        "binding_id": "x"
+      },
+      "body": {
+        "scope": "session",
+        "mode_id": "x"
+      },
+      "if_match": {
+        "profile_epoch": "x",
+        "entity_revision": "x"
+      }
+    },
+    "data": {
+      "revision": 3,
+      "request_id": "00000000-0000-4000-8000-000000000001",
+      "op": "mode.select",
+      "result": {
+        "receipt": {
+          "receipt_id": "00000000-0000-4000-8000-000000000001",
+          "state": "completed",
+          "effect": "applied"
+        },
+        "scope_effect": "session",
+        "current": {
+          "revision": "x",
+          "mode_id": "x",
+          "source": "effective"
+        },
+        "revision": "x"
+      }
+    }
   }
 ]

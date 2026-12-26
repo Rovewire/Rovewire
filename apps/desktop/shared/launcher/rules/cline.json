@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "agent_id": "cline",
+  "adapter_id": "cline",
+  "display_name": "Cline",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {
+          "type": "npm",
+          "package": "cline",
+          "bin_key": "cline",
+          "entries": [
+            "bin/cline"
+          ],
+          "platform_package": "@cline/cli-windows-x64",
+          "entry": "bin/cline.exe"
+        },
+        {"type": "path", "names": ["cline.exe", "cline.cmd", "cline.ps1"]}
+      ],
+      "identity": {"executable": "cline.exe", "package": "cline"}
+    }
+  ]
+}

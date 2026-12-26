@@ -2,11 +2,59 @@
 use crate::{EndpointId, ErrorCode, GatewayError, connector::Connection};
 use std::{
     collections::BTreeMap,
+    ops::Deref,
     sync::{Arc, Mutex},
 };
 
+/// Owner-controlled installations. Static R3 host references remain opaque
+/// and cannot opt into managed controls by using one of these names.
+pub const MANAGED_AGENTS: [&str; 15] = [
+    "codex",
+    "pi",
+    "dsh",
+    "claude-code",
+    "antigravity",
+    "zcode",
+    "kimi-code",
+    "opencode",
+    "copilot",
+    "hermes",
+    "minimax-code",
+    "cline",
+    "kilo",
+    "qoder",
+    "cursor",
+];
+
+/// Each call pins its own grant snapshot. Additions keep the same generation,
+/// so even callers holding an earlier snapshot count towards a later drain.
+#[derive(Clone)]
+pub(crate) struct Lease {
+    connection: Arc<Connection>,
+    generation: Arc<()>,
+}
+
+impl Deref for Lease {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl Lease {
+    pub(crate) fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &other.generation)
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        Arc::strong_count(&self.generation) > 1
+            || matches!(&**self, Connection::Executor(rt) if rt.has_jobs())
+    }
+}
+
 #[derive(Default)]
-pub struct Registry(Mutex<BTreeMap<String, Arc<Connection>>>);
+pub struct Registry(Mutex<BTreeMap<String, Lease>>);
 
 impl Registry {
     pub(crate) fn register(&self, key: String, connection: Connection) -> Result<(), GatewayError> {
@@ -17,20 +65,26 @@ impl Registry {
                 "invalid or duplicate installation",
             ));
         }
-        map.insert(key, Arc::new(connection));
+        map.insert(
+            key,
+            Lease {
+                connection: Arc::new(connection),
+                generation: Arc::new(()),
+            },
+        );
         Ok(())
     }
     // An additive grant update never removes visibility from an existing request.
     pub(crate) fn replace(&self, key: &str, next: Connection) -> Result<(), &'static str> {
         let mut map = self.0.lock().unwrap();
         let current = map.get_mut(key).ok_or("disconnected")?;
-        *current = Arc::new(next);
+        current.connection = Arc::new(next);
         Ok(())
     }
-    pub(crate) fn take(&self, key: &str) -> Option<Arc<Connection>> {
+    pub(crate) fn take(&self, key: &str) -> Option<Lease> {
         self.0.lock().unwrap().remove(key)
     }
-    pub(crate) fn get(&self, key: &str, peer: EndpointId) -> Result<Arc<Connection>, &'static str> {
+    pub(crate) fn get(&self, key: &str, peer: EndpointId) -> Result<Lease, &'static str> {
         self.0
             .lock()
             .unwrap()
@@ -88,13 +142,18 @@ mod tests {
                 .permits(peer, "w", false, false)
         );
         assert!(!old.permits(peer, "w", false, false));
-        let old = table.get("a", peer).unwrap();
+        let current = table.get("a", peer).unwrap();
+        assert!(current.same_generation(&old));
         let draining = table.take("a").unwrap();
         assert!(table.get("a", peer).is_err());
-        assert_eq!(Arc::strong_count(&draining), 2);
+        drop(current);
+        assert!(draining.busy());
         assert!(table.get("other", peer).is_ok());
+        table.register("a".into(), host(HashMap::new())).unwrap();
+        assert!(!table.get("a", peer).unwrap().same_generation(&old));
         drop(old);
-        assert_eq!(Arc::strong_count(&draining), 1);
+        assert!(!draining.busy());
+        assert!(table.take("a").is_some());
         table
             .register("b".into(), host(HashMap::from([("w".into(), vec![peer])])))
             .unwrap();

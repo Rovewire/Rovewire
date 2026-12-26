@@ -8,6 +8,7 @@ use std::{
 
 pub const PROTOCOL: &str = "desktop_ipc_v1";
 pub const MAX_FRAME: usize = 1024 * 1024;
+pub(crate) const REMOVE_ADAPTER: &str = "adapter.remove";
 pub const CAPABILITIES: [&str; 9] = [
     "service.ready",
     "browser.open",
@@ -93,16 +94,27 @@ enum State {
 pub struct Session {
     credential: Option<String>,
     authenticated: bool,
+    removal: bool,
     requests: HashMap<String, State>,
 }
 
 impl Session {
     pub fn new() -> io::Result<Self> {
+        Self::with_removal(false)
+    }
+
+    pub(crate) fn with_removal(removal: bool) -> io::Result<Self> {
         Ok(Self {
             credential: Some(random_hex()?),
             authenticated: false,
+            removal,
             requests: HashMap::new(),
         })
+    }
+
+    pub(crate) fn supports_worker(&self, method: &str) -> bool {
+        self.authenticated
+            && (CAPABILITIES[3..].contains(&method) || (self.removal && method == REMOVE_ADAPTER))
     }
 
     pub(crate) fn credential(&self) -> &str {
@@ -121,9 +133,13 @@ impl Session {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             self.authenticated = true;
+            let mut capabilities = Vec::from(CAPABILITIES.map(String::from));
+            if self.removal {
+                capabilities.push(REMOVE_ADAPTER.into());
+            }
             return Ok(Some(Frame::HelloAck {
                 protocol: PROTOCOL.into(),
-                capabilities: CAPABILITIES.map(String::from).into(),
+                capabilities,
             }));
         }
         match frame {
@@ -163,4 +179,35 @@ pub(crate) fn random_hex() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| io::Error::other("OS randomness unavailable"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_is_optional_and_only_negotiated_after_authentication() {
+        let request = Frame::Request {
+            id: "1".into(),
+            method: REMOVE_ADAPTER.into(),
+            params: serde_json::json!({"agent_id":"pi"}),
+        };
+        let mut unauthorized = Session::with_removal(true).unwrap();
+        assert!(unauthorized.accept(&request).is_err());
+        assert!(!unauthorized.supports_worker(REMOVE_ADAPTER));
+        for enabled in [false, true] {
+            let mut session = Session::with_removal(enabled).unwrap();
+            assert!(!session.supports_worker(REMOVE_ADAPTER));
+            let hello = Frame::Hello {
+                protocol: PROTOCOL.into(),
+                token: session.credential().into(),
+            };
+            let Some(Frame::HelloAck { capabilities, .. }) = session.accept(&hello).unwrap() else {
+                panic!("missing acknowledgement")
+            };
+            assert_eq!(capabilities.iter().any(|s| s == REMOVE_ADAPTER), enabled);
+            assert_eq!(session.supports_worker(REMOVE_ADAPTER), enabled);
+            assert!(session.supports_worker("adapter.verify"));
+        }
+    }
 }

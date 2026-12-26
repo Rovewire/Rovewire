@@ -1,0 +1,139 @@
+# Desktop session service
+
+The service maps local requests to [Host Session R3](../../../../docs/design/host-session-r3.md).
+Use the service origin and the `X-Rovewire-Session` header from `GET /status`
+for POST requests. Keep this value private. The session key in
+`/api/sessions/{key}/` is the binding ID returned by create or bind.
+
+## Session snapshot
+
+`GET /api/sessions/{key}/snapshot` refreshes the bound state. Use
+`capabilities.operations`, `controls` and `occupancy` to determine what
+the user can do. The following fields have independent meanings.
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | Binding access, either `read` or `continue` |
+| `executionMode` | Optional native `State.mode` with `mode_id`, `revision` and `source` |
+| `permissions` | Native permission view with `current`, `live` and preset `items` |
+| `submitModes` | Available ways to submit a message |
+
+An omitted `executionMode` leaves the mode unknown. An older manifest can
+still provide permission controls. A read-only binding can expose history
+and a pending summary without exposing control directories or question details.
+
+## Opening and refreshing
+
+Assign a fresh `requestId` to a create, bind or fork. Keep it until the
+initial snapshot is available. If the Gateway confirmed an open but the
+first refresh failed, repeat the same open with its original ID and inputs
+while the binding is still present. The service checks the stored receipt
+under the current grants before refreshing that binding. An unknown
+outcome requires checking the session list or receipt before starting
+another operation.
+
+The service reserves one of eight Gateway slots for cancellation. Requests
+waiting for a slot can receive `backpressure` after five seconds or when
+the queue is full. A disconnected client loses its queued requests.
+Once dispatched, a request keeps its slot until the Gateway call settles.
+Check the receipt before repeating a write after disconnecting.
+
+A confirmed rename or resume refreshes the title on other bindings to
+the same native conversation in the same workspace. A catalog read that
+started earlier cannot replace the updated title.
+
+## Listing and selecting
+
+POST `{}` to `/api/sessions/{key}/modes` to call `mode.list`. Use
+`result.items` and `result.current`. While `result.has_more` is true, send
+`result.next` as `page`. Preserve native IDs, labels, descriptions and
+`selectable` flags. Only offer selection when the bound session also
+enables `mode.select` and supplies a mode revision.
+
+For example, if the agent offers `plan` and the user confirms it in an
+idle, writable session, POST the following shape to the same endpoint.
+Use a fresh request ID for each new choice.
+
+```json
+{
+  "action": "select",
+  "id": "plan",
+  "scope": "session",
+  "confirm": true,
+  "requestId": "31b37be5-c218-4814-acb9-4a1af52f380e"
+}
+```
+
+The service sends `mode_id` with the current profile epoch and mode revision.
+For permission presets, POST `{}` to `/api/sessions/{key}/permissions`.
+The service collects all `permission.list` pages at one revision into
+`result.value`. Keep every preset, including those marked unselectable.
+Use the same selection shape with the native preset ID. The service sends
+`permission.select` with `selection.preset_id` and the permission revision.
+
+Use each selector's own advertised scopes. Snapshot `scopeEffect` describes
+the first `model.select` scope only. Read the refreshed snapshot after a
+change. On `stale_revision`, refresh before asking for a new choice.
+
+### Models and reasoning
+
+Use the same POST convention for `models` and `reasoning`. An empty
+request to `models` returns one page in `result.models`. Pass the
+returned `next` as `page` for subsequent pages. To select a model, replace
+`id` in the selection example with `model` containing `provider_id` and
+`model_id`. Preserve the entire model name, including any slashes.
+
+An empty request to `reasoning` finds the model selected for the next
+turn across the model pages. It returns `result.efforts` and `result.current`.
+When a host defers a model change, the snapshot retains the active model and
+shows acknowledged choices in `pendingSettings`. The new model's effort list
+has `current: null` until it becomes active. A deferred effort appears as
+`result.pending`. Changing models clears the previous pending effort. Submit
+`effort` instead of `id` to select one of those values for that model.
+Re-read these choices after a model change. A model can return reasoning
+text without offering an effort selector.
+
+### Other session actions
+
+Use only operations advertised for the current binding. Each write needs
+a fresh `requestId`. Include `confirm: true` for rename, archive and compact.
+
+| POST suffix | Native operation | Additional fields |
+| --- | --- | --- |
+| `release` | `session.release` | None |
+| `resume` | `session.resume` | None |
+| `rename` | `session.rename` | Nonempty `title` |
+| `archive` | `session.archive` | Boolean `archived` |
+| `compact` | `context.compact` | Optional `instructions` |
+
+## Approvals and connection loss
+
+On user action, POST to `/api/sessions/{key}/pending` to claim when required
+and read native questions. Preserve the prompt and all offered decisions.
+POST the user's answer fields with `interactionId`, `revision` and
+`requestId` to `/api/sessions/{key}/respond`. The service adds any claim
+ID. Only the agent decides whether to execute a tool.
+
+If a write loses its reply, use `/api/sessions/{key}/lookup` with the
+original `requestId` while the binding remains authorized. Never resend
+the write or answer a question automatically. When an installation is
+disabled, replaced or disconnected, stop using its controls. Follow
+[managed host recovery](../../../../docs/managed-host-control.md#disable-and-recovery)
+and obtain a new binding after registration changes.
+
+## Adapter lifecycle
+
+Send a POST to `/api/connections` with `action` and `id`. For `connect`
+or `offline`, use the installation ID returned by discovery. On a first
+offline installation outside the bundled catalog, place the signed
+`index.json` beside the ZIP. The native picker retains the ZIP path.
+The service verifies the index with the desktop's release keys before the
+launcher verifies and installs the selected package.
+
+For an existing selection use its agent ID with `disable`, `enable`,
+`rollback` or `remove-adapter`. Disabling keeps the selection. Removing
+it releases that generation, forgets the selection and asks the launcher
+to clear the verified selected and rollback packages. The result reports
+`cache` as `clean`, `retained` or `unsupported` and can include the count
+`removed`. Changed files and packages without trusted receipts stay on disk.
+Project grants, session data and the user's agent installation remain intact.

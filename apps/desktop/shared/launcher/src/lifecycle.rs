@@ -1,4 +1,5 @@
 use crate::{
+    adapters::CacheFileOp,
     ipc::{self, Frame, Session},
     layout::Layout,
     platform::{DesktopPlatform, Instance, OwnedService},
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -20,12 +21,29 @@ pub fn launch(platform: &(impl DesktopPlatform + 'static)) -> io::Result<()> {
     run(platform, &Layout::current(platform)?)
 }
 
+/// Only shells able to check link counts and unlink the validated handles
+/// should opt in to the private cache-removal capability.
+pub fn launch_with_removal(
+    platform: &(impl DesktopPlatform + 'static),
+    operation: CacheFileOp,
+) -> io::Result<()> {
+    run_with_removal(platform, &Layout::current(platform)?, Some(operation))
+}
+
 pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::Result<()> {
+    run_with_removal(platform, layout, None)
+}
+
+pub fn run_with_removal<P: DesktopPlatform + 'static>(
+    platform: &P,
+    layout: &Layout,
+    removal: Option<CacheFileOp>,
+) -> io::Result<()> {
     let Instance::Primary(guard) = platform.acquire_instance()? else {
         return Ok(());
     };
     layout.prepare(platform)?;
-    let mut session = Session::new()?;
+    let mut session = Session::with_removal(removal.is_some())?;
     let mut child =
         platform.spawn_owned(guard, layout, &ipc::random_hex()?, session.credential())?;
     let mut browser = Browser::default();
@@ -79,7 +97,7 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
         }
         let (reply, shutdown) = match frame {
             Frame::Request { id, method, params } => {
-                if browser.url.is_some() && ipc::CAPABILITIES[3..].contains(&method.as_str()) {
+                if browser.url.is_some() && session.supports_worker(&method) {
                     if workers.len() >= 12 {
                         let reply = Frame::Error {
                             id,
@@ -115,31 +133,9 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                     };
                                     match method.as_str() {
                                         "discovery.scan" => {
-                                            let mut rows = if params["only"] == true {
-                                                Vec::new()
-                                            } else {
-                                                crate::discovery::scan(&platform, None)
-                                            };
-                                            if let Some(entries) = params["entries"].as_array() {
-                                                for path in entries
-                                                    .iter()
-                                                    .filter_map(Value::as_str)
-                                                    .take(256)
-                                                {
-                                                    for row in crate::discovery::scan(
-                                                        &platform,
-                                                        Some(path.as_ref()),
-                                                    ) {
-                                                        if !rows.iter().any(|r| {
-                                                            r["installation_id"]
-                                                                == row["installation_id"]
-                                                        }) {
-                                                            rows.push(row);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Ok(json!(rows))
+                                            Ok(scan_installations(&params, |path| {
+                                                crate::discovery::scan(&platform, path)
+                                            }))
                                         }
                                         "adapter.install" if import && path.is_none() => {
                                             Err("picker_required")
@@ -155,12 +151,27 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
                                                 &mut progress,
                                             )
                                         }
+                                        ipc::REMOVE_ADAPTER => crate::adapters::remove_selected(
+                                            &platform,
+                                            &data,
+                                            &params,
+                                            removal.ok_or("unsupported_capability")?,
+                                            &cancel,
+                                        ),
                                         _ => match platform.picker(&method) {
                                             Ok(Some(file)) => match method.as_str() {
                                                 "picker.workspace" => Ok(json!({"path":file})),
                                                 "picker.adapter" => {
-                                                    selection = Some((agent, file));
-                                                    Ok(json!({"selected":true}))
+                                                    let picked = crate::adapters::offline_selection(
+                                                        &agent,
+                                                        &file,
+                                                        !params["asset"].is_null(),
+                                                        params["repair_receipt"] == true,
+                                                    );
+                                                    if picked.is_ok() {
+                                                        selection = Some((agent, file));
+                                                    }
+                                                    picked
                                                 }
                                                 _ => Ok(json!(crate::discovery::scan(
                                                     &platform,
@@ -224,6 +235,39 @@ pub fn run<P: DesktopPlatform + 'static>(platform: &P, layout: &Layout) -> io::R
     }
 }
 
+fn scan_installations(params: &Value, scan: impl Fn(Option<&Path>) -> Vec<Value>) -> Value {
+    let mut rows = if params["only"] == true {
+        Vec::new()
+    } else {
+        scan(None)
+    };
+    let Some(entries) = params["entries"].as_array() else {
+        return Value::Array(rows);
+    };
+    for path in entries.iter().filter_map(Value::as_str).take(256) {
+        for row in scan(Some(Path::new(path))) {
+            let Some(current) = rows
+                .iter_mut()
+                .find(|r| r["installation_id"] == row["installation_id"])
+            else {
+                rows.push(row);
+                continue;
+            };
+            // A stable alias can point to a manually pinned Qoder release
+            // today and a different file tomorrow. Keep the first validated
+            // manual row intact, including its launch and display paths.
+            if current["manual"] == false
+                && row["manual"] == true
+                && current["agent_id"] == row["agent_id"]
+                && current["file_identity"] == row["file_identity"]
+            {
+                *current = row;
+            }
+        }
+    }
+    Value::Array(rows)
+}
+
 #[derive(Default)]
 struct Browser {
     url: Option<String>,
@@ -277,4 +321,85 @@ fn workbench_url(url: &str) -> bool {
                 && port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|n| n != 0)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALIAS: &str = r"C:\profile\.qoder\bin\qodercli\qodercli.exe";
+    const PIN: &str = r"C:\profile\.qoder\bin\qodercli\qodercli-1.2.9.exe";
+
+    fn qoder(path: &str, file: u128, manual: bool) -> Value {
+        let file = format!("{file:032x}");
+        json!({
+            "agent_id": "qoder",
+            "installation_id": format!("qoder-0000000000000001-{file}"),
+            "file_identity": {"volume": "0000000000000001", "file": file},
+            "entry_path": path, "display_path": path, "manual": manual,
+            "kind": "native", "sources": ["path"]
+        })
+    }
+
+    #[test]
+    fn qoder_numbered_pin_survives_rescan_and_alias_retargeting() {
+        let pin = qoder(PIN, 1, true);
+        let rescan = |entries: Value, active| {
+            scan_installations(&json!({"entries": entries}), |selected| match selected {
+                None => vec![qoder(ALIAS, active, false)],
+                Some(path) => {
+                    assert_eq!(path, Path::new(PIN));
+                    vec![pin.clone()]
+                }
+            })
+        };
+        let rows = rescan(json!([PIN]), 1);
+        assert_eq!(rows, json!([pin]));
+
+        // The service remembers the returned entry for the next scan.
+        let updated = rescan(json!([rows[0]["entry_path"]]), 2);
+        assert_eq!(updated, json!([qoder(ALIAS, 2, false), pin]));
+    }
+
+    #[test]
+    fn explicit_revalidation_uses_only_the_first_validated_path_per_installation() {
+        let params = json!({"only": true, "entries": [PIN, PIN, ALIAS]});
+        let rows = scan_installations(&params, |selected| {
+            let path = selected.expect("revalidation must not run automatic discovery");
+            vec![qoder(path.to_str().unwrap(), 1, true)]
+        });
+        assert_eq!(rows, json!([qoder(PIN, 1, true)]));
+    }
+
+    #[test]
+    fn a_conflicting_agent_or_file_identity_cannot_override_an_installation() {
+        let automatic = qoder(ALIAS, 1, false);
+        let mut wrong_agent = qoder(PIN, 1, true);
+        wrong_agent["agent_id"] = json!("cursor");
+        let mut wrong_file = qoder(PIN, 2, true);
+        wrong_file["installation_id"] = automatic["installation_id"].clone();
+        for conflict in [wrong_agent, wrong_file] {
+            let rows = scan_installations(&json!({"entries": [PIN]}), |selected| match selected {
+                None => vec![automatic.clone()],
+                Some(_) => vec![conflict.clone()],
+            });
+            assert_eq!(rows, json!([automatic]));
+        }
+    }
+
+    #[test]
+    fn rejected_pin_cannot_replace_an_alias_or_use_it_for_revalidation() {
+        for only in [false, true] {
+            let params = json!({"only": only, "entries": [PIN]});
+            let rows = scan_installations(&params, |selected| match selected {
+                None => vec![qoder(ALIAS, 1, false)],
+                Some(_) => Vec::new(),
+            });
+            if only {
+                assert_eq!(rows, json!([]));
+            } else {
+                assert_eq!(rows, json!([qoder(ALIAS, 1, false)]));
+            }
+        }
+    }
 }

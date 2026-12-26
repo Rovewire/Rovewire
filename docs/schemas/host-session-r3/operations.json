@@ -827,5 +827,40 @@
       "pi": "1",
       "codex": "0"
     }
+  },
+  "mode.list": {
+    "target": "B",
+    "body": "Page",
+    "result": "More+{items:Preset[],current:SessionMode}",
+    "kind": "R",
+    "match": [],
+    "receipts": [],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "0",
+      "session_host": "V"
+    },
+    "optional": true
+  },
+  "mode.select": {
+    "target": "B",
+    "body": "{scope:session,mode_id}",
+    "result": "Rct+{scope_effect:session,current:SessionMode,revision}",
+    "kind": "M",
+    "match": [
+      "profile_epoch",
+      "entity_revision"
+    ],
+    "receipts": [
+      "completed"
+    ],
+    "hosts": {
+      "dsh": "0",
+      "pi": "0",
+      "codex": "0",
+      "session_host": "V"
+    },
+    "optional": true
   }
 }

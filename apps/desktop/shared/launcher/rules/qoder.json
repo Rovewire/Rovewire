@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "agent_id": "qoder",
+  "adapter_id": "qoder",
+  "display_name": "Qoder",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "runtime_env": "native",
+      "sources": [
+        {"type": "known_path", "path": "${LOCALAPPDATA}/qodercli/qodercli.exe"},
+        {"type": "known_path", "path": "${LOCALAPPDATA}/qoderclicn/qoderclicn.exe"},
+        {"type": "known_path", "path": "~/.local/bin/qodercli.exe"},
+        {"type": "known_path", "path": "~/.local/bin/qoderclicn.exe"},
+        {
+          "type": "desktop",
+          "name": "Qoder.exe",
+          "entry": "resources/app/resources/bin/x86_64_windows/qodercli.exe",
+          "roots": [
+            "${LOCALAPPDATA}/Programs/Qoder",
+            "${ProgramFiles}/Qoder"
+          ]
+        },
+        {
+          "type": "desktop",
+          "name": "QoderWork.exe",
+          "entry": "resources/bin/qodercli.exe",
+          "roots": [
+            "${LOCALAPPDATA}/Programs/QoderWork",
+            "${ProgramFiles}/QoderWork"
+          ]
+        },
+        {"type": "npm", "package": "@qoder-ai/qodercli", "bin_key": "qodercli", "entries": ["bundle/qodercli.js"]},
+        {"type": "npm", "package": "@qodercn-ai/qoderclicn", "bin_key": "qoderclicn", "entries": ["bundle/qoderclicn.js"]},
+        {
+          "type": "path",
+          "names": [
+            "qodercli.exe",
+            "qoderclicn.exe",
+            "qodercli.cmd",
+            "qodercli.ps1",
+            "qoderclicn.cmd",
+            "qoderclicn.ps1",
+            "qoder.cmd",
+            "qoder.ps1",
+            "qodercn.cmd",
+            "qodercn.ps1"
+          ]
+        }
+      ],
+      "identity": {"executable": "qodercli.exe", "package": "@qoder-ai/qodercli"}
+    }
+  ]
+}

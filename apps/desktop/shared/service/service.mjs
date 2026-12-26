@@ -1,6 +1,7 @@
 import { deliver, grantAttachments, saveCopy } from './files.mjs';
 import http from 'node:http';
 import net from 'node:net';
+import { createGatewayScheduler } from './gateway-scheduler.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { waitFor } from './wait-for.mjs';
@@ -11,6 +12,7 @@ import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
 import { openOwner } from './desktop-ipc.mjs';
 import { layout } from './layout.mjs';
+import { requestValidator } from './request-validation.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
@@ -49,42 +51,28 @@ function gatewayError(error) {
   hub.broadcast('status');
 }
 
-// Share simultaneous reads across tabs. Never coalesce writes or replay a failed call.
-const catalogs = new Map();
-function call(op, target, body = {}, request_id = randomUUID(), if_match = undefined) {
-  if (op !== 'catalog.list') return exchange(op, target, body, request_id, if_match);
-  const key = JSON.stringify([target, body, if_match]);
-  if (!catalogs.has(key)) {
-    catalogs.set(key, exchange(op, target, body, request_id, if_match).finally(() => catalogs.delete(key)));
-  }
-  return catalogs.get(key);
-}
+// Mirror the Gateway's bounded startup and history deadline. Allow for
+// transport shutdown and return of a definitive native error.
+const loading = new Set(['session.create','session.bind','session.resume','session.fork_latest',
+  'session.rename','model.select','reasoning.select','permission.select','mode.select',
+  'message.submit','queue.update','command.invoke','context.compact',
+  'sync.snapshot','sync.pull','state.read','history.page']);
+const hostExchange = request => transport.hostExchange(request,
+  loading.has(request.op) ? {timeoutMs:115000} : undefined);
 
-// The shared link accepts eight calls. Keep a slot available for Pause.
-let activeCalls = 0;
-const waiting = [];
-async function exchange(op, target, body, request_id, if_match) {
-  if (activeCalls >= (op === 'attempt.cancel' ? 8 : 7)) {
-    if (waiting.length >= 64) throw Object.assign(Error('Gateway busy'), { code: 'backpressure' });
-    await new Promise(resolve => waiting.push(resolve));
-  } else activeCalls++;
-  try {
-    if (closing) throw Object.assign(Error('Service stopping'), { code: 'gateway_unavailable' });
-    return await dispatch(op, target, body, request_id, if_match);
-  } finally {
-    if (waiting.length && activeCalls <= 7) waiting.shift()();
-    else activeCalls--;
-  }
+const scheduler = createGatewayScheduler(dispatch);
+const {call} = scheduler;
+// Transfers share the same eight-call link. Pin all chunks to the original link.
+function fileLink(link) {
+  return {transfer: (...args) => scheduler.run('file_transfer', () => link.transfer(...args))};
 }
 
 async function dispatch(op, target, body, request_id, if_match) {
   if (!transport) throw Object.assign(Error('Gateway not connected'), { code: 'gateway_unavailable' });
   try {
-    if(manager&&target?.workspace_id&&!manager.grants().some(g=>g.workspace_id===target.workspace_id))
-      throw Object.assign(Error(),{code:'grant_denied'});
+    manager?.requireWorkspace(target);
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
-    const loading=['session.bind','sync.snapshot','sync.pull','state.read','history.page'].includes(op);
-    return (await transport.hostExchange(req,loading?{timeoutMs:115000}:undefined)).result;
+    return (await hostExchange(req)).result;
   } catch (err) {
     log(op, code(err));
     throw err;
@@ -93,7 +81,8 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
-  attachments: (entry, ids) => grantAttachments(transport, entry, ids),
+  runShared: scheduler.runShared,
+  attachments: (entry, ids) => grantAttachments(fileLink(transport), entry, ids),
   refs, labels,
   state,
   getTargets: () => targets ?? {},
@@ -181,9 +170,10 @@ async function start(prepared) {
   const hosts = names.filter((_, i) => results[i]);
   if (closing) return;
   targets = configure(identity, hosts);
-  const { GatewayTransport, validRequest:validate } = await bridge();
+  const api = await bridge();
   if (closing) return;
-  validRequest = validate;
+  const { GatewayTransport } = api;
+  validRequest = requestValidator(api, development);
   async function connect(attached) {
     const link = new GatewayTransport({
       gatewayCommand: gateway,
@@ -191,7 +181,9 @@ async function start(prepared) {
       gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
       identity,
       env: {
-        ...(attached && {ROVEWIRE_BRIDGE_TAGGED:'1'}),
+        // Both owned and attached bridges support tagged replies. A slow
+        // exchange must not block a different agent on the same stdio link.
+        ROVEWIRE_BRIDGE_TAGGED:'1',
         ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
       },
       connectTimeoutMs: 20000,
@@ -218,13 +210,12 @@ async function start(prepared) {
     await connect(true);
   }
   if (desktop?.invoke) {
-    manager=new ManagedConnections({dir:root,desktop,identity,
+    manager=new ManagedConnections({dir:root,desktop,identity,hub,
       command:async input=>{
         promotion??=promote().catch(e=>{gatewayError(e); throw e;});
         await promotion;
         return owner.command(input);
       },
-      busy:agent=>[...hub.sessions.values()].some(s=>s.host===agent&&(s.running||s.flight||s.reopening)),
       changed:publishConnections,
     });
     hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
@@ -236,7 +227,10 @@ async function start(prepared) {
     void manager.recover().catch(gatewayError);
     publishConnections();
   }
-  for (const h of hosts) await check(h);
+  const pending=hosts.values();
+  await Promise.all(Array.from({length:Math.min(3,hosts.length)},async()=>{
+    for (const h of pending) await check(h);
+  }));
   if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
   state.gateway = {state:'ready', protocol_revision:3};
   state.ready = true;
@@ -253,6 +247,8 @@ function publishConnections(refresh=false) {
         s.controller?.abort();
         hub.sessions.delete(key);
       }
+      hub.manifests.delete(ref);
+      if (hub.failures) hub.failures=hub.failures.filter(f=>f.host_ref!==ref);
       delete refs[host];
       delete targets[host];
       delete mounts[host];
@@ -282,7 +278,7 @@ async function changeWorkspaces(input) {
   try {
     const preferences=updateSettings(input,names);
     // Discovery can take seconds. Never block a conversation for a future grant.
-    const busy=()=>hub.sessions.size || activeCalls || waiting.length || closing || verifying;
+    const busy=()=>hub.sessions.size || scheduler.busy || closing || verifying;
     if (busy()) {
       saveSettings(preferences);
       return {deferred:true};
@@ -310,6 +306,7 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
+  scheduler.close();
   state.ready = false;
   hub.close();
   web.close();
@@ -416,7 +413,12 @@ const web = http.createServer(async (req, res) => {
       const input=await readJsonBody(req);
       try {
         const result=await manager.action(pick?{action:'workspace',agent:pick[1]}:{action:input.action,id:input.id});
-        if (pick || ['connect','offline','sync','workspace','remove'].includes(input.action)) await hub.describe();
+        if (pick || ['connect','offline','sync','workspace','enable','rollback'].includes(input.action)) {
+          const agent=pick?.[1] ?? manager.rows.find(row=>row.installation_id===input.id)?.agent_id ?? input.id;
+          // The action is committed. Discovery failure in a different agent
+          // must not turn this into an apparent failed installation.
+          if (manager.live.has(agent)) await manager.refreshManifest(agent);
+        }
         if (pick) {
           const {workspaces}=await call('catalog.list',{host_ref:refs[pick[1]]});
           if (!workspaces.some(w=>w.workspace_id===result.workspaceId))
@@ -437,6 +439,31 @@ const web = http.createServer(async (req, res) => {
         return sendJson(res,422,{code:'workspace_unavailable',message:'无法应用工作区设置，请检查目录和插件状态'});
       }
     }
+    if (req.method === 'POST' && pathname === '/api/subscriptions') {
+      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
+      return sendJson(res,200,{status:'ok'});
+    }
+    // Subscription watchers and service lifecycle work outlive the HTTP request.
+    return await scheduler.forClient(res, sessionRequest);
+  } catch (err) {
+    const errCode = code(err);
+    const httpStatus = errCode === 'invalid_request' || errCode === 'unknown_command' ? 400
+      : errCode === 'not_found' ? 404
+      : errCode === 'grant_denied' ? 403
+      : errCode === 'conflict' || errCode === 'stale_revision' || errCode === 'session_busy' ? 409
+      : errCode === 'payload_too_large' ? 413
+      : errCode === 'gateway_unavailable' ? 503
+      : 422;
+    return sendJson(res, httpStatus, {
+      status:'error', code:errCode, effect:err.effect, message:message(err),
+      ...(errCode === 'outcome_unknown' && {
+        requestId:err.requestId,
+        ...(err.stage === 'refresh' && {stage:'refresh', refreshCode:code(err.cause), confirmed:err.confirmed}),
+      }),
+    });
+  }
+
+  async function sessionRequest() {
     if (req.method === 'GET' && pathname === '/api/catalog') {
       const data = await hub.catalog({
         hostFilter: url.searchParams.get('host') || '',
@@ -463,20 +490,22 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
-    if (req.method === 'POST' && pathname === '/api/subscriptions') {
-      hub.subscribe(req.headers['x-rovewire-client'], await readJsonBody(req));
-      return sendJson(res,200,{status:'ok'});
-    }
     if (req.method === 'POST' && pathname === '/api/exchange') {
       const x = await readJsonBody(req, 1048576);
       const {method, revision, ...request} = x;
       try {
         if (!validRequest?.(x)) throw Object.assign(Error(),{code:'invalid_request'});
-        if(manager&&x.target.workspace_id&&!manager.grants().some(g=>g.workspace_id===x.target.workspace_id))
-          throw Object.assign(Error(),{code:'grant_denied'});
-        if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
-          throw Object.assign(Error(),{code:'grant_denied'});
-        const exchange = () => transport.hostExchange(request);
+        const requireTarget = () => {
+          manager?.requireWorkspace(x.target);
+          if (x.target.binding_id && hub.requireSession(x.target.binding_id).target.session_id !== x.target.session_id)
+            throw Object.assign(Error(),{code:'grant_denied'});
+        };
+        requireTarget();
+        const exchange = () => scheduler.run(x.op, () => {
+          // A binding or a workspace grant may have changed during admission.
+          requireTarget();
+          return hostExchange(request);
+        }, x.body);
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});
@@ -490,11 +519,11 @@ const web = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/files') {
       const { data, ...meta } = await readJsonBody(req, 12 * 1024 * 1024);
-      return sendJson(res, 200, await deliver(transport, meta, Buffer.from(data, 'base64')));
+      return sendJson(res, 200, await deliver(fileLink(transport), meta, Buffer.from(data, 'base64')));
     }
     if (req.method === 'POST' && pathname === '/api/save') {
       const { resource_id } = await readJsonBody(req);
-      return sendJson(res, 200, await saveCopy(transport, resource_id));
+      return sendJson(res, 200, await saveCopy(fileLink(transport), resource_id));
     }
     if (req.method === 'POST' && pathname === '/api/sessions/create') {
       const body = await readJsonBody(req);
@@ -512,9 +541,8 @@ const web = http.createServer(async (req, res) => {
       const op = match[2];
 
       if (req.method === 'GET' && op === 'snapshot') {
-        const entry = await hub.restore(sessionKey);
-        await hub.syncSession(entry);
-        return sendJson(res, 200, { status: 'ok', session: hub.snapshot(entry) });
+        const session = await hub.readSnapshot(sessionKey, req.headers['x-rovewire-client']);
+        return sendJson(res, 200, {status:'ok',session});
       }
       if (req.method === 'GET' && op === 'history') {
         const result = await hub.historyOlder(sessionKey, {
@@ -533,7 +561,8 @@ const web = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
         if (op === 'fork') return sendJson(res, 200, { status: 'ok', session: await hub.forkSession(sessionKey, body) });
-        if (['models', 'permissions', 'changes','pending','release','reasoning'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
+        if (['models', 'permissions', 'modes', 'changes', 'pending', 'release', 'resume', 'reasoning',
+          'rename', 'archive', 'compact'].includes(op)) return sendJson(res, 200, await hub.directory(sessionKey, op, body));
         if (op === 'submit') return sendJson(res, 200, await hub.submitMessage(sessionKey, body));
         if (op === 'lookup') return sendJson(res, 200, await hub.lookupRequest(sessionKey, body));
         if (op === 'cancel') return sendJson(res, 200, await hub.cancelTurn(sessionKey, body));
@@ -544,16 +573,6 @@ const web = http.createServer(async (req, res) => {
     }
 
     return sendJson(res, 404, { status: 'error', code: 'not_found', message: 'Not found' });
-  } catch (err) {
-    const errCode = code(err);
-    const httpStatus = errCode === 'invalid_request' || errCode === 'unknown_command' ? 400
-      : errCode === 'not_found' ? 404
-      : errCode === 'grant_denied' ? 403
-      : errCode === 'conflict' || errCode === 'stale_revision' || errCode === 'session_busy' ? 409
-      : errCode === 'payload_too_large' ? 413
-      : errCode === 'gateway_unavailable' ? 503
-      : 422;
-    return sendJson(res, httpStatus, { status: 'error', code: errCode, effect: err.effect, message: message(err) });
   }
 });
 

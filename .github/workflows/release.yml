@@ -34,10 +34,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Node.js 24.17.0
+      - name: Read the paired Windows runtime
+        id: node_pin
+        shell: pwsh
+        run: |
+          $version = (Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected an exact Node version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Set up the paired Node.js version
         uses: actions/setup-node@v7
         with:
-          node-version: '24.17.0'
+          node-version: ${{ steps.node_pin.outputs.version }}
 
       - name: Set up Rust stable MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -80,7 +87,7 @@ jobs:
             fi
           fi
 
-      - name: Verify adapter pairing and download Adapter release assets
+      - name: Verify adapter pairing, signed index and individual adapter downloads
         id: pairing
         shell: pwsh
         env:
@@ -95,14 +102,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'Local adapter pairing verification failed' }
           $dl = Join-Path $env:RUNNER_TEMP ('adapter-download-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $dl | Out-Null
-          gh release download $lock.tag --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern $lock.asset --dir $dl
+          gh release download $lock.tag --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern $lock.asset --pattern index.json --pattern "*-windows-x64-v$paired.zip" --dir $dl
           if ($LASTEXITCODE) { throw 'Adapter release asset download failed' }
           $integrationPath = Join-Path $dl $lock.asset
-          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration $integrationPath --catalog (Join-Path $dl 'catalog.json')
+          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration $integrationPath --catalog (Join-Path $dl 'catalog.json') --adapters-dir $dl
           if ($LASTEXITCODE) { throw 'Downloaded Adapter assets do not match repository pairing' }
           $integrationZip = (Resolve-Path $integrationPath).ProviderPath
           Add-Content -Path $env:GITHUB_OUTPUT -Value "paired_adapter_version=$paired"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "integration_zip=$integrationZip"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "adapters_dir=$dl"
 
       - name: Check Rust formatting
         shell: pwsh
@@ -121,6 +129,15 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
         run: cargo test -p rovewire-desktop-launcher --locked
+
+      - name: Install and recover the verified Windows adapters and signed test updates
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+          ROVEWIRE_TEST_ADAPTERS: ${{ steps.pairing.outputs.adapters_dir }}
+        run: |
+          $env:ROVEWIRE_TEST_NODE = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+          cargo test --locked --manifest-path apps/desktop/windows/Cargo.toml --bin Rovewire native::tests::adapter_installation:: -- --include-ignored --test-threads=1
 
       - name: Build Gateway for service tests
         shell: pwsh

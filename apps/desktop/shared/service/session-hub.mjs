@@ -6,12 +6,52 @@ const { mergeLive } = await uiModule('session-stream');
 const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
+// Raw opens expose the binding immediately. Workbench actions need the state
+// published together with history by the first successful refresh.
+const requireState = entry => entry.state ?? fail('session_busy');
+function unknownOutcome(requestId, cause) {
+  const message = cause ? '已受理，请刷新核对' : '操作结果未知，请刷新核对';
+  return Object.assign(Error(message, {cause}), {code:'outcome_unknown', effect:'unknown', requestId});
+}
+// Keep the existing recovery signal until the snapshot is usable. Only a
+// matching receipt may tell a caller what the host has already acknowledged.
+function refreshFailure(requestId, cause, entry, receipt) {
+  const error = unknownOutcome(requestId, cause);
+  error.stage = 'refresh';
+  if (requestId && receipt?.receipt_id === requestId &&
+      ((receipt.state === 'completed' && receipt.effect === 'applied') ||
+       (receipt.state === 'accepted' && receipt.effect === 'admitted'))) {
+    error.confirmed = {bindingId:entry.key, sessionId:entry.target.session_id,
+      receipt:{receipt_id:requestId, state:receipt.state, effect:receipt.effect}};
+  }
+  return error;
+}
 const SESSION_LIMIT = 16;
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
 function permissionView(policy, items = []) {
   if (!policy) return;
   return { current:policy.preset_id ?? policy.current ?? policy.sandbox, live:policy.live === true, items };
 }
+const sameModel = (a,b) => a?.provider_id === b.provider_id && a?.model_id === b.model_id;
+function sameModelState(a,b) {
+  return a.head === b.head && a.profile_epoch === b.profile_epoch &&
+    a.state === b.state && a.occupancy === b.occupancy && !!a.model && !!b.model &&
+    sameModel(a.model,b.model) && a.model.thinking_level === b.model.thinking_level &&
+    a.model.reasoning_effort === b.model.reasoning_effort;
+}
+function pendingSettings(previous, op, body) {
+  const settings = {...previous};
+  if (op === 'model.select' || op === 'reasoning.select') {
+    const model = {provider_id:body.provider_id, model_id:body.model_id};
+    if (!sameModel(settings.model, model)) delete settings.effort;
+    settings.model = model;
+    if (op === 'reasoning.select') settings.effort = body.thinking_level ?? body.reasoning_effort;
+  }
+  if (op === 'permission.select') settings.presetId = body.selection.preset_id;
+  if (op === 'mode.select') settings.modeId = body.mode_id;
+  return settings;
+}
+
 const toolRow = b => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
   argumentsState: b.tool.arguments_state, arguments: b.tool.arguments,
@@ -167,17 +207,34 @@ export function renderHistoryRecords(records) {
 
 export class SessionHub {
   #reserved = 0;
+  #titleRevision = 0;
+  #refreshHosts = new Set();
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
-  constructor({call, attachments, refs = {}, state = {}, getTargets, labels = {}}) {
-    Object.assign(this, {call, attachments, refs, state, getTargets, labels});
+  constructor({call, runShared = handle => handle(), attachments, refs = {}, state = {}, getTargets, labels = {}}) {
+    Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels});
   }
 
-  async describe() {
-    const {hosts, failures} = await this.call('host.describe', {});
-    this.manifests = new Map(hosts.map(h => [h.host_ref, h]));
-    this.failures = failures;
+  invalidateHost(hostRef) { this.#refreshHosts.add(hostRef); }
+
+  async describe(hostRef) {
+    if (!hostRef) {
+      const {hosts, failures} = await this.call('host.describe', {});
+      this.#refreshHosts.clear();
+      this.manifests = new Map(hosts.map(h => [h.host_ref, h]));
+      this.failures = failures;
+      return;
+    }
+    // A new capability or a filtered catalog requires only the selected host.
+    // Keep every other host's discovery state and pending refresh intact.
+    const {hosts, failures = []} = await this.call('host.describe', {}, {host_refs:[hostRef]});
+    const manifest = hosts.find(h => h.host_ref === hostRef);
+    if (manifest) this.manifests.set(hostRef, manifest);
+    else this.manifests.delete(hostRef);
+    this.failures = [...(this.failures ?? []).filter(f => f.host_ref !== hostRef),
+      ...failures.filter(f => f.host_ref === hostRef)];
+    this.#refreshHosts.delete(hostRef);
   }
 
   statusPayload() {
@@ -195,19 +252,52 @@ export class SessionHub {
       capability:'host_session_v1_r3'};
   }
 
+  #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false, revision = ++this.#titleRevision) {
+    if (!nativeHandle) return;
+    let first;
+    for (const entry of this.sessions.values()) {
+      if (entry.hostRef !== hostRef || entry.workspaceId !== workspaceId || entry.nativeHandle !== nativeHandle) continue;
+      first ??= entry;
+      if (persisted) entry.persisted = true;
+      // A catalog response can race a completed rename, resume or rebind.
+      if (revision < (entry.titleRevision ?? 0) || typeof title !== 'string' || !title) continue;
+      entry.titleRevision = revision;
+      if (title !== entry.title) {
+        entry.title = title;
+        this.hint(entry);
+      }
+    }
+    return first;
+  }
+
   async catalog({hostFilter, workspaceFilter, query, page, limit = 50} = {}) {
-    await this.describe();
+    const targets = Object.entries(this.refs).filter(([host]) => !hostFilter || hostFilter === host);
+    if (targets.length) await this.describe(hostFilter ? targets[0][1] : undefined);
     const hosts = {}, sessions = [], workspaces = [];
-    const seen = new Set();
-    for (const [host, hostRef] of Object.entries(this.refs)) {
-      if (hostFilter && hostFilter !== host) continue;
+    // Bound concurrent reads even when all agents are registered. Project
+    // results in the original order and never overwrite a newer rename.
+    const pending = targets.entries();
+    const results = [];
+    const read = async () => {
+      for (const [i, [,hostRef]] of pending) {
+        if (!this.manifests.has(hostRef)) continue;
+        const revision = ++this.#titleRevision;
+        try {
+          const data = await this.call('catalog.list', {host_ref:hostRef}, {
+            ...(page && {page}), ...(query && {query}), limit,
+            ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
+          });
+          results[i] = {data, revision};
+        } catch (error) { results[i] = {error}; }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(3, targets.length)}, read));
+    for (const [i, [host, hostRef]] of targets.entries()) {
       const m = this.manifests.get(hostRef);
-      if (!m) { hosts[host] = {state:'offline'}; continue; }
+      if (this.refs[host] !== hostRef || !m || !results[i]) { hosts[host] = {state:'offline'}; continue; }
+      const {data, revision, error} = results[i];
       try {
-        const data = await this.call('catalog.list', {host_ref:hostRef}, {
-          ...(page && {page}), ...(query && {query}), limit,
-          ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
-        });
+        if (error) throw error;
         const canCreate = m.operations['session.create'].enabled;
         const label = this.labels[host]?.label;
         hosts[host] = {host, hostRef, label, state:'ready', count:data.sessions.length, next:data.next, hasMore:data.has_more};
@@ -215,12 +305,10 @@ export class SessionHub {
           label:this.labels[host]?.cli ? `${w.label || w.workspace_id} · ${label}` : w.label,
           canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
         for (const item of data.sessions) {
-          const e = [...this.sessions.values()].find(s => s.host === host && s.workspaceId === item.workspace_id &&
-            s.nativeHandle === item.native_handle);
-          if (e) { seen.add(e.key); e.persisted = true; }
+          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, item.title, true, revision);
           const pending = item.pending_interactions_summary;
           sessions.push({host, hostRef, workspaceId:item.workspace_id, nativeHandle:item.native_handle,
-            title:item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
+            title:e?.title ?? item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
             lastActivity:Number(item.updated_at || 0)});
@@ -228,7 +316,7 @@ export class SessionHub {
       } catch (err) { hosts[host] = {state:'error', code:err.code}; }
     }
     for (const e of this.sessions.values()) {
-      if (e.persisted || seen.has(e.key) || !this.manifests.has(e.hostRef) ||
+      if (e.persisted || !this.manifests.has(e.hostRef) ||
         hostFilter && hostFilter !== e.host || workspaceFilter && workspaceFilter !== e.workspaceId ||
         query && !e.title.toLowerCase().includes(query.toLowerCase())) continue;
       sessions.unshift({host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, title:e.title, ephemeral:true,
@@ -247,9 +335,24 @@ export class SessionHub {
     return victim;
   }
 
-  async openExchange({op, target, body}, exchange, {sync = false} = {}) {
+  async #lookupOpen(entry, requestId) {
+    // Lookup rechecks the original grants without rebuilding if_match
+    // from a discovery epoch that may have changed during the open.
+    const {found, result} = await this.call('request.lookup', {}, {original_request_id:requestId});
+    const receipt = result?.receipt;
+    if (!found || receipt?.receipt_id !== requestId || receipt.state !== 'completed' || receipt.effect !== 'applied' ||
+        result.binding_id !== entry.key || result.session_id !== entry.target.session_id)
+      throw unknownOutcome(requestId);
+    return {result};
+  }
+
+  async openExchange({op, target, body, request_id, source}, exchange, {sync = false} = {}) {
+    // Only resume an acknowledged workbench open whose first read failed.
+    // A fresh bind (and every raw exchange) still goes through normal admission.
+    const intent = sync && request_id && JSON.stringify([request_id, op, target, body, source]);
+    const retry = intent && [...this.sessions.values()].find(e => e.failedOpen === intent);
     // A bind can reuse a slot, but the host must still check current access.
-    const existing = op === 'session.bind' && body.native_handle && [...this.sessions.values()].find(e =>
+    const existing = retry || op === 'session.bind' && body.native_handle && [...this.sessions.values()].find(e =>
       e.hostRef === target.host_ref && e.workspaceId === target.workspace_id &&
       e.nativeHandle === body.native_handle && e.mode === body.mode);
     let retired, data, entry;
@@ -260,7 +363,9 @@ export class SessionHub {
     }
     try {
       try {
-        data = await exchange();
+        data = retry ? await this.#lookupOpen(retry, request_id) : await exchange();
+        if (retry && this.sessions.get(retry.key) !== retry) fail('stale_binding');
+        if (sync && data.result.receipt?.effect === 'unknown') throw unknownOutcome(request_id);
       } finally {
         // Consume the reservation synchronously in register, without another await.
         if (existing) existing.reopening--;
@@ -269,22 +374,36 @@ export class SessionHub {
       const key = data.result.binding_id;
       const known = this.sessions.has(key);
       if (!known && retired && retired.key === key) this.sessions.set(key, retired);
-      entry = this.register(target, data.result);
+      // A replayed receipt may predate a newer catalog title on this binding.
+      entry = retry ? this.requireSession(key) : this.register(target, data.result);
       if (!known) retired = undefined;
     } finally {
       if (retired && !this.sessions.has(retired.key)) this.sessions.set(retired.key, retired);
     }
-    if (sync) await this.syncSession(entry);
+    if (sync) {
+      try { await this.syncSession(entry); }
+      catch (cause) {
+        if (intent) entry.failedOpen = intent;
+        throw refreshFailure(request_id, cause, entry, data.result.receipt);
+      }
+      if (retry && entry.failedOpen === intent) delete entry.failedOpen;
+    }
     return {data, entry};
   }
 
   register(target, opened) {
     const host = Object.keys(this.refs).find(h => this.refs[h] === target.host_ref);
     if (!host) fail('grant_denied');
+    // A new CLI can report its first model or preset directory during open.
+    // Its binding manifest is scoped to one grant and cannot be reused for discovery.
+    if (opened.manifest.profile_epoch !== this.manifests.get(target.host_ref)?.profile_epoch)
+      this.#refreshHosts.add(target.host_ref);
     const key = opened.binding_id;
+    this.#updateBindings(target.host_ref, target.workspace_id, opened.session.native_handle,
+      opened.session.title, opened.persisted);
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
-      title:opened.session.title || "新会话", nativeHandle:opened.session.native_handle, persisted:opened.persisted,
+      title:opened.session.title || "新会话", titleRevision:this.#titleRevision, nativeHandle:opened.session.native_handle, persisted:opened.persisted,
       forkedFrom:opened.session.forked_from ?? null,
       target:{binding_id:key, session_id:opened.session_id}, features:enabled(opened.manifest), pending:[],
       changes:new Map(), generation:0};
@@ -293,14 +412,16 @@ export class SessionHub {
     return e;
   }
 
-  async open({host, workspaceId, requestId}, op, body) {
+  async open({host, workspaceId, requestId = randomUUID()}, op, body) {
     const host_ref = this.refs[host];
-    const manifest = this.manifests.get(host_ref);
-    if (!manifest || !workspaceId) fail('workspace_unavailable');
+    if (!host_ref || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
-    const {entry:e} = await this.openExchange({op, target, body}, async () => ({
-      result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch}),
-    }), {sync:true});
+    const {entry:e} = await this.openExchange({op, target, body, request_id:requestId}, async () => {
+      if (!this.manifests.has(host_ref) || this.#refreshHosts.has(host_ref)) await this.describe(host_ref);
+      const manifest = this.manifests.get(host_ref);
+      if (!manifest) fail('workspace_unavailable');
+      return {result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch})};
+    }, {sync:true});
     return this.snapshot(e);
   }
   createSession(input) { return this.open(input, 'session.create', {profile:{}}); }
@@ -315,11 +436,12 @@ export class SessionHub {
     if (typeof requestId !== 'string' || !requestId) fail('invalid_request');
     const target = {session_id:source.target.session_id, binding_id:source.key};
     const where = {host_ref:source.hostRef, workspace_id:source.workspaceId};
-    const {entry} = await this.openExchange({op:'session.fork_latest', target:where, body:{}}, async () => {
+    const request = {op:'session.fork_latest', target:where, body:{}, request_id:requestId, source:target};
+    const {entry} = await this.openExchange(request, async () => {
       const result = await this.call('session.fork_latest', target, {}, requestId,
         {profile_epoch:source.state.profile_epoch});
       if (result.manifest?.host_ref !== source.hostRef || result.session?.workspace_id !== source.workspaceId)
-        fail('outcome_unknown');
+        throw unknownOutcome(requestId);
       return {result};
     }, {sync:true});
     return this.snapshot(entry);
@@ -332,60 +454,120 @@ export class SessionHub {
   }
   restore(key) { return this.requireSession(key); }
 
+  async readSnapshot(key, clientId) {
+    const e = this.requireSession(key);
+    const client = this.clients.get(clientId);
+    // Only a subscriber consuming its own live notification may use the
+    // already validated cut. Manual reads and other tabs still refresh.
+    if (client?.key === key && client.frame && e.running && e.live?.active) {
+      client.frame = false;
+    } else await this.syncSession(e);
+    return this.snapshot(e);
+  }
+
   async syncSession(e) {
     if (e.flight) return e.flight;
-    e.flight = this.read(e).finally(() => {
-      e.flight = null;
-      if(!e.running)this.onIdle?.(e.host);
+    // Tabs and subscription watchers share the entire refresh, including
+    // any reads after the first response and cleanup after a failed read.
+    e.flight = this.runShared(async () => {
+      try { await this.read(e); }
+      finally {
+        e.flight = null;
+        if (!e.running) this.onIdle?.(e.host);
+      }
     });
     return e.flight;
   }
+  #forgetPending(e) {
+    e.pending = [];
+    e.claim = null;
+    e.followPending = false;
+    e.pendingRequest = null;
+  }
+
+  async #readPending(e, follow = false) {
+    // Native questions can be withdrawn or replaced without changing their
+    // count or kind. Never reuse a previous card after a failed refresh.
+    const request = e.pendingRequest = {};
+    const prior = e.pending;
+    try {
+      const data = await this.call('interaction.read', e.target, e.claim ? {claim_id:e.claim} : {});
+      if (e.pendingRequest !== request || this.sessions.get(e.key) !== e) fail('stale_revision');
+      e.pending = data.pending;
+    } catch (error) {
+      if (e.pendingRequest === request) e.pending = [];
+      throw error;
+    } finally {
+      if (e.pendingRequest === request) {
+        e.pendingRequest = null;
+        if (follow && this.sessions.get(e.key) === e && (prior.length !== e.pending.length ||
+            prior.some((item,i) => item.interaction_id !== e.pending[i].interaction_id ||
+              item.revision !== e.pending[i].revision))) this.hint(e);
+      }
+    }
+  }
+
   async read(e) {
     const state = await this.call('state.read', e.target);
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
-    if (features.has('permission.list') && state.permissions && !e.presets && e.mode !== 'read') {
-      // A catalog failure must not prevent opening history. The shield retries on demand.
-      try { e.presets = (await this.call('permission.list', e.target, {})).items; }
-      catch { e.presets = []; }
-    }
+    if (e.state && e.state.profile_epoch !== state.profile_epoch) this.#refreshHosts.add(e.hostRef);
+    const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
     if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
-    let live = null;
-    if (running && features.has('live.baseline')) {
-      live = e.live?.active && e.live.turn_id === state.controls.turn_id ? e.live : null;
-      if (!live) live = await this.call('live.baseline', e.target);
-    }
+    const canStream = running && features.has('live.baseline');
+    const changedAttempt = state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
+      state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
+    // Read-only observers may have no attempt IDs. In that case never carry
+    // uncommitted output across a state change without a new baseline.
+    if (!canStream || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
+      e.live = e.liveRead = null;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
     }
-    if (!state.pending_interactions_summary.count || !state.controls.can_respond) {
-      e.pending = [];
-      e.claim = null;
+    if ((!e.claiming && (!state.pending_interactions_summary.count || !state.controls.can_respond)) ||
+        changedAttempt) {
+      this.#forgetPending(e);
     }
     // A host may support images while its generated provider profile only accepts text.
     const profile = this.labels[e.host]?.localModel;
-    const imageInputDisabled = Boolean(profile && state.capabilities.content?.includes('image') &&
-      (profile.imageInput !== true || state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model));
+    const profileExcludesImages = profile && (profile.imageInput !== true ||
+      state.model?.provider_id !== profile.provider || state.model?.model_id !== profile.model);
+    const imageInputDisabled = Boolean(state.capabilities.content?.includes('image') &&
+      (state.model?.image_input === false || profileExcludesImages));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
-    Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
+    if (!canList || e.state?.permissions?.revision !== state.permissions.revision ||
+        e.state?.profile_epoch !== state.profile_epoch) {
+      e.presets = e.presetRead = undefined;
+      e.presetRetryAt = 0;
+    }
+    Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    // Committed history and the receipt are usable before transient output.
+    if (canStream && !e.live && !e.liveRead) void this.#loadLive(e).catch(() => {});
+    // The effective setting comes from state.read. Fetch selectable options
+    // separately so a slow native directory cannot delay a snapshot or receipt.
+    if (canList && !e.presets && !e.presetRead && !(e.presetRetryAt > Date.now()))
+      void this.#loadPresets(e).catch(() => {});
+    // Only an explicit open waits for the cards. A background refresh must
+    // not hold an accepted answer, retry it or claim any other question.
+    if (e.followPending && !e.pendingRequest) void this.#readPending(e,true).catch(() => {});
   }
 
   async historyOlder(key, {before, through}) {
     const e = this.requireSession(key);
-    const view_id = e.historyWindow.view_id;
+    const {view_id} = e.historyWindow ?? fail('session_busy');
     const page = await this.call('history.page', e.target, {before, through, view_id, limit:50});
     if (page.view_id !== view_id || view_id !== e.historyWindow.view_id) fail('stale_cursor');
     return {rows:renderHistoryRecords(page.records), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 
   snapshot(e) {
-    const s = e.state, m = s.capabilities, ops = m.operations, c = s.controls;
+    const s = requireState(e), m = s.capabilities, ops = m.operations, c = s.controls;
     const q = s.queue, candidateKinds = ops['input.candidates']?.enabled ? ops['input.candidates'].kinds : [];
     const h = e.historyWindow, blocks = e.live?.blocks ?? [];
     const rows = renderHistoryRecords(h.records);
@@ -404,9 +586,11 @@ export class SessionHub {
       scopeEffect:ops['model.select'].scopes[0], model:s.model && {...s.model, provider:s.model.provider_id},
       thinkingLevel:s.model?.thinking_level ?? s.model?.reasoning_effort,
       permissions:permissionView(s.permissions, e.presets ?? s.permissions?.items),
+      executionMode:s.mode, plan:s.plan,
       queue:(q?.items ?? []).map(i => ({...i, id:i.queue_id, text:i.content?.map(p => p.text).join('')})),
       queueStatus:q?.status, queueRevision:q?.queue_revision, expiredQueue:q?.expired_queue ?? [],
       summary:s.pending_interactions_summary, pendingKinds:s.pending_interactions_summary.kinds, pending:e.pending,
+      ...(e.intent && {pendingSettings:structuredClone(e.intent.settings)}),
       notice:e.intent ? '待下次发送生效' : e.notice, commands:[], telemetry:{recent:[]},
       rows, cut:h.cut, next:h.next, hasMore:h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
       drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(toolRow),
@@ -414,13 +598,27 @@ export class SessionHub {
   }
 
   async write(e, op, body, id, match = {}) {
+    const {head, profile_epoch:epoch} = requireState(e);
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();
-    const result = await this.call(op, e.target, body, requestId, {profile_epoch:e.state.profile_epoch, ...match});
-    if (result.receipt?.effect === 'unknown') fail('outcome_unknown');
+    const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
+    if (result.receipt?.effect === 'unknown') throw unknownOutcome(requestId);
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
-    if (result.receipt?.state === 'accepted' && op.endsWith('.select')) {
-      e.intent = {head:e.state.head, epoch:e.state.profile_epoch};
+    if (op === 'attempt.cancel') this.#forgetPending(e);
+    if (op === 'interaction.respond') {
+      e.pendingRequest = null;
+      e.pending = [];
+    }
+    if (result.receipt?.state === 'accepted' && op.endsWith('.select') &&
+        e.state.head === head && e.state.profile_epoch === epoch) {
+      // Some hosts apply the selected settings together on the next turn.
+      // Preserve their observed state and track only acknowledged choices.
+      e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
+    }
+    if (op === 'session.rename') this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.title);
+    if (op === 'session.resume' && e.nativeHandle && result.session?.native_handle === e.nativeHandle &&
+        result.session.workspace_id === e.workspaceId) {
+      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.session.title);
     }
     if (op === 'session.release' && e.intent) {
       e.intent = null;
@@ -428,14 +626,14 @@ export class SessionHub {
     }
     await e.flight?.catch(() => {});
     try { await this.syncSession(e); }
-    catch { throw Object.assign(Error('已受理，请刷新核对'), {code:'outcome_unknown', effect:'unknown', requestId}); }
+    catch (cause) { throw refreshFailure(requestId, cause, e, result.receipt); }
     this.hint(e);
     return {status:'ok', requestId, result, snapshot:this.snapshot(e), activeAttemptId:result.receipt?.attempt_id};
   }
 
   async submitMessage(key, {requestId, text, mode, attemptId, acknowledgedQueueRevision, files = []}) {
     const e = this.requireSession(key);
-    const s = e.state;
+    const s = requireState(e);
     const submit = s.capabilities.operations['message.submit'];
     const lane = submit.placements.find(l => l.mode === mode);
     if (!requestId || typeof text !== 'string' || !text.trim() || (!lane && mode !== 'start')) fail('invalid_request');
@@ -453,8 +651,25 @@ export class SessionHub {
         acknowledgedQueueRevision !== s.queue.queue_revision)) fail('stale_revision');
     if (!Array.isArray(files)) fail('invalid_request');
     if (files.length && mode !== 'start') fail('unsupported_semantics');
-    const parts = files.length ? await this.attachments(e, files) : [];
-    if (s.profile_epoch !== e.state.profile_epoch) fail('stale_revision');
+    let parts = [];
+    if (files.length) {
+      const {head, profile_epoch} = s;
+      const {provider_id, model_id, revision, image_input} = s.model ?? {};
+      const changed = state => state.head !== head || state.profile_epoch !== profile_epoch ||
+        state.model?.revision !== revision || state.model?.provider_id !== provider_id ||
+        state.model?.model_id !== model_id || state.model?.image_input !== image_input;
+      parts = await this.attachments(e, files);
+      if (this.sessions.get(key) !== e) fail('stale_binding');
+      if (changed(e.state)) fail('stale_revision');
+      // A shared sync may have started before the grants. Read the host again
+      // without replacing the cached history, pending questions or settings.
+      const current = await this.call('state.read', e.target);
+      if (this.sessions.get(key) !== e) fail('stale_binding');
+      if (current.capabilities.profile_epoch !== profile_epoch || changed(current) || changed(e.state)) {
+        this.hint(e);
+        fail('stale_revision');
+      }
+    }
     const content = [{id:'text', type:'text', text}, ...parts];
     return this.write(e, 'message.submit', {client_message_id:requestId, mode, content,
       ...(acknowledgedQueueRevision && {acknowledged_queue_revision:acknowledgedQueueRevision})}, requestId, match);
@@ -468,15 +683,17 @@ export class SessionHub {
   }
   cancelTurn(key, {attemptId, requestId}) {
     const e = this.requireSession(key);
-    if (!e.state.controls.can_cancel) fail('unsupported_capability');
+    const {controls} = requireState(e);
+    if (!controls.can_cancel) fail('unsupported_capability');
     return this.write(e, 'attempt.cancel', {attempt_id:attemptId}, requestId,
-      {attempt_id:attemptId, turn_id:e.state.controls.turn_id});
+      {attempt_id:attemptId, turn_id:controls.turn_id});
   }
   updateQueue(key, {action, itemId, text, requestId, queueRevision}) {
     const e = this.requireSession(key);
+    const {controls} = requireState(e);
     return this.write(e, 'queue.update', {action, item_id:itemId,
       ...(action === 'edit' && {content:[{type:'text',id:'text',text}]})}, requestId, {queue_revision:queueRevision,
-        ...(action==='steer' && {turn_id:e.state.controls.turn_id,attempt_id:e.state.controls.active_attempt_id})});
+        ...(action==='steer' && {turn_id:controls.turn_id,attempt_id:controls.active_attempt_id})});
   }
   respondInteraction(key, {interactionId, revision, requestId, ...answer}) {
     const e = this.requireSession(key);
@@ -485,27 +702,150 @@ export class SessionHub {
   }
   async inputCandidates(key, {kind, query}) {
     const e = this.requireSession(key);
-    const f = e.state.capabilities.operations['input.candidates'];
+    const f = requireState(e).capabilities.operations['input.candidates'];
     if (!f.enabled || !f.kinds.includes(kind)) return {supported:false, candidates:[]};
     return {supported:true, candidates:(await this.call('input.candidates', e.target, {kind, query})).items};
   }
   invokeCommand(key, {commandId, arguments:args = '', requestId}) {
     const e = this.requireSession(key);
-    return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:e.state.head});
+    return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:requireState(e).head});
   }
 
-  async directory(key, op, body) {
-    const e = this.requireSession(key), s = e.state;
+  async #loadLive(e) {
+    const request = e.liveRead = {};
+    try {
+      const base = await this.runShared(() => this.call('live.baseline', e.target));
+      if (e.liveRead !== request || this.sessions.get(e.key) !== e || !base?.active) return;
+      const {turn_id, active_attempt_id} = e.state.controls;
+      if ((turn_id && base.turn_id !== turn_id) ||
+          (active_attempt_id && base.attempt_id !== active_attempt_id)) return;
+      e.live = base;
+      if (e.features.has('live.pull')) e.wake?.abort();
+      this.hint(e);
+    } finally {
+      if (e.liveRead === request) e.liveRead = null;
+    }
+  }
+
+  #loadPresets(e) {
+    if (e.presetRead) return e.presetRead;
+    const lookup = this.runShared(() => this.permissionCatalog(e)).then(data => {
+      if (e.presetRead !== lookup) fail('stale_revision');
+      if (data.current.revision === e.state.permissions?.revision) {
+        const first = !e.presets;
+        e.presets = data.items;
+        if (first && this.sessions.get(e.key) === e) this.hint(e);
+      }
+      return data;
+    }).finally(() => {
+      if (e.presetRead === lookup) {
+        e.presetRead = undefined;
+        // Suppress repeated failed prefetches during a live stream. An explicit
+        // directory request always retries immediately.
+        if (!e.presets) e.presetRetryAt = Date.now() + 5000;
+      }
+    });
+    e.presetRead = lookup;
+    return lookup;
+  }
+
+  async permissionCatalog(e) {
+    const first = await this.call('permission.list', e.target, {});
+    const items = [...first.items], seen = new Set();
+    let page = first;
+    while (page.has_more) {
+      if (!page.next || seen.has(page.next)) fail('stale_cursor');
+      seen.add(page.next);
+      page = await this.call('permission.list', e.target, {page:page.next});
+      if (page.current.revision !== first.current.revision) fail('stale_revision');
+      items.push(...page.items);
+    }
+    return {current:first.current, items};
+  }
+
+  #observeModelRevision(e, state) {
+    // A native model picker can finish between state.read and model.list.
+    // Refresh only the selection precondition, without delaying the list or
+    // replacing the snapshot. Never adopt a different model or effort.
+    const prior = state.model;
+    if (!prior?.revision || e.running || e.mode === 'read' || !sameModelState(e.state,state) ||
+        e.state.model.revision !== prior.revision ||
+        !(e.features.has('model.select') || e.features.has('reasoning.select'))) return;
+    const cancel = new AbortController();
+    const ready = Promise.withResolvers();
+    const timer = setTimeout(() => { ready.resolve(); cancel.abort(); }, 1000).unref();
+    e.modelCheck = {state, revision:ready.promise};
+    void this.runShared(async () => {
+      try {
+        const fresh = await this.call('state.read',e.target,{},undefined,undefined,cancel.signal);
+        if (fresh.capabilities.profile_epoch === state.profile_epoch && sameModelState(fresh,state))
+          ready.resolve(fresh.model.revision);
+      } catch { /* Keep the original precondition when the optional check is unavailable. */ }
+      finally { clearTimeout(timer); ready.resolve(); }
+    });
+  }
+
+  async reasoningCatalog(e) {
+    const state = requireState(e), active = state.model;
+    const pending = e.intent?.settings;
+    const model = pending?.model ?? active;
+    if (!model?.model_id || !model.provider_id || !e.features.has('model.list')) fail('unsupported_capability');
+    const seen = new Set();
+    let page;
+    do {
+      const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
+      const selected = data.models.find(item => sameModel(item, model));
+      if (selected) {
+        this.#observeModelRevision(e,state);
+        return {
+          current:sameModel(active, model) ? active.thinking_level ?? active.reasoning_effort : null,
+          ...(pending?.effort !== undefined && {pending:pending.effort}),
+          efforts:selected.efforts, model:selected,
+        };
+      }
+      if (!data.has_more) fail('model_unavailable');
+      page = data.next;
+      if (!page || seen.has(page)) fail('stale_cursor');
+      seen.add(page);
+    } while (true);
+  }
+
+  async directory(key, op, body = {}) {
+    const e = this.requireSession(key), s = requireState(e);
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
-        const r = await this.write(e, 'interaction.claim', {}, body.requestId);
-        e.claim = r.result.claim_id;
+        if (e.claiming) fail('session_busy');
+        const request = e.pendingRequest = {};
+        e.claiming = true;
+        e.claim = null;
+        e.pending = [];
+        e.followPending = false;
+        try {
+          const r = await this.write(e, 'interaction.claim', {}, body.requestId);
+          if (e.pendingRequest !== request || this.sessions.get(key) !== e) fail('stale_revision');
+          e.claim = r.result.claim_id;
+        } finally { e.claiming = false; }
       }
-      const data = await this.call('interaction.read', e.target, e.claim ? {claim_id:e.claim} : {});
-      e.pending = data.pending;
+      await this.#readPending(e);
+      e.followPending = true;
       return {snapshot:this.snapshot(e)};
     }
-    if (op === 'release') return this.write(e, 'session.release', {}, body.requestId);
+    if (op === 'release' || op === 'resume') return this.write(e, 'session.'+op, {}, body.requestId);
+    if (op === 'rename' || op === 'archive' || op === 'compact') {
+      if (e.running) fail('session_busy');
+      if (body.confirm !== true || !body.requestId) fail('invalid_request');
+      if (op === 'rename') {
+        if (typeof body.title !== 'string' || !body.title.trim()) fail('invalid_request');
+        return this.write(e,'session.rename',{title:body.title},body.requestId);
+      }
+      if (op === 'archive') {
+        if (typeof body.archived !== 'boolean') fail('invalid_request');
+        return this.write(e,'session.archive',{archived:body.archived},body.requestId);
+      }
+      if (body.instructions !== undefined && typeof body.instructions !== 'string') fail('invalid_request');
+      return this.write(e,'context.compact',body.instructions === undefined ? {} : {instructions:body.instructions},
+        body.requestId,{head:s.head});
+    }
     if (op === 'changes') {
       const turn_id = String(body.seq);
       if (body.action === 'summary') {
@@ -520,22 +860,61 @@ export class SessionHub {
       const data = await this.call('changes.diff', e.target, {turn_id, file_id, change_id:summary.change_id});
       return {result:{value:{...data, data}}};
     }
+    if (body.action !== undefined && !['catalog', 'list', 'select'].includes(body.action)) fail('invalid_request');
+    if (op === 'modes') {
+      if (!e.features.has('mode.list')) fail('unsupported_capability');
+      if (body.action !== 'select') {
+        return {result:await this.call('mode.list', e.target, body.page ? {page:body.page} : {})};
+      }
+      if (e.running) fail('session_busy');
+      if (!s.mode || !e.features.has('mode.select')) fail('unsupported_capability');
+      if (body.confirm !== true || !body.requestId || typeof body.id !== 'string' || !body.id ||
+          (body.scope !== undefined && body.scope !== 'session')) fail('invalid_request');
+      return this.write(e, 'mode.select', {scope:'session', mode_id:body.id}, body.requestId,
+        {entity_revision:s.mode.revision});
+    }
     const name = {models:'model', permissions:'permission', reasoning:'reasoning'}[op];
     if (!name) fail('invalid_request');
     if (body.action === 'select') {
       if (e.running) fail('session_busy');
-      if (!body.confirm || !body.requestId) fail('invalid_request');
-      const scope = body.scope || s.capabilities.operations[name+'.select'].scopes[0];
-      const input = name === 'permission' ? {selection:{preset_id:body.id}} :
-        {provider_id:body.model.provider, model_id:body.model.model_id,
-          ...(name === 'reasoning' && {[s.model?.thinking_level != null ? 'thinking_level' : 'reasoning_effort']:body.effort})};
-      const entity_revision = (name === 'permission' ? s.permissions : s.model)?.revision;
+      if (body.confirm !== true || !body.requestId) fail('invalid_request');
+      const scopes = s.capabilities.operations[name+'.select']?.scopes;
+      let entity_revision = (name === 'permission' ? s.permissions : s.model)?.revision;
+      if (!scopes?.length || !entity_revision) fail('unsupported_capability');
+      const scope = body.scope ?? scopes[0];
+      if (!scopes.includes(scope)) fail('unsupported_semantics');
+      const validId = id => typeof id === 'string' && id.length > 0;
+      let input;
+      if (name === 'permission') {
+        if (!validId(body.id)) fail('invalid_request');
+        input = {selection:{preset_id:body.id}};
+      } else {
+        const model = body.model ?? (name === 'reasoning' ? e.intent?.settings?.model ?? s.model : undefined);
+        const provider_id = model?.provider_id ?? model?.provider, model_id = model?.model_id;
+        if (!validId(provider_id) || !validId(model_id)) fail('invalid_request');
+        input = {provider_id, model_id};
+        if (name === 'reasoning') {
+          if (!validId(body.effort)) fail('invalid_request');
+          input[s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
+        }
+        const check = e.modelCheck;
+        if (check?.state.model.revision === entity_revision && sameModelState(s,check.state)) {
+          const checked = await check.revision;
+          if (this.sessions.get(key) !== e || !sameModelState(e.state,s) ||
+              ![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
+          entity_revision = checked ?? entity_revision;
+        }
+      }
       return this.write(e, name+'.select', {scope,...input}, body.requestId, {entity_revision});
     }
-    const data = await this.call(name+'.list', e.target, body.page ? {page:body.page} : {});
-    if (op === 'models') return {result:{...data, models:data.models.map(m =>
-      ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
-    e.presets = data.items;
+    if (op === 'reasoning') return {result:await this.reasoningCatalog(e)};
+    if (op === 'models') {
+      const data = await this.call('model.list', e.target, body.page ? {page:body.page} : {});
+      if (!body.page) this.#observeModelRevision(e,s);
+      return {result:{...data, models:data.models.map(m =>
+        ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
+    }
+    const data = await this.#loadPresets(e);
     return {result:{value:permissionView(data.current, data.items)}};
   }
 
@@ -555,7 +934,10 @@ export class SessionHub {
     if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', this.statusPayload());
   }
   hint(e) {
-    for (const c of this.clients.values()) if (c.key === e.key) this.event(c, 'changed', {binding_id:e.key});
+    for (const c of this.clients.values()) if (c.key === e.key) {
+      c.frame = !!e.live?.active;
+      this.event(c, 'changed', {binding_id:e.key});
+    }
   }
   subscribe(id, payload) {
     const client = this.clients.get(id);
@@ -569,6 +951,7 @@ export class SessionHub {
     const prev = client.key;
     if (!payload.visible && prev !== e.key) return;
     client.key = payload.visible ? e.key : null;
+    if (client.key !== prev) client.frame = false;
     this.unwatch(prev);
     if (client.key && !e.controller) {
       e.controller = new AbortController();
@@ -579,39 +962,70 @@ export class SessionHub {
     if ([...this.clients.values()].some(c => c.key === key)) return;
     const e = this.sessions.get(key);
     e?.controller?.abort();
-    if (e) { e.controller = null; e.pending = []; e.claim = null; }
+    if (e) { e.controller = null; this.#forgetPending(e); }
+  }
+  async #waitForLive(e, signal, wait) {
+    const wake = e.wake = new AbortController();
+    const until = AbortSignal.any([signal,wake.signal]);
+    // A poll already dispatched still owns its scheduler slot. Its reply
+    // need not delay the first live pull when a baseline becomes available.
+    const ready = Promise.withResolvers();
+    until.addEventListener('abort', ready.resolve, {once:true});
+    try { await Promise.race([ready.promise,wait(until)]); }
+    finally {
+      if (e.wake === wake) e.wake = null;
+      wake.abort();
+    }
   }
   async watch(e, signal) {
     let backoff = 150;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
-      e.state?.pending_interactions_summary,e.historyWindow?.view_id,e.historyWindow?.cut,e.live?.epoch,e.live?.after]);
+      e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
+      e.historyWindow?.view_id,e.historyWindow?.cut]);
+    const streaming = () => e.live?.active && e.features.has('live.pull');
     while (!signal.aborted) {
       const before = signature();
       const start = Date.now();
+      const base = e.live;
       try {
-        const base = e.live;
-        if (base?.active && e.features.has('live.pull')) {
-          const page = await this.call('live.pull', e.target, {epoch:base.epoch,after:base.after,wait_ms:1500});
+        if (streaming()) {
+          const page = await this.call('live.pull', e.target,
+            {epoch:base.epoch,after:base.after,wait_ms:1500},undefined,undefined,signal);
           if (signal.aborted) return;
-          if (base === e.live) e.live = mergeLive(base, page);
-          if (!e.live || !page.frames?.length || !page.has_more) await this.syncSession(e);
+          if (base !== e.live) continue;
+          e.live = mergeLive(base, page);
+          if (e.live && page.frames.length) {
+            this.hint(e);
+            // Do not serialize successive frames behind the history read.
+            if (!page.has_more && !e.flight) {
+              void this.syncSession(e).then(() => {
+                if (!signal.aborted && signature() !== before) this.hint(e);
+              }).catch(() => {});
+            }
+            backoff = 150;
+            continue;
+          }
+          await this.syncSession(e);
         } else {
           if (e.state && e.features.has('state.wait')) {
-            await this.call('state.wait',e.target,{after:e.state.revision,timeout_ms:3000});
+            await this.#waitForLive(e,signal,until => this.call('state.wait',e.target,
+              {after:e.state.revision,timeout_ms:e.liveRead ? 500 : 3000},undefined,undefined,until));
           }
-          if (!signal.aborted) await this.syncSession(e);
+          if (!signal.aborted && !streaming()) await this.syncSession(e);
         }
         if (signal.aborted) return;
-        if (signature() !== before) {
-          this.hint(e);
+        const changed = signature() !== before;
+        if (changed || e.live?.epoch !== base?.epoch) {
+          if (changed || !e.live) this.hint(e);
           backoff = 150;
           continue;
         }
       } catch {
-        if (!signal.aborted) e.live = null;
+        if (!signal.aborted && base === e.live) e.live = null;
       }
       const remaining = backoff - (Date.now()-start);
-      if (remaining > 0) await delay(remaining, null, {signal}).catch(() => {});
+      if (remaining > 0 && !signal.aborted)
+        await this.#waitForLive(e,signal,until => delay(remaining, null, {signal:until})).catch(() => {});
       backoff = Math.min(5000, backoff * 2);
     }
   }

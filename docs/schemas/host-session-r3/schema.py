@@ -100,7 +100,8 @@ def compile_type(expr):
             props[key] = rule
         return record(props, optional)
     if expr == 'Map<Op,Feature>':
-        return record({op: compile_type('Feature') for op in OPS})
+        return record({op: compile_type('Feature') for op in OPS},
+                      [op for op, rule in OPS.items() if rule.get('optional')])
     if expr == 'Map<I,N>':
         return record({k: dict(type='integer', minimum=0, maximum=v) for k, v in LIMITS.items()})
     if expr == 'Map<I,Scalar>':

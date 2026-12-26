@@ -2,6 +2,11 @@
 
 The local lifecycle contract is independent of R3 session negotiation. The Gateway requires `host_session_v1_r3` for remote sessions.
 
+These notifications apply to adapters in the local lifecycle registry.
+The desktop owner manages selected installations through private pipes.
+For disabled selections, disconnected hosts and generation changes, see
+[managed host recovery](../managed-host-control.md#disable-and-recovery).
+
 ## Purpose
 
 A local adapter (the Pi adapter today, any future adapter) needs to know when

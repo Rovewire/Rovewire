@@ -5,7 +5,8 @@ const MAX_BYTES = 524288;
 const cursor = value => typeof value === 'string' && /^(0|[1-9]\d{0,19})$/.test(value);
 
 function append(page, delta, view, session) {
-  if (delta.reset_required || (delta.view_id && delta.view_id !== view) || delta.has_more !== false || !Array.isArray(delta.events) ||
+  if (delta.reset_required || delta.resync_required || (delta.view_id && delta.view_id !== view) ||
+      delta.has_more !== false || !Array.isArray(delta.events) || !Array.isArray(page.records) ||
       delta.events.length > LIMIT || !cursor(delta.latest_cursor)) return null;
   let position = BigInt(page.cut);
   for (const event of delta.events) {
@@ -15,10 +16,21 @@ function append(page, delta, view, session) {
   if (String(position) !== delta.latest_cursor) return null;
   if (!delta.events.length) return page;
 
-  const records = page.records.concat(delta.events).slice(-LIMIT);
-  // Re-page at the byte boundary instead of approximating the Gateway's
-  // serialization or retaining a large previous tool output indefinitely.
-  if (Buffer.byteLength(JSON.stringify(records)) > MAX_BYTES) return null;
+  // The complete suffix must fit on its own. Its JSON includes both brackets,
+  // so each older record costs its encoded bytes plus one separating comma.
+  let bytes = Buffer.byteLength(JSON.stringify(delta.events));
+  if (bytes > MAX_BYTES) return null;
+  let start = page.records.length;
+  const earliest = Math.max(0, start + delta.events.length - LIMIT);
+  let prior = BigInt(page.cut);
+  while (start > earliest) {
+    const record = page.records[start - 1];
+    if (record?.view_id !== view || record.session_id !== session || record.cursor !== String(prior--)) return null;
+    bytes += Buffer.byteLength(JSON.stringify(record)) + 1;
+    if (bytes > MAX_BYTES) break;
+    start--;
+  }
+  const records = page.records.slice(start).concat(delta.events);
   const first = records[0].cursor;
   return { ...page, records, cut: delta.latest_cursor, has_more: first !== '1', next: first === '1' ? null : first };
 }

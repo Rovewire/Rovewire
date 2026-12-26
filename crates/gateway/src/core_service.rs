@@ -27,6 +27,9 @@ use crate::{
     HostCatalogBinding, HostCatalogSession, HostCreated, HostImportWindow, HostWorkspaceAccess,
 };
 
+mod host_io;
+pub(crate) use host_io::HostRequest;
+
 const CORE_QUEUE_DEPTH: usize = 8;
 const EXECUTOR_QUEUE_DEPTH: usize = 8;
 pub(crate) const MAX_UNACKNOWLEDGED_SESSIONS: usize = 16;
@@ -329,34 +332,6 @@ impl CoreService {
             reply,
         }))?;
         response.await.map_err(|_| GatewayError::unavailable())?
-    }
-
-    pub(crate) async fn bind_catalog_session(
-        &self,
-        requester: String,
-        request_id: String,
-        session: HostCatalogSession,
-        mode: HostAccessMode,
-        max_entries: Option<u32>,
-    ) -> Result<EncodedReply, GatewayError> {
-        let (tx, rx) = oneshot::channel();
-        self.enqueue(Job::Ingress(Box::new(move |node| {
-            let result = (|| {
-                node.authority.check_member(&requester)?;
-                let response = node.host_bind(
-                    &requester,
-                    &request_id,
-                    &session.host_ref,
-                    &session,
-                    mode,
-                    None,
-                    max_entries,
-                )?;
-                encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)
-            })();
-            let _ = tx.send(result);
-        })))?;
-        rx.await.map_err(|_| GatewayError::unavailable())?
     }
 
     pub(crate) async fn r3_receipt(
@@ -697,45 +672,15 @@ impl Node {
     fn host_catalog(
         &self,
         requester: &str,
-        host_refs: &[String],
-        workspace_ids: &[String],
+        host: &HostRuntime,
+        catalog: crate::host_bridge::CatalogData,
     ) -> Result<Output, GatewayError> {
-        let host = self
-            .host()?
-            .select(host_refs.first().ok_or_else(GatewayError::unavailable)?)?;
         let peer = Self::host_peer(requester)?;
-        let host_ref = host.host_ref(requester).map_err(|error| error.gateway())?;
-        if !host_refs.is_empty() && !host_refs.iter().any(|requested| requested == &host_ref) {
-            return Err(GatewayError::new(
-                ErrorCode::NotFound,
-                "requested host is not configured",
-            ));
-        }
         let settings = host.settings();
-        for workspace_id in workspace_ids {
-            if settings.workspace_root(workspace_id).is_none() {
-                return Err(GatewayError::new(
-                    ErrorCode::NotFound,
-                    "workspace is not registered",
-                ));
-            }
-            if !settings.can_read(workspace_id, peer) {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace does not allow reads",
-                ));
-            }
-        }
-        let catalog = host
-            .bridge()
-            .catalog(requester)
-            .map_err(|error| error.gateway())?;
+        let host_ref = host.expected_ref();
         let mut workspaces = Vec::new();
         let mut readable = HashSet::new();
         for workspace in catalog.workspaces {
-            if !workspace_ids.is_empty() && !workspace_ids.contains(&workspace.workspace_id) {
-                continue;
-            }
             if !settings.can_read(&workspace.workspace_id, peer) {
                 continue;
             }
@@ -789,116 +734,27 @@ impl Node {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn host_bind(
         &self,
         requester: &str,
+        host: &HostRuntime,
         request_id: &str,
-        host_ref: &str,
         session: &HostCatalogSession,
         mode: HostAccessMode,
-        import_after: Option<&str>,
-        max_entries: Option<u32>,
+        open: OpenData,
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?.select(host_ref)?;
-        let peer = Self::host_peer(requester)?;
-        let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
-        if host_ref != expected {
-            return Err(GatewayError::new(
-                ErrorCode::NotFound,
-                "requested host is not configured",
-            ));
-        }
-        let settings = host.settings();
-        let (native_session_id, workspace_id) = {
-            if !settings.can_read(&session.workspace_id, peer) {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace no longer allows catalog access",
-                ));
-            }
-            (
-                session.native_session_id.as_str(),
-                session.workspace_id.clone(),
-            )
-        };
-        if settings.workspace_root(&workspace_id).is_none() {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "native session workspace is not registered",
-            ));
-        }
-        let can_read = settings.can_read(&workspace_id, peer);
-        let can_continue = settings.can_continue(&workspace_id, peer);
-        match mode {
-            HostAccessMode::Read if !can_read => {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace does not allow reads",
-                ));
-            }
-            HostAccessMode::Continue if !can_continue => {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace does not allow continuation",
-                ));
-            }
-            _ => {}
-        }
-        let import_allowed = can_read;
-        if import_after.is_some() && !import_allowed {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow import",
-            ));
-        }
+        let native_session_id = session.native_session_id.as_str();
+        let host_ref = session.host_ref.as_str();
+        let workspace_id = session.workspace_id.as_str();
         let bind_mode = match mode {
             HostAccessMode::Read => HostBindMode::Read,
             HostAccessMode::Continue => HostBindMode::Continue,
         };
-        // Bind and create run on the same Core worker, including adapter calls.
-        self.core.check_host_bind(
-            requester,
-            request_id,
-            host_ref,
-            &workspace_id,
-            native_session_id,
-            bind_mode,
-            &self.authority,
-        )?;
-        let page = max_entries.unwrap_or(64).clamp(1, 64);
-        let open = host
-            .bridge()
-            .open(
-                requester,
-                Some(&workspace_id),
-                native_session_id,
-                mode.as_str(),
-                import_after,
-                Some(if import_allowed { page } else { 0 }),
-            )
-            .map_err(|error| error.gateway())?;
         if open.workspace_id != workspace_id || open.native_session_id != native_session_id {
             return Err(GatewayError::new(
                 ErrorCode::GrantDenied,
                 "native session or workspace changed during bind",
             ));
-        }
-        // Recheck after the adapter resolved the workspace.
-        match mode {
-            HostAccessMode::Read if !settings.can_read(&open.workspace_id, peer) => {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace does not allow reads",
-                ));
-            }
-            HostAccessMode::Continue if !settings.can_continue(&open.workspace_id, peer) => {
-                return Err(GatewayError::new(
-                    ErrorCode::GrantDenied,
-                    "workspace does not allow continuation",
-                ));
-            }
-            _ => {}
         }
         let digest = sha256_hex(format!("host:{host_ref}").as_bytes());
         let binding = self.core.host_bind(
@@ -919,7 +775,7 @@ impl Node {
             host_ref,
             native_session_id,
             &open,
-            import_allowed,
+            true,
         )?;
         Ok(Output::Bind(HostBindResponse {
             session_id: binding.session_id,
@@ -935,51 +791,15 @@ impl Node {
     fn host_create_session(
         &self,
         requester: &str,
+        host: &HostRuntime,
         request_id: &str,
-        host_ref: &str,
         workspace_id: &str,
-        profile_json: &str,
+        digest: &str,
+        open: OpenData,
     ) -> Result<Output, GatewayError> {
-        let host = self.host()?.select(host_ref)?;
         let peer = Self::host_peer(requester)?;
-        let expected = host.host_ref(requester).map_err(|error| error.gateway())?;
-        if host_ref != expected {
-            return Err(GatewayError::new(
-                ErrorCode::NotFound,
-                "requested host is not configured",
-            ));
-        }
         let settings = host.settings();
-        if settings.workspace_root(workspace_id).is_none() {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace is not registered",
-            ));
-        }
-        if !settings.can_create(workspace_id, peer) || !settings.can_continue(workspace_id, peer) {
-            return Err(GatewayError::new(
-                ErrorCode::GrantDenied,
-                "workspace does not allow session creation",
-            ));
-        }
-        let profile: Value = serde_json::from_str(profile_json).map_err(|_| {
-            GatewayError::new(ErrorCode::InvalidRequest, "profile_json is not valid JSON")
-        })?;
-        if profile
-            .get("schema")
-            .and_then(Value::as_str)
-            .is_none_or(|schema| schema != "rovewire.agent-profile.v1")
-        {
-            return Err(GatewayError::new(
-                ErrorCode::InvalidRequest,
-                "profile schema is not supported",
-            ));
-        }
-        let digest = sha256_hex(canonical_json(&profile).as_bytes());
-        let open = host
-            .bridge()
-            .create(requester, workspace_id, request_id, Some(profile_json))
-            .map_err(|error| error.gateway())?;
+        let host_ref = &host.expected_ref();
         if open.workspace_id != workspace_id {
             return Err(GatewayError::new(
                 ErrorCode::GrantDenied,
@@ -994,7 +814,7 @@ impl Node {
             workspace_id,
             &open.native_session_id,
             HostBindMode::Continue,
-            &digest,
+            digest,
             &self.authority,
         )?;
         host.remember_binding(&binding.session_id, requester, &binding.binding_id);
@@ -1237,22 +1057,6 @@ impl Node {
                         .into(),
                 ),
             }),
-            Command::Catalog {
-                host_refs,
-                workspace_ids,
-            } => self.host_catalog(requester, &host_refs, &workspace_ids)?,
-            Command::Create {
-                request_id,
-                host_ref,
-                workspace_id,
-                profile_json,
-            } => self.host_create_session(
-                requester,
-                &request_id,
-                &host_ref,
-                &workspace_id,
-                &profile_json,
-            )?,
             Command::Submit { .. } => unreachable!(),
         };
         encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain)

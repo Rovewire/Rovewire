@@ -42,6 +42,14 @@ pub trait DesktopPlatform {
     fn system_paths(&self, _source: &serde_json::Value) -> Vec<PathBuf> {
         vec![]
     }
+    /// Per-scan drive classification for automatic discovery, before any
+    /// candidate is opened. Platforms without drive letters need no filter.
+    fn discovery_drive_filter(&self) -> impl Fn(&Path) -> bool
+    where
+        Self: Sized,
+    {
+        |_: &Path| true
+    }
     fn sha256(&self, _bytes: &[u8]) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
