@@ -105,6 +105,22 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
     tab.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
+  // Discard every resource before offering a fresh, user-initiated read.
+  // An unchanged catalog must not cycle between loading and closing a tool.
+  function unavailable(tool, reason) {
+    const retry = el('button', { type: 'button', class: 'btn-ghost compact', text: '重试',
+      onclick() {
+        if (active?.tool !== tool || !visible || paused) return;
+        tool.view = undefined;
+        focusTab(active);
+        select(active);
+      },
+    });
+    const element = el('div', { class: 'work-unavailable' },
+      el('span', { role: 'status', text: reason }), retry);
+    return { element, select() {}, destroy() { element.remove(); } };
+  }
+
   function select(tab) {
     const tool = tab.tool;
     if (active && active.tool !== tool) active.tool.view?.suspend?.();
@@ -118,9 +134,16 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
     if (!tool.view) {
       tool.view = tool.create(tool.scope, {
         open: resource => open(tool, resource),
-        invalidate() {
+        invalidate(reason) {
           if (tools.get(tool.id) !== tool) return;
+          const wasActive = active?.tool === tool;
           forget(tool);
+          if (reason && wasActive) {
+            const replacement = { ...tool };
+            replacement.view = unavailable(replacement, reason);
+            tools.set(tool.id, replacement);
+            open(replacement);
+          }
           refreshMenu();
           if (!active) body.replaceChildren();
           if (!tools.size) onUnavailable();

@@ -47,7 +47,7 @@ export function workspaceFilesProvider(transport) {
           return await transport.readWorkspace(scope.target, input, signal);
         } catch (error) {
           if (!signal.aborted && ['grant_denied', 'stale_binding', 'workspace_unavailable'].includes(error.code)) {
-            invalidate();
+            invalidate('工作区暂不可用，请检查目录或访问权限');
           }
           throw error;
         }
@@ -83,7 +83,7 @@ export function previewFormat(file) {
 
 function createWorkspaceView({ label, read, open }) {
   let request, current, tab, file, narrow = false, treeHidden = false, picking = false, disposed = false;
-  let feedback;
+  let feedback, needsPreview = false;
   const tree = createWorkspaceTree({ read, onOpen: open });
   const preview = el('div', { class: 'workspace-preview', role: 'region', tabindex: '0', 'aria-label': '文件预览' });
   const area = el('div', { class: 'workspace-area' }, preview, tree.element);
@@ -151,6 +151,7 @@ function createWorkspaceView({ label, read, open }) {
     // Neither pane can receive focus while covered or on its way out.
     tree.element.hidden = !narrow && !shown;
     tree.element.inert = !shown;
+    const returning = preview.inert || preview.hidden;
     present(preview, !treeOnly, narrow && animate ? '100% 0' : false);
     back.hidden = !narrow || treeOnly;
     format.hidden = treeOnly || previewFormat(file) !== 'markdown';
@@ -167,6 +168,8 @@ function createWorkspaceView({ label, read, open }) {
       path.title = current || label;
       path.replaceChildren(...(prefix ? [el('bdi', { class: 'workspace-prefix', text: prefix })] : []),
         el('bdi', { text: current ? base(current) : label }));
+      if (needsPreview) void load();
+      else if (returning && file) restorePosition();
     }
   }
 
@@ -184,12 +187,18 @@ function createWorkspaceView({ label, read, open }) {
     }
   }
 
-  function showContent(node) {
-    preview.replaceChildren(node);
+  function restorePosition() {
     const offset = tab[tab.source ? 'raw' : 'rendered'];
     preview.scrollTop = offset?.top || 0;
     preview.scrollLeft = offset?.left || 0;
-    if (!preview.hidden) reveal(node, 'translateY(3px)', true);
+  }
+
+  function showContent(node) {
+    preview.replaceChildren(node);
+    // A read can finish after Back. A hidden scroll box has no extent yet.
+    if (preview.hidden || preview.inert) return;
+    restorePosition();
+    reveal(node, 'translateY(3px)', true);
   }
 
   function showText() {
@@ -206,6 +215,7 @@ function createWorkspaceView({ label, read, open }) {
 
   async function load(refresh = false) {
     if (!current || disposed) return;
+    needsPreview = false;
     if (refresh) savePosition();
     request?.abort();
     const { signal } = request = new AbortController();
@@ -251,13 +261,13 @@ function createWorkspaceView({ label, read, open }) {
       file = undefined;
       tab = state;
       current = resource;
+      needsPreview = Boolean(current);
       tree.select(resource);
     }
     picking = !current || (changed && tab.picking === true);
     tab.picking = false;
     layout(fromTree);
     void tree.open(label + ' 文件');
-    if (changed && current) void load();
     if (!current) {
       preview.removeAttribute('aria-busy');
       preview.replaceChildren(message('打开文件', '从工作区目录树中选择文件', filesIcon(34)));
@@ -271,6 +281,7 @@ function createWorkspaceView({ label, read, open }) {
     request?.abort();
     tree.pause();
     tab = file = current = undefined;
+    needsPreview = false;
     resetCopy();
   }
 

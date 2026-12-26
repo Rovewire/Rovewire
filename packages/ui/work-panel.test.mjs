@@ -81,6 +81,94 @@ test('a source preview colors short code and keeps raw markup and long logs as l
   }
 });
 
+test('a narrow file picker defers preview reads and restores the same reading position after resume', async t => {
+  const { root } = useFakeDom(t);
+  let resize, reads = 0, finish;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(node) {
+      if (node.classList.contains('workspace-view')) resize = this.callback;
+    }
+    disconnect() {}
+  };
+  const provider = workspaceFilesProvider({
+    async readWorkspace(target, { path, action }) {
+      if (action === 'list') return { entries: [] };
+      if (++reads === 2) await new Promise(resolve => { finish = resolve; });
+      return { path, kind: 'text', content: 'example', size: 7 };
+    },
+  });
+  const view = provider.create({ label: 'project' }, {});
+  root.append(view.element);
+  t.after(view.destroy);
+  resize([{ contentRect: { width: 380 } }]);
+  const state = {};
+  view.select('example.md', state);
+  await new Promise(resolve => setImmediate(resolve));
+  const preview = root.querySelector('.workspace-preview');
+  preview.scrollTop = 324;
+  assert.equal(view.back(), true);
+  view.suspend();
+  view.select('example.md', state);
+  assert.equal(reads, 1);
+  assert.ok(preview.hidden);
+  view.select('example.md', state);
+  assert.equal(reads, 2);
+  assert.equal(view.back(), true);
+  preview.scrollTop = 0;
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(preview.hidden);
+  assert.equal(preview.scrollTop, 0);
+  view.select('example.md', state);
+  assert.equal(preview.scrollTop, 324);
+  assert.equal(reads, 2);
+});
+
+test('a failed grant drops all files and waits for an explicit retry even with a stale catalog', async t => {
+  const { root } = useFakeDom(t);
+  const { store, mount } = ready();
+  const calls = [];
+  const provider = workspaceFilesProvider({
+    sessionReady: true,
+    async readWorkspace(target, { path, action }) {
+      calls.push(action);
+      if (action === 'list') return { entries: [] };
+      if (path === 'later.txt') throw Object.assign(Error(), { code: 'grant_denied' });
+      return { path, kind: 'text', content: 'old data', size: 8 };
+    },
+  });
+  let open;
+  const panel = createWorkPanel(root, [{ ...provider, create(scope, api) {
+    open = api.open;
+    return provider.create(scope, api);
+  } }], {});
+  const render = () => {
+    panel.discover(store);
+    panel.render({ panel: 'docked', canSplit: true });
+  };
+  render();
+  const stale = open;
+  open('earlier.txt');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(root.textContent, /old data/);
+  open('later.txt');
+  await new Promise(resolve => setImmediate(resolve));
+  stale('earlier.txt');
+  render();
+  assert.match(root.textContent, /工作区暂不可用/);
+  assert.doesNotMatch(root.textContent, /earlier|later|old data/);
+  assert.deepEqual(calls, ['list', 'preview', 'preview']);
+  root.querySelector('.work-unavailable button').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['list', 'preview', 'preview', 'list']);
+  assert.ok(root.querySelector('.workspace-tree'));
+  assert.ok(!root.querySelector('.work-unavailable'));
+  mount.canBrowseFiles = false;
+  assert.equal(panel.discover(store), false);
+  assert.ok(!root.querySelector('.workspace-tree'));
+});
+
 test('a tool displaces a docked summary without touching either preferred width', () => {
   for (const collapsed of [true, false]) for (const left of [233, 900]) {
     const prefs = { left, collapsed, right: 270, work: 686 };
