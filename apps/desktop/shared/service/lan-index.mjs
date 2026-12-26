@@ -134,7 +134,10 @@ export class LanIndex {
     }
     for (const list of ['workspaces','sessions']) this.#cache[list] = this.#cache[list].filter(row=>this.#visible(row));
     for (const row of this.#bindings.keys()) if (!this.#visible(row)) this.#bindings.delete(row);
-    if (this.#last || lstatSync(this.file,{throwIfNoEntry:false})) this.#save();
+    if (this.#last) return this.#save();
+    try {
+      if (lstatSync(this.file,{throwIfNoEntry:false})) this.#save();
+    } catch { /* A locked cache cannot prevent a revocation in memory. */ }
   }
 
   catalog(query, data) {

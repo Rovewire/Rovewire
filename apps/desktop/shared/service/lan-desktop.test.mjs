@@ -187,10 +187,23 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.ok(!cache.includes('native-id') && !cache.includes('Other project') && !cache.includes('boundKey'));
     const restored = new LanIndex(c.app.pairing,c.dir);
     assert.equal(restored.catalog(query).sessions[0].boundKey,undefined);
+    let ready = false;
+    h.app.inventoryReady = ()=>ready;
     await c.action('retry');
+    assert.ok(await waitFor(()=>h.app.pairing.connected && c.app.pairing.connected,7500));
+    assert.equal(c.app.index.online,false);
+    assert.equal((await catalog()).sessions[0].boundKey,binding);
+    ready = true;
+    h.app.publish();
     assert.ok(await waitFor(()=>c.app.index.online,7500));
+    const scan = Promise.withResolvers();
+    const pending = c.app.catalog(query,()=>scan.promise);
+    // This second round trip completes after the remote catalog read.
+    assert.equal((await call('snapshot')).session.key,binding);
     await h.action('grants',{workspaces:[]});
     assert.ok(await waitFor(()=>!Object.keys(c.app.index.agents()).length,7500));
+    scan.resolve({hosts:{},sessions:[],workspaces:[]});
+    assert.deepEqual((await pending).sessions,[]);
     assert.deepEqual((await catalog()).sessions,[]);
     assert.ok(!readFileSync(join(c.dir,'config','lan-index.json'),'utf8').includes('Check repository'));
     assert.ok(![...h.hub.clients.values()].some(row=>row.notify));

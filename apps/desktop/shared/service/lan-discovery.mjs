@@ -96,6 +96,11 @@ export async function discoverLan({host, port = 41871, self, offer, paired, rece
   socket.on('message', (data, source) => {
     try { handle(data, source); } catch { /* Ignore malformed or unrelated datagrams. */ }
   });
+  // A laptop can wake up or acquire a LAN address after its last dial.
+  // Keep listening on new interfaces without issuing another search.
+  const membership = setInterval(() => {
+    try { refresh(); } catch { failed(); }
+  }, 5000).unref();
   return {
     browse() {
       refresh();
@@ -103,6 +108,11 @@ export async function discoverLan({host, port = 41871, self, offer, paired, rece
       publish({type:'browse'});
     },
     find(target) { refresh(); publish({type:'find', target}); },
-    close() { if (!closed) { closed = true; socket.close(); } },
+    close() {
+      if (closed) return;
+      closed = true;
+      clearInterval(membership);
+      socket.close();
+    },
   };
 }

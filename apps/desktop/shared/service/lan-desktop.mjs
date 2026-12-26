@@ -13,6 +13,7 @@ export class LanDesktop {
   constructor(options) {
     this.hub = options.hub;
     this.readFile = options.readFile;
+    this.inventoryReady = options.inventoryReady ?? (()=>true);
     this.pairing = new LanPairing({...options,
       workspaces:()=>this.host.choices(),
       receive:frame=>this.channel.receive(frame),
@@ -52,6 +53,7 @@ export class LanDesktop {
     if (revision !== this.#revision) {
       this.#revision = revision;
       this.#clear('grant_denied');
+      this.#published = null;
       if (!this.index.peer) this.#clients.clear();
       this.index.prune();
     }
@@ -60,7 +62,9 @@ export class LanDesktop {
   }
 
   publish() {
-    if (!this.pairing.connected || this.pairing.peer?.role !== 'host') return;
+    // An empty startup catalog is not a revocation. Wait for the local
+    // installations and pinned workspaces before replacing a saved index.
+    if (!this.pairing.connected || this.pairing.peer?.role !== 'host' || !this.inventoryReady()) return;
     const agents = this.host.inventory();
     const revision = JSON.stringify(agents);
     if (this.#published === revision) return;
@@ -98,18 +102,20 @@ export class LanDesktop {
     const onlyRemote = remoteId(query.hostFilter);
     const local = onlyRemote ? Promise.resolve({hosts:{},workspaces:[],sessions:[]}) : localRead(query);
     if (!this.index.peer || query.hostFilter && !onlyRemote) return local;
+    const revision = this.#revision;
     const remoteQuery = {...query,hostFilter:onlyRemote ? this.index.unwrap(query.hostFilter) : ''};
     const read = async () => {
-      if (!this.index.online) return this.index.catalog(remoteQuery);
+      if (!this.index.online) return;
       try {
-        const result = await this.channel.request('catalog',{body:remoteQuery});
-        return this.index.catalog(remoteQuery,result);
+        return await this.channel.request('catalog',{body:remoteQuery});
       } catch (error) {
         if (onlyRemote) throw error;
-        return this.index.catalog(remoteQuery);
       }
     };
-    const [data,other] = await Promise.all([local,read()]);
+    const [data,rows] = await Promise.all([local,read()]);
+    // A local scan may outlive a remote grant or the connection itself.
+    if (revision !== this.#revision) return data;
+    const other = this.index.catalog(remoteQuery,this.index.online ? rows : undefined);
     Object.assign(data.hosts,other.hosts);
     data.workspaces.push(...other.workspaces);
     data.sessions.push(...other.sessions);

@@ -36,7 +36,7 @@ for (const h of names) {
 const children = new Map();
 const refs = Object.fromEntries(names.map(h => [h,labels[h].ref]));
 let validRequest;
-let transport, targets, closing, verifying;
+let transport, targets, closing, verifying, restoringHosts;
 const code = (err) => (typeof err?.code === 'string' && /^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
 const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 function log(...args) {
@@ -104,6 +104,7 @@ function startLan(options) {
   try {
     lan = new LanDesktop({
       root, gateway, hub, mounts, workspaceAccess, scheduler, ...options,
+      inventoryReady:()=>state.startupFailed || (state.ready && !restoringHosts),
       deliver:(meta,bytes)=>deliver(fileLink(transport),meta,bytes),
       readFile:id=>readDelivery(fileLink(transport),id),
       exchange:(input,verify)=>{
@@ -162,6 +163,7 @@ async function launch(host, identity) {
     row.status = 'exit_' + (signal ?? n);
     children.delete(host);
     log(host, row.status);
+    if (!closing) lan?.publish();
     hub.broadcast('status');
   });
   const ready = await waitFor(
@@ -255,7 +257,11 @@ async function start(prepared) {
       await promotion;
     }
     void manager.updates.refresh();
-    void manager.recover().catch(gatewayError);
+    restoringHosts = true;
+    void manager.recover().catch(gatewayError).finally(()=>{
+      restoringHosts = false;
+      if (!closing) lan?.publish();
+    });
     publishConnections();
   }
   const pending=hosts.values();

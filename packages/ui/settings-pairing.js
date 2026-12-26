@@ -166,7 +166,7 @@ function workspaceChoices(onChange) {
   }
   function explain() {
     const ids = selected();
-    setText(hint, ids.length ? '对方只能访问选中的工作区。' :
+    setText(hint, ids.length ? '对方可查看所选工作区的文件和会话，使用本机 Agent 发送消息和确认操作。请只授权信任的电脑。' :
       (choices.size ? '未选择工作区。' : '暂无可用工作区。') + '对方无法访问任何目录。');
     onChange?.(ids);
   }
