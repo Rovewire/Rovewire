@@ -157,6 +157,66 @@ test('clearing a filter after a slow folder expands restores the same file and s
   assert.deepEqual(opened, ['note-21']);
 });
 
+test('a delayed expansion keeps the currently focused file visible after keyboard navigation', async t => {
+  const { tree, resolve, key, active, opened } = setup(t);
+  await resolve([dir('src'), file('next.md'), file('other.md')]);
+  tree.focus();
+  key('ArrowRight');
+  key('ArrowDown');
+  key('ArrowDown');
+  assert.equal(active().title, 'next.md');
+  await resolve(Array.from({ length: 100 }, (_, i) => file('src/file-' + i)));
+  assert.equal(active().title, 'next.md');
+  assert.equal(tree.scrollTop, 102 * 30 - tree.clientHeight);
+  key('Enter');
+  assert.deepEqual(opened, ['next.md']);
+});
+
+test('expansion above a manually scrolled tree preserves its fractional anchor without following offscreen focus', async t => {
+  const { tree, resolve, key, active } = setup(t);
+  await resolve([dir('src'), ...Array.from({ length: 70 }, (_, i) => file('note-' + i))]);
+  tree.focus();
+  key('ArrowRight');
+  key('End');
+  tree.scrollTop = 31.5 * 30;
+  await resolve(Array.from({ length: 100 }, (_, i) => file('src/file-' + i)));
+  assert.equal(active().title, 'note-69');
+  assert.equal(tree.scrollTop, (31.5 + 99) * 30);
+});
+
+test('Windows separators search relative paths and invalid filters stay local across refresh and Enter', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { tree, root, input, resolve, calls, key, filter, row } = setup(t);
+  await resolve([file('work.md')]);
+  input.focus();
+  filter('src\\ui\\main.ts');
+  key('Enter', input);
+  assert.deepEqual(calls[1].request, { action: 'search', query: 'src/ui/main.ts' });
+  for (const [value, reason] of [
+    ['C:\\private\\file.ts', /相对路径/], ['\\\\server\\root', /相对路径/], ['/absolute', /相对路径/],
+    ['src\\..\\next', /上级目录/], ['../nested', /上级目录/], ['a'.repeat(257), /256/], ['*.ts', /字符/],
+  ]) {
+    filter(value);
+    assert.equal(input.getAttribute('aria-invalid'), 'true');
+    assert.match(tree.textContent, reason);
+    key('Enter', input);
+    root.querySelector('[aria-label="刷新"]').click();
+    t.mock.timers.tick(500);
+    assert.equal(calls.length, 2);
+  }
+  assert.equal(calls[1].signal.aborted, true);
+  await resolve([file('src/ui/main.ts')]);
+  assert.equal(row('src/ui/main.ts'), undefined);
+  filter('中文 目录\\入口.ts');
+  t.mock.timers.tick(200);
+  assert.equal(input.hasAttribute('aria-invalid'), false);
+  assert.deepEqual(calls[2].request, { action: 'search', query: '中文 目录/入口.ts' });
+  filter('/invalid');
+  key('Escape', input);
+  assert.equal(input.hasAttribute('aria-invalid'), false);
+  assert.ok(row('work.md'));
+});
+
 test('an inactive document pauses deferred filters and reissues interrupted reads once on resume', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { view, row, calls, input, filter, resolve } = setup(t);

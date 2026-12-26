@@ -12,6 +12,13 @@ function validPath(path) {
     path.split('/').every(segment => segment && segment !== '.' && segment !== '..');
 }
 
+function queryError(query) {
+  if (query.length > 256) return '筛选内容不能超过 256 个字符';
+  if (/^(?:\/|[a-z]:)/i.test(query)) return '请使用工作区内的相对路径';
+  if (query.split('/').includes('..')) return '路径不能包含上级目录 ..';
+  if (/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\ufffd<>:"|?*]/u.test(query)) return '请去掉不支持的路径字符';
+}
+
 // File types are a visual hint only. No path here selects a preview handler.
 export function workspaceFileIcon(name) {
   const ext = name.includes('.') && name.slice(name.lastIndexOf('.') + 1).toLowerCase();
@@ -172,7 +179,10 @@ export function createWorkspaceTree({ read, onOpen }) {
     const size = track();
     const top = tree.scrollTop;
     const first = Math.floor(top / size);
-    return { top, offset: top - first * size, anchor: rows[first]?.item?.path, index: cursor, path: rows[cursor]?.item?.path };
+    const focused = document.activeElement === tree && cursor * size >= top - 1 &&
+      (cursor + 1) * size <= top + tree.clientHeight + 1;
+    return { top, offset: top - first * size, anchor: rows[first]?.item?.path,
+      index: cursor, path: rows[cursor]?.item?.path, focused };
   }
 
   function render(restore) {
@@ -192,7 +202,9 @@ export function createWorkspaceTree({ read, onOpen }) {
     }
     if (restore) {
       const first = restore.anchor ? rows.findIndex(row => row.item?.path === restore.anchor) : -1;
-      tree.scrollTop = first >= 0 ? first * track() + restore.offset : restore.top;
+      const top = first >= 0 ? first * track() + restore.offset : restore.top;
+      if (tree.scrollTop !== top) tree.scrollTop = top;
+      if (keep >= 0 && restore.focused && document.activeElement === tree) return move(cursor);
     }
     draw();
   }
@@ -221,6 +233,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     delay = null;
     saved = search = selected = null;
     input.value = '';
+    input.removeAttribute('aria-invalid');
     clear.hidden = true;
     root = directory('');
     root.error = { text: '工作区暂不可用' };
@@ -274,7 +287,9 @@ export function createWorkspaceTree({ read, onOpen }) {
     folder.loading = false;
     if (current() === mode) {
       status.textContent = folder.error?.text ?? (folder.query ? '找到 ' + folder.children.size + ' 项' : '');
-      render();
+      // A folder above the reader may have finished opening after the user
+      // moved on. Anchor what they see now, not where the request started.
+      render(rows.length > 1 ? position() : null);
     }
   }
 
@@ -292,14 +307,14 @@ export function createWorkspaceTree({ read, onOpen }) {
   function searchNow() {
     clearTimeout(delay);
     delay = null;
-    if (!search) return;
+    if (!search || search.invalid) return;
     search.loading = false;
     return load(search, search);
   }
 
   function filter() {
     if (disposed || !root || composing) return;
-    const query = input.value.trim();
+    const query = input.value.trim().replaceAll('\\', '/');
     clear.hidden = !input.value;
     if (query === (search?.query ?? '')) return;
     clearTimeout(delay);
@@ -307,6 +322,15 @@ export function createWorkspaceTree({ read, onOpen }) {
     if (search) cancel(search);
     else saved = position();
     search = query ? directory('', query) : null;
+    const error = queryError(query);
+    status.textContent = error || '';
+    if (error) {
+      input.setAttribute('aria-invalid', 'true');
+      search.invalid = true;
+      search.error = { text: error };
+      return render({ top: 0, index: 0 });
+    }
+    input.removeAttribute('aria-invalid');
     if (!search) return render(saved);
     search.loading = true;
     render({ top: 0, index: 0 });
@@ -320,7 +344,7 @@ export function createWorkspaceTree({ read, onOpen }) {
   }
 
   async function refresh() {
-    if (disposed || !root || composing) return;
+    if (disposed || !root || composing || search?.invalid) return;
     if (delay != null) return searchNow();
     if (current().loading || current().refreshing) return;
     const expanded = new Set(rows.filter(row => row.item?.open).map(row => row.item.path));
@@ -372,7 +396,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     } else if (event.key === 'ArrowDown' || event.key === 'Enter') {
       event.preventDefault();
       if (delay != null) return searchNow();
-      if (search?.loading) return;
+      if (search?.loading || search?.invalid) return;
       if (search && event.key === 'Enter' && rows[0]?.item?.kind === 'file') activate(rows[0]);
       else { move(0); tree.focus({ preventScroll: true }); }
     }
