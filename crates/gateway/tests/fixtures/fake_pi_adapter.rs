@@ -76,7 +76,9 @@ fn serve_rpc(address: &str, scenario: &str) {
         std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_INSTANCE_ID").unwrap_or("pi-default".into());
     let state_dir = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_STATE_DIR").ok();
     let lifecycle_log = std::env::var("ROVEWIRE_FAKE_PI_ADAPTER_LIFECYCLE_LOG").ok();
-    let state = Arc::new(Mutex::new(State::new(&instance_id, scenario, state_dir)));
+    let state = State::new(&instance_id, scenario, state_dir);
+    state.publish_counts();
+    let state = Arc::new(Mutex::new(state));
     let listener = TcpListener::bind(address).expect("fake Pi adapter address");
     let started = Instant::now();
     loop {
@@ -317,13 +319,19 @@ impl State {
 
     fn count(&mut self, op: &str) {
         *self.ops.entry(op.to_owned()).or_insert(0) += 1;
-        if let Some(dir) = &self.state_dir {
-            let _ = std::fs::create_dir_all(dir);
-            let path = std::path::Path::new(dir).join("fake-state.json");
-            if let Ok(bytes) = serde_json::to_vec(&self.ops) {
-                let _ = std::fs::write(path, bytes);
-            }
-        }
+        self.publish_counts();
+    }
+
+    fn publish_counts(&self) {
+        let Some(dir) = &self.state_dir else { return };
+        let dir = std::path::Path::new(dir);
+        std::fs::create_dir_all(dir).expect("create fake adapter state directory");
+        // Dispatch holds the state mutex, but readers live in a separate process.
+        // Publish a complete snapshot before replying, including for background reads.
+        let pending = dir.join("fake-state.json.tmp");
+        let bytes = serde_json::to_vec(&self.ops).expect("encode fake adapter counts");
+        std::fs::write(&pending, bytes).expect("write fake adapter counts");
+        std::fs::rename(pending, dir.join("fake-state.json")).expect("publish fake adapter counts");
     }
 
     fn catalog(&self) -> Value {
