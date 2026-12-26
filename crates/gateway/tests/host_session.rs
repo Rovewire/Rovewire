@@ -129,15 +129,12 @@ fn gateway_value(
     value
 }
 
-fn fake_ops(dir: &TempDir) -> Value {
-    std::fs::read(dir.path().join("fake-state").join("fake-state.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null)
-}
-
 fn fake_op_count(dir: &TempDir, op: &str) -> u64 {
-    fake_ops(dir)[op].as_u64().unwrap_or(0)
+    let file = std::fs::File::open(dir.path().join("fake-state/fake-state.json"))
+        .expect("open published fake adapter counts");
+    let counts: std::collections::BTreeMap<String, u64> =
+        serde_json::from_reader(file).expect("decode published fake adapter counts");
+    counts.get(op).copied().unwrap_or(0)
 }
 
 async fn stop_adapter(mut adapter: Child) {
@@ -327,6 +324,9 @@ async fn r3_pi_bind_resolves_each_handle_once_and_replays_without_opening_again(
     let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
     let list = r3_exchange(1, "catalog.list", host.clone(), json!({}));
     let catalog = peer.exchange(list).await.unwrap().unwrap();
+    // Keep a reader open across the next writes. It must still see the
+    // complete catalog snapshot it opened, even after later binds.
+    let original = std::fs::File::open(dir.path().join("fake-state/fake-state.json")).unwrap();
     let handle = &catalog["result"]["sessions"][0]["native_handle"];
     let bind = |n| {
         r3_exchange(
@@ -349,6 +349,10 @@ async fn r3_pi_bind_resolves_each_handle_once_and_replays_without_opening_again(
         3,
         "one list and one fresh lookup per bind"
     );
+
+    let initial: Value = serde_json::from_reader(original).unwrap();
+    assert_eq!(initial["catalog"], 1);
+    assert!(initial.get("open").is_none());
 
     server.revoke_member(key.public()).await.unwrap();
     assert_eq!(
