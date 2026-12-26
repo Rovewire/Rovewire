@@ -37,20 +37,32 @@ pub async fn run() -> Result<(), ()> {
         return Err(());
     };
     let (events, drained) = ipc::events();
-    events
-        .send(Event::Ready {
+    publish(
+        &events,
+        Event::Ready {
             id: endpoint.id().to_string(),
             port: bound.port(),
-        })
-        .await
-        .map_err(|_| ())?;
+        },
+    )
+    .await?;
 
     let result = serve(&endpoint, network, events).await;
     // Dropping serve cancels pending handshakes and all stream tasks. A lost
     // owner must not keep this child alive on either network or pipe shutdown.
     let _ = timeout(SHUTDOWN_TIMEOUT, endpoint.close()).await;
-    let _ = timeout(SHUTDOWN_TIMEOUT, drained).await;
+    if result.is_ok() {
+        let _ = timeout(SHUTDOWN_TIMEOUT, drained).await;
+    }
     result
+}
+
+// A stalled owner can fill the output queue before the command reader reaches
+// EOF. Never leave the controller waiting indefinitely for a free slot.
+async fn publish(events: &mpsc::Sender<Event>, event: Event) -> Result<(), ()> {
+    events
+        .send_timeout(event, SHUTDOWN_TIMEOUT)
+        .await
+        .map_err(|_| ())
 }
 
 async fn handshake(
@@ -84,7 +96,13 @@ async fn serve(
         let event = tokio::select! {
             _ = events.closed() => return Err(()),
             command = commands.recv(), if qr_jobs.len() < 2 => match command {
-                None => return Ok(()),
+                None => {
+                    // A complete local QR request may immediately precede EOF.
+                    while let Some(done) = qr_jobs.join_next().await {
+                        publish(&events, done.map_err(|_| ())?).await?;
+                    }
+                    return Ok(());
+                }
                 Some(Command::Dial { tag, id, ip, port }) => {
                     if pending.len() < MAX_HANDSHAKES && occupied < MAX_LINKS
                         && let Some(target) = network.target(&id, &ip, port)
@@ -137,9 +155,9 @@ async fn serve(
                     let link = next_link;
                     next_link = next_link.checked_add(1).ok_or(())?;
                     // Publish the handle first so a buffered hello cannot overtake open.
-                    events.send(Event::Open {
+                    publish(&events, Event::Open {
                         link, id: session.conn.remote_id().to_string(), ip: session.ip, tag,
-                    }).await.map_err(|_| ())?;
+                    }).await?;
                     let handle = Link::start(link, network, session, events.clone(), inbound.clone(), &mut running);
                     links.insert(link, handle);
                     continue;
@@ -152,6 +170,6 @@ async fn serve(
             }
             Some(done) = qr_jobs.join_next() => done.map_err(|_| ())?,
         };
-        events.send(event).await.map_err(|_| ())?;
+        publish(&events, event).await?;
     }
 }

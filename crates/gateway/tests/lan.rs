@@ -246,6 +246,11 @@ async fn qr_is_a_local_row_major_symbol_for_the_requested_utf8_text() {
     peer.command(json!({"op":"qr","tag":42,"text":"x".repeat(7090)}))
         .await;
     assert_eq!(peer.event().await, json!({"event":"failed","tag":42}));
+    peer.command(json!({"op":"qr","tag":43,"text":text})).await;
+    peer.child.stdin.take();
+    let last = peer.event().await;
+    assert_eq!(last["tag"], 43);
+    assert_eq!(last["rows"], qr["rows"]);
     peer.eof().await;
 }
 
