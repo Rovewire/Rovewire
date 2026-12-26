@@ -447,6 +447,11 @@ export function createWorkspaceTree({ read, onOpen }) {
   }
 
   return { element, open, pause, destroy, select,
+    // A last click on the already open file is not a navigation in progress.
+    browsing() {
+      return element.contains(document.activeElement) && (document.activeElement !== tree ||
+        !selected || rows[cursor]?.item?.path !== selected);
+    },
     focus() { if (!disposed) tree.focus({ preventScroll: true }); },
     focusSearch() { if (!disposed) { input.focus({ preventScroll: true }); input.select(); } } };
 }

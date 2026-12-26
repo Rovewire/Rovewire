@@ -249,7 +249,8 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
   }
 
   return {
-    discover, render, reset, pause, element: root,
+    discover, render, reset, pause,
+    gesturePage: () => active?.tool.view?.gesturePage?.() || root,
     back: () => visible && active?.tool.view?.back?.(),
     focus: () => active && focusTab(active),
     focusSearch: () => active?.tool.view?.focusSearch?.(),

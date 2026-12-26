@@ -5,6 +5,7 @@ import { size as fileSize } from './attachments.js';
 import { retainsAccess } from './session-refresh.js';
 import { gatewayReady } from './state.js';
 import { panelButton } from './work-panel.js';
+import { present } from './workbench-layout.js';
 import { createWorkspaceTree, workspaceFileIcon } from './workspace-tree.js';
 
 const base = path => path.slice(path.lastIndexOf('/') + 1);
@@ -65,8 +66,8 @@ function sourceText(content) {
   // Use two text nodes, not a DOM row per line. Even a long single line can
   // be selected, copied and scrolled without wrapping every update.
   const count = content.split('\n', 5001).length;
-  const numbers = count > 5000 ? null : el('span', { class: 'source-numbers', 'aria-hidden': 'true',
-    text: Array.from({ length: count }, (_, index) => index + 1).join('\n') });
+  const numbers = el('span', { class: 'source-numbers', 'aria-hidden': 'true',
+    text: count > 5000 ? '' : Array.from({ length: count }, (_, index) => index + 1).join('\n') });
   return el('pre', { class: 'preview-source' }, numbers, el('code', { text: content }));
 }
 
@@ -99,10 +100,7 @@ function createWorkspaceView({ label, read, open }) {
     },
   });
   const toggle = panelButton('文件树', filesIcon(19), () => {
-    if (narrow) {
-      if (picking && current) picking = false;
-      else return showTree();
-    } else treeHidden = !treeHidden;
+    treeHidden = !treeHidden;
     layout();
   }, { id: 'workspace-tree-btn' });
   const toolbar = el('div', { class: 'workspace-bar' }, back, path, format, copy, reload, toggle);
@@ -111,9 +109,11 @@ function createWorkspaceView({ label, read, open }) {
     if (!entry.contentRect.width || disposed) return;
     const single = entry.contentRect.width < 530;
     if (single === narrow) return;
-    if (single && tree.element.contains(document.activeElement)) picking = true;
+    const fromTree = tree.element.contains(document.activeElement);
+    if (single) picking = tree.browsing() || (picking && document.activeElement !== preview);
     narrow = single;
     layout();
+    if (fromTree && tree.element.inert) preview.focus({ preventScroll: true });
   });
   observer.observe(element);
 
@@ -142,12 +142,14 @@ function createWorkspaceView({ label, read, open }) {
     copy.replaceChildren(copyIcon(16));
   }
 
-  function layout() {
+  function layout(animate = false) {
     const treeOnly = narrow && (picking || !current);
     const shown = treeOnly || (!narrow && (!treeHidden || !current));
-    const wasPreview = !preview.hidden;
-    tree.element.hidden = !shown;
-    preview.hidden = treeOnly;
+    // Keep the user's tree immediately behind the file while swiping back.
+    // Neither pane can receive focus while covered or on its way out.
+    tree.element.hidden = !narrow && !shown;
+    tree.element.inert = !shown;
+    present(preview, !treeOnly, narrow && animate ? '100% 0' : false);
     back.hidden = !narrow || treeOnly;
     format.hidden = treeOnly || previewFormat(file) !== 'markdown';
     reload.hidden = copy.hidden = !current || treeOnly;
@@ -164,19 +166,18 @@ function createWorkspaceView({ label, read, open }) {
       path.replaceChildren(...(prefix ? [el('bdi', { class: 'workspace-prefix', text: prefix })] : []),
         el('bdi', { text: current ? base(current) : label }));
     }
-    if (!wasPreview && !preview.hidden && narrow) reveal(preview, 'translateX(16px)');
   }
 
   function showTree() {
     savePosition();
     picking = true;
     treeHidden = false;
-    layout();
+    layout(true);
     tree.focus();
   }
 
   function savePosition() {
-    if (tab && file && !preview.hidden) {
+    if (tab && file && !preview.hidden && !preview.inert) {
       tab[tab.source ? 'raw' : 'rendered'] = { top: preview.scrollTop, left: preview.scrollLeft };
     }
   }
@@ -192,7 +193,7 @@ function createWorkspaceView({ label, read, open }) {
   function showText() {
     const canRender = previewFormat(file) === 'markdown';
     const source = !canRender || tab.source;
-    format.hidden = !canRender || preview.hidden;
+    format.hidden = !canRender || preview.hidden || preview.inert;
     format.textContent = source ? '预览' : '查看源码';
     const text = file.content.replace(/\r\n?/g, '\n');
     const body = !text ? message('空文件') : source ? sourceText(text)
@@ -252,14 +253,14 @@ function createWorkspaceView({ label, read, open }) {
     }
     picking = !current || (changed && tab.picking === true);
     tab.picking = false;
-    layout();
+    layout(fromTree);
     void tree.open(label + ' 文件');
     if (changed && current) void load();
     if (!current) {
       preview.removeAttribute('aria-busy');
       preview.replaceChildren(message('打开文件', '从工作区目录树中选择文件', filesIcon(34)));
     }
-    if (current && fromTree && tree.element.hidden) preview.focus({ preventScroll: true });
+    if (current && fromTree && tree.element.inert) preview.focus({ preventScroll: true });
   }
 
   function suspend() {
@@ -282,6 +283,7 @@ function createWorkspaceView({ label, read, open }) {
 
   return {
     element, select, suspend, destroy,
+    gesturePage: () => narrow && current && !picking ? preview : null,
     back() {
       if (!narrow || !current || picking) return false;
       showTree();

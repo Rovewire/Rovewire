@@ -387,7 +387,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
         store.modelPopoverOpen || store.permissionsPopoverOpen || store.sendPopoverOpen) return;
     if (page) return inspector;
     if (store.settingsOpen) return settings.page ? settingsRoot.querySelector('.settings-detail-pane') : settingsRoot;
-    if (work) return workPanel.element;
+    if (work) return workPanel.gesturePage();
     if (overlay) return inspector;
     if (store.mainTab !== 'chat') return root.querySelector('#conversation-inspection');
     if (store.narrowView === 'conversation') {

@@ -110,11 +110,13 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
    Keep horizontal overflow in code blocks, tables and inputs native. */
 .app-shell[data-layout="compact"] :is(
   .workbench-stage, .settings-page, .diagnostics-drawer-host,
-  .timeline-scroll, .empty-stage, .drawer-body, .settings-scroll, .settings-menu
+  .timeline-scroll, .empty-stage, .drawer-body, .settings-scroll, .settings-menu,
+  .work-panel, .workspace-tree-scroll, .workspace-preview:not(:has(.preview-source)), .source-numbers
 ) { touch-action: pan-y pinch-zoom; }
 .is-dragging-back, .is-revealing { transition: none !important; }
 .is-dragging-back:not(.settings-detail-pane) { box-shadow: var(--shadow-l3); }
-#app-shell[data-layout="compact"] :is(.workbench-stage, .empty-stage, .settings-page, .diagnostics-drawer-host) {
+#app-shell[data-layout="compact"] :is(.workbench-stage, .empty-stage, .settings-page, .diagnostics-drawer-host,
+    .work-panel, .workspace-preview) {
   transition: translate var(--dur-page) var(--ease-tier2);
 }
 [data-layout="rail"] .drawer-toolbar:not([hidden]) {

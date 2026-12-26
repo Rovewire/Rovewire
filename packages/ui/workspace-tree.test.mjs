@@ -67,6 +67,21 @@ test('lists once, navigates folders by keyboard and selects without opening on e
   assert.equal(active(), row('构建.md'));
 });
 
+test('a narrow pane keeps the selected preview unless navigation or filtering is in progress', async t => {
+  const { view, resolve, row, key, input } = setup(t);
+  await resolve([file('readme.md'), file('index.ts')]);
+  row('readme.md').click();
+  assert.equal(view.browsing(), false);
+  key('ArrowDown');
+  assert.equal(view.browsing(), true);
+  key('ArrowUp');
+  assert.equal(view.browsing(), false);
+  input.focus();
+  assert.equal(view.browsing(), true);
+  input.blur();
+  assert.equal(view.browsing(), false);
+});
+
 test('composition commits once, same names keep parent paths and clearing restores the original tree', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { input, tree, calls, view, doc, opened, filter, row, key, resolve } = setup(t);

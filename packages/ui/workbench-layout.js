@@ -255,14 +255,15 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   };
 }
 
-// Keep exiting surfaces mounted until the current animation finishes.
+// Keep exiting surfaces mounted until the current animation finishes. Pass
+// null for a fade or false for an immediate layout change during a resize.
 const transitions = new WeakMap();
 export function present(node, visible, from = '20px 0', afterClose) {
   const previous = transitions.get(node);
-  if (previous?.visible === visible || (!previous && node.hidden === !visible)) return;
+  if ((previous?.visible === visible && from !== false) || (!previous && node.hidden === !visible)) return;
   node.inert = !visible;
   node.hidden = false;
-  if (reducedMotion() || !node.animate) {
+  if (from === false || reducedMotion() || !node.animate) {
     previous?.animation.cancel();
     transitions.delete(node);
     node.hidden = !visible;
@@ -282,6 +283,7 @@ export function present(node, visible, from = '20px 0', afterClose) {
   });
   transitions.set(node, { animation, visible });
   animation.onfinish = () => {
+    if (transitions.get(node)?.animation !== animation) return;
     transitions.delete(node);
     node.hidden = !visible;
     if (!visible) afterClose?.();
