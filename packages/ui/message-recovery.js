@@ -1,4 +1,4 @@
-import { beginSubmission, receiptDisposition } from './session-actions.js';
+import { beginSubmission, keepMessageCopy, receiptDisposition } from './session-actions.js';
 import { gatewayReady, hasPendingInteractions } from './state.js';
 import { retainsAccess, sameScope } from './session-refresh.js';
 
@@ -51,6 +51,7 @@ export function createMessageRecovery({
   store, accepted, transport, settle, remember, install, render, defer = deferRead, now = Date.now,
 }) {
   const jobs = new WeakMap();
+  const checkedRows = new WeakMap();
   let timer, reading, stopped = false;
   let nextRead = 0;
 
@@ -108,7 +109,7 @@ export function createMessageRecovery({
     if (!scope || stopped || !connected() || store.pendingRequests[key] ||
         store.activeKey !== key || store.selectingSession || !sameScope(session, store.sessions.get(key))) return;
     const id = crypto.randomUUID();
-    const send = { mode: 'command', requestId: id, text: store.drafts[key], files: [], submittedScope: scope };
+    const send = { mode: 'command', requestId: id, text: store.drafts[key], at: now(), files: [], submittedScope: scope };
     beginSubmission(store, key, send);
     store.notice = null;
     render();
@@ -160,10 +161,28 @@ export function createMessageRecovery({
     // No proof of non-delivery. Do not restore an editable draft, retain
     // attachment access, persist an admission, or block a different message.
     forget(key, send);
-    const copy = { requestId: id, text: send.text, mode: send.mode, files: [], deliveryUnknown: true, acceptedScope: scope };
-    const previous = store.outgoing.get(key) ?? accepted.restore(store.status, store.sessions.get(key));
-    store.outgoing.set(key, previous?.acceptedScope ? { ...previous, rejected: copy } : copy);
+    keepMessageCopy(store, key, {
+      requestId: id, text: send.text, mode: send.mode, at: send.at, files: [], deliveryUnknown: true, submittedScope: scope,
+    });
+    if (!store.outgoing.has(key)) {
+      const previous = accepted.restore(store.status, store.sessions.get(key));
+      if (previous) store.outgoing.set(key, previous);
+    }
     notify(job, '');
+  }
+
+  function pruneCopies() {
+    for (const [key, copies] of store.messageCopies) {
+      const session = store.sessions.get(key);
+      const keep = copies.filter(copy => {
+        if (!accepted.matches(store.status, session, copy.submittedScope)) return false;
+        if (!copy.deliveryUnknown || copy.mode === 'command' || checkedRows.get(copy) === session.rows) return true;
+        checkedRows.set(copy, session.rows);
+        return !exactEcho(session, copy.requestId);
+      });
+      if (!keep.length) store.messageCopies.delete(key);
+      else if (keep.length !== copies.length) store.messageCopies.set(key, keep);
+    }
   }
 
   function candidate() {
@@ -172,8 +191,7 @@ export function createMessageRecovery({
     if (!session || !connected() || store.selectingSession || store.sending.has(key)) return;
     const request = pending(session);
     const send = request || store.outgoing.get(key);
-    if (send?.rejected?.deliveryUnknown && send.rejected.mode !== 'command' && exactEcho(session, send.rejected.requestId)) delete send.rejected;
-    if (!send || send.unsent || send.deliveryUnknown) return;
+    if (!send) return;
     if (!request && (!send.acceptedScope || session.running || session.queue?.length || hasPendingInteractions(session))) return;
     let job = jobs.get(send);
     if (!job) {
@@ -196,6 +214,7 @@ export function createMessageRecovery({
   function update() {
     if (stopped) return;
     if (store.status?.instance) {
+      pruneCopies();
       for (const [key, send] of Object.entries(store.pendingRequests)) {
         const scope = send?.submittedScope;
         if (!scope || scope.instance !== store.status.instance || !retainsAccess(scope, store.status)) forget(key, send);

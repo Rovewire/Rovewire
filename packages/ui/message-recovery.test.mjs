@@ -142,7 +142,7 @@ test('only a proven rejection restores the original draft and does not merge ano
     assert.deepEqual(settled, ['unsent']);
     assert.equal(store.drafts[key], busy ? '下一条' : '原文');
     assert.deepEqual(store.selectedFiles[key], busy ? ['Y'] : ['X']);
-    assert.equal(store.outgoing.get(key)?.unsent, busy || undefined);
+    assert.equal(store.messageCopies.get(key)?.[0].unsent, busy || undefined);
   }
 });
 
@@ -222,7 +222,7 @@ test('expired or inconclusive results stop after bounded reads without restoring
   assert.ok(count >= 3 && count <= 6);
   assert.equal(timers.size, 0);
   assert.deepEqual(settled, []);
-  const copy = store.outgoing.get(key);
+  const [copy] = store.messageCopies.get(key);
   assert.equal(copy.deliveryUnknown, true);
   assert.equal(copy.text, '原文');
   assert.deepEqual(copy.files, []);
@@ -231,6 +231,23 @@ test('expired or inconclusive results stop after bounded reads without restoring
   assert.equal(store.drafts[key], '下一条');
   assert.deepEqual(store.selectedFiles[key], ['Y']);
   assert.equal(dismissSubmission(store, accepted, key, 'A'), true);
+});
+
+test('a late exact echo removes only its original during the next submission', async () => {
+  const { store, session, send, recovery, timers, step } = setup();
+  recovery.update();
+  while (timers.size) await step();
+  assert.equal(store.messageCopies.get(key)[0].requestId, 'A');
+  const next = { ...send, requestId: 'B', text: '下一条', files: [] };
+  beginSubmission(store, key, next);
+  session.rows = [{ ...echo, clientMessageId: 'other' }];
+  recovery.update();
+  assert.equal(store.messageCopies.get(key)[0].requestId, 'A');
+  session.rows = [echo];
+  recovery.update();
+  assert.equal(store.messageCopies.size, 0);
+  assert.equal(store.pendingRequests[key], next);
+  assert.equal(store.outgoing.get(key), next);
 });
 
 test('fallback reads never mistake a lookup transport error for the result of a queued send', async () => {

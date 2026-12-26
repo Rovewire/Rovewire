@@ -1262,10 +1262,13 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     return row;
   }
 
-  function renderOutgoing(send, session, store) {
+  function renderOutgoing(send, copies, session, store) {
     const nodes = [];
     const next = new Map();
-    for (const item of send.rejected ? [send, send.rejected] : [send]) {
+    const items = copies ? [...copies] : [];
+    if (send) items.push(send);
+    if (items.length > 1) items.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+    for (const item of items) {
       const admitted = item.acceptedScope && !session.running && !session.queue?.length &&
         !hasPendingInteractions(session) && !store.pendingRequests[session.key] && store.bindingReady;
       const status = submissionStatus(item, session, store, admitted);
@@ -1501,8 +1504,10 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     projection.session = session;
     const live = extractLiveDrafts(session.drafts, session.running, projection.unmatchedLiveTools, session.rows);
     const send = store.outgoing.get(session.key);
+    const copies = store.messageCopies.get(session.key);
+    const outgoing = Boolean(send || copies?.length);
     if (!liveOnly || rebuild) renderSteering(session, store);
-    const occupied = live.visible || Boolean(send) || steeringHostEl.childElementCount > 0;
+    const occupied = live.visible || outgoing || steeringHostEl.childElementCount > 0;
     const refresh = !liveOnly || rebuild || projection.occupied !== occupied;
     projection.occupied = occupied;
     if (rebuild) {
@@ -1512,9 +1517,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     } else if (refresh) {
       historyWindow.refresh(stickyBottom);
     }
-    if (refresh && send) {
-      renderOutgoing(send, session, store);
-    } else if (!send && outgoingHostEl.firstChild) {
+    if (refresh && outgoing) {
+      renderOutgoing(send, copies, session, store);
+    } else if (!outgoing && outgoingHostEl.firstChild) {
       recovery.clear();
       outgoingHostEl.replaceChildren();
     }

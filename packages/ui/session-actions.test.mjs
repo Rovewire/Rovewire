@@ -39,7 +39,7 @@ function commandFixture({ typed = false } = {}) {
     defer(task) { timers.add(task); return () => timers.delete(task); },
   });
   return {
-    session, store, transport, id: 'summarize', args: 'first', requests, reads, timers,
+    session, store, transport, id: 'summarize', args: 'first', requests, reads, timers, accepted, recovery,
     async step() {
       assert.equal(timers.size, 1);
       const [task] = timers;
@@ -152,9 +152,25 @@ test('a confirmed refusal keeps the command, but a lost response cannot be submi
     assert.equal(reads.length, 5);
     assert.ok(reads.every(({ requestId }) => requestId === requests[0].request.requestId));
     assert.equal(store.pendingRequests.a, undefined);
-    assert.equal(store.outgoing.get('a')?.deliveryUnknown, true);
-    assert.equal(store.outgoing.get('a')?.text, '/summarize first');
+    const [copy] = store.messageCopies.get('a');
+    assert.equal(copy.deliveryUnknown, true);
+    assert.equal(copy.text, '/summarize first');
     assert.equal(store.drafts.a, '新消息');
+    const { accepted, recovery, session } = options;
+    const scope = accepted.scope(store.status, session);
+    const next = { mode: 'start', requestId: 'B', text: store.drafts.a, files: [], submittedScope: scope };
+    beginSubmission(store, 'a', next);
+    assert.doesNotMatch(JSON.stringify(store.pendingRequests), /summarize/);
+    assert.equal(store.messageCopies.get('a')[0], copy);
+    store.sending.delete('a');
+    assert.equal(settleSubmission(store, accepted, 'a', next, 'unsent', { scope }), 'draft');
+    assert.equal(store.drafts.a, '新消息');
+    session.rows = [{ kind: 'user', clientMessageId: copy.requestId }];
+    recovery.update();
+    assert.equal(store.messageCopies.get('a')[0], copy);
+    session.viewId = 'new';
+    recovery.update();
+    assert.equal(store.messageCopies.has('a'), false);
   }
 });
 
@@ -273,8 +289,9 @@ test('a rejected prompt never merges with a new attachment, upload, command, tex
     assert.deepEqual(store.selectedFiles.a, change === 'file' ? ['Y'] : []);
     const original = store.outgoing.get('a');
     assert.equal(original.requestId, 'A');
-    assert.equal(original.rejected.requestId, 'B');
-    assert.deepEqual(original.rejected.files, ['X']);
+    const [copy] = store.messageCopies.get('a');
+    assert.equal(copy.requestId, 'B');
+    assert.deepEqual(copy.files, ['X']);
     assert.equal(reload().restore(store.status, session).rejected, undefined);
   }
 });
@@ -288,11 +305,11 @@ test('the pending admission and a rejected follow-up are independently removable
     assert.equal(dismissSubmission(store, accepted, 'a', 'stale'), false);
     assert.equal(dismissSubmission(store, accepted, 'a', first), true);
     const remaining = first === 'A' ? 'B' : 'A';
-    assert.equal(store.outgoing.get('a').requestId, remaining);
-    assert.equal(store.outgoing.get('a').rejected, undefined);
+    assert.equal(store.outgoing.get('a')?.requestId ?? store.messageCopies.get('a')[0].requestId, remaining);
     assert.equal(Boolean(reload().restore(store.status, session)), remaining === 'A');
     assert.equal(dismissSubmission(store, accepted, 'a', remaining), true);
     assert.equal(store.outgoing.has('a'), false);
+    assert.equal(store.messageCopies.has('a'), false);
     assert.equal(store.drafts.a, 'C');
     assert.deepEqual(store.selectedFiles.a, ['Y']);
   }
@@ -328,8 +345,8 @@ test('a late history echo for the earlier admission never suppresses the rejecte
   store.selectedFiles.a = ['Y'];
   assert.equal(settle('unsent'), 'separate');
   assert.equal(reload().restore(store.status, session), null);
-  assert.equal(store.outgoing.get('a').requestId, 'B');
-  assert.equal(store.outgoing.get('a').unsent, true);
+  assert.equal(store.messageCopies.get('a')[0].requestId, 'B');
+  assert.equal(store.messageCopies.get('a')[0].unsent, true);
   assert.deepEqual(store.selectedFiles.a, ['Y']);
 });
 

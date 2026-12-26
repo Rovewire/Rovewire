@@ -337,11 +337,11 @@ async function loadSessionPermissions(sessionKey, force = false) {
 
 function reconcileOutgoing(session) {
   const send = store.outgoing.get(session.key);
-  if (!send || send.unsent || send.mode === 'command') return;
+  if (!send) return;
   if (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)) {
     store.outgoing.delete(session.key);
     accepted.discard(session.key, send.requestId);
-  } else if (store.pendingRequests[session.key] === send || send.deliveryUnknown
+  } else if (store.pendingRequests[session.key] === send
     ? session.rows?.some(row => row.kind === 'user' && row.clientMessageId === send.requestId)
     : hasUserEcho(session.rows || [], send)) {
     if (!dismissSubmission(store, accepted, session.key, send.requestId)) store.outgoing.delete(session.key);
@@ -374,7 +374,8 @@ function retireSession(key) {
   sessionSettings.retire(key);
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
   const outgoing = store.outgoing.get(key);
-  if (outgoing?.acceptedScope || outgoing?.unsent) store.outgoing.delete(key);
+  if (outgoing?.acceptedScope) store.outgoing.delete(key);
+  store.messageCopies.delete(key);
   store.sessions.delete(key);
   store.modelCatalog.delete(key);
   store.permissionsCatalog.delete(key);

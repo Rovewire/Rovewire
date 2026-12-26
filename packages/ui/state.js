@@ -850,6 +850,7 @@ export function createStore() {
     drafts: drafts.values,
     sending: new Set(),
     outgoing: new Map(),
+    messageCopies: new Map(), // Read-only originals, separate from the next send.
     pendingRequests: requests.values,
     activeKey: null,
     selectionGen: 0,

@@ -415,9 +415,10 @@ test('admitted and rejected bubbles retain independent selection and removal tar
   const { root, store, session, render, callbacks } = transcript(t, { rows: [], running: false });
   const removed = [];
   callbacks.onDismissAdmission = (key, id) => removed.push([key, id]);
-  const rejected = { requestId: 'B', text: '未发送的原文', files: [], unsent: true };
-  const admitted = { requestId: 'A', text: '之前的原文', files: [], acceptedScope: {}, rejected };
+  const rejected = { requestId: 'B', text: '未发送的原文', files: [], unsent: true, at: 2 };
+  const admitted = { requestId: 'A', text: '之前的原文', files: [], acceptedScope: {}, at: 1 };
   store.outgoing.set(session.key, admitted);
+  store.messageCopies.set(session.key, [rejected]);
   store.drafts[session.key] = 'C';
   store.selectedFiles[session.key] = ['Y'];
   render();
@@ -437,7 +438,7 @@ test('admitted and rejected bubbles retain independent selection and removal tar
   b.querySelector('button').click();
   assert.deepEqual(selected, [rejected.text]);
   a.querySelectorAll('button').at(-1).click();
-  store.outgoing.set(session.key, rejected);
+  store.outgoing.delete(session.key);
   render();
   assert.equal(root.querySelector('.admission-actions'), b);
   b.querySelectorAll('button').at(-1).click();
@@ -973,11 +974,20 @@ test('delivery checks keep the original selectable and expose only local copy co
   assert.match(root.querySelector('.send-status').textContent, /确认消息是否送达/);
   assert.equal(root.querySelector('.admission-actions'), null);
   delete store.pendingRequests[session.key];
-  store.outgoing.set(session.key, { ...send, acceptedScope: {}, deliveryUnknown: true });
+  store.outgoing.delete(session.key);
+  store.messageCopies.set(session.key, [{ ...send, deliveryUnknown: true }]);
   render();
   assert.match(root.querySelector('.send-status').textContent, /暂时无法确认/);
   assert.deepEqual(root.querySelectorAll('.admission-actions button').map(b => b.textContent), ['复制原文', '移除副本']);
   assert.doesNotMatch(root.textContent, /重发|回执|同步|宿主|查阅/);
+  const copy = root.querySelector('.user-bubble-text');
+  const next = { ...send, requestId: 'B', text: '下一条' };
+  store.outgoing.set(session.key, next);
+  store.pendingRequests[session.key] = next;
+  render();
+  assert.equal(root.querySelector('.user-bubble-text'), copy);
+  assert.deepEqual(root.querySelectorAll('.user-bubble-text').map(node => node.textContent), ['原消息', '下一条']);
+  assert.equal(root.querySelectorAll('.admission-actions').length, 1);
 });
 
 test('interaction history uses known decisions, with no disclosure for raw routing fields or private answers', t => {

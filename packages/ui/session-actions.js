@@ -429,6 +429,13 @@ export function createInteractionReplies({
   return { pending, respond, reconcile, retire };
 }
 
+// A later send must not overwrite the only copy of an earlier command or
+// refused message. These originals live only in this session's memory.
+export function keepMessageCopy(store, key, copy) {
+  const prior = store.messageCopies.get(key) ?? [];
+  store.messageCopies.set(key, [...prior.filter(item => item.requestId !== copy.requestId).slice(-2), copy]);
+}
+
 export function beginSubmission(store, key, send) {
   store.sending.add(key);
   store.pendingRequests[key] = send;
@@ -475,25 +482,24 @@ export function settleSubmission(store, accepted, key, send, result, { editing, 
     }
   }
   const previous = current?.acceptedScope ? current : accepted.restore(store.status, session);
-  const rejected = free ? null : { ...send, unsent: true };
-  // At most one additional unsent bubble, held only in this page's memory.
-  if (previous) store.outgoing.set(key, rejected ? { ...previous, rejected } : previous);
-  else if (rejected) store.outgoing.set(key, rejected);
+  if (!free) keepMessageCopy(store, key, { ...send, submittedScope: scope, unsent: true });
+  if (previous) store.outgoing.set(key, previous);
   else if (current === send) store.outgoing.delete(key);
   return free ? 'draft' : 'separate';
 }
 
 export function dismissSubmission(store, accepted, key, requestId) {
-  const send = store.outgoing.get(key);
-  if (!send || !requestId) return false;
-  if (send.rejected?.requestId === requestId) {
-    delete send.rejected;
+  if (!requestId) return false;
+  const copies = store.messageCopies.get(key);
+  if (copies?.some(item => item.requestId === requestId)) {
+    if (copies.length === 1) store.messageCopies.delete(key);
+    else store.messageCopies.set(key, copies.filter(item => item.requestId !== requestId));
     return true;
   }
-  if (send.requestId !== requestId || !(send.acceptedScope || send.unsent)) return false;
-  if (send.acceptedScope) accepted.discard(key, requestId);
-  if (send.rejected) store.outgoing.set(key, send.rejected);
-  else store.outgoing.delete(key);
+  const send = store.outgoing.get(key);
+  if (send?.requestId !== requestId || !send.acceptedScope) return false;
+  accepted.discard(key, requestId);
+  store.outgoing.delete(key);
   return true;
 }
 
