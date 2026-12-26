@@ -119,6 +119,117 @@ test('cancelling during startup releases a late listener without starting discov
   assert.equal(browsed,false);
 });
 
+async function paired(t,options) {
+  const {endpoint,wires,apply} = harness(t,options);
+  await act(endpoint,'invite',{flow:1});
+  const {peer} = await act(endpoint,'accept',{...await apply(1),workspaces:['a']});
+  return {endpoint,wires,revision:peer.revision};
+}
+
+test('a failed goodbye cannot leave an already disconnected device marked connected',async t=>{
+  for (const forget of [false,true]) {
+    const {endpoint,wires,revision} = await paired(t);
+    wires[0].send = () => { throw Error('backpressure'); };
+    const status = await act(endpoint,forget?'unpair':'disconnect',{revision});
+    assert.equal(endpoint.connected,false);
+    assert.deepEqual(wires[0].closed,[1]);
+    assert.equal(status.peer?.state,forget ? undefined : 'paused');
+    assert.equal(Boolean(endpoint.peer),!forget);
+  }
+});
+
+test('startup and repeated retry clicks share a single attempt, invalidated by a pause',async t=>{
+  const {endpoint,wires,revision} = await paired(t);
+  const wire = wires[0];
+  await act(endpoint,'disconnect',{revision});
+  wire.close(1);
+  const opened = Promise.withResolvers(), started = Promise.withResolvers();
+  let attempts = 0;
+  wire.dial = () => { attempts++; started.resolve(); return opened.promise; };
+  endpoint.start();
+  await started.promise;
+  assert.equal(endpoint.status().peer.state,'connecting');
+  await Promise.all(Array.from({length:3},()=>act(endpoint,'retry',{revision})));
+  await act(endpoint,'disconnect',{revision});
+  opened.resolve({link:2,id:remote.id,ip});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(attempts,1);
+  assert.equal(endpoint.status().peer.state,'paused');
+  assert.ok(wire.closed.includes(2));
+  assert.ok(!wire.sent.some(row=>row.data.t==='resume'));
+});
+
+test('unavailable multicast never hides workspaces or blocks grants on a persisted connection',async t=>{
+  const {endpoint,wires,revision} = await paired(t);
+  const wire = wires[0];
+  await act(endpoint,'disconnect',{revision});
+  wire.close(1);
+  endpoint.discovery = async () => { throw Error('multicast unavailable'); };
+  wire.shutdown();
+  const connected = Promise.withResolvers();
+  const factory = endpoint.wireFactory;
+  endpoint.wireFactory = async events => {
+    const current = await factory(events);
+    current.dial = async target => {
+      assert.equal(target.ip,ip);
+      return {link:1,id:remote.id,ip};
+    };
+    const send = current.send.bind(current);
+    current.send = (link,data) => {
+      send(link,data);
+      if (data.t === 'resume') {
+        events.message(link,{t:'resumed',device:remote,association:endpoint.peer.association,port:42000});
+        connected.resolve();
+      }
+    };
+    return current;
+  };
+  await act(endpoint,'retry',{revision});
+  await connected.promise;
+  const settings = await inspect(endpoint);
+  assert.ok(endpoint.connected);
+  assert.equal(settings.error,undefined);
+  assert.deepEqual(settings.workspaces,workspaces);
+  await act(endpoint,'grants',{revision,workspaces:[]});
+  assert.deepEqual(endpoint.peer.workspaces,[]);
+});
+
+test('exhaustion still restores a lost incoming listener without starting any new outgoing dials',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {endpoint,wires} = await paired(t);
+  const flush = () => new Promise(resolve=>setImmediate(resolve));
+  let dials = 0;
+  const dial = async () => { dials++; throw Error('not reachable'); };
+  wires[0].dial = dial;
+  wires[0].close(1);
+  for (const delay of [1000,2000,4000,8000,16000]) {
+    t.mock.timers.tick(delay);
+    await flush();
+  }
+  assert.equal(endpoint.status().peer.state,'exhausted');
+  assert.equal(dials,5);
+  const factory = endpoint.wireFactory;
+  let failures = 1;
+  endpoint.wireFactory = async events => {
+    if (failures-- > 0) throw Error('gateway unavailable');
+    return Object.assign(await factory(events),{dial});
+  };
+  wires[0].shutdown();
+  assert.equal(endpoint.status().peer.listening,false);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(endpoint.status().peer.listening,false);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(endpoint.status().peer.listening,true);
+  assert.equal(endpoint.status().peer.state,'exhausted');
+  const {events} = wires[1];
+  events.opened({link:2,id:remote.id,ip});
+  events.message(2,{t:'resume',device:remote,association:endpoint.peer.association,port:42000});
+  assert.equal(endpoint.status().peer.state,'connected');
+  assert.equal(dials,5);
+});
+
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(),'rw-lan-pair-'));
   const endpoints = new Set(), discoveryPort = randomInt(44000, 49000);

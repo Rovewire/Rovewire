@@ -57,6 +57,9 @@ test('device management follows the local role and service retry schedule withou
   button('连接').click();
   await Promise.resolve();
   assert.deepEqual(calls.at(-1), { action: 'retry', revision: peer.revision });
+  render({ peer: { ...peer, state: 'connecting' } });
+  assert.equal(status.textContent, '正在连接…');
+  assert.equal(button('断开').disabled, false);
   for (let attempt = 1; attempt <= 5; attempt++) {
     const delay = 2 ** (attempt - 1);
     render({ peer: { ...peer, state: 'retrying', attempt, nextRetryAt: Date.now() + 1000 * delay } });
@@ -65,6 +68,8 @@ test('device management follows the local role and service retry schedule withou
     assert.match(status.textContent, /正在进行/);
   }
   assert.equal(calls.length, 2);
+  render({ peer: { ...peer, state: 'exhausted', listening: false } });
+  assert.match(find('#setting-pairing-relationship').textContent, /恢复本机监听/);
   render({ peer: { ...peer, state: 'exhausted', role: 'host' } });
   assert.match(find('#setting-pairing-peer').textContent, /本机是被控端.*5 次/);
   assert.match(find('#setting-pairing-relationship').textContent, /仍可接听/);

@@ -49,17 +49,40 @@ export class LanPairing {
   get peer() { return this.profile.peer; }
   get local() { return this.profile.local; }
   get connected() { return Boolean(this.active); }
-  start() { if (this.peer && !this.stopping) this.retry.start(true); }
+  start() {
+    if (!this.peer || this.stopping || this.active || ['connecting','retrying'].includes(this.#state.state)) return;
+    this.#change({state:'connecting'});
+    this.retry.start(true);
+  }
 
   status() {
     const p = this.peer;
     return {local:this.local, ...(p && {peer:{...deviceInfo(p), role:p.role, workspaces:p.workspaces,
-      revision:this.#revision, ...this.#state}})};
+      revision:this.#revision, ...this.#state,
+      ...(this.#state.state === 'exhausted' && {listening:Boolean(this.wire && this.discoverySocket)})}})};
   }
 
   #change(state) {
     this.#state = state;
+    this.#maintainListener();
     this.changed();
+  }
+
+  // Losing the local endpoint must not spend another outgoing retry or
+  // disable incoming recovery after the last one. A manual pause is final.
+  #maintainListener() {
+    clearTimeout(this.reopen);
+    if (this.stopping || !this.peer || this.#state.state === 'paused' ||
+        (this.wire && this.discoverySocket)) return;
+    if (!this.wire && !['exhausted','disconnected'].includes(this.#state.state)) return;
+    this.reopen = limit(async () => {
+      try {
+        if (this.wire) await this.#listen(this.wire);
+        else await this.#ensure();
+        if (this.#state.state === 'exhausted' && this.discoverySocket) this.changed();
+      } catch { /* The passive listener is independent of active dialing. */ }
+      this.#maintainListener();
+    },5000);
   }
 
   async #ensure() {
@@ -89,14 +112,20 @@ export class LanPairing {
           this.#endInteraction();
           this.error = 'peer_unavailable';
         }
+        this.#maintainListener();
+        if (!this.stopping && this.#state.state === 'exhausted') this.changed();
       },
     });
     if (this.stopping) { wire.shutdown(); return; }
     this.wire = wire;
     if (!this.peer && !this.client) return this.#idle();
+    await this.#listen(wire);
+  }
+
+  async #listen(wire) {
     try {
       const socket = await this.discovery({
-        host, port:this.discoveryPort, self:{...this.local, port:wire.port},
+        host:this.host, port:this.discoveryPort, self:{...this.local, port:wire.port},
         offer:() => this.#currentInvite(), paired:() => this.peer,
         received:info => {
           if (this.peer) this.locator?.(info);
@@ -104,11 +133,22 @@ export class LanPairing {
             this.#found.set(info.id,{...info,seen:this.now()});
           }
         },
-        failed:() => { this.error = 'discovery_unavailable'; },
+        failed:() => {
+          if (this.discoverySocket !== socket) return;
+          this.discoverySocket = null;
+          socket.close();
+          this.error = 'discovery_unavailable';
+          this.#maintainListener();
+          if (this.#state.state === 'exhausted') this.changed();
+        },
       });
       if (this.wire === wire && !this.stopping) this.discoverySocket = socket;
       else socket.close();
-    } catch { this.error = 'discovery_unavailable'; }
+    } catch {
+      if (this.wire !== wire) return;
+      this.error = 'discovery_unavailable';
+      this.#maintainListener();
+    }
   }
 
   #currentInvite() {
@@ -240,13 +280,13 @@ export class LanPairing {
       const workspaces = selection(input.workspaces,this.workspaces());
       this.profile.save({...this.peer, workspaces});
       this.#revision = randomUUID();
-      if (this.active) this.#send(this.active, {t:'shares',workspaces});
+      if (this.active) {
+        try { this.#send(this.active, {t:'shares',workspaces}); }
+        catch { this.wire.close(this.active.link); }
+      }
       this.changed();
     } else if (action === 'retry' && this.peer) {
-      if (!this.active) {
-        this.#change({state:'disconnected'});
-        this.start();
-      }
+      this.start();
     } else if ((action === 'disconnect' || action === 'unpair') && this.peer) {
       this.#leave(action === 'unpair', true);
     } else if (action !== 'inspect') throw lanError('invalid_request');
@@ -271,7 +311,7 @@ export class LanPairing {
     if (this.pending) status.pending = {...this.pending.device, approvalId:this.pending.approvalId};
     if (this.joining) status.joining = this.joining.device;
     if (this.invitation || this.peer?.role === 'host') status.workspaces = this.workspaces();
-    if (this.error) status.error = this.error;
+    if (!this.peer && this.error) status.error = this.error;
     return status;
   }
 
@@ -289,12 +329,20 @@ export class LanPairing {
   }
 
   #send(entry, data) { this.wire.send(entry.link,data); }
-  #refuse(entry, code) {
+  #finish(entry, message) {
+    const wire = this.wire;
     entry.ending = true;
-    this.#send(entry,{t:'reject',code});
     clearTimeout(entry.timer);
-    entry.timer = limit(() => this.wire?.close(entry.link),1500);
+    try {
+      wire.send(entry.link,message);
+      entry.timer = limit(() => wire.close(entry.link),1500);
+    } catch {
+      // Transport backpressure must not undo a local disconnect.
+      wire.close(entry.link);
+    }
   }
+
+  #refuse(entry, code) { this.#finish(entry,{t:'reject',code}); }
 
   async #join({id,code},epoch) {
     if (this.joining || !this.browsing || this.invitation) throw lanError('pairing_busy');
@@ -396,6 +444,8 @@ export class LanPairing {
     try {
       this.discoverySocket.find(peer.id);
       return await lookup.promise;
+    } catch {
+      return peer;
     } finally {
       clearTimeout(timeout);
       if (this.locator === receive) this.locator = null;
@@ -412,7 +462,11 @@ export class LanPairing {
     if (!onLink(target.ip,lanInterfaces(this.host))) throw lanError('peer_unavailable');
     const channel = this.wire;
     const opened = await channel.dial(target);
-    if (!current() || channel !== this.wire) { channel.close(opened.link); return; }
+    if (!current() || channel !== this.wire) {
+      channel.close(opened.link);
+      if (current()) throw lanError('peer_unavailable');
+      return;
+    }
     const entry = this.#register(opened,true);
     if (!entry || entry.id !== peer.id) throw lanError('peer_unavailable');
     const wait = entry.wait = Promise.withResolvers();
@@ -481,9 +535,7 @@ export class LanPairing {
     this.detached();
     for (const entry of this.#links.values()) {
       if (entry === active && local) {
-        entry.ending = true;
-        this.#send(entry,{t:'bye',forget});
-        entry.timer = limit(() => { this.wire?.close(entry.link); if (forget) this.#idle(); },1500);
+        this.#finish(entry,{t:'bye',forget});
       } else this.wire?.close(entry.link);
     }
     if (forget && (!active || !local)) this.#idle();
@@ -497,6 +549,7 @@ export class LanPairing {
 
   stop() {
     this.stopping = true;
+    clearTimeout(this.reopen);
     this.retry.stop();
     this.#endInteraction();
     this.#idleAfterStop();

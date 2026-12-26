@@ -194,6 +194,7 @@ function sameGrants(workspaces, ids) {
 }
 
 const descriptions = {
+  connecting: '正在连接已配对的电脑。',
   connected: '断开连接会保留配对记录和工作区授权。',
   retrying: '重试间隔逐次延长，最多自动重试 5 次。',
   exhausted: '已停止自动重试，仍可接听对方的连接。',
@@ -203,6 +204,7 @@ const descriptions = {
 
 function connectionStatus(peer, seconds) {
   switch (peer.state) {
+    case 'connecting': return '正在连接…';
     case 'connected': return '已连接';
     case 'retrying': {
       const attempt = peer.attempt ? '第 ' + peer.attempt + ' / 5 次' : '自动';
@@ -466,7 +468,7 @@ export function createPairingPage(callbacks) {
   }
 
   function canDisconnect() {
-    return peer?.state === 'connected' || peer?.state === 'retrying';
+    return ['connected', 'connecting', 'retrying'].includes(peer?.state);
   }
 
   function confirmUnpair() {
@@ -606,7 +608,8 @@ export function createPairingPage(callbacks) {
     setText(details, identity(peer) + (peer.role === 'host' ? ' · 本机是被控端' : ' · 本机是控制端'));
     details.setAttribute('title', peer.id);
     setText(grants, peer.workspaces.map(workspace => workspace.name).join('、') || '暂无授权');
-    setText(note, descriptions[peer.state] || descriptions.disconnected);
+    setText(note, peer.state === 'exhausted' && peer.listening === false
+      ? '已停止自动重试，正在恢复本机监听。' : descriptions[peer.state] || descriptions.disconnected);
     setText(toggle, canDisconnect() ? '断开' : peer.state === 'paused' ? '连接' : '重试');
     updateManagement();
     updateStatus();
