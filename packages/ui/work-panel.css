@@ -30,7 +30,7 @@
   max-height: calc(100% - 78px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   border-radius: var(--radius-lg);
   background: var(--surface-l3);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l1), var(--shadow-l3);
   border: 1px solid var(--border-l1);
   overflow: clip;
 }

@@ -309,7 +309,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   color: var(--text-primary);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-l2);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   overflow: hidden;
 }
 .session-search {

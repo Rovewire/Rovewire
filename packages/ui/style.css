@@ -61,6 +61,12 @@
   --border-l2: rgba(20, 20, 20, 0.14);
   --border-l3: rgba(20, 20, 20, 0.20);
 
+  /* A one-pixel curve splits its ink between neighbouring pixels. Keep
+     both unblurred shadows just inside the stroke so they reinforce its
+     antialiased edges without widening straight runs or moving content. */
+  --rim-l1: inset 0 0 0 -0.1px var(--border-l1), 0 0 0 -0.1px var(--border-l1);
+  --rim-l2: inset 0 0 0 -0.1px var(--border-l2), 0 0 0 -0.1px var(--border-l2);
+
   --shadow-l2: 0 2px 9px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
   --shadow-l3: 0 12px 32px rgba(15, 23, 42, 0.11), 0 2px 8px rgba(15, 23, 42, 0.06);
   --scrim: rgba(15, 23, 42, 0.24);
@@ -384,6 +390,7 @@ button, input, textarea, select {
   background: var(--surface-l2);
   color: var(--text-primary);
   border-color: var(--border-l2);
+  box-shadow: var(--rim-l2);
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
@@ -452,7 +459,7 @@ button:disabled {
   background: var(--surface-l3);
   border: 1px solid var(--border-l3);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   padding: 6px;
 }
 
@@ -606,6 +613,7 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
   padding: 0 8px;
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
   font-weight: var(--weight-label);
 }
 .start-controls .workspace-trigger:hover:enabled,
@@ -677,6 +685,7 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
   background: var(--surface-l2);
   color: var(--text-primary);
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-sm);
   transition: border-color var(--dur-tier1-in) var(--ease-tier1);
 }
@@ -712,7 +721,7 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
   border-radius: var(--radius-md);
   background: var(--surface-l3);
   color: var(--text-primary);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   font-size: var(--ui-text);
 }
 .workspace-options[role="dialog"]:popover-open {
@@ -1368,7 +1377,7 @@ button.media-tile.is-video { cursor: pointer; }
   border: 1px solid var(--border-l1);
   border-radius: var(--radius-lg);
   background: var(--surface-l2);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l1), var(--shadow-l3);
   color: var(--text-primary);
 }
 .media-dialog::backdrop { background: var(--scrim); }
@@ -1517,6 +1526,7 @@ button.media-tile.is-video { cursor: pointer; }
   background: var(--surface-shell);
   color: var(--shell-text);
   border: 1px solid var(--shell-border);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-md);
   overflow: hidden;
 }
@@ -1646,7 +1656,7 @@ button.media-tile.is-video { cursor: pointer; }
   background: var(--surface-l2);
   border: 1px solid var(--border-l2);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   font-size: var(--ui-text);
   line-height: 1.5;
 }
@@ -1779,6 +1789,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-radius: var(--radius-md);
   background: var(--surface-code);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   overflow: hidden;
 }
 .md-code-head {
@@ -1845,6 +1856,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   margin: 10px 0 12px;
   overflow-x: auto;
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   border-radius: var(--radius-md);
 }
 .md-table {
@@ -1877,6 +1889,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-radius: var(--radius-md);
   background: var(--surface-l2);
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   font-size: var(--code-text);
 }
 .file-changes-diff {
@@ -1940,6 +1953,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .queue-card {
   background: var(--surface-l2);
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-md);
   padding: 8px 12px;
   font-size: var(--ui-caption);
@@ -1977,6 +1991,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .queue-confirm-card {
   background: var(--surface-l2);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   border-radius: var(--radius-lg);
   padding: 12px 14px;
   display: flex;
@@ -2034,12 +2049,13 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   border-radius: var(--radius-sm);
   font-size: var(--ui-caption);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   background: var(--surface-l1);
   color: var(--text-secondary);
 }
 .composer-notice.is-warn { color: var(--warn); }
 .composer-notice.is-error { color: var(--danger); }
-.dock-status > .composer-notice { border-color: transparent; }
+.dock-status > .composer-notice { border-color: transparent; box-shadow: none; }
 .dock-status > .composer-notice :is(.btn-ghost, .btn-secondary) { flex: none; }
 .composer-dock-cards:has(.dock-status:empty) { display: none; }
 
@@ -2050,6 +2066,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   gap: 5px;
   padding: 10px 12px;
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-md);
   background: var(--surface-l2);
   color: var(--text-secondary);
@@ -2087,6 +2104,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   position: relative;
   background: var(--composer-fill);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   border-radius: var(--composer-radius);
   padding: 12px var(--action-inset) var(--action-inset);
   display: flex;
@@ -2128,6 +2146,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: var(--ui-caption);
   background: var(--surface-l1);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   color: var(--text-primary);
 }
 .composer-chip.is-command {
@@ -2152,6 +2171,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .composer-chip.is-file {
   position: relative;
+  box-shadow: none;
   padding: 0;
   background: transparent;
   border: 0;
@@ -2244,7 +2264,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 14px 16px 16px;
   border: 1px solid var(--border-l2);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   font-size: var(--ui-text);
   overflow-wrap: anywhere;
 }
@@ -2852,7 +2872,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: var(--surface-l3);
   border: 1px solid var(--border-l2);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   padding: 6px;
   max-height: inherit;
   overflow-y: auto;
@@ -2924,6 +2944,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   padding: 1px 5px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   flex: none;
 }
 
@@ -3114,6 +3135,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: var(--surface-shell);
   color: var(--shell-text);
   border: 1px solid var(--shell-border);
+  box-shadow: var(--rim-l2);
   overflow: hidden;
 }
 .file-diff-note {
@@ -3171,6 +3193,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   background: var(--surface-l1);
   min-height: 36px;
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-sm);
 }
 
@@ -3331,7 +3354,7 @@ button, input, select, textarea { accent-color: var(--accent); }
   color: var(--text-primary);
   border: 1px solid var(--border-l3);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-l3);
+  box-shadow: var(--rim-l2), var(--shadow-l3);
   padding: clamp(16px, 4vw, 30px);
 }
 .agent-dialog[open] { display: flex; flex-direction: column; }
