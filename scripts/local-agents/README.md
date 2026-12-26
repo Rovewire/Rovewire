@@ -35,11 +35,19 @@ Open the launcher URL. Select **设置 → Agent 与连接** to connect an insta
 
 Choose a workspace and an Agent to start a conversation. Use **搜索** or Ctrl+K (⌘K on macOS) to search the loaded sessions. The filter menu lets you group the list by workspace, by Agent or by both. When more history is available, load another page to include it in the search.
 
-On a wide screen, drag the dividers to resize the sidebars. Use Ctrl+B (⌘B on macOS) to toggle the session list. The session panel can show tools, changes, requests and files when the host provides them. On a narrow screen, open it from the conversation header. Back or Esc returns to the previous view. Ctrl+, (⌘, on macOS) opens settings. Search there to jump directly to a control.
+On a wide screen, drag the dividers to resize the sidebars. Use Ctrl+B (⌘B on macOS) to toggle the session list. Open **摘要** in the conversation header to see available outputs, tasks, plans, sources or changes. Expand tool calls in the conversation for more detail. Back or Esc returns to the previous view. Ctrl+, (⌘, on macOS) opens settings. Search there to jump directly to a control.
 
 Press Enter to send and Shift+Enter to insert a line break. During a Codex run, Enter steers and Ctrl+Enter (⌘Enter) queues the next turn. Other hosts can offer follow-up, queue or steering actions in the send menu. Choose a model to see its reasoning levels. **下次发送** identifies choices the host has acknowledged for the next message. If the host cannot confirm the target model, check the model before choosing a reasoning level again.
 
-If the connection drops while submitting an answer, use **查答复回执** to check the original request. Check the native application before choosing **重新作答**. This unlocks the form and lets you review the answer before sending it.
+Review requests in the reply area. For questions that allow your own answer, type directly in the field under the choices. On multi-select questions you can keep your choices and add a note. If the connection drops while you answer, Rovewire checks the result when connected. Submit again only if the question is still open and the form allows it.
+
+### Previewing workspace files
+
+When the connected session has permission to browse its workspace, open the right panel in the conversation header. Select a folder to expand it or type part of a name or relative path in **筛选文件**. A large workspace can return a partial list. Open a folder or narrow the filter to find a specific file.
+
+Select a file to preview it in a tab. Use **查看源码** for the text behind a Markdown preview. The panel also supports UTF-8 text and small, static PNG, JPEG and WebP images. You can copy a relative path or reload a file. On a phone, return to the file tree before choosing the next file. On a wide display, **摘要** opens over the conversation while the files stay visible.
+
+The panel is read-only. It omits links, many hidden or sensitive files and some generated directories. Large files have a limited preview or a size notice. Grant access only to directories you intend to share with that installation. A filename filter cannot identify every secret.
 
 ## Configuration
 

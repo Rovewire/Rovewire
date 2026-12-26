@@ -53,12 +53,12 @@ changing how large paragraphs or fenced blocks are split.
 
 ## Pending work and recovery
 
-An open can be acknowledged before its first history read completes. Keep
-one bind request ID in memory for the Retry button on that selection.
-Recheck the installation, workspace, catalog entry and mode before retrying.
-The service may recover the original receipt. A new selection gets a new ID.
-If the outcome of a create or fork is unknown, ask the user to check the
-catalog before trying again. Never replay either action automatically.
+An open can be acknowledged before its first history read completes.
+`session-recovery.js` checks the authorized catalog for the original
+binding and reads its snapshot. Keep the original bind request ID for
+an explicit retry on the same selection. Recheck the installation,
+workspace, catalog entry and mode. A new selection gets a new ID.
+Never replay creation or a fork automatically.
 
 Keep observed model, mode and permission values separate from the optional
 `pendingSettings` in a session snapshot. Only a provider and model ID together
@@ -76,12 +76,21 @@ binding and profile on restore. Drop copies that have a matching echo, have
 expired or have lost access. Keep rejected text separate from a newer draft
 and its attachments.
 
-An uncertain interaction response has a different lifecycle. The current
-page keeps the request and interaction identifiers in memory, with the
-original form disabled. Check the original receipt or read the current
-snapshot. Require the same interaction revision and current grant for manual
-re-entry. Never persist answers, retry on a timer or infer failure from a
-missing receipt. A reload returns to the host's current pending state.
+`message-recovery.js` tracks uncertain sends and host commands by their
+original request IDs. An identical prompt in history does not establish
+delivery. Keep pending commands separate from prompt echoes. Restrict
+recovery to reads and preserve newer drafts and attachments.
+
+The reply area keeps question controls mounted across streaming updates.
+`interaction-options.js` includes a custom answer alongside selected IDs
+only for multi-select questions. `session-actions.js` keeps uncertain
+responses in page memory with the original form disabled. It performs a
+bounded series of read-only checks for the original request. A missing
+receipt alone cannot establish failure. Require the same interaction
+revision and current grant before allowing another submission.
+`session-readback.js` obtains missing details without taking control of a
+request. Claiming a request requires an explicit action. Never persist the
+answers or resend them on a timer. On reload read the host's current state.
 
 ## Adding a context section
 
@@ -89,14 +98,68 @@ missing receipt. A reload returns to the host's current pending state.
    and [records](../schemas/host-session-r3/types.json). Project only fields
    present in the authorized session. For example, the plan section requires
    a nonempty list of valid steps with recognized states.
-2. Register a stable ID and a projection in `contextModules` in
-   `context-view.js`. The projection receives `session`, `store` and a cached
-   history `index`. Return a title and items. No items means no section.
-   Update `hasContext` if the data alone warrants opening the pane by default.
+2. Register a stable ID and a projection in `summaryModules` in
+   `context-view.js`. Use `contextModules` or `fileModules` for the corresponding
+   detail views. The projection receives `session`, `store` and a lazy history
+   `index`. Return a title and items. Empty sections disappear. Only task
+   data or a plan warrants automatic opening. Keep `hasContext` independent
+   of transcript length. Ordinary tool calls stay in the transcript.
 3. Use a local navigation target such as a message cursor, a change sequence
    and file index, or a dock control. Check the target against the active
    session again after closing an overlay. Host text is never an executable
    action. Add missing-data, revoked-access and late-response tests.
+
+`background-tasks.js` reads `agent.list` and `job.list` only when the
+current binding explicitly enables the respective operation. The client
+does not add either grant. Keep missing or unavailable results distinct
+from an empty list. A resident child does not imply a running task.
+
+## Adding a right-panel tool
+
+Register a provider in the `providers` passed to `createWorkbench`. See
+[`workspaceFilesProvider`](../../packages/ui/workspace-view.js) for an example.
+The panel shares one tab strip and one selected resource across split and
+full-page layouts. While it occupies the right edge, the summary can float
+over the conversation. When no provider is available the panel closes.
+
+1. Give the provider a stable `id`, `label` and `icon(size)`. Its synchronous
+   `resolve(store)` returns an authorized scope or nothing. Change `scope.key`
+   whenever replacing the instance, binding, workspace or grant must retire
+   all tabs. Discovery runs during rendering. Keep it free of network reads.
+2. Return a tab label, optional title and icon from `describe(resource)`.
+   Use a stable resource key and reserve `null` for a picker. From
+   `create(scope, { open, invalidate })` return a view with an `element`,
+   `select(resource, state)` and `destroy()`. Call `open(resource)` to reuse
+   or create a tab. Call `invalidate()` on loss of access. Keep mutable view
+   state in memory and clear it on destruction.
+3. Implement `suspend()` for pending work. Abort reads while covered or
+   disconnected and resume only on a current selection. Optional `back()`,
+   `gesturePage()` and `focusSearch()` integrate a nested view with navigation.
+   Test provider removal, late responses, keyboard access and resizing with
+   a draft in the conversation.
+
+### Local workspace reads
+
+The local service advertises `canBrowseFiles` on eligible catalog mounts.
+The file tool uses the active subscription and sends `sessionId`, `hostRef`
+and `workspaceId` to `POST /api/sessions/:key/workspace` with one operation.
+The service resolves the root from the live binding and applied grant.
+The browser supplies no absolute path. This route has no Agent operation.
+
+| Operation | Additional fields | Result |
+| --- | --- | --- |
+| `list` | Relative `path`, empty at the root, optional `cursor` | `entries`, optional `next` and `partial` |
+| `search` | `query` for a path or name | Relative `entries` and optional `partial` |
+| `preview` | Relative file `path` | `kind`, `path`, `size`, and content only for supported text or images |
+
+Recheck the client, binding, installation and directory identity during
+reads and before releasing results. Directory pages contain at most 100
+entries. Listing and search have traversal and time budgets. Preserve
+partial-result notices. Files above 2 MiB return a size notice. Text is
+limited to a 128 KiB UTF-8 prefix. Only complete, bounded Markdown can use
+the formatted view. Treat HTML and SVG as text and constrain image decoding
+to supported static raster formats. Sensitive-name and content filters
+supplement the directory grant and cannot guarantee secret detection.
 
 ## Adding a setting
 
@@ -129,7 +192,7 @@ Test fixtures and private data must never be added to this list. Run the
 shared view and asset tests from the repository root.
 
 ```sh
-node --test --test-concurrency=1 packages/ui/*.test.mjs scripts/local-agents/web-assets.test.mjs
+node --test --test-concurrency=1 packages/ui/*.test.mjs scripts/local-agents/web-assets.test.mjs apps/desktop/shared/service/workspace-*.test.mjs
 ```
 
 Use an isolated browser profile for interactive verification. Check the

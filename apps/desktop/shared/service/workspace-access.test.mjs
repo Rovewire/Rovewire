@@ -130,4 +130,3 @@ test('a busy browser bounds concurrent reads and releases its slots after abort'
   for (const reply of jobs) await assert.rejects(reply, { name: 'AbortError' });
   assert.deepEqual(await f.request({ signal: new AbortController().signal }), { entries: [] });
 });
-

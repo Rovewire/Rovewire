@@ -244,4 +244,3 @@ export function createInteractionForm(item, send) {
   } else if (!approval(item, form)) return;
   return form;
 }
-

@@ -98,4 +98,3 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
 
   return { register, canBrowse, request };
 }
-

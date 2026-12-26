@@ -162,4 +162,3 @@ export function typedAnswers(fields, change) {
     },
   };
 }
-
