@@ -114,7 +114,7 @@
   font-size: var(--ui-caption);
   color: var(--text-muted);
 }
-.workspace-tree-path bdi { direction: ltr; }
+.workspace-tree-label bdi { direction: ltr; }
 .workspace-tree-notice {
   padding-inline-start: calc(var(--indent) + 10px);
   font-size: var(--ui-small);

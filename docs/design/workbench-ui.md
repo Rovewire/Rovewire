@@ -21,7 +21,10 @@ enter the same screen that appears beside the conversation on a wider
 display. Resizing does not create a new history entry. An open picker,
 dialog or setup step consumes Back before the containing page does. A
 cross-session navigation resolves the session link through the authorized
-catalog. History state alone cannot restore read or write access.
+catalog. History state alone cannot restore read or write access. A compact
+list can have a different session URL from the chat above it. On Back,
+restore the list once that link resolves unless the user has already moved
+on. Opening a fresh session link still takes the user to the conversation.
 
 Use `inert` for a covered pane and `hidden` for a completed exit. Transfer
 focus to a visible control without changing the reading position. Include
@@ -87,7 +90,14 @@ removal, eviction, reload or loss of the original authority.
 
 The reply area keeps question controls mounted across streaming updates.
 `interaction-options.js` includes a custom answer alongside selected IDs
-only for multi-select questions. `session-actions.js` keeps uncertain
+only for multi-select questions. Clicking the editor selects the custom
+row. For keyboard input, wait for committed text before replacing an
+existing selection. Canceling an input method composition preserves the
+selection and the prior draft. A single permission rule needs an explicit,
+reversible choice. When a request replaces a focused form, move focus
+to its status or the next form without activating a text field.
+
+`session-actions.js` keeps uncertain
 responses in page memory with the original form disabled. It performs a
 bounded series of read-only checks for the original request. A missing
 receipt alone cannot establish failure. Require the same interaction
@@ -185,6 +195,11 @@ choice belongs to that file tab. Keep separate scroll offsets for formatted
 Markdown, wrapped text and numbered source. On touch screens, panning wide
 source back to its left edge must finish before a new swipe can go back to
 the tree. Wrapped text and the line number gutter support that gesture.
+
+Keep the filename extension visible when the preview path is longer than
+the toolbar. Users can pan the path or focus it and use the arrow keys.
+Preserve the relative path in document order for copying, and isolate
+each segment when rendering names that mix writing directions.
 
 ## Adding a setting
 

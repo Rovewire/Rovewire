@@ -107,7 +107,10 @@ function createWorkspaceView({ label, read, open }) {
   const tree = createWorkspaceTree({ read, onOpen: open });
   const preview = el('div', { class: 'workspace-preview', role: 'region', tabindex: '0', 'aria-label': '文件预览' });
   const area = el('div', { class: 'workspace-area' }, preview, tree.element);
-  const path = el('div', { class: 'preview-path', tabindex: '-1' });
+  const path = el('div', { class: 'preview-path', tabindex: '-1',
+    // Native ellipsis can keep the scrolled part of a path invisible.
+    onscroll: () => path.classList.toggle('is-panned', path.scrollLeft < 0),
+  });
   const back = panelButton('返回文件树', backIcon(19), showTree);
   const copy = panelButton('复制相对路径', copyIcon(16), copyPath);
   const reload = panelButton('重新读取文件', refreshIcon(16), () => load(true));
@@ -168,6 +171,24 @@ function createWorkspaceView({ label, read, open }) {
     copy.replaceChildren(copyIcon(16));
   }
 
+  function showPath(resource) {
+    const title = resource || label;
+    if (path.title === title && path.tabIndex === (resource ? 0 : -1)) return;
+    const parts = resource ? resource.split('/') : [label];
+    const name = parts.pop();
+    // The scroll box starts at the file end. Keep each segment isolated
+    // and the separators in path order, even for mixed writing directions.
+    const route = el('span', { dir: 'ltr' });
+    if (parts.length) route.append(el('span', { class: 'workspace-prefix' },
+      ...parts.flatMap(part => [el('bdi', { text: part }), '/'])));
+    route.append(el('bdi', { dir: 'ltr', text: name }));
+    path.title = title;
+    path.tabIndex = resource ? 0 : -1;
+    path.classList.remove('is-panned');
+    path.replaceChildren(route);
+    path.scrollLeft = 0;
+  }
+
   function layout(animate = false) {
     const treeOnly = narrow && (picking || !current);
     const shown = treeOnly || (!narrow && (!treeHidden || !current));
@@ -187,17 +208,10 @@ function createWorkspaceView({ label, read, open }) {
     // The tree still occupies part of the row in the previous layout.
     element.dataset.single = String(narrow);
     syncTextMode(!treeOnly && !returning && Boolean(file));
-    if (treeOnly) {
-      path.title = label;
-      path.replaceChildren(el('bdi', { text: label }));
-    } else {
-      const prefix = current?.slice(0, current.lastIndexOf('/') + 1);
-      path.title = current || label;
-      path.replaceChildren(...(prefix ? [el('bdi', { class: 'workspace-prefix', text: prefix })] : []),
-        el('bdi', { text: current ? base(current) : label }));
-      if (needsPreview) void load();
-      else if (returning && file) restorePosition();
-    }
+    showPath(treeOnly ? null : current);
+    if (treeOnly) return;
+    if (needsPreview) void load();
+    else if (returning && file) restorePosition();
   }
 
   function showTree() {

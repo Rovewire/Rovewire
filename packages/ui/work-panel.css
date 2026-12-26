@@ -130,7 +130,8 @@
   color: var(--text-muted);
   font-size: var(--ui-caption);
 }
-.work-tab-trigger bdi, .preview-path bdi {
+.work-tab-trigger bdi {
+  direction: ltr;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -165,15 +166,28 @@
 }
 .preview-path {
   min-width: 0;
-  display: flex;
-  align-items: baseline;
-  margin-inline-end: auto;
+  margin-right: auto;
+  padding-inline: 3px;
   font-size: var(--ui-small);
   font-weight: var(--weight-label);
-  padding-inline: 3px;
+  line-height: 32px;
+  /* A single leading ellipsis keeps the extension visible. The inner
+     path has its own direction and stays selectable in source order. */
+  direction: rtl;
+  text-align: left;
+  white-space: pre;
+  text-overflow: ellipsis;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
-.workspace-prefix { color: var(--text-muted); font-weight: 400; flex: 1 2 auto; }
-.workspace-prefix + bdi { flex: 0 1 auto; }
+.preview-path.is-panned { text-overflow: clip; }
+.preview-path:focus-visible {
+  outline: 1px solid var(--accent-bright);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
+}
+.workspace-prefix { color: var(--text-muted); font-weight: 400; }
 .workspace-bar .workspace-format { font-size: var(--ui-small); flex: none; }
 .workspace-bar .icon-only { color: var(--text-secondary); }
 .workspace-bar [aria-pressed="true"] {
