@@ -1,4 +1,4 @@
-import { catalogSession, gatewayReady, waitingForAgent } from './state.js';
+import { catalogSession, gatewayReady, restoreEvictedDraft, waitingForAgent } from './state.js';
 import { retainsAccess } from './session-refresh.js';
 import { sidebarCatalogDepth } from './sidebar-model.js';
 
@@ -454,6 +454,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       lastBind = null;
       resuming = restoringList = false;
       store.bindingReady = true;
+      if (linked) restoreEvictedDraft(store, session);
       activate(session, view);
     } catch (err) {
       if (!current()) return;

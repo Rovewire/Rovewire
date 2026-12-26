@@ -760,6 +760,32 @@ function draftIdentity(instance, session) {
   return JSON.stringify([instance, session.host, session.hostRef, session.workspaceId, session.nativeHandle]);
 }
 
+function readableWorkspace(store, row) {
+  const { status } = store;
+  const host = store.catalog?.hosts?.[row.host];
+  const agents = status.agents ?? status.hosts;
+  const dirs = status.connections?.directories;
+  if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
+      (agents && agents[row.host]?.hostRef !== row.hostRef) ||
+      (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
+  return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
+    w.workspaceId === row.workspaceId && w.canRead === true);
+}
+
+// A Back navigation can reopen an evicted session under a new key. Its
+// previous page may belong to a different session, so use only the hint
+// recorded when this exact native session left the local cache.
+export function restoreEvictedDraft(store, session) {
+  const instance = store.status?.instance;
+  if (!store.bindingReady || !store.sseConnected || !instance || !session.nativeHandle || session.mode !== 'continue') return;
+  const id = draftIdentity(instance, session);
+  const key = store.evictedDrafts.get(id);
+  if (!key || !readableWorkspace(store, session)?.canContinue ||
+      !store.catalog.sessions.some(row => draftIdentity(instance, row) === id && row.mode === 'continue')) return;
+  store.evictedDrafts.delete(id);
+  if (!store.sessions.has(key)) store.tryMoveDraft(key, session.key);
+}
+
 // A different tab may have exhausted the service's binding window. Read the
 // catalog again, but leave any new bind to an explicit user selection.
 export function watchCatalogSelection(store, retire = (key, options) => store.retireSnapshot(key, options)) {
@@ -770,25 +796,13 @@ export function watchCatalogSelection(store, retire = (key, options) => store.re
     instance && instance === store.status?.instance;
   const identity = session => draftIdentity(instance, session);
 
-  function access(row) {
-    const { status } = store;
-    const host = store.catalog?.hosts?.[row.host];
-    const agents = status.agents ?? status.hosts;
-    const dirs = status.connections?.directories;
-    if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
-        (agents && agents[row.host]?.hostRef !== row.hostRef) ||
-        (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
-    return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
-      w.workspaceId === row.workspaceId && w.canRead === true);
-  }
-
   async function recheck(key, refresh) {
     const old = snapshots.get(key);
     const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old;
     const before = store.catalog;
     if (!valid() || !catalog?.sessions.some(row => row.boundKey === key)) return;
     // A title or pagination refresh may have replaced the list during the read.
-    if (catalog !== before && (!old?.nativeHandle || !access(old) ||
+    if (catalog !== before && (!old?.nativeHandle || !readableWorkspace(store, old) ||
         !before.sessions.some(row => identity(row) === identity(old)))) return;
     await refresh();
     if (!valid()) return;
@@ -798,7 +812,7 @@ export function watchCatalogSelection(store, retire = (key, options) => store.re
     const sessions = fresh.sessions.flatMap(row => {
       if (row.boundKey !== key && (!old?.nativeHandle || identity(row) !== identity(old))) return [row];
       if (row.nativeHandle && old?.nativeHandle && identity(row) !== identity(old)) return [row];
-      const workspace = fresh !== before && access(row);
+      const workspace = fresh !== before && readableWorkspace(store, row);
       if (!workspace || !row.nativeHandle) return [];
       const mode = workspace.canContinue === true && old?.mode !== 'read' ? row.mode : 'read';
       return [{ ...row, mode, boundKey: row.boundKey === key ? undefined : row.boundKey }];
@@ -807,12 +821,7 @@ export function watchCatalogSelection(store, retire = (key, options) => store.re
   }
 
   function restoreDraft(session) {
-    if (!current() || !session.nativeHandle || session.mode !== 'continue') return;
-    const id = identity(session), key = store.evictedDrafts.get(id);
-    if (!key || !access(session)?.canContinue ||
-        !store.catalog.sessions.some(row => identity(row) === id && row.mode === 'continue')) return;
-    store.evictedDrafts.delete(id);
-    if (!store.sessions.has(key)) store.tryMoveDraft(key, session.key);
+    if (current()) restoreEvictedDraft(store, session);
   }
 
   return { recheck, restoreDraft };

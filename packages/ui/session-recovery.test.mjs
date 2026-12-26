@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCatalogPages } from './catalog-pages.js';
-import { createCatalogOpen, createSessionRecovery } from './session-recovery.js';
+import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from './session-recovery.js';
 import { createStore } from './state.js';
 
-function fixture() {
+function fixture(readLink) {
   const store = createStore();
   const source = { host: 'pi', hostRef: 'pi:local', workspaceId: 'project' };
   const row = { ...source, nativeHandle: 'thread', mode: 'continue' };
@@ -41,7 +41,7 @@ function fixture() {
   };
   const pages = createCatalogPages({ store, transport, render() {}, commit(data) { store.catalog = data; } });
   const recovery = createSessionRecovery({
-    store, transport, applyCatalog: pages.replace, invalidate: pages.invalidate, render() {},
+    store, transport, readLink, applyCatalog: pages.replace, invalidate: pages.invalidate, render() {},
     activate(session, view) {
       store.activeKey = session.key;
       store.sessions.set(session.key, session);
@@ -51,6 +51,32 @@ function fixture() {
   });
   return { recovery, store, transport, calls, timers, row, bound, session, page, status };
 }
+
+test('Back to an evicted session restores only its text after the linked binding rotates', async () => {
+  for (const scenario of ['writable', 'read', 'newer', 'restart']) {
+    let link;
+    const { store, recovery, transport, status, page, bound, session } = fixture(() => link);
+    if (scenario !== 'restart') store.status = status;
+    store.retireSnapshot('old', { evicted: true });
+    const previous = { ...session, key: 'other', nativeHandle: 'other-thread' };
+    store.activeKey = previous.key;
+    store.sessions.set(previous.key, previous);
+    store.drafts.other = '另一段文字';
+    store.loadActivePointer = () => store.sessionPointer(previous);
+    if (scenario === 'read') bound.mode = session.mode = 'read';
+    if (scenario === 'newer') store.drafts.now = '新草稿';
+    link = parseSessionLink(await sessionPath(bound, status.instance));
+    transport.getCatalog = async () => page([{ ...bound }]);
+    store.sseConnected = true;
+    await recovery.navigate();
+    assert.equal(store.activeKey, 'now', scenario);
+    assert.equal(store.drafts.now, scenario === 'writable' ? '草稿' : scenario === 'newer' ? '新草稿' : undefined);
+    assert.equal(store.drafts.other, '另一段文字');
+    assert.equal(store.drafts.old, scenario === 'writable' ? undefined : '草稿');
+    assert.deepEqual(store.selectedFiles, { old: ['file'] });
+    assert.deepEqual(store.pendingRequests, { old: { requestId: 'do-not-copy' } });
+  }
+});
 
 test('initial catalog recovery uses one bounded read and never multiplies a saved depth across agents', async t => {
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
