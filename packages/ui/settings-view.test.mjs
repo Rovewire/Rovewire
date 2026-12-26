@@ -194,6 +194,33 @@ test('settings filter real capabilities, refresh search and route each desktop a
   assert.equal(find('[data-page="workspaces"]').hidden, true);
 });
 
+test('LAN pairing belongs to the full workbench settings and follows the service capability', t => {
+  const { store, callbacks, view, find, search, actions } = settings(t);
+  const link = find('[data-page="pairing"]');
+  const group = link.closest('.settings-nav-group');
+  assert.equal(group.querySelector('h2').textContent, '工作台');
+  assert.equal(link.hidden, true);
+  search('局域网');
+  assert.equal(find('.settings-result'), null);
+  store.status.lan = { local: { id: 'desktop', name: '本机', platform: 'win32' } };
+  view.render(store);
+  assert.equal(link.hidden, true);
+  callbacks.onPairing = input => actions.push(input);
+  view.render(store);
+  assert.equal(link.hidden, false);
+  assert.equal(find('.settings-result').textContent, '配对与连接');
+  find('.settings-result').click();
+  assert.equal(view.page, 'pairing');
+  assert.deepEqual(actions, [['page', 'pairing']]);
+  const quick = createQuickSettings(callbacks);
+  assert.doesNotMatch(quick.panel.textContent, /配对/);
+  delete store.status.lan;
+  view.render(store);
+  assert.equal(view.page, null);
+  assert.equal(link.hidden, true);
+  assert.equal(find('.settings-result'), null);
+});
+
 test('appearance controls apply values, save a snapshot, reset and restore both palettes', t => {
   const { view, find, root } = settings(t, 'wide');
   view.navigate('appearance');
