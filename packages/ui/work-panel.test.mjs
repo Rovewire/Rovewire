@@ -49,6 +49,38 @@ test('only bounded complete markdown renders, and executable document types rema
   assert.equal(previewFormat({ kind: 'binary', path: 'test.png' }), 'unavailable');
 });
 
+test('a source preview colors short code and keeps raw markup and long logs as literal text', async t => {
+  const { root } = useFakeDom(t);
+  const files = new Map([
+    ['main.mjs', 'export const x = "<b>hello</b>"\n'],
+    ['notes.html', '<img src="demo.png" />'],
+    ['large.ts', 'const x = "x";\n'.repeat(7900)],
+    ['single.ts', 'const title = "' + 'x'.repeat(16000) + '"'],
+    ['many.ts', 'let a;\n'.repeat(500)],
+  ]);
+  const provider = workspaceFilesProvider({
+    async readWorkspace(target, { path, action }) {
+      if (action === 'list') return { entries: [] };
+      const content = files.get(path);
+      return { path, kind: 'text', content, size: content.length };
+    },
+  });
+  const view = provider.create({ label: 'project' }, {});
+  root.append(view.element);
+  t.after(view.destroy);
+  for (const [path, text] of files) {
+    view.select(path, {});
+    await new Promise(resolve => setImmediate(resolve));
+    const code = root.querySelector('.preview-source code');
+    assert.equal(code.textContent, text);
+    if (path === 'main.mjs') {
+      assert.equal(code.querySelector('.md-token-keyword').textContent, 'export');
+      assert.equal(code.querySelector('.md-token-string').textContent, '"<b>hello</b>"');
+      assert.equal(code.querySelector('b'), null);
+    } else assert.equal(code.firstElementChild, null);
+  }
+});
+
 test('a tool displaces a docked summary without touching either preferred width', () => {
   for (const collapsed of [true, false]) for (const left of [233, 900]) {
     const prefs = { left, collapsed, right: 270, work: 686 };

@@ -475,14 +475,20 @@ function highlightCode(node, lang, code) {
 const linesPerChunk = 80;
 const plainCodeLines = linesPerChunk * 2;
 
-function codeContent({ lang, code, closed }) {
+// The file preview and fenced snippets use the same bounded token palette.
+// An unsupported language, a partial file or a long line stays a text node.
+export function renderSnippet(code, language) {
   const node = el('code');
-  const lines = code.split('\n');
-  if (lines.length <= plainCodeLines) {
-    if (closed && code.length <= 8192 && highlightCode(node, lang, code)) return node;
+  if (!language || code.length > 8192 || !highlightCode(node, language, code)) {
     node.append(document.createTextNode(code));
-    return node;
   }
+  return node;
+}
+
+function codeContent({ lang, code, closed }) {
+  const lines = code.split('\n');
+  if (lines.length <= plainCodeLines) return renderSnippet(code, closed && lang);
+  const node = el('code');
   node.className = 'md-code-source';
   appendCodeChunks(node, lines);
   return node;

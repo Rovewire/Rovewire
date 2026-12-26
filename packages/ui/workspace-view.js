@@ -1,6 +1,6 @@
 import { el, reveal } from './dom.js';
 import { backIcon, checkIcon, copyIcon, filesIcon, refreshIcon } from './icons.js';
-import { imageCanvas, renderMarkdown } from './markdown.js';
+import { imageCanvas, renderMarkdown, renderSnippet } from './markdown.js';
 import { size as fileSize } from './attachments.js';
 import { retainsAccess } from './session-refresh.js';
 import { gatewayReady } from './state.js';
@@ -62,13 +62,13 @@ function message(title, detail, icon) {
     el('strong', { text: title }), detail && el('span', { text: detail }));
 }
 
-function sourceText(content) {
-  // Use two text nodes, not a DOM row per line. Even a long single line can
-  // be selected, copied and scrolled without wrapping every update.
+function sourceText(content, file) {
+  // Bound the gutter and leave long sources in one selectable text node.
   const count = content.split('\n', 5001).length;
   const numbers = el('span', { class: 'source-numbers', 'aria-hidden': 'true',
     text: count > 5000 ? '' : Array.from({ length: count }, (_, index) => index + 1).join('\n') });
-  return el('pre', { class: 'preview-source' }, numbers, el('code', { text: content }));
+  const ext = !file.truncated && count <= 160 && /\.([a-z]+)$/i.exec(file.path)?.[1];
+  return el('pre', { class: 'preview-source' }, numbers, renderSnippet(content, ext && ext.replace(/^[cm]([jt]s)$/i, '$1')));
 }
 
 export function previewFormat(file) {
@@ -136,7 +136,9 @@ function createWorkspaceView({ label, read, open }) {
   }
 
   function resetCopy() {
+    if (feedback == null) return;
     clearTimeout(feedback);
+    feedback = undefined;
     copy.title = '复制相对路径';
     copy.setAttribute('aria-label', copy.title);
     copy.replaceChildren(copyIcon(16));
@@ -196,7 +198,7 @@ function createWorkspaceView({ label, read, open }) {
     format.hidden = !canRender || preview.hidden || preview.inert;
     format.textContent = source ? '预览' : '查看源码';
     const text = file.content.replace(/\r\n?/g, '\n');
-    const body = !text ? message('空文件') : source ? sourceText(text)
+    const body = !text ? message('空文件') : source ? sourceText(text, file)
       : el('article', { class: 'md-body workspace-markdown' }, renderMarkdown(text));
     showContent(file.truncated ? el('div', { class: 'truncated-preview' },
       el('div', { class: 'preview-note', text: '显示前 128 KiB，共 ' + fileSize(file.size) }), body) : body);
