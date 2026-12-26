@@ -160,18 +160,20 @@ test('an obsolete button or changed scope never submits a model or reasoning sel
 });
 
 test('a newly observed model cannot authorize a chained effort after its grant or model list changed', async () => {
-  for (const reason of ['grant', 'list', 'level', 'scope']) {
-    const { settings, handlers, choice, calls, next, second, models, ops } = fixture();
+  for (const reason of ['grant', 'list', 'level', 'scope', 'head']) {
+    const { settings, handlers, choice, calls, next, second, models, ops, current } = fixture();
     handlers.model = body => {
       const snapshot = next({ model: second });
       if (reason === 'grant') snapshot.capabilities = { operations: { ...ops, 'reasoning.select': { enabled: false } } };
       if (reason === 'list') models[1] = { ...second };
       if (reason === 'level') second.efforts = ['low'];
       if (reason === 'scope') snapshot.epoch = 'new';
+      if (reason === 'head') snapshot.head = '2';
       return reply(body, snapshot);
     };
     await settings.confirmSelectModel(choice);
     assert.deepEqual(calls, ['model'], reason);
+    assert.equal(current().model, second, reason);
   }
 });
 

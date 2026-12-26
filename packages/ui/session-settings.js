@@ -79,12 +79,14 @@ export function createSessionSettings({ store, transport, install, render, notif
 
   function apply(job, snapshot, base) {
     const latest = sessionOf(job.key);
+    // Some hosts record the setting itself in history. A newer head can
+    // document a completed change, but cannot authorize a second write.
     if (!current(job) || !sameTarget(latest, snapshot) || !retainsAccess(snapshot, store.status) ||
         !stable(base, latest) || !Number.isSafeInteger(snapshot.generation) ||
         snapshot.generation <= latest.generation ||
         snapshot.running !== false || (latest.controls && !snapshot.controls) ||
         (latest.model && !snapshot.model) || (latest.permissions?.current && !snapshot.permissions?.current) ||
-        latest.head !== snapshot.head || (latest.viewId && !snapshot.viewId) ||
+        (latest.head != null && snapshot.head == null) || (latest.viewId && !snapshot.viewId) ||
         (latest.epoch && !snapshot.epoch) || (snapshot.cut != null && !/^\d+$/.test(snapshot.cut))) return;
     job.installing = true;
     try {
