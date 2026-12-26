@@ -687,8 +687,7 @@ body:has(> .new-session-dialog[open]) .empty-stage .launch-panel { visibility: h
 .workspace-trigger:hover:enabled, .workspace-field:hover { border-color: var(--border-l3); }
 .workspace-picker .workspace-trigger:is(:focus-visible, [aria-expanded="true"]),
 .workspace-editor .workspace-field:focus-within,
-.interaction-card .interaction-input:focus,
-:is(.interaction-card, .session-ownership) select:focus {
+.session-ownership select:focus {
   border-color: var(--accent-bright);
   outline: none;
   box-shadow: none;
@@ -1935,7 +1934,6 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 }
 .dock-status { display: contents; }
 .composer-dock-cards > *, .dock-status > * { flex: none; }
-.interaction-card[aria-busy="true"] { opacity: .72; }
 
 /* Queue Card (L2 · --radius-md) */
 .queue-card {
@@ -1974,18 +1972,11 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   flex: none;
 }
 
-/* Native Approval & Question Cards (L2 · --radius-md · Tier 2 Entrance) */
-.interactions-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-.interaction-card {
+/* Queue confirmation shares the dock but has no editable fields. */
+.queue-confirm-card {
   background: var(--surface-l2);
   border: 1px solid var(--border-l1);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-l2);
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -2019,77 +2010,6 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   gap: 8px;
   flex-wrap: wrap;
 }
-.question-card {
-  background: var(--surface-l2);
-  border-color: var(--border-l1);
-  border-radius: var(--radius-lg);
-  padding: 12px;
-  box-shadow: none;
-}
-.question-block {
-  min-inline-size: 0;
-  padding: 0;
-  border: 0;
-  margin: 0;
-}
-.question-block legend {
-  padding: 2px 6px 8px;
-  color: var(--text-primary);
-  font-size: var(--body-text);
-  font-weight: var(--weight-label);
-  line-height: 1.55;
-}
-.question-kind, .question-header, .question-detail {
-  font-size: var(--ui-caption);
-  font-weight: 400;
-  color: var(--text-secondary);
-}
-.question-kind { margin-left: 10px; white-space: nowrap; }
-.question-header { display: block; }
-.question-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  font-size: var(--ui-text);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background var(--dur-tier1-in) var(--ease-tier1);
-}
-.question-option:hover { background: var(--surface-hover); }
-.question-option:has(:checked) { background: var(--surface-active); }
-.question-option input { margin: 0; width: 16px; height: 16px; flex: none; }
-.question-option-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
-.question-option-desc { color: var(--text-secondary); font-size: var(--ui-small); }
-.answer-row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-.answer-row .interaction-input {
-  min-width: 0;
-  flex: 1;
-  font-size: max(16px, var(--body-text));
-  height: 38px;
-  border-radius: var(--radius-full);
-  padding-inline: 14px;
-  border-color: var(--border-l1);
-  background: var(--surface-hover);
-}
-.answer-row .interaction-input::placeholder { font-size: var(--ui-text); }
-.answer-submit { flex: none; border-radius: var(--radius-full); height: 38px; padding-inline: 15px; }
-.interaction-input {
-  width: 100%;
-  padding: 7px 10px;
-  font-size: var(--ui-small);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-l2);
-  background: var(--surface-l0);
-  color: var(--text-primary);
-}
-
 /* Composer Floating Shell */
 .composer-shell {
   position: relative;
@@ -2120,7 +2040,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .composer-notice.is-error { color: var(--danger); }
 .dock-status > .composer-notice { border-color: transparent; }
 .dock-status > .composer-notice :is(.btn-ghost, .btn-secondary) { flex: none; }
-.composer-dock-cards:has(.dock-status:empty):not(:has(.interaction-card)) { display: none; }
+.composer-dock-cards:has(.dock-status:empty) { display: none; }
 
 /* External occupancy: actionable, calm, directly above the composer. */
 .occupancy-notice {
@@ -3259,7 +3179,7 @@ button.md-file-ref:hover { background: var(--accent-soft); }
   font-size: var(--ui-small);
   padding: 4px 8px;
 }
-:is(.session-ownership, .interaction-card) select {
+.session-ownership select {
   color: var(--text-primary);
   background: var(--surface-l1);
   min-height: 36px;
@@ -3291,9 +3211,6 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 @keyframes rw-upload { to { transform: rotate(1turn); } }
 .composer-bar #attach-btn svg { width: 19px; height: 19px; }
 button, input, select, textarea { accent-color: var(--accent); }
-.interaction-card select { max-width: 100%; min-height: 32px; }
-.interaction-card > label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.interaction-card > label input { margin: 0; }
 .interaction-actions button { max-width: 100%; white-space: normal; height: auto; min-height: 34px; }
 @container chat (width < 680px) {
   .composer-bar .model-capsule { gap: 3px; padding-inline: 4px; }
@@ -3368,15 +3285,11 @@ button, input, select, textarea { accent-color: var(--accent); }
     line-height: 1.5;
   }
 }
-/* A landscape keyboard can leave less than two cards of vertical room.
-   Keep the pending question next to the draft when both can be read. */
+/* At low heights, reserve a separate lane for the queue and status. */
 @container chat (height <= 300px) and (width >= 540px) {
-  .composer-column { flex-direction: row; gap: 8px; }
-  .composer-dock-cards { min-width: 0; flex: 1 1 228px; }
-  .composer-host { flex: 2 0 288px; align-self: end; }
-  .composer-dock-cards .interaction-card { padding: 7px 9px; }
-  .composer-dock-cards .interaction-actions { gap: 4px; }
-  .composer-dock-cards .interaction-actions button { padding-inline: 8px; }
+  .composer-column:has(.interactions-stack[hidden]) { flex-direction: row; gap: 8px; }
+  .composer-dock-cards { min-width: 0; flex: 1 1 auto; }
+  .composer-column:has(.interactions-stack[hidden]) .composer-host { flex: 2 0 288px; align-self: end; }
 }
 @media (max-width: 480px) {
   .diagnostics-drawer-host[data-layout="page"] { --inspection-inset: 12px; --tab-inset: 7px; }
@@ -3413,26 +3326,15 @@ button, input, select, textarea { accent-color: var(--accent); }
   .launch-hosts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .launch-host { padding: 5px 6px; gap: 8px; }
   .launch-host .rw-chevron { display: none; }
-  .question-card { padding: 8px 10px; }
   .composer-bar .popover-option { min-height: 34px; padding-block: 6px; }
-  .question-block legend { padding-block: 0 4px; }
-  .question-option { padding-block: 6px; }
-  .answer-row { margin-top: 4px; }
   .composer-dock .composer-bar .model-chip-text { max-width: 112px; }
 }
 @media (max-height: 320px) {
   .composer-dock { padding-top: 0; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
   .composer-notice { padding-block: 2px; }
-  .question-block:has(.question-option) { display: flex; flex-flow: row wrap; gap: 2px; }
-  .answer-row, .question-detail { flex-basis: 100%; }
   .composer-bar .btn-ghost.icon-only.compact { width: 34px; }
   .new-session-dialog .launch-host { padding-block: 2px; }
   .new-session-dialog .launch-details { line-height: 1.3; }
-  .question-card { padding: 5px 8px; }
-  .question-block legend { padding: 0 6px; font-size: var(--ui-text); line-height: 1.4; }
-  .question-option { padding-block: 4px; }
-  .answer-row { margin-top: 0; }
-  .answer-row .interaction-input, .answer-submit { height: 32px; min-height: 32px; }
 }
 
 .agent-dialog {

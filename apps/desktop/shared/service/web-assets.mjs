@@ -15,7 +15,7 @@ const assets = new Map([
   ['/wordmark.svg', { file: brandDir ? resolve(brandDir, 'horizontal-black.svg') : resolve(webAppDir, 'wordmark.svg'), type: 'image/svg+xml' }],
 ]);
 
-for (const name of ['settings', 'sidebar', 'style', 'workbench']) {
+for (const name of ['settings', 'sidebar', 'style', 'workbench', 'interactions']) {
   const file = resolve(uiPackageDir, name + '.css');
   assets.set('/packages/ui/' + name + '.css', { file, type: 'text/css' });
 }
@@ -23,8 +23,9 @@ for (const name of ['settings', 'sidebar', 'style', 'workbench']) {
 for (const name of [
   'accepted-message', 'agent-connections', 'attachments', 'catalog-pages', 'change-reader', 'composer-candidates', 'composer-field',
   'context-view', 'conversation-header', 'conversation-view',
-  'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-view', 'markdown',
-  'session-actions', 'session-launcher', 'session-recovery', 'session-refresh', 'session-stream',
+  'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-form', 'interaction-options', 'interaction-view',
+  'markdown', 'message-recovery',
+  'session-actions', 'session-launcher', 'session-readback', 'session-recovery', 'session-refresh', 'session-stream',
   'settings-appearance', 'settings-page', 'settings-view',
   'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
   'workbench', 'workbench-layout', 'workbench-navigation',

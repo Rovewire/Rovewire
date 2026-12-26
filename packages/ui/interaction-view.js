@@ -1,303 +1,227 @@
-import { el, reveal, syncChildren } from './dom.js';
+import { el, reveal } from './dom.js';
+import { chevronIcon, conversationIcon, shieldIcon } from './icons.js';
 import { hasPendingInteractions } from './state.js';
 import { canRespondInteraction, interactionKey } from './session-actions.js';
+import { createInteractionForm } from './interaction-form.js';
 
 export { canRespondInteraction, interactionKey };
 
-export function createInteractionView(callbacks) {
-  const element = el('div', { class: 'interactions-stack' });
-  const mounted = new Map();
-  const receipts = new Map();
-  const replies = callbacks.interactionReplies;
+function pendingButton(session, pending, callbacks) {
+  if (!hasPendingInteractions(session)) return null;
+  const { count, claimable, kinds = session.pendingKinds || [] } = session.summary ?? {};
+  const covered = pending.size && (count == null || count <= pending.size) &&
+    (!claimable || [...pending.values()].every(record => record.answerable)) &&
+    kinds.every(kind => [...pending.values()].some(record => record.item.kind === kind));
+  if (covered) return null;
+  const readback = callbacks.readback;
+  const status = readback?.status(session);
+  const ops = session.capabilities?.operations;
+  const claim = claimable || status === 'explicit';
+  const canRead = status !== 'unavailable' && status !== 'loading' && session.mode !== 'read' &&
+    ops?.['interaction.read']?.enabled !== false &&
+    (claim ? ops?.['interaction.claim']?.enabled !== false : Boolean(session.controls?.can_respond));
+  const label = status === 'loading' ? '正在加载请求…' : !canRead ? '请在原应用中处理' : claim ? '接手作答' : '查看请求';
+  // The service's /pending endpoint can claim a request. Never invoke it
+  // from render, focus, a retry, or a background task.
+  return el('button', {
+    id: 'pending-interactions-btn', class: 'btn-secondary', type: 'button', disabled: !canRead,
+    text: count > 1 && canRead ? label + ' · ' + count : label,
+    onclick: () => {
+      if (!canRead) return;
+      if (claim || !readback) callbacks.onControl?.(session.key, 'pending');
+      else readback.retry(session);
+    },
+  });
+}
 
-  function receiptPanel(entry, canEdit) {
-    let panel = receipts.get(entry);
-    if (!panel) {
-      const status = el('div', { class: 'interaction-body', role: 'status' });
-      const check = el('button', { class: 'btn-secondary', type: 'button', onclick: () => void replies.check(entry) });
-      const edit = el('button', { class: 'btn-ghost', type: 'button', text: '重新作答',
-        title: '只解锁表单，不会发送答复', onclick: () => {
-          if (!replies.edit(entry)) return;
-          const card = mounted.get(entry.identity)?.node;
-          if (!card?.isConnected || card.inert) return;
-          card.tabIndex = -1;
-          card.focus({ preventScroll: true });
-          card.scrollIntoView({ block: 'nearest' });
-        } });
-      const node = el('div', { class: 'interaction-card interaction-receipt', 'data-interaction-id': entry.item.interaction_id }, status,
-        el('div', { class: 'interaction-actions' }, check, edit));
-      panel = { node, status, check, edit };
-      receipts.set(entry, panel);
-    }
-    const allow = entry.canEdit && canEdit;
-    const label = entry.checking ? '正在核对答复…' : entry.error ? '暂时无法核对答复，送达情况未确认。'
-      : allow ? '答复是否送达尚未确认。重新作答前，请先在原应用中核对。' : '答复是否送达尚未确认。';
-    if (panel.status.textContent !== label) panel.status.textContent = label;
-    panel.check.textContent = entry.syncOnly || entry.error ? '同步会话' : '查答复回执';
-    panel.check.disabled = Boolean(entry.checking);
-    panel.edit.hidden = !allow;
-    return panel.node;
+function hostOnly(item) {
+  const node = el('div', { class: 'interaction-card answer-handoff', 'data-interaction-id': item.interaction_id,
+    tabindex: '-1', text: '请在原应用中处理此请求。' });
+  return { node, title: '待处理请求', preview: node.textContent };
+}
+
+// One surface hosts either the next message or the selected request. Keep
+// forms in memory only while their exact session, grant and revision exist.
+// Only one request is mounted, so a newly arriving sibling cannot blur an
+// editor or move a confirmation button underneath a finger.
+export function createInteractionView(callbacks, changeMode = () => {}) {
+  const records = new Map();
+  const selections = new Map();
+  let visible = [];
+  let current, owner, selection, expanded = false, readOnly = false;
+
+  const previous = el('button', { type: 'button', class: 'btn-ghost icon-only answer-previous',
+    'aria-label': '上一项请求', onclick: () => step(-1) }, chevronIcon(17));
+  const next = el('button', { type: 'button', class: 'btn-ghost icon-only',
+    'aria-label': '下一项请求', onclick: () => step(1) }, chevronIcon(17));
+  const count = el('span', { class: 'answer-count' });
+  const pager = el('div', { class: 'answer-pager', role: 'group', 'aria-label': '待处理请求' }, previous, count, next);
+  const label = el('div', { class: 'answer-label' });
+  const write = el('button', { class: 'btn-ghost answer-write', type: 'button',
+    onclick: () => showDraft(!readOnly) });
+  const bar = el('div', { class: 'answer-bar' }, label, pager, write);
+  const pages = el('div', { class: 'answer-pages' });
+  const status = el('div', { class: 'answer-status', role: 'status', 'aria-atomic': 'true' });
+  const sheet = el('div', { class: 'answer-sheet' }, bar, pages, status);
+  const summary = el('span', { class: 'answer-summary' });
+  const resume = el('button', { type: 'button', class: 'btn-ghost answer-resume', 'aria-expanded': 'false',
+    onclick: () => showRequest(true) }, conversationIcon(16), summary, chevronIcon(16));
+  const element = el('div', { class: 'interactions-stack', hidden: true }, sheet, resume);
+
+  function step(direction) {
+    const record = visible[visible.indexOf(current) + direction];
+    if (!record) return;
+    selection.key = record.key;
+    display(record, direction);
+    focus();
   }
 
-  function hostOnly(item, text = '请在原应用中作答。') {
-    return el('div', { class: 'interaction-card', 'data-interaction-id': item.interaction_id, text });
+  function focus() {
+    const target = current?.form.node.inert ? status : current?.form.node;
+    if (target) {
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
   }
 
-  function renderQuestion(item, session) {
-    const questions = item.questions || [];
-    if (!questions.length || questions.some(q => q.is_secret)) {
-      return hostOnly(item);
+  function display(record, direction = 0) {
+    const index = visible.indexOf(record);
+    const { form, item, busy, feedback } = record;
+    const changed = record !== current;
+    current = record;
+    if (changed) {
+      const approval = ['approval', 'command_approval', 'file_approval', 'permissions', 'confirm'].includes(item.kind);
+      label.replaceChildren(approval ? shieldIcon(16) : conversationIcon(16), form.heading || form.title);
+      if (form.meta) label.append(form.meta);
+      pages.replaceChildren(form.node);
+      if (direction) reveal(pages, 'translateX(' + (direction * 10) + 'px)', true);
     }
-    const key = JSON.stringify([session.key, item.interaction_id, item.revision]);
-    const states = new Map();
-    const submit = el('button', {
-      class: 'btn-primary answer-submit', type: 'button', text: '提交回答',
-      onclick: e => {
-        const answers = questions.map(q => {
-          const { selected, custom } = states.get(q.id);
-          return { id: q.id, selected_ids: [...selected], ...(custom.trim() && { custom: custom.trim() }) };
-        });
-        callbacks.onRespondInteraction?.(session.key, item, { answers }, e.currentTarget);
-      },
-    });
-    function checkReady() {
-      submit.disabled = !questions.every(q => {
-        const st = states.get(q.id);
-        return st.selected.size || st.custom.trim();
-      });
+    const number = (index + 1) + ' / ' + visible.length;
+    if (count.textContent !== number) count.textContent = number;
+    pager.hidden = visible.length === 1;
+    previous.disabled = index <= 0;
+    next.disabled = index >= visible.length - 1;
+    if (form.node.inert !== busy) form.node.inert = busy;
+    if (busy) form.node.setAttribute('aria-busy', 'true');
+    else form.node.removeAttribute('aria-busy');
+    if (feedback !== status.textContent) status.textContent = feedback;
+    status.hidden = !feedback;
+    status.classList.toggle('is-error', !busy);
+    sheet.hidden = !expanded;
+    resume.hidden = expanded;
+    if (!expanded) {
+      const preview = [feedback || form.title, form.preview].filter(Boolean).join(' · ');
+      if (summary.textContent !== preview) summary.textContent = preview;
     }
-    const blocks = questions.map((q, index) => {
-      const st = { selected: new Set(), custom: '' };
-      states.set(q.id, st);
-      const options = (q.options || []).map(opt => el('label', { class: 'question-option' },
-        el('input', {
-          type: q.multiple ? 'checkbox' : 'radio', name: key + index, value: opt.id,
-          checked: st.selected.has(opt.id),
-          onchange: e => {
-            if (!q.multiple) {
-              st.selected.clear();
-              st.custom = '';
-              if (custom) custom.value = '';
-            }
-            if (e.target.checked) st.selected.add(opt.id);
-            else st.selected.delete(opt.id);
-            checkReady();
-          },
-        }),
-        el('span', { class: 'question-option-text' },
-          el('strong', { text: opt.label }),
-          opt.description && el('span', { class: 'question-option-desc', text: opt.description }))));
-      const custom = q.allow_custom && el('input', {
-        class: 'interaction-input', type: 'text', value: st.custom, 'aria-label': '自定义回答',
-        placeholder: !options.length ? '输入回答' : q.multiple ? '补充回答' : '或输入其他回答',
-        oninput: e => {
-          st.custom = e.target.value;
-          if (!q.multiple && st.custom.trim()) {
-            st.selected.clear();
-            for (const option of options) option.querySelector('input').checked = false;
-          }
-          checkReady();
-        },
-      });
-      const last = index === questions.length - 1;
-      return el('fieldset', { class: 'question-block' },
-        el('legend', {}, q.header && el('span', { class: 'question-header', text: q.header }),
-          el('span', { text: q.text }),
-          options.length > 0 && el('span', { class: 'question-kind', text: q.multiple ? '可多选' : '单选' })),
-        q.detail && el('div', { class: 'question-detail', text: q.detail }),
-        ...options,
-        (custom || last) && el('div', { class: 'answer-row' }, custom, last && submit));
-    });
-    checkReady();
-    return el('div', { class: 'interaction-card question-card', 'data-interaction-id': item.interaction_id },
-      item.prompt && !questions.some(q => q.text === item.prompt) &&
-        el('div', { class: 'interaction-body', text: item.prompt }), ...blocks);
   }
 
-  function createCard(item, session) {
-    const id = item.interaction_id;
+  function showDraft(edit = false) {
+    if (!current || !expanded) return false;
+    expanded = false;
+    selection.collapsed = true;
+    display(current);
+    changeMode(false, edit);
+    if (!edit) resume.focus({ preventScroll: true });
+    return true;
+  }
 
-    if (['approval', 'command_approval', 'file_approval', 'permissions', 'elicitation'].includes(item.kind)) {
-      if (item.form?.fields?.some(field => field.is_secret)) {
-        return hostOnly(item);
+  function showRequest(moveFocus = false) {
+    if (!current) return false;
+    if (!expanded) {
+      expanded = true;
+      selection.collapsed = false;
+      display(current);
+      changeMode(true);
+      reveal(sheet, 'translateY(5px)', true);
+    }
+    if (moveFocus) focus();
+    return true;
+  }
+
+  function prune(store) {
+    for (const [key, record] of records) {
+      const session = store.sessions.get(record.owner);
+      if (!session || record.instance !== store.status?.instance || !hasPendingInteractions(session) ||
+          key !== interactionKey(session, record.item) || store.answeredInteractions.has(key)) {
+        records.delete(key);
       }
-      if (!item.prompt?.trim() && !item.form?.message?.trim() && !item.rules?.length && !item.permissions?.length) {
-        return hostOnly(item, '未提供授权说明，请在原应用中确认。');
-      }
-      const selected = new Set();
-      const fields = Object.create(null);
-      const scopes = { once: '单次', turn: '当前回合', session: '当前会话', request: '当前请求' };
-      const labels = { allow_once: '允许一次', allow_session: '本会话允许', decline: '拒绝', cancel: '取消' };
-      const action = (text, decision, rule) => el('button', {
-        class: decision === 'allow_once' ? 'btn-primary' : decision === 'cancel' ? 'btn-ghost' : 'btn-secondary',
-        type: 'button', text,
-        onclick: event => {
-          if (item.form?.fields && decision === 'allow_once') {
-            const inputs = event.currentTarget.closest('.interaction-card').querySelectorAll('input, select');
-            if ([...inputs].some(input => !input.reportValidity())) return;
-          }
-          const answer = { decision };
-          if (rule) answer.rule_id = rule.id;
-          if (item.permissions && decision.startsWith('allow')) answer.grant_ids = [...selected];
-          if (item.form?.fields && decision === 'allow_once') answer.fields = fields;
-          callbacks.onRespondInteraction?.(session.key, item, answer, event.currentTarget);
-        },
-      });
-      return el('div',{class:'interaction-card','data-interaction-id':id},
-        Object.hasOwn(scopes, item.scope) && el('span', {
-          class: 'interaction-badge', text: '请求范围 · ' + scopes[item.scope],
-        }),
-        el('strong', { class: 'interaction-body', text: item.form?.message || item.prompt || '等待授权' }),
-        item.form?.message && item.prompt && item.prompt !== item.form.message &&
-          el('div', { class: 'interaction-body', text: item.prompt }),
-        item.form?.url && el('p',{text:item.form.url}),
-        ...(item.permissions || []).map(g => el('label',{},
-          el('input',{type:'checkbox',onchange:ev => ev.target.checked ? selected.add(g.id) : selected.delete(g.id)}),
-          g.display)),
-        ...(item.form?.fields || []).map(f => {
-          const multiple = f.type === 'multi_enum';
-          const change = ev => {
-            const input = ev.target;
-            if (!input.value) delete fields[f.id];
-            else if (multiple) fields[f.id] = [...input.selectedOptions].map(option => option.value);
-            else fields[f.id] = f.type === 'boolean' ? input.value === 'true'
-              : ['number','integer'].includes(f.type) ? input.valueAsNumber : input.value;
-          };
-          const choices = f.type === 'boolean' ? [{id:'true',label:'是'},{id:'false',label:'否'}] : f.choices;
-          return el('label', {}, f.label, multiple ? '（可多选）' : '', f.required ? ' *' : '',
-            choices ? el('select', { onchange: change, required: f.required, multiple },
-              !multiple && el('option', { value: '', text: '请选择' }),
-              ...choices.map(o => el('option',{value:o.id,text:o.label}))) :
-            el('input',{class:'interaction-input',type:f.type === 'string' ? 'text' : 'number',
-              min: f.min, max: f.max, step: f.type === 'number' ? 'any' : undefined,
-              required: f.required, oninput: change }));
-        }),
-        el('div',{class:'interaction-actions'}, ...(item.available_decisions || []).flatMap(d =>
-          d === 'allow_rule' ? (item.rules || []).map(r => action('应用规则 '+r.display,d,r))
-            : Object.hasOwn(labels, d) ? [action(labels[d], d)] : [])));
     }
-    if (item.kind === 'question' || item.kind === 'request_user_input') {
-      return renderQuestion(item, session);
+    for (const key of selections.keys()) {
+      if (!hasPendingInteractions(store.sessions.get(key))) selections.delete(key);
     }
-
-    const confirm = item.kind === 'confirm';
-    const select = item.kind === 'select';
-    const editor = item.kind === 'editor';
-    if ((select && !item.choices?.length) || (!select && !confirm && !editor && item.kind !== 'input')) {
-      return hostOnly(item);
-    }
-    const title = item.title || (confirm ? '确认操作' : select ? '请选择一项' : '请输入内容');
-    // R3 value requests carry their instructions in prompt. Keep the title
-    // and reason supplied by older hosts, without repeating the same text.
-    const instructions = [...new Set([item.prompt, item.reason])].filter(text => text && text !== title);
-    if (confirm && ![item.prompt, item.title, item.reason].some(text => text?.trim())) {
-      return hostOnly(item, '未提供操作说明，请在原应用中确认。');
-    }
-    const field = !confirm && !select && el(editor ? 'textarea' : 'input', {
-      class: 'interaction-input', 'aria-label': item.prompt || title,
-      value: item.prefill || '', placeholder: item.placeholder || '请输入内容…',
-      ...(editor ? { rows: 3 } : { type: 'text' }),
-    });
-    if (editor) field.value = item.prefill || '';
-    const action = (label, className, answer, description) => el('button', {
-      type: 'button', class: className,
-      onclick: event => callbacks.onRespondInteraction?.(session.key, item, answer(), event.currentTarget),
-    }, label, description && el('span', { class: 'question-option-desc', text: ' · ' + description }));
-    const actions = confirm ? [
-      action('确认', 'btn-primary', () => ({ value: true })),
-      action('拒绝', 'btn-secondary is-danger-text', () => ({ value: false })),
-    ] : select ? (item.choices || []).map(choice =>
-      action(choice.label, 'btn-secondary', () => ({ value: choice.id }), choice.description))
-      : [action('提交', 'btn-primary', () => ({ value: field.value }))];
-    if (!item.available_decisions || item.available_decisions.includes('cancel')) {
-      actions.push(action('取消', 'btn-ghost', () => ({ decision: 'cancel' })));
-    }
-    return el('div', { class: 'interaction-card', 'data-interaction-id': id },
-      el('div', { class: 'interaction-head' },
-        el('span', { class: 'status-dot is-warn' }),
-        el('span', { class: 'interaction-title', text: title }),
-        el('span', { class: 'interaction-badge', text: confirm ? '待确认' : select ? '待选择' : '待输入' })),
-      ...instructions.map(text => el('div', { class: 'interaction-body', text })),
-      field,
-      el('div', { class: 'interaction-actions' }, ...actions));
   }
 
-  function pendingButton(session, pending) {
-    const summary = session.summary;
-    const count = summary?.count;
-    const claim = summary?.claimable;
-    // Snapshots can retain the previous interaction.read result after a reply.
-    // Compare the summary to the unanswered cards, never to that stale array.
-    const kinds = summary?.kinds || session.pendingKinds || [];
-    const hasWaiting = count == null
-      ? claim || summary?.unclaimed || summary?.blocking || kinds.length
-      : count > 0;
-    if (!hasWaiting) return null;
-    // Explicit-claim hosts may still advertise claimable after a successful
-    // read. Only suppress that action if the cards already cover the summary.
-    if (pending.size && (count == null || count <= pending.size) &&
-        (!claim || [...pending.keys()].every(key => mounted.get(key)?.answerable))) {
-      const visibleKinds = new Set([...pending.values()].map(item => item.kind));
-      if (kinds.every(kind => visibleKinds.has(kind))) return null;
-    }
-    // Reading pending details can also claim a request on explicit-claim
-    // hosts. Only the deliberate button click may call this endpoint.
-    const ops = session.capabilities?.operations;
-    const canRead = session.mode !== 'read' && ops?.['interaction.read']?.enabled !== false &&
-      (claim ? ops?.['interaction.claim']?.enabled !== false : Boolean(session.controls?.can_respond));
-    const label = !canRead ? '只读待答' : claim ? '接手作答' : '查看待答';
-    return el('button', {
-      id: 'pending-interactions-btn', class: 'btn-secondary', type: 'button', disabled: !canRead,
-      text: count == null ? label : label + ' · ' + count,
-      onclick: () => callbacks.onControl?.(session.key, 'pending'),
-    });
-  }
-
-  // Reuse each field while the request is unchanged. Inserting a sibling or
-  // retiring another card must not blur the current field or end composition.
-  function update(session, store) {
+  function update(session, store, { editing = false, hasDraft = false } = {}) {
+    prune(store);
+    const sessionKey = session.key;
     const pending = new Map();
-    const waiting = replies?.pending(session.key) ?? new Map();
+    const waiting = callbacks.interactionReplies?.pending(session.key) ?? new Map();
     const requests = hasPendingInteractions(session) ? session.pending : [];
     for (const item of requests || []) {
+      if (item.state && item.state !== 'open') continue;
       const key = interactionKey(session, item);
-      if (!store.answeredInteractions.has(key)) pending.set(key, item);
-    }
-    for (const [key, record] of mounted) if (!pending.has(key)) {
-      record.node.remove();
-      mounted.delete(key);
-    }
-    for (const entry of receipts.keys()) if (waiting.get(entry.identity) !== entry) receipts.delete(entry);
-    const nodes = [];
-    const writable = canRespondInteraction(session);
-    for (const [key, item] of pending) {
+      if (store.answeredInteractions.has(key)) continue;
+      const writable = canRespondInteraction(session, item);
       const version = JSON.stringify([writable, item]);
-      let record = mounted.get(key);
-      const fresh = record?.version !== version;
-      if (fresh) {
-        record?.node.remove();
-        const node = writable ? createCard(item, session) :
-          hostOnly(item, '此请求需要在原应用中处理。');
-        record = { version, node, answerable: Boolean(node.querySelector('button')) };
-        mounted.set(key, record);
+      let record = records.get(key);
+      if (record?.version !== version) {
+        const send = (payload, button) => {
+          if (current !== record || !expanded || record.busy || button.disabled) return;
+          callbacks.onRespondInteraction?.(sessionKey, item, payload, button);
+        };
+        const form = writable && createInteractionForm(item, send);
+        record = { key, version, owner: session.key, instance: store.status?.instance, item,
+          form: form || hostOnly(item), answerable: Boolean(form) };
+        records.set(key, record);
       }
-      const receipt = waiting.get(key);
-      const busy = store.respondingInteractions?.has(key) === true || Boolean(receipt);
-      if (record.node.inert !== busy) {
-        record.node.inert = busy;
-        if (busy) record.node.setAttribute('aria-busy', 'true');
-        else record.node.removeAttribute('aria-busy');
-      }
-      nodes.push(record.node);
-      if (receipt) nodes.push(receiptPanel(receipt, writable));
-      if (fresh) reveal(record.node, 'translateY(5px)');
+      pending.set(key, record);
     }
-    for (const [key, receipt] of waiting) {
-      if (!pending.has(key)) nodes.push(receiptPanel(receipt, false));
+    // The summary may precede the details after a reconnect. Lock any
+    // unanswered form until the same question is authoritatively available.
+    for (const [key, entry] of waiting) {
+      if (pending.has(key) || !entry.busy) continue;
+      const record = records.get(key);
+      pending.set(key, record || { key, item: entry.item, form: hostOnly(entry.item) });
     }
-    if (nodes.length || element.childElementCount) syncChildren(element, nodes);
-    element.hidden = !nodes.length;
-    return pendingButton(session, pending);
+    const full = !hasPendingInteractions(session) ||
+      (session.summary?.count != null && pending.size >= session.summary.count);
+    for (const [key, record] of records) {
+      if (record.owner !== session.key || pending.has(key)) continue;
+      if (full || requests?.some(item => item.interaction_id === record.item.interaction_id)) records.delete(key);
+    }
+    visible = [...pending.values()];
+    for (const record of visible) {
+      const entry = waiting.get(record.key);
+      record.busy = Boolean(store.respondingInteractions?.has(record.key) || entry?.busy);
+      record.feedback = entry?.text || (record.busy ? '正在提交…' : '');
+    }
+    element.hidden = !visible.length;
+    const button = pendingButton(session, pending, callbacks);
+    if (!visible.length) {
+      if (current) pages.replaceChildren();
+      current = null;
+      expanded = false;
+      return button;
+    }
+
+    const firstVisit = owner !== session.key || !current;
+    owner = session.key;
+    selection = selections.get(owner);
+    if (!selection || !pending.has(selection.key)) {
+      const preserve = editing || Boolean(store.queueConfirm) || (!firstVisit && selection?.collapsed);
+      selection = { key: visible[0].key, collapsed: preserve };
+      selections.set(owner, selection);
+    }
+    const record = pending.get(selection.key);
+    const opening = (firstVisit || current !== record) && !selection.collapsed;
+    expanded = !selection.collapsed;
+    readOnly = session.mode === 'read';
+    const title = readOnly ? '收起' : hasDraft ? '继续草稿' : '写消息';
+    if (write.textContent !== title) write.replaceChildren(title, chevronIcon(14, 'is-open'));
+    display(record);
+    if (opening) reveal(sheet, 'translateY(5px)', true);
+    return button;
   }
-  return { element, update };
+
+  return { element, update, showDraft, showRequest, get expanded() { return expanded; } };
 }

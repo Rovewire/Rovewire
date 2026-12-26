@@ -728,7 +728,7 @@ export function createConversationView(rootEl, callbacks) {
     const uploadingHere = store.uploading && store.uploadKey === session.key;
     const attachments = session.attachmentPolicy;
     const sending = store.sending.has(session.key);
-    const pendingReq = !sending && store.pendingRequests[session.key];
+    const pendingReq = Boolean(store.pendingRequests[session.key]);
 
     const caps = session.capabilities || {};
     const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
@@ -742,12 +742,7 @@ export function createConversationView(rootEl, callbacks) {
         el('div', { class: 'composer-box is-readonly' },
           el('div', { class: 'composer-bar' },
             renderPermissionsControl(session, store),
-            el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label),
-            pendingReq && el('button', { id: 'lookup-btn', class: 'btn-ghost compact', type: 'button', text: '查回执',
-              onclick: () => callbacks.onLookupPending?.() }),
-            el('button', { id: 'recheck-btn', class: 'btn-secondary composer-circle-btn', type: 'button',
-              title: '重新检查', 'aria-label': '重新检查', disabled: store.selectingSession,
-              onclick: () => callbacks.onSyncSession?.() }, refreshIcon(19)))));
+            el('span', { class: 'readonly-strip', role: 'status' }, lockIcon(16), label))));
     }
 
     const draftValue = composerText(store, session.key);
@@ -781,7 +776,7 @@ export function createConversationView(rootEl, callbacks) {
     }
     if (isRunning && (mode || alternate) && hostOnline && !isCancelling) {
       const title = labelFor(mode || alternate);
-      const disabled = store.selectingSession || uploadingHere || sending;
+      const disabled = store.selectingSession || uploadingHere || sending || pendingReq;
       queueActions = el('div', { class: 'queue-actions', hidden: !draftValue.trim() },
         mode && hasChoice && el('button', {
           id: 'send-options-btn', class: 'btn-ghost compact icon-only', type: 'button', disabled,
@@ -815,7 +810,7 @@ export function createConversationView(rootEl, callbacks) {
             class: 'btn-primary composer-circle-btn',
             type: 'button',
             disabled: !hostOnline || !mode || session.occupancy === 'external_locked' ||
-              uploadingHere || store.selectingSession || sending,
+              uploadingHere || store.selectingSession || sending || pendingReq,
             title: sendTitle,
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -853,16 +848,7 @@ export function createConversationView(rootEl, callbacks) {
         renderPermissionsControl(session, store),
         modeControl(session, callbacks.onOpenModes),
         el('span', { class: 'composer-space', 'aria-hidden': 'true' }),
-        renderModelControl(session, store),
-        pendingReq
-          ? el('button', {
-              id: 'lookup-btn',
-              class: 'btn-ghost compact',
-              type: 'button',
-              text: '查回执',
-              onclick: () => callbacks.onLookupPending?.(),
-            })
-          : null
+        renderModelControl(session, store)
       ),
       el('div', { class: 'composer-bar-right' }, ...rightActions)
     );
@@ -880,14 +866,17 @@ export function createConversationView(rootEl, callbacks) {
     if (stageMounted) return;
     header = createConversationHeader(callbacks);
     dockStatus = el('div', { class: 'dock-status' });
-    interactions = createInteractionView(callbacks);
-    dockCardsHostEl = el('div', { class: 'composer-dock-cards' }, dockStatus, interactions.element);
     composerHostEl = el('div', { class: 'composer-host' });
+    dockCardsHostEl = el('div', { class: 'composer-dock-cards' }, dockStatus);
+    interactions = createInteractionView(callbacks, (expanded, edit) => {
+      setDockMode(expanded);
+      if (edit) textareaEl?.focus({ preventScroll: true });
+    });
 
     transcript = createTimelineView(callbacks, mediaView, readingPositions);
     conversationTabs = createConversationTabs(transcript.element, callbacks.onMainTab);
     const dock = el('div', { class: 'composer-dock' },
-      el('div', { class: 'composer-column' }, dockCardsHostEl, composerHostEl)
+      el('div', { class: 'composer-column' }, dockCardsHostEl, interactions.element, composerHostEl)
     );
     const stage = el(
       'div',
@@ -898,6 +887,11 @@ export function createConversationView(rootEl, callbacks) {
     );
     rootEl.replaceChildren(stage);
     stageMounted = true;
+  }
+
+  function setDockMode(expanded) {
+    composerHostEl.hidden = expanded;
+    dockCardsHostEl.hidden = expanded || !dockStatus.childElementCount;
   }
 
   // Catalog-only updates can add or remove a namesake while the composer has focus.
@@ -987,7 +981,12 @@ export function createConversationView(rootEl, callbacks) {
 
     if (store.mainTab !== 'chat' || store.settingsOpen) transcript.dismiss();
     const control = (op, body) => callbacks.onControl?.(session.key,op,body);
-    const pendingButton = interactions.update(session, store);
+    const pendingButton = interactions.update(session, store, {
+      editing: !switchingSession && (composerHostEl.contains(document.activeElement) ||
+        store.modelPopoverOpen || store.permissionsPopoverOpen || store.sendPopoverOpen || store.trigger?.open ||
+        store.uploadKey === session.key),
+      hasDraft: Boolean(store.drafts[session.key] || store.selectedFiles[session.key]?.length),
+    });
     const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
       session.occupancy === 'detached_idle' || session.occupancy === 'managed_cooling' ||
       (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
@@ -1008,7 +1007,7 @@ export function createConversationView(rootEl, callbacks) {
       renderQueueBar(session),
       renderQueueConfirmCard(session, store),
     ].filter(Boolean));
-    dockCardsHostEl.hidden = !dockStatus.childElementCount && interactions.element.hidden;
+    setDockMode(interactions.expanded);
 
     const focused = document.activeElement;
     const focus = !switchingSession && focused?.tagName === 'BUTTON' &&
@@ -1058,6 +1057,7 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   function focusComposer() {
+    interactions?.showDraft(true);
     textareaEl?.focus();
   }
 
@@ -1078,5 +1078,6 @@ export function createConversationView(rootEl, callbacks) {
   }
 
   return { render, renderLive, renderTrigger, beginSelection, refreshSessionHint, refreshModel, focusComposer,
+    focusInteraction: () => interactions?.showRequest(true), collapseInteraction: () => interactions?.showDraft(),
     getTextarea, scrollToBottom, locateMessage, locateEvent, backFromLauncher };
 }

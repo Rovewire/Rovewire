@@ -12,7 +12,6 @@ export function focusDockTarget(chat, target) {
       ?? chat.querySelector('#pending-interactions-btn');
     if (node?.disabled) node = node.closest('.session-ownership');
   } else if (target === 'queue') node = chat.querySelector('#queue-panel');
-  else if (target === 'receipt') node = chat.querySelector('#lookup-btn');
   if (!node) return;
   if (node.tagName !== 'BUTTON') node.tabIndex = -1;
   node.focus({ preventScroll: true });
@@ -241,6 +240,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     else if (store.settingsOpen) backSettings({ exit: !layout.current.compact });
     else if (overlay) closeDiagnostics();
     else if (store.mainTab !== 'chat' && active()) selectMainTab('chat');
+    else if (store.narrowView !== 'list' && conversation.collapseInteraction?.()) return true;
     else if (layout.current.compact && store.narrowView === 'conversation') showList();
     else return false;
     return true;
@@ -259,6 +259,8 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       if (store.mainTab !== 'chat') return;
     }
     if (target.dock) {
+      if (target.dock === 'interaction' && conversation.focusInteraction?.()) return;
+      if (target.dock === 'queue') conversation.collapseInteraction?.();
       focusDockTarget(chat, target.dock);
     } else if (!conversation.locateEvent(target)) {
       conversation.scrollToBottom();

@@ -11,14 +11,16 @@ import {
  */
 import {
   beginSubmission, commandPrefix, createInteractionReplies, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
-  receiptDisposition, settleSubmission,
+  settleSubmission,
 } from '../../packages/ui/session-actions.js';
 import { createChangeReader } from '../../packages/ui/change-reader.js';
+import { createMessageRecovery, submissionResult, uncertainSubmission } from '../../packages/ui/message-recovery.js';
 import { createAcceptedMessages } from '../../packages/ui/accepted-message.js';
 import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
+import { createSessionReadback } from '../../packages/ui/session-readback.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
@@ -45,6 +47,10 @@ const transport = createHttpTransport();
 const mediaReader = createMediaReader(transport);
 const store = createStore();
 const accepted = createAcceptedMessages();
+const readback = createSessionReadback({ store, transport, install: installSnapshot, render: renderAll });
+const messageRecovery = createMessageRecovery({
+  store, accepted, transport, settle: settleMessage, remember: rememberAdmission, install: installSnapshot, render: renderAll,
+});
 const liveRefresh = createRefreshQueue(() => syncActiveSession({ fromStream: true }));
 const connections = new AgentConnectionStore(transport, async () => {
   await recovery.check();
@@ -92,13 +98,19 @@ function visibility() {
   void transport.subscribe(active ? store.activeKey || null : null);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) store.flushDrafts();
+  if (document.hidden) {
+    store.flushDrafts();
+    readback.disconnect();
+  }
   visibility();
-  if (!document.hidden && store.activeKey) liveRefresh.request();
+  if (!document.hidden && store.activeKey && !readback.update({ foreground: true })) liveRefresh.request();
 });
 window.addEventListener('pagehide', () => store.flushDrafts());
 
 function renderAll({ opening = false } = {}) {
+  interactionReplies.reconcile();
+  readback.update();
+  messageRecovery.update();
   modePicker.validate();
   connectionView.sync(store.status);
   workbench.sync();
@@ -307,7 +319,9 @@ function reconcileOutgoing(session) {
   if (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)) {
     store.outgoing.delete(session.key);
     accepted.discard(session.key, send.requestId);
-  } else if (hasUserEcho(session.rows || [], send)) {
+  } else if (store.pendingRequests[session.key] === send || send.deliveryUnknown
+    ? session.rows?.some(row => row.kind === 'user' && row.clientMessageId === send.requestId)
+    : hasUserEcho(session.rows || [], send)) {
     if (!dismissSubmission(store, accepted, session.key, send.requestId)) store.outgoing.delete(session.key);
   }
 }
@@ -333,6 +347,7 @@ function clearChanges(key) {
 }
 
 function retireSession(key) {
+  interactionReplies.retire(key);
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
   const outgoing = store.outgoing.get(key);
   if (outgoing?.acceptedScope || outgoing?.unsent) store.outgoing.delete(key);
@@ -381,7 +396,7 @@ function installSnapshot(session, { resetAccess = false } = {}) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
     retireSession(retired);
   }
-  const pending = store.pendingRequests[session.key];
+  const pending = messageRecovery.pending(session);
   if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
   else if (accessChanged && !pending && !store.outgoing.has(session.key)) {
     const copy = accepted.restore(store.status, session);
@@ -732,6 +747,7 @@ async function syncActiveSession({ occupancyRetry = false, fromStream = false, q
     const outgoing = store.outgoing.get(key);
     const notice = store.notice;
     installSnapshot(res.session);
+    readback.update();
     if (fromStream && outgoing === store.outgoing.get(key) && notice === store.notice &&
         onlyLiveText(previous, store.sessions.get(key))) {
       conversationView.renderLive(store);
@@ -870,7 +886,7 @@ async function readOlderHistory(session, request) {
     active.next = res.next;
     return true;
   } catch (err) {
-    if (current()) setNotice('error', `加载更早历史失败：${err.message}`);
+    if (current()) setNotice('error', '暂时无法加载更早的消息。');
   } finally {
     if (store.loadingHistory === request) {
       store.loadingHistory = null;
@@ -976,10 +992,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   // Normal message submit
   const key = session.key;
   if (store.sending.has(key) || session.mode === 'read') return;
-  if (store.pendingRequests[key]) {
-    setNotice('warn', '上一条消息尚未确认，请先查回执，避免重复发送。');
-    return;
-  }
+  if (store.pendingRequests[key]) return;
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
   const mode = sendMode(session, modified);
@@ -991,6 +1004,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
     cut: session.cut, at: Date.now(), queued: session.running, mode };
   const submittedScope = accepted.scope(store.status, session);
+  send.submittedScope = submittedScope;
   beginSubmission(store, key, send);
   closeTriggerMenu();
   store.sendPopoverOpen = false;
@@ -1017,11 +1031,21 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     if (ackRev) payload.acknowledgedQueueRevision = ackRev;
 
     res = await transport.submitMessage(key, payload);
+    if (store.pendingRequests[key] !== send) return;
+    const result = submissionResult(res, send);
+    if (result === 'pending' || result === 'unsent') {
+      throw Object.assign(Error(), { effect: result === 'pending' ? 'unknown' : 'none' });
+    }
+    if (result === 'failed-after-submit') send.executionFailed = true;
   } catch (err) {
+    if (store.pendingRequests[key] !== send) return;
     store.sending.delete(key);
-    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) ||
-        (err.effect && err.effect !== 'none') || (err.code === 'failed' && !err.effect)) {
-      if (store.activeKey === key) setNotice('warn', '发送结果尚未确认，请查回执，避免重复发送。'+(err.code?'（'+err.code+'）':''));
+    if (uncertainSubmission(err)) {
+      if (send.queued && store.activeKey === key && !store.selectingSession) {
+        store.notice = { kind: 'info', text: '正在发送消息…', delivery: reqId };
+      }
+      messageRecovery.update();
+      if (store.activeKey === key) renderConversationAndDrawer();
       return;
     }
     const restored = settleMessage(key, send, 'unsent', submittedScope);
@@ -1063,21 +1087,21 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     }
     const retained = restored === 'separate' ? '原消息保留在对话中' : files.length ? '草稿和附件已保留' : '草稿已保留';
     if (err.code === 'backpressure') return setNotice('warn', '工作台正忙，' + retained + '。请稍后发送。');
-    const reason = err.message || err.code;
-    setNotice('error', '发送失败，' + retained + (reason ? '。' + reason : '。'));
+    setNotice('error', '发送失败，' + retained + '。');
     return;
   }
   store.sending.delete(key);
   if (!settleMessage(key, send, 'submitted', submittedScope)) return;
   const current = store.sessions.get(key);
-  if (res.snapshot) installSnapshot(res.snapshot);
-  else if (current && !send.settled) {
+  if (res.snapshot && sameScope(session, res.snapshot)) installSnapshot(res.snapshot);
+  else if (!res.snapshot && current && !send.settled && !send.executionFailed) {
     current.running = true;
     if (res.activeAttemptId) current.activeAttemptId = res.activeAttemptId;
   }
   rememberAdmission(key, send, submittedScope, res.activeAttemptId ?? res.result?.receipt?.attempt_id);
+  messageRecovery.update();
   if (store.activeKey === key) {
-    store.notice = send.queued && !res.snapshot ? { kind: 'good', text: '追加消息已受理' } : null;
+    store.notice = send.queued && send.executionFailed ? { kind: 'warn', text: '消息已送达，但执行失败。' } : null;
     renderConversationAndDrawer();
   }
   sidebarView.render(store);
@@ -1090,44 +1114,6 @@ function settleMessage(key, send, result, scope) {
   if (!outcome && store.activeKey === key && !store.selectingSession) renderAll();
   else if (result === 'unsent') sidebarView.render(store);
   return outcome;
-}
-
-async function handleLookupPending() {
-  const key = store.activeKey;
-  const pending = key && store.pendingRequests[key];
-  if (!pending || !store.bindingReady) return;
-  const instance = store.status?.instance;
-  const submittedScope = accepted.scope(store.status, store.sessions.get(key));
-  const active = () => store.activeKey === key && !store.selectingSession && store.status?.instance === instance;
-  try {
-    const res = await transport.lookupRequest(key, { requestId: pending.requestId });
-    if (store.pendingRequests[key] !== pending || store.status?.instance !== instance) return;
-    const result = receiptDisposition(res.lookup);
-    if (result === 'pending') {
-      if (active()) setNotice('warn', '尚无确定回执，请稍后再查。为避免重复，暂时不能重新发送。');
-      return;
-    }
-    // A lookup can also report a revoked or replaced view. Validate it
-    // before restoring any unsent text or file selection into the editor.
-    if (result === 'unsent' && res.snapshot) installSnapshot(res.snapshot);
-    const restored = settleMessage(key, pending, result, submittedScope);
-    if (!restored) return;
-    if (result !== 'unsent' && !pending.queued && pending.cut != null) {
-      if (result === 'failed-after-submit') pending.executionFailed = true;
-      store.outgoing.set(key, pending);
-    }
-    if (result !== 'unsent' && res.snapshot) installSnapshot(res.snapshot);
-    if (result !== 'unsent') rememberAdmission(key, pending, submittedScope, res.lookup?.outcome?.attempt_id);
-    if (!active()) return;
-    if (result === 'unsent') setNotice('error', restored === 'separate'
-      ? '原请求未生效，消息保留在对话中。当前草稿和附件未改动。'
-      : '原请求未生效，已保留消息内容和附件。');
-    else if (result === 'failed-after-submit') setNotice('warn', '宿主已接收原请求，但执行失败。请核对会话记录，避免重复发送。');
-    else setNotice('good', '已确认原请求送达。');
-    renderAll();
-  } catch (err) {
-    if (active() && store.pendingRequests[key] === pending) setNotice('error', '查询回执失败。' + err.message);
-  }
 }
 
 async function handleCancel() {
@@ -1186,7 +1172,7 @@ async function handleQueueAction(key, action, itemId) {
 }
 
 const interactionReplies = createInteractionReplies({
-  store, transport, install: installSnapshot, render: renderAll, sync: syncActiveSession,
+  store, transport, install: installSnapshot, render: renderAll, sync: () => syncActiveSession({ quiet: true }),
 });
 
 function handleRespondInteraction(key, item, payload, triggerBtn) {
@@ -1598,6 +1584,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
 });
 
 const conversationView = createConversationView(conversationRoot, {
+  readback,
   onOpenModes: modePicker.open,
   onConnections: settingsActions.onConnections,
   onBackToList: () => workbench.showList(),
@@ -1726,7 +1713,6 @@ const conversationView = createConversationView(conversationRoot, {
       if (store.activeKey === key) setNotice('warn', err.code || '请重新检查会话');
     }
   },
-  onLookupPending: () => void handleLookupPending(),
   mediaReader,
   onPickFiles: () => pickFiles(store.activeKey),
   onToggleFileAttachment: toggleAttachment,
@@ -1856,6 +1842,7 @@ filePicker.addEventListener('change', (event) => {
 const recovery = createSessionRecovery({
   store, transport, applyCatalog: catalogPages.replace, activate: activateSession, render: renderAll, readLink,
   invalidate() {
+    readback.disconnect();
     liveRefresh.reset();
     catalogPages.invalidate();
     linkRevision++;
@@ -1894,6 +1881,9 @@ let stopped = false;
 function showShutdown() {
   if (stopped) return;
   stopped = true;
+  interactionReplies.retire();
+  readback.disconnect();
+  messageRecovery.disconnect();
   accepted.clear();
   events.close();
   recovery.disconnect();
