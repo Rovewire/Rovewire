@@ -119,10 +119,10 @@ function deviceList(container, connect) {
       const { id, name } = device;
       if (!id || id === localId || ids.has(id)) continue;
       ids.add(id);
-      const existing = rows.get(id);
-      if (existing?.device.name === name && existing?.device.platform === device.platform) continue;
+      const existing = rows.get(id)?.device;
+      if (existing && existing.name === name && existing.platform === device.platform) continue;
       const button = settingsButton('连接', () => {
-        if (rows.get(id)?.device === device) connect(device);
+        if (container.contains(button) && rows.get(id)?.device === device) connect(device);
       });
       button.classList.add('setting-control');
       button.setAttribute('aria-haspopup', 'dialog');
@@ -256,18 +256,28 @@ export function createPairingPage(callbacks) {
   const note = paired.row('relationship', '配对关系', '', unpair).querySelector('.setting-note');
 
   let peer, localId, instance, blocked, modal, timer, pending, serviceError, editor;
-  let active = false;
-  let flow, poll, inspecting;
+  let active, flow, poll, inspecting, syncing;
 
   function updateActions() {
     const searching = flow?.action === 'discover';
     const showing = flow?.action === 'invite';
-    discover.disabled = blocked || Boolean(peer) || showing;
-    invite.disabled = blocked || Boolean(peer) || searching;
+    const unavailable = blocked || Boolean(peer) || syncing;
+    discover.disabled = unavailable || showing;
+    invite.disabled = unavailable || searching;
     discover.setAttribute('aria-expanded', String(searching));
     invite.setAttribute('aria-expanded', String(showing));
     setText(discover, flow?.target ? '取消连接' : searching ? '停止查找' : '连接其他电脑');
     setText(invite, showing ? '隐藏配对信息' : '显示配对信息');
+  }
+
+  async function cancelInteraction() {
+    try {
+      await callbacks.onPairing({ action: 'cancel' });
+    } catch {
+      if (active && !document.hidden && !peer && !flow && !notice.textContent) {
+        notice.textContent = '未能确认配对已停止，请检查本机服务。';
+      }
+    }
   }
 
   function stop(cancel = true) {
@@ -275,20 +285,18 @@ export function createPairingPage(callbacks) {
     const previous = flow;
     clearInvitation();
     flow = null;
+    syncing = false;
     modal?.close();
     modal = null;
     progress.textContent = '';
     hostStatus.textContent = '';
     computers.replaceChildren();
     updateActions();
-    if (cancel && previous) {
-      // Cancellation is best effort when the page or the service goes away.
-      void callbacks.onPairing({ action: 'cancel' }).catch(() => {});
-    }
+    if (cancel && previous) void cancelInteraction();
   }
 
   function start(action) {
-    if (!active || document.hidden || blocked || peer) return;
+    if (!active || document.hidden || blocked || peer || syncing) return;
     if (flow) return stop();
     notice.textContent = '';
     flow = { action };
@@ -304,13 +312,15 @@ export function createPairingPage(callbacks) {
 
   function openCode(device) {
     const current = flow;
-    if (!current || current.target || modal?.dialog.open || !active || document.hidden) return;
+    if (current?.action !== 'discover' || current.target || modal?.dialog.open || !active || document.hidden) return;
+    notice.textContent = '';
     modal = codeDialog(device, code => {
       if (flow !== current || current.target || document.hidden) return;
       current.target = device;
       updateActions();
       computers.replaceChildren();
       progress.textContent = '正在连接 ' + device.name + '…';
+      discover.focus({ preventScroll: true });
       void request({ action: 'join', id: device.id, code });
     });
     modal.device = device;
@@ -442,8 +452,13 @@ export function createPairingPage(callbacks) {
     if (result?.error) return fail(result.error);
     if (result?.local?.id !== localId) return fail('invalid_identity');
     if (result.peer) {
+      // The command can finish before the workbench receives its status.
+      // Retire the secret now and keep both entry points closed until then.
+      const feedback = flow.action === 'invite' ? hostStatus : progress;
       stop(false);
-      progress.textContent = '配对已完成，正在同步连接状态…';
+      syncing = true;
+      updateActions();
+      feedback.textContent = '配对已完成，正在同步连接状态…';
       return;
     }
     if (flow.action === 'invite') showInvitation(result);
@@ -507,6 +522,7 @@ export function createPairingPage(callbacks) {
     if (!active || document.hidden || blocked || pending || !peer || modal?.dialog.open) return;
     if ((action === 'inspect' || action === 'grants') && peer.role !== 'host') return;
     const request = pending = action === 'grants' ? { action, workspaces } : { action };
+    if (action === 'inspect') inspecting = request;
     notice.textContent = '';
     closeEditor();
     try {
@@ -517,10 +533,9 @@ export function createPairingPage(callbacks) {
     } catch (error) {
       if (pending === request) notice.textContent = message(error);
     } finally {
-      if (pending === request) {
-        pending = null;
-        updateManagement();
-      }
+      if (inspecting === request) inspecting = null;
+      if (pending === request) pending = null;
+      if (active && peer) updateManagement();
     }
   }
 
@@ -548,10 +563,6 @@ export function createPairingPage(callbacks) {
     if (document.hidden) reset();
     else updateStatus();
   }
-  document.addEventListener('visibilitychange', visibilityChanged);
-  window.addEventListener('pagehide', () => reset());
-  window.addEventListener('pageshow', visibilityChanged);
-
   page.sync = store => {
     const lan = store.status?.lan;
     page.available = Boolean(lan?.local && typeof callbacks.onPairing === 'function');
@@ -564,11 +575,18 @@ export function createPairingPage(callbacks) {
     const offline = !store.sseConnected || store.status.ready === false || callbacks.connectionView?.sessionReady === false;
     if (localId !== lan.local.id || instance !== store.status.instance || peer?.id !== lan.peer?.id ||
         peer?.role !== lan.peer?.role || blocked !== offline) reset(!lan.peer);
-    if (editor && !sameGrants(lan.peer.workspaces, peer.workspaces.map(row => row.id))) {
+    if ((editor || pending?.action === 'inspect') && !sameGrants(lan.peer.workspaces, peer.workspaces.map(row => row.id))) {
+      pending = null;
       closeEditor();
       notice.textContent = '授权已变更，请重新打开「调整授权」。';
     }
-    active = true;
+    if (!active) {
+      active = new AbortController();
+      const options = { signal: active.signal };
+      document.addEventListener('visibilitychange', visibilityChanged, options);
+      window.addEventListener('pagehide', () => reset(), options);
+      window.addEventListener('pageshow', visibilityChanged, options);
+    }
     localId = lan.local.id;
     setText(local, '本机 · ' + lan.local.name + ' · ' + identity(lan.local));
     local.setAttribute('title', localId);
@@ -591,7 +609,8 @@ export function createPairingPage(callbacks) {
     updateStatus();
   };
   page.hide = () => {
-    active = false;
+    active?.abort();
+    active = null;
     reset();
   };
   return page;

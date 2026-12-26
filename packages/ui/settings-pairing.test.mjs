@@ -353,6 +353,11 @@ test('host confirmation follows the current pending device and only grants expli
   confirm.click();
   assert.deepEqual(calls.at(-1), { action: 'accept', id: remote.id, workspaces: ['b'] });
   await Promise.resolve();
+  render();
+  assert.equal(button('显示配对信息').disabled, true);
+  assert.equal(button('连接其他电脑').disabled, true);
+  assert.match(find('#settings-pairing').textContent, /正在同步连接状态/);
+  assert.equal(find('.pairing-credentials'), null);
   render(snapshot);
   assert.equal(find('.pairing-status').textContent, '已连接');
   assert.equal(find('#setting-pairing-workspaces .setting-note').textContent, '资料');
@@ -530,4 +535,49 @@ test('a delayed or mismatched grant inspection cannot edit another device', asyn
   await Promise.resolve();
   assert.equal(find('.pairing-choices'), null);
   assert.match(find('[role="alert"]').textContent, /重新选择/);
+});
+
+test('a grant refresh invalidates an outstanding editor request before it can expose obsolete choices', async t => {
+  const old = Promise.withResolvers();
+  const host = { ...peer, role: 'host' };
+  const { button, render, find } = setup(t, { peer: host }, () => old.promise);
+  button('调整授权').click();
+  render({ peer: { ...host, workspaces: [] } });
+  old.resolve({ local, peer: host, workspaces });
+  await old.promise;
+  assert.equal(find('.pairing-choices'), null);
+  assert.match(find('[role="alert"]').textContent, /授权已变更/);
+  assert.equal(button('调整授权').disabled, false);
+});
+
+test('an incomplete QR matrix never exposes the accompanying code or raw service error', async t => {
+  const { button, find, calls } = setup(t, {}, async () =>
+    ({ local, invite: { ...invitation(), qr: ['100', '01', '001'] } }));
+  button('显示配对信息').click();
+  await Promise.resolve();
+  assert.equal(find('.pairing-code'), null);
+  assert.equal(find('.pairing-qr'), null);
+  assert.match(find('[role="alert"]').textContent, /重新显示/);
+  assert.deepEqual(calls, [{ action: 'invite' }, { action: 'cancel' }]);
+});
+
+test('a hidden page scrubs a live code dialog and never reconnects an old row after discovery restarts', async t => {
+  const { button, doc, find, calls } = setup(t, {}, async () => ({ local, discovered: [remote] }));
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  const row = button('连接');
+  row.click();
+  const input = find('.pairing-input');
+  typeCode(input, code);
+  doc.hidden = true;
+  doc.dispatchEvent({ type: 'visibilitychange' });
+  assert.equal(input.value, '');
+  assert.equal(find('dialog'), null);
+  doc.hidden = false;
+  doc.dispatchEvent({ type: 'visibilitychange' });
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  row.click();
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(calls.map(c => c.action), ['discover', 'cancel', 'discover']);
 });
