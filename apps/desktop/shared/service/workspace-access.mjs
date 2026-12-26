@@ -1,8 +1,21 @@
 import { isAbsolute, relative, sep } from 'node:path';
-import { directory, directoryIdentity } from './workspaces.mjs';
+import { directory } from './workspaces.mjs';
 import { readWorkspaceFiles } from './workspace-files.mjs';
 
 const denied = () => Object.assign(Error('Workspace unavailable'), { code: 'grant_denied' });
+
+// directory() checks the complete grant before and after each read. Also
+// match the handle we actually opened to that pin before accessing children.
+// A WSL pin may use the case-sensitive Linux path instead of a birth time
+// synthesized by Windows. Neither form may change the volume or file ID.
+function matchesOpenedRoot({ path, identity }, stat) {
+  const wsl = path.match(/^\\\\wsl\.localhost\\([^\\]+)\\/i);
+  const volume = wsl?.[1].toLowerCase() ?? '';
+  const matches = stamp => identity === JSON.stringify([volume, String(stat.dev), String(stat.ino), stamp]);
+  if (!stat.ino || stat.dev == null) return false;
+  if (matches(String(stat.birthtimeNs))) return true;
+  return wsl && matches('/' + path.slice(wsl[0].length).replaceAll('\\', '/'));
+}
 
 // Only the local service resolves a binding into a root. No path supplied by
 // a tab, a transcript, or an Agent can be used as a mount point.
@@ -64,7 +77,7 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
     if (!pin) throw denied();
     const verify = openedRoot => {
       signal.throwIfAborted();
-      if (openedRoot && directoryIdentity(pin.path, openedRoot) !== pin.identity) throw denied();
+      if (openedRoot && !matchesOpenedRoot(pin, openedRoot)) throw denied();
       if (client.key !== key || client !== hub.clients.get(clientId) || session !== hub.sessions.get(key) ||
           session.target?.binding_id !== key || session.target.session_id !== sessionId || !session.state ||
           !['read', 'continue'].includes(session.mode) || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||

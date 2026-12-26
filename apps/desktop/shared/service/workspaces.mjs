@@ -132,10 +132,6 @@ export function directory(input) {
      /(?:^|\/)\.(?:codex|claude|dsh|pi|gemini|antigravity)(?:\/|$)/i.test(tail))throw invalid();
   const st=statSync(path,{bigint:true});
   if(!st.isDirectory()||!st.ino)throw invalid();
-  return {path,identity:directoryIdentity(path,st)};
-}
-
-export function directoryIdentity(path,st) {
   const distro=path.match(/^\\\\wsl\.localhost\\([^\\]+)/i)?.[1]?.toLowerCase()??'';
-  return JSON.stringify([distro,String(st.dev),String(st.ino),String(st.birthtimeNs)]);
+  return {path,identity:JSON.stringify([distro,String(st.dev),String(st.ino),String(st.birthtimeNs)])};
 }

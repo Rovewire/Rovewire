@@ -77,6 +77,28 @@ test('the opened directory must match the pin even if separate path checks still
   await assert.rejects(f.request(), denied);
   f.actual.identity = f.manager.directories[0].identity = JSON.stringify(['', '1', '2', '3']);
   assert.deepEqual(await f.request(), { entries: [] });
+  for (const identity of [['', '1', '4', '3'], ['', '1', '2', '5'], ['', '0', '2', '3']]) {
+    f.actual.identity = f.manager.directories[0].identity = JSON.stringify(identity);
+    await assert.rejects(f.request(), denied);
+  }
+});
+
+test('a WSL file ID stays bound to its distribution and exact workspace path', async () => {
+  const f = fixture({ managed: true, root: '\\\\wsl.localhost\\Ubuntu\\home\\Example', read: ({ verify }) => {
+    verify({ dev: 0n, ino: 2n, birthtimeNs: 3n });
+    return { entries: [] };
+  } });
+  function setPin(volume, stamp) {
+    f.actual.identity = f.manager.directories[0].identity = JSON.stringify([volume, '0', '2', stamp]);
+  }
+  setPin('ubuntu', '3');
+  assert.deepEqual(await f.request(), { entries: [] });
+  setPin('ubuntu', '/home/Example');
+  assert.deepEqual(await f.request(), { entries: [] });
+  setPin('ubuntu', '/home/example');
+  await assert.rejects(f.request(), denied);
+  setPin('alternate', '/home/Example');
+  await assert.rejects(f.request(), denied);
 });
 
 test('unapplied, offline and revoking workspace grants never enable the browser', async () => {

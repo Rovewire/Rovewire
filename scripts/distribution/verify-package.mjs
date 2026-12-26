@@ -25,8 +25,7 @@ async function reference(dir, integration) {
   const files = new Map();
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','history-window','hosts','layout','main',
-    'paths','service','session-hub','wait-for','web-assets','workspace-access','workspace-files',
-    'workspaces']) add('service/'+name+'.mjs');
+    'paths','service','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{
     const pem=readFileSync(file,'utf8');
@@ -40,6 +39,8 @@ async function reference(dir, integration) {
   assert.ok(code.includes('const trusted = [];'));
   files.set(module,Buffer.from(code.replace('const trusted = [];','const trusted = '+JSON.stringify(keys)+';')));
   for (const [route] of webAssets()) if (route !== '/') add('web'+route);
+  add('service/workspace-access.mjs');
+  add('service/workspace-files.mjs');
   add('service/integration.json');
   add('service/common/package.json');
   for (const name of readdirSync(join(dir,'service/common/dist')).sort()) {
