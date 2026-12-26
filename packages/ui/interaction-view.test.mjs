@@ -366,6 +366,36 @@ test('the visible supplementary editor selects itself and never discards other c
   assert.deepEqual(answers[1][2], { answers: [{ id: 'parts', selected_ids: ['a', 'b'] }] });
 });
 
+test('canceling IME preedit leaves the current radio choice and any retained draft alone', t => {
+  const item = request('question', '', { questions: [question(false)] });
+  const { session, store, callbacks, answers } = scenario(t, [item]);
+  const view = createInteractionView(callbacks);
+  view.update(session, store);
+  const [a, , other] = view.element.querySelectorAll('.answer-mark input');
+  const editor = view.element.querySelector('textarea');
+  const submit = view.element.querySelector('.answer-submit');
+  for (const original of ['', '原来的回答']) {
+    edit(editor, original);
+    choose(a);
+    editor.focus();
+    editor.dispatchEvent({ type: 'compositionstart' });
+    editor.value = 'jian';
+    editor.dispatchEvent({ type: 'input', isComposing: true });
+    assert.deepEqual([a.checked, other.checked], [true, false]);
+    editor.value = original;
+    editor.dispatchEvent({ type: 'compositionend', data: '' });
+    editor.dispatchEvent({ type: 'input' });
+    assert.deepEqual([a.checked, other.checked, submit.disabled], [true, false, false]);
+  }
+  editor.dispatchEvent({ type: 'compositionstart' });
+  editor.value = '简洁';
+  editor.dispatchEvent({ type: 'compositionend', data: '简洁' });
+  assert.deepEqual([a.checked, other.checked], [false, true]);
+  assert.equal(answers.length, 0);
+  submit.click();
+  assert.deepEqual(answers[0][2], { answers: [{ id: 'parts', selected_ids: [], custom: '简洁' }] });
+});
+
 test('only a deliberate last step sends all answers, including a typed alternative to one choice', t => {
   const item = request('request_user_input', '', {
     questions: [question(false), { ...question(false, []), id: 'name', text: '名称' }],
@@ -466,6 +496,45 @@ test('in-flight and failed replies have independent accessible feedback outside 
   assert.doesNotMatch(view.element.textContent, /回执|同步|查收|重新作答/);
 });
 
+test('a keyboard reply hands focus to feedback and the next request without activating an editor', t => {
+  const first = request('input', '第一项');
+  const second = request('editor', '第二项');
+  const { root, session, store, callbacks } = scenario(t, [first, second]);
+  const pending = new Map();
+  const key = interactionKey(session, first);
+  const view = createInteractionView({ ...callbacks, interactionReplies: { pending: () => pending } });
+  root.append(view.element);
+  const draft = document.createElement('textarea');
+  root.append(draft);
+  view.update(session, store);
+  const submit = root.querySelector('.answer-submit');
+  const status = root.querySelector('.answer-status');
+  edit(root.querySelector('.interaction-input'), '答案');
+  submit.focus();
+  pending.set(key, { busy: true });
+  view.update(session, store);
+  assert.equal(document.activeElement, status);
+  pending.set(key, { busy: false, text: '回答没有生效。' });
+  view.update(session, store);
+  assert.equal(document.activeElement, root.querySelector('.interaction-card'));
+  submit.focus();
+  pending.set(key, { busy: true });
+  view.update(session, store);
+  draft.focus();
+  pending.clear();
+  view.update(session, store);
+  assert.equal(document.activeElement, draft);
+  submit.focus();
+  pending.set(key, { busy: true });
+  view.update(session, store);
+  pending.clear();
+  session.pending = [second];
+  session.summary.count = 1;
+  view.update(session, store);
+  assert.equal(document.activeElement, root.querySelector('.interaction-card'));
+  assert.equal(document.activeElement.dataset.interactionId, 'editor');
+});
+
 test('permissions show actual paths, require a checked grant, and never expand the scope implicitly', t => {
   const item = request('permissions', '', { scope: 'turn', available_decisions: ['allow_once', 'allow_session', 'decline'],
     permissions: [
@@ -507,8 +576,14 @@ test('a rule is distinct from a one-time allowance and never drops a network den
   assert.match(view.element.textContent, /阻止规则.*example\.test/);
   const submit = view.element.querySelector('.answer-submit');
   assert.equal(submit.disabled, true);
-  choose(view.element.querySelector('input'));
+  const scope = view.element.querySelector('input');
+  assert.equal(scope.getAttribute('type'), 'checkbox');
+  choose(scope);
+  assert.equal(submit.disabled, false);
+  choose(scope, false);
+  assert.equal(submit.disabled, true);
   assert.equal(answers.length, 0);
+  choose(scope);
   submit.click();
   assert.deepEqual(answers[0][2], { decision: 'allow_rule', rule_id: 'block' });
 });

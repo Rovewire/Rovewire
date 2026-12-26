@@ -29,7 +29,7 @@ export function optionGroup({ options = [], label, multiple = false, custom = fa
   const group = 'rw-option-' + ++nextGroup;
   const element = el('div', { class: 'answer-options', role: multiple ? 'group' : 'radiogroup', 'aria-label': label });
   const entries = [];
-  let field, other;
+  let field, other, composing = false;
   function select(input) {
     if (!multiple && input.checked) {
       for (const entry of entries) if (entry.input !== input) entry.input.checked = false;
@@ -47,11 +47,26 @@ export function optionGroup({ options = [], label, multiple = false, custom = fa
   }
   if (custom) {
     const prompt = !entries.length ? '输入回答' : multiple ? '补充说明' : '输入其他答案';
-    field = textAnswer(entries.length ? prompt : label, prompt, () => {
-      if (other) {
+    // A canceled IME composition must not replace a radio selection.
+    // Browsers can send the committed input before or after compositionend.
+    let lastValue = '';
+    function commit() {
+      if (other && field.value !== lastValue) {
+        lastValue = field.value;
         other.checked = Boolean(field.value.trim());
         select(other);
       } else change();
+    }
+    field = textAnswer(entries.length ? prompt : label, prompt, event => {
+      if (!composing && !event.isComposing) commit();
+    });
+    field.addEventListener('compositionstart', () => {
+      composing = true;
+      change();
+    });
+    field.addEventListener('compositionend', () => {
+      composing = false;
+      commit();
     });
     if (entries.length) {
       const { mark, input } = optionMark(group, multiple, '', prompt, () => {
@@ -87,6 +102,7 @@ export function optionGroup({ options = [], label, multiple = false, custom = fa
     return entries.filter(entry => entry.input.checked).map(entry => entry.option.id);
   }
   function answer() {
+    if (composing) return;
     const text = other && !other.checked ? '' : field?.value ?? '';
     const ids = selected();
     if (!multiple && other?.checked && !text.trim()) return;

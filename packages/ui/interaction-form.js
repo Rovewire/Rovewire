@@ -152,7 +152,8 @@ function approval(item, form) {
     }
   }
   const choose = choices.length > 1 || choices[0]?.rule;
-  const picker = choose && optionGroup({ label: '授权范围', options: choices, multiple: false }, ready);
+  // A lone rule needs explicit opt-in and must remain reversible.
+  const picker = choose && optionGroup({ label: '授权范围', options: choices, multiple: choices.length === 1 }, ready);
   if (picker && choices[0]?.decision === 'allow_once') picker.element.querySelector('input').checked = true;
   const button = choices.length && form.primary('', target => {
     const choice = selection();

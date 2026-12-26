@@ -218,7 +218,13 @@ export function createInteractionView(callbacks, changeMode = () => {}) {
     readOnly = session.mode === 'read';
     const title = readOnly ? '收起' : hasDraft ? '继续草稿' : '写消息';
     if (write.textContent !== title) write.replaceChildren(title, chevronIcon(14, 'is-open'));
+    // Only follow focus that would be lost to a disabled or replaced form.
+    // Never move it out of a draft or open an input method on refresh.
+    const active = document.activeElement;
+    const retainFocus = !firstVisit && expanded && (current !== record || current.form.node.inert !== record.busy) &&
+      (active === status || current.form.node.contains(active));
     display(record);
+    if (retainFocus) focus();
     if (opening) reveal(sheet, 'translateY(5px)', true);
     return button;
   }
