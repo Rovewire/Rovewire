@@ -195,6 +195,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
     selectPermission(sessionKey, { id, requestId, confirm = true }) {
       return post(`/api/sessions/${encodeURIComponent(sessionKey)}/permissions`, {
         action: 'select',
+        scope: 'session',
         id,
         requestId,
         confirm,

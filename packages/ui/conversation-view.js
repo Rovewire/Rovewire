@@ -50,7 +50,7 @@ function settingsNotice(session, store) {
   // Keep only changes the person needs to know about.
   const notice = session.notice === '待下次发送生效' ? '设置将在下次发送时生效'
     : session.notice === '已交回，未生效设置已作废' ? '已交回会话，下次发送的设置已取消'
-    : session.notice === '会话已推进，待应用设置已结束，请核对实际设置' ? '' : session.notice;
+    : '';
   if (!model && !presetId && !modeId) return notice;
   const target = model && resolveModelDisplay({ model }, store.modelCatalog.get(session.key));
   const presets = store.permissionsCatalog.get(session.key)?.data?.items || session.permissions?.items;

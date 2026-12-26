@@ -21,6 +21,7 @@ import { createComposerCandidates } from '../../packages/ui/composer-candidates.
 import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
 import { createSessionControls } from '../../packages/ui/session-controls.js';
+import { createSessionSettings } from '../../packages/ui/session-settings.js';
 import { createSessionReadback } from '../../packages/ui/session-readback.js';
 import { createBackgroundTasks } from '../../packages/ui/background-tasks.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
@@ -30,8 +31,8 @@ import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
 import {
   addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
-  hasUserEcho, hostLabel, launchTarget, modelPickerState, nextTurnSettings,
-  reconcileCancelNotice, resolveWorkspaceGroupKey, sameModel, workspaceChoices,
+  hasUserEcho, hostLabel, launchTarget,
+  reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
@@ -363,6 +364,7 @@ function clearChanges(key) {
 function retireSession(key) {
   interactionReplies.retire(key);
   sessionControls.retire(key);
+  sessionSettings.retire(key);
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
   const outgoing = store.outgoing.get(key);
   if (outgoing?.acceptedScope || outgoing?.unsent) store.outgoing.delete(key);
@@ -524,6 +526,7 @@ function activateSession(session, view = 'conversation', push = false, tab) {
 async function selectSession(host, action, request, tab) {
   if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   recovery.select();
+  sessionSettings.retire();
   const gen = ++store.selectionGen;
   store.selectingSession = true;
   workbench.resetPanels();
@@ -1198,139 +1201,10 @@ function cancelModelConfirmation() {
   if (choice) focusModelChoice(choice.model, choice.effort);
 }
 
-const changingModels = new Set();
-async function confirmSelectModel({ sessionKey: key, model, scopeEffect, effort, current, expected }) {
-  if (changingModels.has(key) || store.activeKey !== key) return;
-  closeAllPopovers();
-  if (current && !effort) return;
-  const session = store.sessions.get(key);
-  if (!session || !store.bindingReady || store.selectingSession) return;
-  const generation = store.selectionGen;
-  const catalog = store.modelCatalog.get(key);
-  const picker = modelPickerState(session, catalog?.models);
-  if (!sameScope(expected, session) || expected.head !== session.head || session.scopeEffect !== scopeEffect ||
-      !picker.available.includes(model) || model.available === false || current !== (picker.current === model) ||
-      (!current && !picker.canSwitch) || (effort && (!picker.offersLevels(model) || !model.efforts.includes(effort)))) {
-    setNotice('warn', '当前会话无法调整此设置，请同步后再查看。');
-    return;
-  }
-  const notify = (kind, text) => {
-    if (store.activeKey === key) setNotice(kind, text);
-  };
-  changingModels.add(key);
-  let switched = false;
-  let deferred = false;
-  try {
-    if (!current) {
-      const res = await transport.selectModel(key, {
-        model: { provider: model.provider_id || model.provider, model_id: model.model_id },
-        scope: scopeEffect, requestId: crypto.randomUUID(), confirm: true,
-      });
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (res.snapshot) installSnapshot(res.snapshot);
-      if (!res.snapshot) await syncActiveSession();
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      const confirmed = store.sessions.get(key);
-      const pending = nextTurnSettings(confirmed);
-      if (res.result?.receipt?.state === 'accepted') {
-        // Older services only acknowledge the request. A chained write
-        // requires the acknowledged target on the same binding and head.
-        if (!sameModel(pending.model, model) || confirmed.head !== session.head ||
-            !sameScope(session, confirmed) || (res.snapshot && res.snapshot.generation < confirmed.generation)) {
-          notify('info', effort ? '模型请求已受理，请核对生效模型后再选思考等级。' : '模型请求已受理，请核对生效模型。');
-          return;
-        }
-        deferred = true;
-      } else if (!sameModel(confirmed?.model, model)) {
-        notify('warn', '模型切换结果待确认，请同步会话查看。');
-        return;
-      } else {
-        switched = true;
-      }
-    }
-    if (effort) {
-      const target = store.sessions.get(key);
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      const latest = target && modelPickerState(target, store.modelCatalog.get(key)?.models);
-      if (!latest || !sameScope(session, target) || target.head !== session.head ||
-          !sameModel(latest.current, model) || !latest.offersLevels(latest.current) || !latest.current.efforts.includes(effort)) {
-        notify('warn', '当前未能确认目标模型或调档权限，思考等级未更改。');
-        return;
-      }
-      const res = await transport.control(key, 'reasoning', {
-        action: 'select', model: { provider: model.provider_id || model.provider, model_id: model.model_id },
-        confirm: true, effort,
-      });
-      if (store.activeKey !== key || generation !== store.selectionGen || !store.bindingReady) return;
-      if (res.snapshot) installSnapshot(res.snapshot);
-      const selected = store.sessions.get(key);
-      const pending = nextTurnSettings(selected);
-      if (res.result?.receipt?.state === 'accepted' && !(sameModel(pending.model, model) && pending.effort === effort)) {
-        notify('info', '思考等级请求已受理，请核对实际设置。');
-        return;
-      }
-    }
-    notify(null, '');
-  } catch (err) {
-    const action = deferred ? '下次发送的模型已选定，思考等级设置'
-      : switched ? '模型已切换，思考等级设置' : current ? '思考等级设置' : '模型切换';
-    if (!err.code || ['http_error', 'outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      notify('warn', action + '结果待确认，请同步会话查看。');
-    } else {
-      notify('error', action + '失败，' + err.message);
-    }
-  } finally {
-    changingModels.delete(key);
-    if (store.activeKey === key) renderAll();
-  }
-}
-
-const changingPermissions = new Set();
-async function handleSelectPermission(key, permItem) {
-  const generation = store.selectionGen;
-  const current = () => store.bindingReady && store.activeKey === key && store.selectionGen === generation;
-  if (!current() || store.selectingSession || changingPermissions.has(key)) return;
-  const ses = store.sessions.get(key);
-  const perm = store.permissionsCatalog.get(key)?.data || ses?.permissions;
-  if (!ses || ses.running || ses.mode === 'read' || perm?.live !== true || permItem.selectable !== true ||
-      ses.capabilities?.operations?.['permission.select']?.enabled === false) {
-    setNotice('warn', '当前权限预设不可在线切换');
-    return;
-  }
-  store.permissionsPopoverOpen = false;
-  changingPermissions.add(key);
-  setNotice('info', `正在切换权限预设为 ${permItem.label || permItem.id}…`);
-  try {
-    const res = await transport.selectPermission(key, {
-      id: permItem.id,
-      requestId: crypto.randomUUID(),
-      confirm: true,
-    });
-    if (!current()) return;
-    if (res.snapshot) {
-      installSnapshot(res.snapshot);
-      if (res.snapshot.permissions && store.sessions.get(key) === res.snapshot) {
-        store.permissionsCatalog.set(key, {
-          loaded: true,
-          loading: false,
-          data: res.snapshot.permissions,
-          error: '',
-        });
-      }
-    }
-    if (res.result?.receipt?.state === 'accepted') {
-      if (nextTurnSettings(store.sessions.get(key)).presetId === permItem.id) setNotice(null, '');
-      else setNotice('info', '权限设置已受理，请核对实际权限。');
-    } else if (store.sessions.get(key)?.permissions?.current === permItem.id) {
-      setNotice('good', `当前会话权限已切换为 ${permItem.label || permItem.id}`);
-    } else setNotice('warn', '权限变更尚未确认，请同步会话查看。');
-    renderAll();
-  } catch (err) {
-    if (current()) setNotice('error', `切换权限预设失败（${err.code || '请求异常'}）：${err.message}`);
-  } finally {
-    changingPermissions.delete(key);
-  }
-}
+const sessionSettings = createSessionSettings({
+  store, transport, install: installSnapshot, render: renderAll, notify: setNotice, closeMenus: closeAllPopovers,
+});
+const { confirmSelectModel, handleSelectPermission } = sessionSettings;
 
 function pickTriggerItem(item) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
@@ -1823,6 +1697,7 @@ const recovery = createSessionRecovery({
   invalidate() {
     readback.disconnect();
     sessionControls.retire();
+    sessionSettings.retire();
     backgroundTasks.disconnect();
     liveRefresh.reset();
     catalogPages.invalidate();
@@ -1864,6 +1739,7 @@ function showShutdown() {
   stopped = true;
   interactionReplies.retire();
   sessionControls.retire();
+  sessionSettings.retire();
   backgroundTasks.disconnect();
   readback.disconnect();
   messageRecovery.disconnect();
