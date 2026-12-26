@@ -399,7 +399,7 @@ export function createSidebarView(rootEl, callbacks) {
     return device.remote && el('span', { class: 'dir-device', text: '· ' + device.name });
   }
 
-  function renderFilter(store, hostEntries, counts) {
+  function renderFilter(store, hostEntries, counts, peerChanged) {
     filterButton.classList.toggle('is-accent', store.statusFilter !== 'all' || Boolean(store.hostFilter || deviceFilter));
     filterButton.setAttribute('aria-expanded', String(store.filterPopoverOpen));
     const previous = filterWrap.querySelector('.filter-popover');
@@ -450,13 +450,22 @@ export function createSidebarView(rootEl, callbacks) {
       filterButton.setAttribute('aria-controls', panel.id);
       return;
     }
-    const focus = [...previous.querySelectorAll('button')].indexOf(document.activeElement);
+    // Devices and Agents can appear or disappear while the menu is open.
+    const focused = previous.contains(document.activeElement) && document.activeElement;
     const scroll = previous.scrollTop;
-    const inner = [...previous.querySelectorAll('.filter-options')].map(list => list.scrollTop);
+    const sectionName = list => list.parentElement.getAttribute('aria-label');
+    const inner = new Map([...previous.querySelectorAll('.filter-options')].map(list => [sectionName(list), list.scrollTop]));
     previous.replaceWith(panel);
     panel.scrollTop = scroll;
-    panel.querySelectorAll('.filter-options').forEach((list, i) => { list.scrollTop = inner[i] || 0; });
-    if (focus >= 0) (panel.querySelectorAll('button')[focus] || filterButton).focus({ preventScroll: true });
+    const lists = panel.querySelectorAll('.filter-options');
+    lists.forEach(list => { list.scrollTop = inner.get(sectionName(list)) || 0; });
+    if (focused) {
+      const key = ['filter', 'deviceFilter', 'grouping', 'hostFilter'].find(name => focused.dataset[name] !== undefined);
+      const replaced = peerChanged && focused.dataset.deviceFilter === 'peer';
+      const next = !replaced && [...panel.querySelectorAll('button')].find(button =>
+        key ? button.dataset[key] === focused.dataset[key] : button.id === focused.id);
+      (next || filterButton).focus({ preventScroll: lists.length === inner.size });
+    }
   }
 
   function positionActions() {
@@ -870,15 +879,17 @@ export function createSidebarView(rootEl, callbacks) {
       const text = refresh ? '重试加载 ' + label + ' 会话'
         : state === 'error' ? '加载失败，重试 ' + label
         : state === 'loading' ? '正在加载 ' + label + ' 会话…' : '加载更多 ' + label + ' 会话';
+      const device = peerId && sessionDevice({ host, deviceId: info?.deviceId }, store.status);
+      const source = device && (device.remote ? '远端 · ' + device.name : '本机');
       buttons.push(el('button', {
-        class: 'btn-ghost sidebar-more-btn', type: 'button', text, dataset: { pageHost: host },
-        'aria-disabled': String(disabled),
+        class: 'btn-ghost sidebar-more-btn', type: 'button', dataset: { pageHost: host },
+        'aria-label': source && text + ' · ' + source, 'aria-disabled': String(disabled),
         onclick: () => {
           if (disabled) return;
           if (refresh) callbacks.onRefresh?.();
           else callbacks.onLoadMore?.(host, info.next);
         },
-      }));
+      }, text, source && el('span', { class: 'sidebar-page-device', text: source, title: source })));
     }
     target.replaceChildren(...buttons);
     if (focused) {
@@ -1012,8 +1023,12 @@ export function createSidebarView(rootEl, callbacks) {
     currentStore = store;
     const mode = view === 'recent' ? view : getSidebarGrouping();
     const peer = store.status?.lan?.peer?.role === 'controller' ? store.status.lan.peer : null;
-    if (peerId !== peer?.id) deviceFilter = '';
-    peerId = peer?.id;
+    const peerChanged = peerId !== peer?.id;
+    if (peerChanged) {
+      if (peerId && isRemoteHost(store.hostFilter)) store.hostFilter = '';
+      deviceFilter = '';
+      peerId = peer?.id;
+    }
     const hostEntries = getHostEntries(store.status, store.catalog);
     hosts = new Map(hostEntries.map(host => [host.host, host]));
     const projection = project(store, mode, null, deviceFilter, hostEntries);
@@ -1046,7 +1061,7 @@ export function createSidebarView(rootEl, callbacks) {
     ]);
     if (controlsVersion !== controls) {
       controlsVersion = controls;
-      renderFilter(store, hostEntries, counts);
+      renderFilter(store, hostEntries, counts, peerChanged);
       renderActivity(store, counts);
     }
     if (groups !== visibleGroups || previousNotice !== store.notice || previousNarrowView !== store.narrowView ||

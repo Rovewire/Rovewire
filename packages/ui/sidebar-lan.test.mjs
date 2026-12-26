@@ -199,6 +199,117 @@ test('the device picker scopes status counts, search, pagination and a conflicti
   assert.equal(find('.active-host-filter'), null);
 });
 
+test('removing or replacing a peer clears its Agent filter in both views but going offline keeps it', t => {
+  const store = pairedStore();
+  store.filterPopoverOpen = true;
+  const { root, find, render } = mountSidebar(t, store);
+  find('[data-device-filter="peer"]').click();
+  store.filterPopoverOpen = true;
+  render();
+  find(`[data-host-filter="${peerHost}"]`).click();
+  find('[data-sidebar-view="recent"]').click();
+  store.status.lan.peer.state = 'retrying';
+  render();
+  assert.equal(store.hostFilter, peerHost);
+  assert.equal(root.querySelectorAll('.active-host-filter').length, 2);
+
+  const peer = store.status.lan.peer;
+  delete store.status.lan.peer;
+  delete store.status.agents[peerHost];
+  store.catalog.sessions = store.catalog.sessions.filter(row => !row.deviceId);
+  store.catalog.workspaces = store.catalog.workspaces.filter(row => !row.deviceId);
+  render();
+  assert.equal(store.hostFilter, '');
+  assert.equal(find('.active-host-filter'), null);
+  for (const view of ['recent', 'workspace']) {
+    find(`[data-sidebar-view="${view}"]`).click();
+    assert.equal(root.querySelectorAll('.session-row[data-host="pi"]').length, 2);
+  }
+
+  store.hostFilter = 'pi';
+  store.status.lan.peer = peer;
+  render();
+  assert.equal(store.hostFilter, 'pi');
+  store.hostFilter = peerHost;
+  store.status.lan.peer = { ...peer, id: 'another' };
+  render();
+  assert.equal(store.hostFilter, '');
+  store.hostFilter = 'pi';
+  delete store.status.lan.peer;
+  render();
+  assert.equal(store.hostFilter, 'pi');
+});
+
+test('filter focus and scrolling follow the same option and section as devices appear or disappear', t => {
+  const store = pairedStore();
+  store.filterPopoverOpen = true;
+  const { doc, find, render } = mountSidebar(t, store);
+  const peer = store.status.lan.peer;
+  find('[data-device-filter="peer"]').focus();
+  delete store.status.lan.peer;
+  render();
+  assert.equal(doc.activeElement.id, 'sidebar-filter-btn');
+
+  const local = () => find('[data-host-filter="pi"]');
+  local().focus();
+  local().closest('.filter-options').scrollTop = 46;
+  store.status.lan.peer = peer;
+  render();
+  assert.ok(doc.activeElement === local());
+  assert.equal(local().closest('.filter-options').scrollTop, 46);
+  assert.equal(find('[data-grouping]').closest('.filter-options').scrollTop, 0);
+
+  find('[data-host-filter=""]').focus();
+  delete store.status.lan.peer;
+  render();
+  assert.ok(doc.activeElement === find('[data-host-filter=""]'));
+  find('#refresh-catalog-btn').focus();
+  store.status.lan.peer = peer;
+  render();
+  assert.equal(doc.activeElement.id, 'refresh-catalog-btn');
+  find('[data-device-filter="peer"]').focus();
+  store.status.lan.peer = { ...peer, id: 'replacement' };
+  render();
+  assert.equal(doc.activeElement.id, 'sidebar-filter-btn');
+});
+
+test('paging, loading and retry identify the device for same-name Agents in both views and search', t => {
+  const store = pairedStore();
+  store.catalog.hosts = { pi: { hasMore: true, next: 'local' }, [peerHost]: { hasMore: true, next: 'remote' } };
+  const requests = [];
+  const { root, dialog, find, render } = mountSidebar(t, store, {
+    onLoadMore: (...args) => requests.push(args),
+    onRefresh: () => requests.push('refresh'),
+  });
+  const page = (area, host) => area.querySelector(`[data-page-host="${host}"]`);
+  for (const view of ['workspace', 'recent']) {
+    find(`[data-sidebar-view="${view}"]`).click();
+    assert.match(page(root, 'pi').textContent, /本机/);
+    assert.match(page(root, peerHost).textContent, /书房电脑/);
+  }
+  page(root, 'pi').click();
+  find('#search-btn').click();
+  page(dialog, peerHost).click();
+  store.catalogPages = new Map([[peerHost, 'loading']]);
+  render();
+  assert.match(page(dialog, peerHost).textContent, /正在加载.*书房电脑/);
+  page(dialog, peerHost).click();
+  store.catalogPages.set(peerHost, 'error');
+  store.catalog.hosts.pi.state = 'error';
+  store.status.lan.peer.name = '工作室' + '长名称'.repeat(20);
+  render();
+  for (const area of [root, dialog]) {
+    assert.match(page(area, 'pi').textContent, /重试加载.*本机/);
+    const retry = page(area, peerHost);
+    assert.match(retry.textContent, /重试.*工作室/);
+    assert.ok(retry.getAttribute('aria-label').includes(store.status.lan.peer.name));
+    assert.doesNotMatch(retry.textContent, /lan-|remote/);
+  }
+  page(dialog, 'pi').click();
+  page(dialog, peerHost).click();
+  assert.deepEqual(requests, [['pi', 'local'], [peerHost, 'remote'], 'refresh', [peerHost, 'remote']]);
+});
+
 test('a peer going offline revokes live actions in place and permits only available cached sessions', t => {
   const store = pairedStore();
   store.catalog.sessions[1].lastActivity = 60;

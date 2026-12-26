@@ -184,7 +184,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .dir-icon:has(.rw-chevron) > :first-child { opacity: 0; }
 .dir-group-count { margin-inline-start: auto; min-width: 21px; text-align: end; font-weight: 400; }
 .dir-group-name, .dir-device, .session-row-title, .session-location, .active-host-filter > span, .sidebar-status, .search-folder span,
-.session-readonly-tag, .search-host {
+.session-readonly-tag, .search-host, .sidebar-page-device {
   min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -322,8 +322,18 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
   .dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { opacity: 0; }
 }
-.sidebar-more-wrap { display: grid; gap: 4px; }
-.sidebar-more-btn { font-size: var(--ui-caption); }
+.sidebar-more-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.sidebar-more-btn {
+  flex-wrap: wrap;
+  gap: 0 6px;
+  height: auto;
+  min-height: 34px;
+  padding-block: 4px;
+  font-size: var(--ui-caption);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sidebar-page-device { max-width: 100%; color: var(--text-muted); }
 
 /* Popovers share the global surface tokens and focus treatment. */
 .filter-popover {
