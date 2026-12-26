@@ -131,7 +131,10 @@ over the conversation. When no provider is available the panel closes.
    whenever replacing the instance, binding, workspace or grant must retire
    all tabs. Discovery runs during rendering. Keep it free of network reads.
 2. Return a tab label, optional title and icon from `describe(resource)`.
-   Use a stable resource key and reserve `null` for a picker. From
+   Use a stable resource key and reserve `null` for a picker. Provide
+   `tabDetails(resources)` to distinguish resources that share a label.
+   Return short hints in the same order, using only the open resource keys.
+   The tab strip drops these hints when just one matching tab remains. From
    `create(scope, { open, invalidate })` return a view with an `element`,
    `select(resource, state)` and `destroy()`. Call `open(resource)` to reuse
    or create a tab. Call `invalidate()` on loss of access. To offer a fresh

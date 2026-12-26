@@ -179,6 +179,46 @@ test('a narrow file picker defers preview reads and restores the same reading po
   assert.equal(reads, 2);
 });
 
+test('equal file names show just enough of the parent path and shorten again on close', t => {
+  const { root, doc } = useFakeDom(t);
+  const { store } = ready();
+  const selected = [];
+  let open;
+  const tool = {
+    ...workspaceFilesProvider({ sessionReady: true }),
+    create(scope, api) {
+      open = api.open;
+      return { element: doc.createElement('section'), select(path) { selected.push(path); }, destroy() {} };
+    },
+  };
+  const panel = createWorkPanel(root, [tool], {});
+  panel.discover(store);
+  panel.render({ panel: 'docked', canSplit: true });
+  const details = () => root.querySelectorAll('.work-tab-detail').map(node => node.textContent);
+  open('src/index.ts');
+  assert.deepEqual(details(), []);
+  open('app/src/index.ts');
+  open('lib/src/index.ts');
+  open('index.ts');
+  open('docs/index.ts');
+  open('example.ts');
+  assert.deepEqual(details(), ['./src', 'app/src', 'lib/src', './', 'docs']);
+  const tabs = root.querySelectorAll('.work-tab');
+  const close = tabs[1].querySelector('button.icon-only');
+  assert.equal(close.getAttribute('aria-label'), '关闭 app/src/index.ts');
+  open('lib/src/index.ts');
+  assert.equal(root.querySelectorAll('.work-tab').length, 6);
+  close.click();
+  assert.deepEqual(details(), ['./src', 'lib/src', './', 'docs']);
+  tabs[0].querySelector('button.icon-only').click();
+  assert.deepEqual(details(), ['src', './', 'docs']);
+  tabs[3].querySelector('button.icon-only').click();
+  tabs[4].querySelector('button.icon-only').click();
+  assert.deepEqual(details(), []);
+  assert.deepEqual(selected.slice(-2), ['example.ts', 'lib/src/index.ts']);
+  assert.equal(tabs[2].querySelector('[role="tab"]').getAttribute('aria-selected'), 'true');
+});
+
 test('a failed grant drops all files and waits for an explicit retry even with a stale catalog', async t => {
   const { root } = useFakeDom(t);
   const { store, mount } = ready();

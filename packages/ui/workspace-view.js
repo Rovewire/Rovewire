@@ -35,9 +35,29 @@ export function workspaceScope(store) {
   };
 }
 
+// The shortest unique parent suffix keeps tabs compact in multi-package
+// workspaces. Use ./ for the workspace root and never imply a system path.
+function fileTabDetails(paths) {
+  const parents = paths.map(path => path.split('/').slice(0, -1));
+  const hints = paths.map(() => '');
+  let peers = [...paths.keys()];
+  while (peers.length) {
+    const counts = new Map();
+    for (const i of peers) {
+      const name = parents[i].pop();
+      const hint = name ? name + (hints[i] && '/' + hints[i]) : './' + hints[i];
+      hints[i] = hint;
+      counts.set(hint, (counts.get(hint) || 0) + 1);
+    }
+    peers = peers.filter(i => !hints[i].startsWith('./') && counts.get(hints[i]) > 1);
+  }
+  return hints;
+}
+
 export function workspaceFilesProvider(transport) {
   return {
     id: 'files', label: '文件', icon: filesIcon,
+    tabDetails: fileTabDetails,
     resolve: store => transport.sessionReady && workspaceScope(store),
     describe: path => path ? { title: path, label: base(path), icon: () => workspaceFileIcon(path) }
       : { label: '打开文件', icon: filesIcon },

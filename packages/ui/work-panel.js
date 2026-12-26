@@ -160,12 +160,31 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
     markEdges();
   }
 
+  // Recompute only the affected name. Renaming a tab must not replace its
+  // button, steal focus, or ask the provider to read a resource again.
+  function updateDetails({ tool, label, resource }) {
+    if (!tool.tabDetails || resource == null) return;
+    const peers = tabs.filter(t => t.tool === tool && t.resource != null && t.label === label);
+    const details = peers.length > 1 ? tool.tabDetails(peers.map(t => t.resource)) : [];
+    peers.forEach((tab, index) => {
+      const text = details[index];
+      if (!text) {
+        tab.detail?.remove();
+        tab.detail = null;
+      } else if (!tab.detail) {
+        tab.detail = el('bdi', { class: 'work-tab-detail', text });
+        tab.button.append(tab.detail);
+      } else if (tab.detail.textContent !== text) tab.detail.textContent = text;
+    });
+  }
+
   function remove(tab) {
     const index = tabs.indexOf(tab);
     if (index < 0) return;
     const focus = tab.element.contains(document.activeElement);
     tabs.splice(index, 1);
     tab.element.remove();
+    updateDetails(tab);
     if (tab === active) {
       tab.tool.view?.suspend?.();
       active = undefined;
@@ -195,16 +214,17 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
       type: 'button', role: 'tab', id: 'work-tab-' + ++sequence, class: 'work-tab-trigger',
       'aria-controls': body.id, 'aria-label': title || label, onclick: () => select(tab),
     }, icon(16), el('bdi', { text: label }));
-    const close = panelButton('关闭 ' + label, closeIcon(14), () => remove(tab));
+    const close = panelButton('关闭 ' + (title || label), closeIcon(14), () => remove(tab));
     const element = el('div', { class: 'work-tab', title: title || label, role: 'presentation',
       onauxclick(event) { if (event.button === 1) remove(tab); },
     }, button, close);
-    const tab = { tool, resource, element, button, close, state: {} };
+    const tab = { tool, resource, label, element, button, close, state: {} };
     // A file chosen from the empty picker fills that tab. Other open paths
     // stay addressable even when several files share the same basename.
     const picker = tabs.findIndex(row => row.tool === tool && row.resource === null);
     if (picker >= 0) tabs[picker] = tab;
     else tabs.push(tab);
+    updateDetails(tab);
     syncChildren(tabList, tabs.map(row => row.element));
     select(tab);
   }

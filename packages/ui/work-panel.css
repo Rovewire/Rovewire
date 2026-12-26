@@ -124,6 +124,12 @@
   font-size: var(--ui-text);
 }
 .work-tab-trigger:focus-visible { outline-offset: -2px; }
+.work-tab-detail {
+  flex: none;
+  max-width: 42%;
+  color: var(--text-muted);
+  font-size: var(--ui-caption);
+}
 .work-tab-trigger bdi, .preview-path bdi {
   overflow: hidden;
   white-space: nowrap;

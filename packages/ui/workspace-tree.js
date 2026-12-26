@@ -121,7 +121,7 @@ export function createWorkspaceTree({ read, onOpen }) {
       node.append(folder ? chevronIcon(14) : workspaceFileIcon(name),
         el('span', { class: 'workspace-tree-label' },
           el('bdi', { text: name }),
-          search && el('span', { class: 'workspace-tree-path' }, el('bdi', { text: dirname(item.path) || '/' }))));
+          search && el('span', { class: 'workspace-tree-path' }, el('bdi', { text: dirname(item.path) || './' }))));
     } else {
       node.classList.add('workspace-tree-notice');
       node.textContent = row.text;
