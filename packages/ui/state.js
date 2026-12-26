@@ -58,7 +58,7 @@ function sharedWorkspaces(agent, peer) {
 
 function matchingShare(row, agent) {
   if (!row.workspaceId || !agent?.hostRef || !agent.agentId || !Array.isArray(agent.shares) ||
-      (row.hostRef && row.hostRef !== agent.hostRef) || (row.deviceId && row.deviceId !== agent.deviceId) ||
+      row.hostRef !== agent.hostRef || (row.deviceId && row.deviceId !== agent.deviceId) ||
       (row.agentId && row.agentId !== agent.agentId)) return;
   let match;
   for (const share of agent.shares) {
@@ -72,11 +72,15 @@ function matchingShare(row, agent) {
 // A reconnect may retain read-only cache entries, but never authorizes a
 // write. A host-local workspace ID alone is not a grant on the other device.
 export function hasRemoteWorkspaceAccess(row, status, { allowOffline = false } = {}) {
-  if (!isRemoteHost(row?.host)) return false;
+  const agentId = remoteHost.exec(row?.host)?.[1];
+  if (!agentId) return false;
+  // A recovery target may carry only the scoped host, hostRef and workspace.
+  // A projected row must match the entire share, including the original Agent.
+  if ((row.deviceId || row.agentId || row.shareId) && !(row.deviceId && row.agentId && row.shareId)) return false;
   const peer = status?.lan?.peer;
   const agent = status?.agents?.[row.host];
-  if (!controlsAgent(peer, agent) || (!allowOffline && (peer.state !== 'connected' || agent.connected !== true ||
-      agent.offline || row.offline))) return false;
+  if (!controlsAgent(peer, agent) || agent.agentId !== agentId) return false;
+  if (!allowOffline && (peer.state !== 'connected' || agent.connected !== true || agent.offline || row.offline)) return false;
   const shareId = matchingShare(row, agent);
   return Boolean(shareId && peer.workspaces.some(workspace => workspace.id === shareId));
 }
@@ -386,7 +390,7 @@ const untitled = '新会话';
 export function matchesBoundSession(row, session) {
   return Boolean(row?.boundKey && row.boundKey === session?.key && row.host === session.host &&
     row.hostRef === session.hostRef && row.workspaceId === session.workspaceId &&
-    (!session.deviceId || row.deviceId === session.deviceId) && (!session.shareId || row.shareId === session.shareId) &&
+    (!session.deviceId || (row.deviceId === session.deviceId && row.shareId === session.shareId && row.agentId === session.agentId)) &&
     (!row.sessionId || row.sessionId === session.sessionId) &&
     (!row.nativeHandle || !session.nativeHandle || row.nativeHandle === session.nativeHandle));
 }
@@ -550,6 +554,7 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
   boundSessions = new Map(),
   activeKey,
   drafts = {},
+  prioritizeTasks = true,
   hostFilter = '',
   statusFilter = 'all',
   searchQuery = '',
@@ -560,7 +565,9 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
     // Only the active binding is subscribed. On a catalog refresh, an inactive
     // snapshot may still describe an earlier turn. Ephemeral rows have no catalog state.
     const useSnapshot = activeKey === undefined || item.boundKey === activeKey || !item.catalogState;
-    const snapshot = item.boundKey && boundSessions.get(item.boundKey);
+    const cached = item.boundKey && boundSessions.get(item.boundKey);
+    const staleGrant = cached && item.deviceId && !matchesBoundSession(item, cached);
+    const snapshot = staleGrant ? null : cached;
     const activity = getSessionStatus(item, useSnapshot ? snapshot : null);
     // An older catalog can omit the timestamp. A matching snapshot still
     // records real activity, even when its live task status is stale.
@@ -590,7 +597,7 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
       dirName: groupInfo?.baseName || null,
       parentName: groupInfo?.parentName || '',
       fullPath: groupInfo?.fullPath || '',
-      hasDraft: Boolean(drafts[draftKey]?.trim()),
+      hasDraft: !staleGrant && Boolean(drafts[draftKey]?.trim()),
     };
   });
 
@@ -619,8 +626,8 @@ export function groupSessionsByWorkspace(sessions, workspaces, {
   if (statusFilter === 'awaiting') filtered = filtered.filter((s) => s.awaiting);
   else if (statusFilter === 'running') filtered = filtered.filter((s) => s.running);
 
-  // Sort within groups: awaiting -> running -> controllable before read-only -> recent
-  filtered.sort((a, b) => {
+  // Recents sort the flattened rows once, independent of task priority.
+  if (prioritizeTasks) filtered.sort((a, b) => {
     if (a.awaiting !== b.awaiting) return a.awaiting ? -1 : 1;
     if (a.running !== b.running) return a.running ? -1 : 1;
     if (a.isReadOnly !== b.isReadOnly) return a.isReadOnly ? 1 : -1;

@@ -6,6 +6,7 @@ import {
   sidebarCatalogDepth, sidebarPositionKey, sidebarViewKey,
 } from './sidebar-model.js';
 import { createSidebarView } from './sidebar-view.js';
+import { createCatalogOpen } from './session-recovery.js';
 import { useFakeDom } from './test-dom.mjs';
 
 const peerHost = 'lan-0123456789abcdef-pi';
@@ -496,6 +497,47 @@ test('search Enter skips unavailable rows and opens the first cached peer snapsh
   dialog.dispatchEvent({ type: 'keydown', target: input, key: 'Enter' });
   assert.deepEqual(calls, [['d', true]]);
   assert.equal(dialog.open, false);
+});
+
+test('revoking a share invalidates open menus and its cached binding before another grant can reuse the workspace', async t => {
+  const store = pairedStore();
+  const item = store.catalog.sessions[1];
+  const snapshot = { ...item, key: item.boundKey, rows: [] };
+  store.sessions.set(snapshot.key, snapshot);
+  store.drafts[snapshot.key] = '未发消息';
+  store.catalog.sessions = [item];
+  const opened = [];
+  const { doc, render, find } = mountSidebar(t, store, {
+    onCreateSession: () => assert.fail('the old menu cannot create under a replacement grant'),
+    onSelectSession: row => opened.push(createCatalogOpen(store, {}, row)),
+  });
+  const menu = doc.getElementById('session-actions');
+  const plus = find('.dir-device').closest('.dir-group').querySelector('.workspace-create');
+  find('.session-more').click();
+  const create = menu.querySelectorAll('button').find(button => button.textContent === '在此目录新建会话');
+  store.status.lan.peer.workspaces = [];
+  plus.click();
+  create.click();
+  store.status.lan.peer.workspaces = [{ id: item.shareId, name: '客户端' }];
+  store.status.lan.peer.state = 'paused';
+  render();
+  find('.session-row').click();
+  assert.equal((await opened[0]()).session, snapshot, 'the real open path needs no network transport');
+  find('.session-more').click();
+  assert.equal(menu.popoverOpen, true);
+  store.status.lan.peer.workspaces[0].id = 'replacement';
+  store.status.agents[peerHost].shares[0].shareId = 'replacement';
+  store.catalog.workspaces[1].shareId = 'replacement';
+  store.catalog.sessions = [{ ...item, shareId: 'replacement' }];
+  render();
+  assert.equal(menu.popoverOpen, false);
+  assert.equal(find('.session-row').disabled, true);
+  assert.equal(find('.session-draft'), null);
+  assert.equal(store.drafts[snapshot.key], '未发消息');
+  await assert.rejects(opened[0], /快照/);
+  store.sessions.set(snapshot.key, { ...snapshot, shareId: 'replacement' });
+  render();
+  assert.equal(find('.session-row').disabled, false);
 });
 
 test('offline catalog rows without handles stay distinct and cannot open a guessed binding', t => {

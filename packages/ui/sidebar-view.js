@@ -35,6 +35,7 @@ import {
   hostLabel,
   isRemoteHost,
   launchTarget,
+  matchesBoundSession,
   sessionDevice,
   waitingForAgent,
   workbenchHint,
@@ -515,7 +516,7 @@ export function createSidebarView(rootEl, callbacks) {
     ];
     if (!offline && workspaceId && workspaceId === item.workspaceId && !store.catalogError) {
       items.push(action(plusIcon(17), '在此目录新建会话', () => {
-        if (!isOffline(item) && canCreate()) callbacks.onCreateSession?.(item.host, workspaceId);
+        if (!isOffline(item) && enabled(item) && canCreate()) callbacks.onCreateSession?.(item.host, workspaceId);
       }));
     }
     if (!ready) items.push(el('div', { class: 'action-limit',
@@ -534,7 +535,12 @@ export function createSidebarView(rootEl, callbacks) {
   function destination(group) {
     const store = currentStore;
     if (groupDevice(group).offline) return null;
-    return creationTarget(group, directories, hosts, store.sessions.get(store.activeKey)?.host, store.hostFilter);
+    const target = creationTarget(group, directories, hosts, store.sessions.get(store.activeKey)?.host, store.hostFilter);
+    if (target && isRemoteHost(target.host)) {
+      const grant = directories.get(group.groupKey).grants.get(target.host);
+      if (!hasRemoteWorkspaceAccess(grant, store.status)) return null;
+    }
+    return target;
   }
 
   function canCreate() {
@@ -672,7 +678,7 @@ export function createSidebarView(rootEl, callbacks) {
 
   function enabled(item, offline = isOffline(item)) {
     const store = currentStore;
-    if (offline && (!item.boundKey || !store.sessions.get(item.boundKey))) return false;
+    if (offline && !matchesBoundSession(item, store.sessions.get(item.boundKey))) return false;
     if (isRemoteHost(item.host) && !hasRemoteWorkspaceAccess(item, store.status, { allowOffline: offline })) return false;
     if (offline) return true;
     const agent = hosts.get(item.host);

@@ -67,7 +67,7 @@ export function saveSidebarFolds(collapsed) {
 
 export function sessionRowKey(item) {
   // Offline catalog entries may deliberately omit every live handle.
-  return JSON.stringify([item.host, item.hostRef, item.workspaceId,
+  return JSON.stringify([item.host, item.hostRef, item.workspaceId, item.deviceId, item.shareId,
     item.nativeHandle || item.boundKey || item.sessionId || item.catalogIndex]);
 }
 
@@ -181,7 +181,7 @@ function projectionKey(store, hosts, mode, query, deviceFilter) {
     Array.from(store.sessions, ([key, s]) => [
       key, s.title, s.running, s.summary?.count, s.pending?.length, s.pendingKinds?.length,
       s.queue?.length, s.mode, s.occupancy, s.lastActivity, s.forkedFrom?.title,
-      s.deviceId, s.deviceName, s.offline,
+      s.deviceId, s.deviceName, s.offline, s.shareId, s.agentId, s.hostRef, s.workspaceId,
     ]),
     Object.keys(store.drafts).filter(key => store.drafts[key]?.trim()),
   ]);
@@ -204,6 +204,7 @@ export function createSidebarProjection() {
     const { groups, counts } = groupSessionsByWorkspace(sessions, workspaces, {
       boundSessions: store.sessions, activeKey: store.activeKey, drafts: store.drafts,
       status: store.status, searchQuery: query,
+      prioritizeTasks: !recent,
       hostFilter: searching ? '' : store.hostFilter,
       statusFilter: searching ? 'all' : store.statusFilter,
     });

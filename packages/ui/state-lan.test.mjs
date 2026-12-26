@@ -119,6 +119,10 @@ test('first messages require the exact peer and live Agent share, independent of
   assert.equal(firstMessageTarget(store, entries()[0], 'local').byHost.get('pi'), 'local');
   assert.equal(hasRemoteWorkspaceAccess({ host, hostRef: scope.hostRef, workspaceId: 'local' }, store.status), true);
   assert.equal(hasRemoteWorkspaceAccess({ ...scope, host: 'pi' }, store.status), false);
+  for (const field of ['deviceId', 'shareId', 'agentId', 'hostRef']) {
+    const partial = { ...scope, [field]: undefined };
+    assert.equal(hasRemoteWorkspaceAccess(partial, store.status, { allowOffline: true }), false, field);
+  }
   for (const [row, name, value] of [
     [peer, 'id', 'replacement'], [peer, 'role', 'host'], [peer, 'workspaces', []],
     [agent, 'hostRef', prefix + 'other'], [agent, 'agentId', 'codex'], [agent, 'connected', false],
