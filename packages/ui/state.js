@@ -984,8 +984,8 @@ export function waitingForAgent(status) {
 
 export function workbenchHint(status) {
   if (!waitingForAgent(status)) return '';
-  if (status.gateway?.state === 'error') return '本机网关不可用，请查看连接诊断。';
-  if (status.gateway?.state === 'starting') return '正在连接本机网关…';
+  if (status.gateway?.state === 'error') return '本机服务不可用，请查看连接诊断。';
+  if (status.gateway?.state === 'starting') return '正在连接本机服务…';
   if (status.agents && !Object.keys(status.agents).length) return status.connections
     ? '连接本机 Agent 后，即可添加工作区并开始会话。'
     : '连接 Agent 后即可开始会话。';

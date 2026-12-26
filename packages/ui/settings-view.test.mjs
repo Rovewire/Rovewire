@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { AgentConnectionStore, AgentConnectionsView } from './agent-connections.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createQuickSettings, createSettingsView, connectionSummary } from './settings-view.js';
+import { workbenchHint } from './state.js';
 import { applyAppearance, currentAppearance, defaultAppearance, encodeTheme, maxThemeBytes } from './theme.js';
 
 function settings(t, layout = 'compact') {
@@ -311,6 +312,10 @@ test('quick settings keeps diagnostics and preferences separate from connection 
   assert.equal(connectionSummary(store), '正在重连');
   store.status.gateway.state = 'error';
   assert.equal(connectionSummary(store), '本机服务不可用');
+  store.status.workbench = { state: 'ready' };
+  assert.ok(workbenchHint(store.status).startsWith(connectionSummary(store)));
+  store.status.gateway.state = 'starting';
+  assert.equal(workbenchHint(store.status), '正在连接本机服务…');
 });
 
 test('keyboard search navigates results and escapes search before leaving settings', t => {
