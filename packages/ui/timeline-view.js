@@ -1218,6 +1218,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   }
 
   function submissionStatus(send, session, store, admitted) {
+    if (send.mode === 'command') return send.deliveryUnknown ? '暂时无法确认命令是否执行' : '命令未执行';
     if (send.deliveryUnknown) return '暂时无法确认消息是否送达';
     if (send.unsent) return '未发送';
     if (send.executionFailed) return '消息已送达，但执行失败';
@@ -1436,7 +1437,9 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       nodes.push(bubble);
     }
     const pending = store.pendingRequests[session.key];
-    if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
+    if (pending?.mode === 'command') {
+      nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '正在执行…' : '正在确认命令是否执行…'));
+    } else if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
       nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '发送中…' : '正在确认消息是否送达…'));
     }
     if (nodes.length || steeringHostEl.firstChild) steeringHostEl.replaceChildren(...nodes);

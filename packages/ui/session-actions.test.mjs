@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from './state.js';
+import { createMessageRecovery } from './message-recovery.js';
 import { createAcceptedMessages } from './accepted-message.js';
 import {
   beginSubmission, commandPrefix, composerText, dismissSubmission, dispatchHostCommand, queueConfirmationValid,
@@ -8,26 +9,45 @@ import {
 } from './session-actions.js';
 
 function commandFixture({ typed = false } = {}) {
-  const session = { key: 'a', epoch: '1', host: 'local', mode: 'continue', capabilities: { commands: true } };
+  const session = { key: 'a', epoch: '1', host: 'local', mode: 'continue', sessionId: 's', workspaceId: 'w',
+    hostRef: 'h', generation: 1, rows: [], capabilities: { commands: true } };
   const store = createStore();
   store.sessions.set('a', session);
-  store.bindingReady = true;
+  store.status = { instance: 'app', ready: true };
+  store.sseConnected = store.bindingReady = true;
   store.activeKey = 'a';
   store.claimedCommand = typed ? null : { id: 'summarize' };
   store.drafts.a = '/summarize first';
   const requests = [];
-  const replies = [];
+  const reads = [];
+  const accepted = createAcceptedMessages({ storage: {} });
+  const timers = new Set();
   const transport = {
     async getCandidates() { return { supported: true, candidates: [{ id: 'summarize' }] }; },
     async invokeCommand(key, request) {
       requests.push({ key, request });
-      return { status: 'ok' };
+      return { status: 'ok', requestId: request.requestId, snapshot: session,
+        result: { receipt: { receipt_id: request.requestId, state: 'completed', effect: 'applied' } } };
+    },
+    async lookupRequest(key, { requestId }) {
+      reads.push({ key, requestId });
+      return { lookup: { found: false }, snapshot: session };
     },
   };
+  const recovery = createMessageRecovery({ store, transport, accepted, render() {}, install() {},
+    settle: (key, item, result, scope) => settleSubmission(store, accepted, key, item, result, { scope }),
+    defer(task) { timers.add(task); return () => timers.delete(task); },
+  });
   return {
-    session, store, transport, id: 'summarize', args: 'first', requests, replies,
+    session, store, transport, id: 'summarize', args: 'first', requests, reads, timers,
+    async step() {
+      assert.equal(timers.size, 1);
+      const [task] = timers;
+      timers.delete(task);
+      await task();
+    },
     notify(kind, text) { store.notice = { kind, text }; },
-    onAccepted(consumed) { replies.push(consumed); },
+    submit: recovery.submitCommand,
   };
 }
 
@@ -40,8 +60,8 @@ test('a claimed draft survives a reload as a full slash command and success cons
   store.drafts.a = '/summarize next';
   await dispatched;
   assert.equal(store.drafts.a, '/summarize next');
-  assert.equal(composerText(store, 'a'), 'next');
-  assert.deepEqual(options.replies, [false]);
+  assert.equal(store.claimedCommand, null);
+  assert.equal(store.pendingRequests.a, undefined);
   store.claimedCommand = null;
   assert.equal(composerText(store, 'a'), '/summarize next');
 });
@@ -58,11 +78,14 @@ test('a late command receipt never touches another session, newer notice, or a r
       store.claimedCommand = { id: 'different' };
       store.drafts.b = '/different another';
     }
-    if (action === 'rebind') store.sessions.set('a', { ...options.session, epoch: '2' });
+    if (action === 'rebind') {
+      store.sessions.set('a', { ...options.session, epoch: '2' });
+      store.drafts.a = '新绑定';
+    }
     await dispatched;
     assert.equal(store.notice, notice);
-    assert.equal(store.drafts.a, action === 'rebind' ? '/summarize first' : '');
-    assert.equal(options.replies.length, action === 'notice' ? 1 : 0);
+    assert.equal(store.drafts.a, action === 'rebind' ? '新绑定' : '');
+    assert.equal(store.pendingRequests.a, undefined);
     if (action === 'switch') {
       assert.equal(store.claimedCommand.id, 'different');
       assert.equal(store.drafts.b, '/different another');
@@ -98,25 +121,68 @@ test('matching typed commands are dispatched once with arguments and an independ
   assert.equal(request.arguments, 'first');
   assert.ok(request.requestId);
   assert.equal(options.store.drafts.a, '');
-  assert.deepEqual(options.replies, [true]);
+  assert.equal(options.store.pendingRequests.a, undefined);
 });
 
-test('command errors keep the draft and describe uncertainty without exposing transport details', async () => {
-  for (const kind of ['list', 'rejected', 'unknown']) {
+test('a confirmed refusal keeps the command, but a lost response cannot be submitted again by pressing Enter', async () => {
+  for (const kind of ['list', 'refusal', 'unknown', 'wrong-id']) {
     const options = commandFixture({ typed: true });
-    const fail = () => {
-      throw Object.assign(Error('internal details'), kind === 'unknown'
-        ? { code: 'outcome_unknown', effect: 'unknown' } : { code: 'invalid_request', effect: 'none' });
+    const { store, transport, requests, reads, timers, step } = options;
+    if (kind === 'list') transport.getCandidates = async () => { throw Error('internal details'); };
+    transport.invokeCommand = async (key, request) => {
+      requests.push({ key, request });
+      if (kind === 'wrong-id') return { status: 'ok', requestId: 'other', snapshot: options.session };
+      throw Object.assign(Error('internal details'), kind === 'refusal'
+        ? { code: 'invalid_request', effect: 'none' } : { code: 'outcome_unknown', effect: 'unknown' });
     };
-    if (kind === 'list') options.transport.getCandidates = fail;
-    else options.transport.invokeCommand = fail;
     await dispatchHostCommand(options);
-    const { notice, drafts } = options.store;
-    assert.equal(notice.kind, kind === 'unknown' ? 'warn' : 'error');
-    assert.doesNotMatch(notice.text, /internal details|outcome_unknown|invalid_request|回执|同步|刷新/);
-    if (kind === 'unknown') assert.match(notice.text, /暂时无法确认/);
-    assert.equal(drafts.a, '/summarize first');
-    assert.deepEqual(options.replies, []);
+    if (kind === 'list' || kind === 'refusal') {
+      assert.match(store.notice.text, /草稿已保留/);
+      assert.doesNotMatch(store.notice.text, /internal|invalid_request|回执|核对/);
+      assert.equal(store.drafts.a, '/summarize first');
+      assert.equal(timers.size, 0);
+      continue;
+    }
+    assert.equal(store.drafts.a, '');
+    assert.equal(store.pendingRequests.a.mode, 'command');
+    await dispatchHostCommand(options);
+    store.drafts.a = '新消息';
+    while (timers.size && reads.length < 9) await step();
+    assert.equal(requests.length, 1);
+    assert.equal(reads.length, 5);
+    assert.ok(reads.every(({ requestId }) => requestId === requests[0].request.requestId));
+    assert.equal(store.pendingRequests.a, undefined);
+    assert.equal(store.outgoing.get('a')?.deliveryUnknown, true);
+    assert.equal(store.outgoing.get('a')?.text, '/summarize first');
+    assert.equal(store.drafts.a, '新消息');
+  }
+});
+
+test('only the original command under the same authority can be settled in the background', async () => {
+  for (const result of ['completed', 'unsent', 'revoked']) {
+    const options = commandFixture();
+    const { session, store, transport, timers, step } = options;
+    let id;
+    transport.invokeCommand = async (_, request) => { id = request.requestId; throw Error('offline'); };
+    await dispatchHostCommand(options);
+    session.rows = [{ kind: 'user', clientMessageId: id }];
+    let round = 0;
+    transport.lookupRequest = async (key, { requestId }) => {
+      assert.equal(requestId, id);
+      const lookup = result === 'unsent'
+        ? { found: true, error: { effect: 'none', code: 'failed' } }
+        : { found: true, result: { receipt: { receipt_id: id, state: 'completed', effect: 'applied' } } };
+      if (!round++) return { snapshot: { ...session, bindingId: 'other' }, lookup };
+      if (result === 'revoked') store.status.connections = { directories: [] };
+      return { snapshot: session, lookup };
+    };
+    await step();
+    assert.equal(store.pendingRequests.a.requestId, id);
+    await step();
+    assert.equal(store.pendingRequests.a, undefined);
+    assert.equal(store.drafts.a, result === 'unsent' ? '/summarize first' : '');
+    assert.equal(store.outgoing.size, 0);
+    assert.equal(timers.size, 0);
   }
 });
 

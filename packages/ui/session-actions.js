@@ -14,7 +14,7 @@ export function composerText(store, key) {
   return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
 }
 
-export async function dispatchHostCommand({ session, store, transport, id, args, notify, onAccepted }) {
+export async function dispatchHostCommand({ session, store, transport, id, args, notify, submit }) {
   const { key } = session;
   const instance = store.status?.instance;
   const generation = store.selectionGen;
@@ -31,7 +31,7 @@ export async function dispatchHostCommand({ session, store, transport, id, args,
       target?.capabilities?.operations?.['command.invoke']?.enabled !== false &&
       target?.occupancy !== 'external_locked';
   };
-  if (!current()) return;
+  if (!current() || store.pendingRequests[key]) return;
   if (!supported()) return notify('warn', '当前会话无法执行命令，草稿已保留。');
   if (!command) {
     // Typed commands must match a real candidate. Never fall back to sending
@@ -54,33 +54,8 @@ export async function dispatchHostCommand({ session, store, transport, id, args,
   if (!supported() || store.uploadKey === key || store.selectedFiles[key]?.length) {
     return notify('warn', '会话或附件已变化，未执行命令。');
   }
-  notify('info', '正在执行 /' + id + '…');
-  const pending = store.notice;
-  try {
-    const res = await transport.invokeCommand(key, {
-      commandId: id, arguments: args, requestId: crypto.randomUUID(),
-    });
-    if (!bound()) return;
-    if (res.status !== 'ok') throw Object.assign(Error(), {
-      code: res.code, effect: res.effect,
-    });
-    const consumed = unchanged();
-    if (consumed) {
-      store.saveDraft(key, '');
-      if (store.claimedCommand === command) store.claimedCommand = null;
-    }
-    if (current()) {
-      if (store.notice === pending) notify('good', '已提交 /' + id);
-      onAccepted(consumed);
-    }
-  } catch (error) {
-    if (!current() || store.notice !== pending) return;
-    const uncertain = error.effect !== 'none' && (!error.code || error.effect === 'unknown' ||
-      error.code === 'outcome_unknown' || error.code === 'http_error');
-    notify(uncertain ? 'warn' : 'error', uncertain
-      ? '暂时无法确认 /' + id + ' 的执行结果，请勿重复发送。'
-      : '无法执行 /' + id + '。');
-  }
+  if (store.pendingRequests[key] || !unchanged()) return;
+  return submit(session, { commandId: id, arguments: args });
 }
 
 // The gateway can return a recorded error or several projections of the
@@ -297,7 +272,7 @@ export function createInteractionReplies({
         (ready ? '，可以再次提交。' : '，暂时无法再次提交。');
       else if (!connected(entry)) entry.text = '等待连接恢复…';
       else if (entry.phase === 'waiting') entry.text = '暂时无法确认结果。';
-      else entry.text = '正在提交…';
+      else entry.text = entry.phase === 'checking' ? '正在确认答复是否生效…' : '正在提交…';
       const row = store.sessions.get(key).pending?.find(item => item.interaction_id === entry.item.interaction_id);
       visible.set(row ? interactionKey(store.sessions.get(key), row) : entry.identity, entry);
     }
@@ -458,7 +433,8 @@ export function beginSubmission(store, key, send) {
   store.sending.add(key);
   store.pendingRequests[key] = send;
   store.savePendingRequests();
-  if (!send.queued) store.outgoing.set(key, send);
+  if (send.mode === 'command') store.claimedCommand = null;
+  else if (!send.queued) store.outgoing.set(key, send);
   store.saveDraft(key, '');
   if (send.files?.length) {
     store.selectedFiles[key] = [];
@@ -483,7 +459,7 @@ export function settleSubmission(store, accepted, key, send, result, { editing, 
     return;
   }
   if (result !== 'unsent') {
-    if (!send.queued) accepted.discard(key);
+    if (!send.queued && send.mode !== 'command') accepted.discard(key);
     return result;
   }
 

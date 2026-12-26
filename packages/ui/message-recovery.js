@@ -1,4 +1,4 @@
-import { receiptDisposition } from './session-actions.js';
+import { beginSubmission, receiptDisposition } from './session-actions.js';
 import { gatewayReady, hasPendingInteractions } from './state.js';
 import { retainsAccess, sameScope } from './session-refresh.js';
 
@@ -99,10 +99,50 @@ export function createMessageRecovery({
     store.notice = text ? { kind: 'warn', text, delivery: job.id } : null;
   }
 
+  // A command can change a session without ever producing a user message.
+  // Give it the same request identity, reload protection and read-only
+  // recovery as a prompt. Never use a prompt echo to settle a command.
+  async function submitCommand(session, payload) {
+    const { key } = session;
+    const scope = accepted.scope(store.status, session);
+    if (!scope || stopped || !connected() || store.pendingRequests[key] ||
+        store.activeKey !== key || store.selectingSession || !sameScope(session, store.sessions.get(key))) return;
+    const id = crypto.randomUUID();
+    const send = { mode: 'command', requestId: id, text: store.drafts[key], files: [], submittedScope: scope };
+    beginSubmission(store, key, send);
+    store.notice = null;
+    render();
+    let response;
+    let result = 'pending';
+    try {
+      response = await transport.invokeCommand(key, { ...payload, requestId: id });
+      if (response?.requestId === id && sameScope(session, response.snapshot)) {
+        result = submissionResult(response, send);
+      }
+    } catch (error) {
+      if (!uncertainSubmission(error)) result = 'unsent';
+    }
+    if (stopped || store.pendingRequests[key] !== send) return;
+    store.sending.delete(key);
+    if (result !== 'pending') {
+      resolve({ key, send, scope, id }, result);
+      if (sameScope(session, store.sessions.get(key)) && accepted.matches(store.status, session, scope) &&
+          response?.snapshot?.generation >= store.sessions.get(key).generation) install(response.snapshot);
+    }
+    update();
+    if (store.activeKey === key && !store.selectingSession) render();
+  }
+
   function resolve(job, result, attemptId) {
     const { key, send, scope, id } = job;
     const outcome = settle(key, send, result, scope);
     if (!outcome) return;
+    if (send.mode === 'command') {
+      if (result === 'unsent') notify(job, outcome === 'separate'
+        ? '命令未执行，原文已单独保留。' : '命令未执行，草稿已保留。');
+      else notify(job, result === 'failed-after-submit' ? '命令执行失败。' : '');
+      return;
+    }
     if (result === 'unsent') {
       notify(job, outcome === 'separate' ? '消息未送达，原文已单独保留。' : '消息未送达，已保留草稿。');
       return;
@@ -120,7 +160,7 @@ export function createMessageRecovery({
     // No proof of non-delivery. Do not restore an editable draft, retain
     // attachment access, persist an admission, or block a different message.
     forget(key, send);
-    const copy = { requestId: id, text: send.text, files: [], deliveryUnknown: true, acceptedScope: scope };
+    const copy = { requestId: id, text: send.text, mode: send.mode, files: [], deliveryUnknown: true, acceptedScope: scope };
     const previous = store.outgoing.get(key) ?? accepted.restore(store.status, store.sessions.get(key));
     store.outgoing.set(key, previous?.acceptedScope ? { ...previous, rejected: copy } : copy);
     notify(job, '');
@@ -132,7 +172,7 @@ export function createMessageRecovery({
     if (!session || !connected() || store.selectingSession || store.sending.has(key)) return;
     const request = pending(session);
     const send = request || store.outgoing.get(key);
-    if (send?.rejected?.deliveryUnknown && exactEcho(session, send.rejected.requestId)) delete send.rejected;
+    if (send?.rejected?.deliveryUnknown && send.rejected.mode !== 'command' && exactEcho(session, send.rejected.requestId)) delete send.rejected;
     if (!send || send.unsent || send.deliveryUnknown) return;
     if (!request && (!send.acceptedScope || session.running || session.queue?.length || hasPendingInteractions(session))) return;
     let job = jobs.get(send);
@@ -143,7 +183,7 @@ export function createMessageRecovery({
       jobs.set(send, job);
     }
     if (!current(job)) return;
-    if (job.checking && job.rows !== session.rows) {
+    if (job.checking && send.mode !== 'command' && job.rows !== session.rows) {
       job.rows = session.rows;
       if (exactEcho(session, job.id)) {
         resolve(job, 'submitted');
@@ -207,7 +247,9 @@ export function createMessageRecovery({
         if (!sameScope(session, snapshot)) return;
       }
       if (!job.checking || !current(job)) return;
-      const result = exactEcho(store.sessions.get(key), id) ? 'submitted' : lookupResult(lookup, id);
+      const command = job.send.mode === 'command';
+      if (command && !snapshot) return;
+      const result = !command && exactEcho(store.sessions.get(key), id) ? 'submitted' : lookupResult(lookup, id);
       if (result !== 'pending') {
         resolve(job, result, (lookup?.outcome ?? lookup?.receipt ?? lookup?.result?.receipt)?.attempt_id);
         changed = true;
@@ -224,7 +266,7 @@ export function createMessageRecovery({
           job.round++;
           if (job.round < job.delays.length) job.next = now() + job.delays[job.round];
           else if (job.checking) {
-            if (exactEcho(store.sessions.get(key), id)) resolve(job, 'submitted');
+            if (job.send.mode !== 'command' && exactEcho(store.sessions.get(key), id)) resolve(job, 'submitted');
             else keepCopy(job);
             changed = true;
           }
@@ -242,5 +284,5 @@ export function createMessageRecovery({
     timer = reading = null;
   }
 
-  return { pending, update, disconnect };
+  return { pending, update, submitCommand, disconnect };
 }

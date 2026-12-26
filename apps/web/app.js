@@ -332,7 +332,7 @@ async function loadSessionPermissions(sessionKey, force = false) {
 
 function reconcileOutgoing(session) {
   const send = store.outgoing.get(session.key);
-  if (!send || send.unsent) return;
+  if (!send || send.unsent || send.mode === 'command') return;
   if (send.acceptedScope && !accepted.matches(store.status, session, send.acceptedScope)) {
     store.outgoing.delete(session.key);
     accepted.discard(session.key, send.requestId);
@@ -416,7 +416,7 @@ function installSnapshot(session, { resetAccess = false } = {}) {
     retireSession(retired);
   }
   const pending = messageRecovery.pending(session);
-  if (pending?.cut && !pending.queued) store.outgoing.set(session.key, pending);
+  if (pending?.cut && !pending.queued && pending.mode !== 'command') store.outgoing.set(session.key, pending);
   else if (accessChanged && !pending && !store.outgoing.has(session.key)) {
     const copy = accepted.restore(store.status, session);
     if (copy) store.outgoing.set(session.key, copy);
@@ -971,9 +971,10 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   const files = store.selectedFiles[session.key] || [];
   const attachments = selectedAttachments(files);
 
-  if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '请等待文件送达完成');
+  if (store.pendingRequests[session.key]) return;
+  if (store.uploading && store.uploadKey === session.key) return setNotice('warn', '正在添加附件，请稍候。');
   if (files.length && (store.claimedCommand || trimmed.startsWith('/'))) {
-    return setNotice('warn', '命令不接受附件，请先取消勾选文件');
+    return setNotice('warn', '命令不能带附件，请先移除附件。');
   }
   try {
     checkAttachments(session, attachments);
@@ -998,10 +999,9 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     }
     return dispatchHostCommand({
       session, store, transport, id, args: (match?.[2] || '').trim(), notify: setNotice,
-      onAccepted(consumed) {
-        if (consumed) closeTriggerMenu();
-        renderConversationAndDrawer();
-        void syncActiveSession();
+      submit(target, payload) {
+        closeTriggerMenu();
+        return messageRecovery.submitCommand(target, payload);
       },
     });
   }
@@ -1032,7 +1032,6 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   // Normal message submit
   const key = session.key;
   if (store.sending.has(key) || session.mode === 'read') return;
-  if (store.pendingRequests[key]) return;
   store.queueConfirm = null;
   const reqId = crypto.randomUUID();
   const mode = sendMode(session, modified);
@@ -1049,7 +1048,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   beginSubmission(store, key, send);
   closeTriggerMenu();
   store.sendPopoverOpen = false;
-  store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在提交追加消息…' } : null;
+  store.notice = send.queued && mode !== 'steer' ? { kind: 'info', text: '正在发送…', delivery: reqId } : null;
   conversationView.render(store);
   conversationView.scrollToBottom(false);
   // An immediate first send can precede the asynchronous session URL.
@@ -1082,8 +1081,8 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
     if (store.pendingRequests[key] !== send) return;
     store.sending.delete(key);
     if (uncertainSubmission(err)) {
-      if (send.queued && store.activeKey === key && !store.selectingSession) {
-        store.notice = { kind: 'info', text: '正在发送消息…', delivery: reqId };
+      if (store.activeKey === key && !store.selectingSession && store.notice?.delivery === reqId) {
+        store.notice = { kind: 'info', text: '正在确认消息是否送达…', delivery: reqId };
       }
       messageRecovery.update();
       if (store.activeKey === key) renderConversationAndDrawer();
@@ -1225,7 +1224,7 @@ function pickTriggerItem(item) {
     store.claimedCommand = { id: item.id, description: item.description };
     store.saveDraft(session.key, commandPrefix(store.claimedCommand));
     closeTriggerMenu();
-    setNotice('info', `已选中宿主命令 /${item.id}（${item.description}），可输入参数后按 Enter 执行`);
+    conversationView.render(store);
     conversationView.focusComposer();
     return;
   }

@@ -413,6 +413,7 @@ export function getSessionStatus(item, boundSession) {
 export function emptyConversationText(session, store) {
   if (!store.sseConnected || !store.bindingReady) return '正在恢复连接…';
   if (getSessionStatus({}, session).awaiting) return '有待处理的请求，请查看下方的操作。';
+  if (store.pendingRequests[session.key]?.mode === 'command') return '正在执行命令…';
   if (store.pendingRequests[session.key]) return '正在发送消息…';
   if (session.mode === 'read') return '此会话为只读，暂无消息。';
   if (!(store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected || session.controls?.can_submit === false) {
