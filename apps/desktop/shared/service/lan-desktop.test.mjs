@@ -46,12 +46,16 @@ function fixture() {
     unwatch(){},
     async submitMessage(binding,{requestId,files}) {
       assert.deepEqual(files,['host-file']);
-      const outcome = {requestId,result:{receipt:{receipt_id:requestId,state:'accepted'}}};
+      const outcome = {requestId,result:{receipt:{receipt_id:requestId,client_message_id:requestId,
+        state:'accepted',effect:'admitted'}}};
       receipts.set(requestId,structuredClone(outcome));
+      session.rows = [{kind:'user',clientMessageId:requestId,text:'see note'}];
       return {...outcome,snapshot:{...session}};
     },
     async lookupRequest(binding,{requestId}) {
-      return {lookup:{found:receipts.has(requestId),...receipts.get(requestId)},snapshot:{...session}};
+      const result = structuredClone(receipts.get(requestId)?.result);
+      return {lookup:{found:!!result,original_request_id:requestId,result,outcome:result?.receipt},
+        snapshot:{...session}};
     },
   };
   const workspaceAccess = {
@@ -173,9 +177,18 @@ test('two desktop services share only approved sessions, events, attachments and
     const requestId = randomUUID();
     const reply = await call('submit',{requestId,text:'see note',files:[randomUUID()]});
     assert.equal(reply.result.receipt.receipt_id,requestId);
+    assert.equal(reply.result.receipt.client_message_id,requestId);
+    assert.equal(reply.snapshot.rows[0].clientMessageId,requestId);
     assert.equal(reply.snapshot.key,binding);
     assert.ok(!h.receipts.has(requestId));
-    assert.equal((await call('lookup',{requestId})).lookup.found,true);
+    assert.equal((await call('snapshot')).session.rows[0].clientMessageId,requestId);
+    const {lookup} = await call('lookup',{requestId});
+    assert.equal(lookup.found,true);
+    assert.equal(lookup.original_request_id,requestId);
+    assert.deepEqual(lookup.result.receipt,reply.result.receipt);
+    assert.deepEqual(lookup.outcome,reply.result.receipt);
+    assert.notEqual(h.session.rows[0].clientMessageId,requestId);
+    assert.ok(h.receipts.has(h.session.rows[0].clientMessageId));
     assert.equal((await call('lookup',{requestId:[...h.receipts.keys()][0]})).lookup.found,false);
     const read = {op:'job.list',request_id:randomUUID(),target:{binding_id:binding,session_id:'session'}};
     assert.equal((await call('exchange',read)).request_id,read.request_id);

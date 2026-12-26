@@ -18,12 +18,16 @@ function scopedId(association,scope,id) {
 
 function translateReceipt(data, original, remote) {
   if (!original) return data;
+  const receipt = item => {
+    if (item?.receipt_id === remote) item.receipt_id = original;
+    if (item?.client_message_id === remote) item.client_message_id = original;
+  };
   for (const value of [data, data.confirmed, data.result, data.lookup, data.lookup?.result, data.lookup?.outcome]) {
     if (!value) continue;
     if (value.requestId === remote) value.requestId = original;
     if (value.original_request_id === remote) value.original_request_id = original;
-    if (value.receipt_id === remote) value.receipt_id = original;
-    if (value.receipt?.receipt_id === remote) value.receipt.receipt_id = original;
+    receipt(value);
+    receipt(value.receipt);
   }
   return data;
 }
@@ -31,6 +35,7 @@ function translateReceipt(data, original, remote) {
 export class LanHost {
   #observers = new Map();
   #uploads = new Map();
+  #messages = new Map();
 
   constructor({hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver}) {
     Object.assign(this,{hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver});
@@ -149,6 +154,20 @@ export class LanHost {
     for (const observer of this.#observers.values()) observer.close();
     this.#observers.clear();
     this.#uploads.clear();
+    if (!this.pairing.peer) this.#messages.clear();
+  }
+
+  // Live events can arrive before a submit reply. Match the same client ID
+  // on all reads without changing the owner's history or its receipt journal.
+  #echoes(result,association,key) {
+    for (const view of [result.session,result.snapshot,result]) {
+      if (!Array.isArray(view?.rows)) continue;
+      view.rows = view.rows.map(row=>{
+        const origin = row.kind === 'user' && this.#messages.get(row.clientMessageId);
+        return origin && origin.association === association && origin.key === key
+          ? {...row,clientMessageId:origin.id} : row;
+      });
+    }
   }
 
   handle(op,payload,signal) {
@@ -210,6 +229,10 @@ export class LanHost {
           return item.resourceId;
         });
       }
+      if (id && (op === 'submit' || op === 'lookup')) {
+        this.#messages.set(remote,{association,key,id});
+        if (this.#messages.size > 512) this.#messages.delete(this.#messages.keys().next().value);
+      }
       return sessionAction(this.hub,key,op,input);
     };
     try {
@@ -219,6 +242,7 @@ export class LanHost {
         if (item.hostRef !== row.hostRef || item.workspaceId !== row.workspaceId || item.host !== row.host) deny();
         item.shareId = row.shareId;
       }
+      this.#echoes(result,association,key);
       return translateReceipt(result,id,remote);
     } catch (error) {
       if (error.code === 'outcome_unknown') translateReceipt(error,id,remote);
