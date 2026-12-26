@@ -118,7 +118,7 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
     });
     const element = el('div', { class: 'work-unavailable' },
       el('span', { role: 'status', text: reason }), retry);
-    return { element, select() {}, destroy() { element.remove(); } };
+    return { element, select() {}, focus: () => retry.focus({ preventScroll: true }), destroy() { element.remove(); } };
   }
 
   function select(tab) {
@@ -137,12 +137,14 @@ export function createWorkPanel(root, providers, { onClose, onExpand, onUnavaila
         invalidate(reason) {
           if (tools.get(tool.id) !== tool) return;
           const wasActive = active?.tool === tool;
+          const focused = root.contains(document.activeElement);
           forget(tool);
           if (reason && wasActive) {
             const replacement = { ...tool };
             replacement.view = unavailable(replacement, reason);
             tools.set(tool.id, replacement);
             open(replacement);
+            if (focused) replacement.view.focus();
           }
           refreshMenu();
           if (!active) body.replaceChildren();

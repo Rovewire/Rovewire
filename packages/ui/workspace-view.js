@@ -1,5 +1,5 @@
 import { el, reveal } from './dom.js';
-import { backIcon, checkIcon, copyIcon, filesIcon, refreshIcon } from './icons.js';
+import { backIcon, checkIcon, copyIcon, filesIcon, refreshIcon, wrapTextIcon } from './icons.js';
 import { imageCanvas, renderMarkdown, renderSnippet } from './markdown.js';
 import { size as fileSize } from './attachments.js';
 import { retainsAccess } from './session-refresh.js';
@@ -83,7 +83,7 @@ export function previewFormat(file) {
 
 function createWorkspaceView({ label, read, open }) {
   let request, current, tab, file, narrow = false, treeHidden = false, picking = false, disposed = false;
-  let feedback, needsPreview = false;
+  let feedback, needsPreview = false, mode = 'rendered';
   const tree = createWorkspaceTree({ read, onOpen: open });
   const preview = el('div', { class: 'workspace-preview', role: 'region', tabindex: '0', 'aria-label': '文件预览' });
   const area = el('div', { class: 'workspace-area' }, preview, tree.element);
@@ -91,6 +91,10 @@ function createWorkspaceView({ label, read, open }) {
   const back = panelButton('返回文件树', backIcon(19), showTree);
   const copy = panelButton('复制相对路径', copyIcon(16), copyPath);
   const reload = panelButton('重新读取文件', refreshIcon(16), () => load(true));
+  const wrap = panelButton('自动换行', wrapTextIcon(), () => {
+    tab.wrap = mode !== 'wrapped';
+    syncTextMode(true);
+  }, { 'aria-pressed': 'false' });
   const format = el('button', { class: 'btn-ghost compact workspace-format', type: 'button',
     onclick() {
       if (!file) return;
@@ -103,7 +107,7 @@ function createWorkspaceView({ label, read, open }) {
     treeHidden = !treeHidden;
     layout();
   }, { id: 'workspace-tree-btn' });
-  const toolbar = el('div', { class: 'workspace-bar' }, back, path, format, copy, reload, toggle);
+  const toolbar = el('div', { class: 'workspace-bar' }, back, path, format, wrap, copy, reload, toggle);
   const element = el('section', { class: 'workspace-view', 'aria-label': '工作区文件' }, toolbar, area);
   const observer = new ResizeObserver(([entry]) => {
     if (!entry.contentRect.width || disposed) return;
@@ -154,12 +158,15 @@ function createWorkspaceView({ label, read, open }) {
     const returning = preview.inert || preview.hidden;
     present(preview, !treeOnly, narrow && animate ? '100% 0' : false);
     back.hidden = !narrow || treeOnly;
-    format.hidden = treeOnly || previewFormat(file) !== 'markdown';
+    format.hidden = treeOnly || file?.format !== 'markdown';
     reload.hidden = copy.hidden = !current || treeOnly;
     toggle.hidden = !current || narrow;
     toggle.setAttribute('aria-pressed', String(shown));
     toggle.title = shown ? '隐藏文件树' : '显示文件树';
+    // Resolve the single-pane width before measuring the wrapped document.
+    // The tree still occupies part of the row in the previous layout.
     element.dataset.single = String(narrow);
+    syncTextMode(!treeOnly && !returning && Boolean(file));
     if (treeOnly) {
       path.title = label;
       path.replaceChildren(el('bdi', { text: label }));
@@ -183,14 +190,33 @@ function createWorkspaceView({ label, read, open }) {
 
   function savePosition() {
     if (tab && file && !preview.hidden && !preview.inert) {
-      tab[tab.source ? 'raw' : 'rendered'] = { top: preview.scrollTop, left: preview.scrollLeft };
+      const top = preview.scrollTop;
+      const extent = top && preview.scrollHeight - preview.clientHeight;
+      tab[mode] = { top, left: preview.scrollLeft, fraction: extent > 0 ? top / extent : 0 };
     }
   }
 
   function restorePosition() {
-    const offset = tab[tab.source ? 'raw' : 'rendered'];
-    preview.scrollTop = offset?.top || 0;
+    const offset = tab[mode];
+    // Keep each mode's own coordinates. Only the first switch between
+    // wrapped and numbered source needs an estimate of the reading point.
+    const other = mode === 'wrapped' ? tab.raw : mode === 'raw' ? tab.wrapped : null;
+    preview.scrollTop = offset?.top ??
+      (other?.fraction ? other.fraction * (preview.scrollHeight - preview.clientHeight) : 0);
     preview.scrollLeft = offset?.left || 0;
+  }
+
+  function syncTextMode(preserve = false) {
+    const source = file?.content && (file.format === 'source' || tab.source);
+    wrap.hidden = !source || preview.hidden || preview.inert;
+    const wrapped = tab?.wrap ?? narrow;
+    const next = !source ? 'rendered' : wrapped ? 'wrapped' : 'raw';
+    if (mode === next) return;
+    if (preserve) savePosition();
+    mode = next;
+    preview.classList.toggle('is-wrapped', mode === 'wrapped');
+    wrap.setAttribute('aria-pressed', String(mode === 'wrapped'));
+    if (preserve) restorePosition();
   }
 
   function showContent(node) {
@@ -202,8 +228,9 @@ function createWorkspaceView({ label, read, open }) {
   }
 
   function showText() {
-    const canRender = previewFormat(file) === 'markdown';
+    const canRender = file.format === 'markdown';
     const source = !canRender || tab.source;
+    syncTextMode();
     format.hidden = !canRender || preview.hidden || preview.inert;
     format.textContent = source ? '预览' : '查看源码';
     const text = file.content.replace(/\r\n?/g, '\n');
@@ -220,7 +247,7 @@ function createWorkspaceView({ label, read, open }) {
     request?.abort();
     const { signal } = request = new AbortController();
     file = undefined;
-    format.hidden = true;
+    format.hidden = wrap.hidden = true;
     preview.setAttribute('aria-busy', 'true');
     preview.replaceChildren(message('正在读取…'));
     try {
@@ -237,7 +264,7 @@ function createWorkspaceView({ label, read, open }) {
       } else if (type === 'unavailable') {
         showContent(message(result.kind === 'large' ? '文件过大，无法预览' : '此文件不支持预览', fileSize(result.size)));
       } else {
-        file = result;
+        file = { ...result, format: type };
         showText();
       }
     } catch (error) {

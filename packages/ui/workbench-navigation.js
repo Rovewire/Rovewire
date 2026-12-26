@@ -74,7 +74,7 @@ export function bindBackGesture(root, target, back) {
     if (event.pointerType !== 'touch' || !event.isPrimary || event.clientX > 28 ||
         event.target.closest('input, textarea, select, summary, [contenteditable], [role="separator"], dialog, [popover]')) return;
     const page = target();
-    if (!page || !page.contains(event.target)) return;
+    if (!page || !page.contains(event.target) || page.scrollLeft > 0) return;
     drag = { page, id: event.pointerId, x: event.clientX, y: event.clientY,
       time: event.timeStamp, width: page.clientWidth, delta: 0 };
   });

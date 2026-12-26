@@ -81,6 +81,60 @@ test('a source preview colors short code and keeps raw markup and long logs as l
   }
 });
 
+test('source wrapping follows panel width until changed and keeps reading offsets per tab and mode', async t => {
+  const { root } = useFakeDom(t);
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(node) {
+      if (node.classList.contains('workspace-view')) resize = width => this.callback([{ contentRect: { width } }]);
+    }
+    disconnect() {}
+  };
+  const reads = [];
+  const provider = workspaceFilesProvider({
+    async readWorkspace(target, { path, action }) {
+      if (action === 'list') return { entries: [] };
+      reads.push(path);
+      return { path, kind: 'text', content: 'let a = 1;\n'.repeat(400), size: 4400 };
+    },
+  });
+  const view = provider.create({ label: 'project' }, {});
+  root.append(view.element);
+  t.after(view.destroy);
+  const active = {};
+  const open = async (name, state) => {
+    view.select(name, state);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await open('main.ts', active);
+  const wrap = root.querySelector('[aria-label="自动换行"]');
+  const pressed = () => wrap.getAttribute('aria-pressed') === 'true';
+  const preview = root.querySelector('.workspace-preview');
+  const code = preview.querySelector('code');
+  assert.ok(!wrap.hidden && !pressed());
+  preview.scrollTop = 521;
+  preview.scrollLeft = 70;
+  resize(375);
+  assert.ok(pressed());
+  preview.scrollTop = 834;
+  wrap.click();
+  assert.deepEqual([preview.scrollTop, preview.scrollLeft], [521, 70]);
+  wrap.click();
+  resize(780);
+  assert.ok(pressed());
+  assert.equal(preview.scrollTop, 834);
+  assert.equal(preview.querySelector('code'), code);
+  assert.deepEqual(reads, ['main.ts']);
+  await open('other.json', {});
+  assert.ok(!pressed());
+  await open('README.md', {});
+  assert.ok(wrap.hidden);
+  await open('main.ts', active);
+  assert.ok(pressed());
+  assert.equal(preview.scrollTop, 834);
+});
+
 test('a narrow file picker defers preview reads and restores the same reading position after resume', async t => {
   const { root } = useFakeDom(t);
   let resize, reads = 0, finish;
@@ -152,12 +206,14 @@ test('a failed grant drops all files and waits for an explicit retry even with a
   open('earlier.txt');
   await new Promise(resolve => setImmediate(resolve));
   assert.match(root.textContent, /old data/);
+  root.querySelector('.workspace-preview').focus();
   open('later.txt');
   await new Promise(resolve => setImmediate(resolve));
   stale('earlier.txt');
   render();
   assert.match(root.textContent, /工作区暂不可用/);
   assert.doesNotMatch(root.textContent, /earlier|later|old data/);
+  assert.equal(document.activeElement, root.querySelector('.work-unavailable button'));
   assert.deepEqual(calls, ['list', 'preview', 'preview']);
   root.querySelector('.work-unavailable button').click();
   await new Promise(resolve => setImmediate(resolve));

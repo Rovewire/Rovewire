@@ -203,6 +203,21 @@ test('transfer of implicit capture from a child scroller must not cancel the edg
   assert.equal(g.backs, 1);
 });
 
+test('panning back to the start of wide source never takes over the same touch for navigation', () => {
+  const g = gesture();
+  g.page.scrollLeft = 64;
+  g.dispatch('pointerdown', 9);
+  g.page.scrollLeft = 0;
+  g.dispatch('pointermove', 180);
+  g.dispatch('pointerup', 180);
+  assert.equal(g.root.captured, undefined);
+  assert.equal(g.backs, 0);
+  g.dispatch('pointerdown', 9);
+  g.dispatch('pointermove', 180);
+  g.dispatch('pointerup', 180);
+  assert.equal(g.backs, 1);
+});
+
 test('shell cancellation, short drags, scrolling and touches outside the edge never navigate', () => {
   for (const kind of ['pointercancel', 'lostpointercapture', 'short', 'vertical', 'outside', 'control']) {
     const g = gesture();

@@ -111,7 +111,8 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
 .app-shell[data-layout="compact"] :is(
   .workbench-stage, .settings-page, .diagnostics-drawer-host,
   .timeline-scroll, .empty-stage, .drawer-body, .settings-scroll, .settings-menu,
-  .work-panel, .workspace-tree-scroll, .workspace-preview:not(:has(.preview-source)), .source-numbers
+  .work-panel, .workspace-tree-scroll, .workspace-preview:not(:has(.preview-source)),
+  .workspace-preview.is-wrapped, .source-numbers
 ) { touch-action: pan-y pinch-zoom; }
 .is-dragging-back, .is-revealing { transition: none !important; }
 .is-dragging-back:not(.settings-detail-pane) { box-shadow: var(--shadow-l3); }

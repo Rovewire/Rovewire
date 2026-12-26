@@ -158,6 +158,12 @@ export function refreshIcon(size = 15) {
   );
 }
 
+export function wrapTextIcon(size = 17) {
+  return icon('0 0 20 20', size, '',
+    svgEl('path', { d: 'M3 4.5h14M3 9.5h11.3a2.8 2.8 0 0 1 0 5.6h-3.8m2.1-2.1-2.1 2.1 2.1 2.1M3 15.1h3.8' })
+  );
+}
+
 export function attachmentIcon(size = 18) {
   return icon('0 0 20 20', size, '',
     svgEl('path', { d: 'M15.7 9.4 9.5 15.6a4.15 4.15 0 0 1-5.9-5.9L10 3.3a2.9 2.9 0 0 1 4.1 4.1L7.8 13.7a1.55 1.55 0 0 1-2.2-2.2l5.6-5.6', transform: 'translate(.7 .25)' })

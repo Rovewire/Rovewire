@@ -171,6 +171,12 @@ the formatted view. Treat HTML and SVG as text and constrain image decoding
 to supported static raster formats. Sensitive-name and content filters
 supplement the directory grant and cannot guarantee secret detection.
 
+Source wraps by default in the single-pane layout. A user's explicit
+choice belongs to that file tab. Keep separate scroll offsets for formatted
+Markdown, wrapped text and numbered source. On touch screens, panning wide
+source back to its left edge must finish before a new swipe can go back to
+the tree. Wrapped text and the line number gutter support that gesture.
+
 ## Adding a setting
 
 Create a page with `createSettingsPage` in `settings-page.js`. Give the page

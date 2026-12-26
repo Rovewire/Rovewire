@@ -241,13 +241,25 @@
   margin: 0;
   width: max-content;
   min-width: 100%;
+  /* Leave the gutter available for Back even below a short file. */
+  min-height: 100%;
   font: var(--code-text)/1.7 var(--font-mono);
   white-space: pre;
   overflow-wrap: normal;
   tab-size: 4;
-  padding: 16px 18px 32px;
+  padding-inline: 18px;
 }
+.preview-source > * { padding-block: 16px 32px; }
 .preview-source code { font: inherit; }
+/* A wrapped visual line has no independent source number. Keep one
+   selectable code node, including for very long unbroken lines. */
+.workspace-preview.is-wrapped .preview-source {
+  width: 100%;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+.workspace-preview.is-wrapped .preview-source code { min-width: 0; }
+.workspace-preview.is-wrapped .source-numbers { display: none; }
 .source-numbers {
   text-align: end;
   margin-inline-start: -18px;

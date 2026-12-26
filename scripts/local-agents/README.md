@@ -45,7 +45,9 @@ Review requests in the reply area. For questions that allow your own answer, typ
 
 When the connected session has permission to browse its workspace, open the right panel in the conversation header. Select a folder to expand it or type part of a name or relative path in **筛选文件**. A large workspace can return a partial list. Open a folder or narrow the filter to find a specific file.
 
-Select a file to preview it in a tab. Use **查看源码** for the text behind a Markdown preview. The panel also supports UTF-8 text and small, static PNG, JPEG and WebP images. You can copy a relative path or reload a file. On a phone, return to the file tree before choosing the next file. On a wide display, **摘要** opens over the conversation while the files stay visible.
+Select a file to preview it in a tab. Use **查看源码** for the text behind a Markdown preview. The panel also supports UTF-8 text and small, static PNG, JPEG and WebP images. You can copy a relative path or reload a file.
+
+On a phone, long source lines wrap by default. Turn off **自动换行** to see the original line numbers and scroll horizontally. Each file tab remembers your choice until you close it or switch sessions. Return to the file tree to choose another file. On a wide display, **摘要** opens over the conversation while the files stay visible.
 
 The panel is read-only. It omits links, many hidden or sensitive files and some generated directories. Large files have a limited preview or a size notice. Grant access only to directories you intend to share with that installation. A filename filter cannot identify every secret.
 
