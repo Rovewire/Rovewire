@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::MAX_FRAME;
 use super::ipc::Event;
 use super::network::{Network, Session};
+use super::{MAX_FRAME, SHUTDOWN_TIMEOUT};
 
 const BEFORE_ALLOW: usize = 4096;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
@@ -22,7 +22,7 @@ struct Queued {
 pub(super) struct Link {
     conn: Connection,
     allowed: Arc<AtomicBool>,
-    writes: Option<mpsc::Sender<Queued>>,
+    writes: Option<(mpsc::Sender<Queued>, oneshot::Sender<()>)>,
 }
 
 impl Link {
@@ -35,18 +35,19 @@ impl Link {
         tasks: &mut JoinSet<u64>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(128);
+        let (close, closing) = oneshot::channel();
         let allowed = Arc::new(AtomicBool::new(false));
         let handle = Self {
             conn: session.conn.clone(),
             allowed: allowed.clone(),
-            writes: Some(tx),
+            writes: Some((tx, close)),
         };
         tasks.spawn(async move {
             // Neither half waits for the other half's I/O. On any error, cancel
             // both halves and retire the whole stream, never a partial frame.
             tokio::select! {
                 _ = read_frames(session.recv, link, allowed, inbound, events) => {}
-                _ = write_frames(session.send, rx) => {}
+                _ = pump_writes(session.send, rx, closing) => {}
                 _ = network.watch_paths(&session.conn) => {}
                 _ = session.conn.accept_bi() => {}
             }
@@ -61,7 +62,7 @@ impl Link {
     }
 
     pub fn send(&self, data: String, outbound: &Arc<Semaphore>) {
-        let Some(tx) = &self.writes else { return };
+        let Some((tx, _)) = &self.writes else { return };
         // Never block the command loop on a stalled remote. A queue overflow
         // closes the link rather than silently dropping an ordered message.
         if data.len() <= MAX_FRAME
@@ -80,7 +81,20 @@ impl Link {
 
     pub fn close(&mut self) {
         // Drain prior sends, including a final rejection from the owner.
-        self.writes.take();
+        if let Some((tx, close)) = self.writes.take() {
+            drop(tx);
+            let _ = close.send(());
+        }
+    }
+}
+
+async fn pump_writes(send: SendStream, rx: mpsc::Receiver<Queued>, closing: oneshot::Receiver<()>) {
+    // A close must also interrupt a writer blocked in the middle of a frame.
+    let writer = write_frames(send, rx);
+    tokio::pin!(writer);
+    tokio::select! {
+        _ = &mut writer => {}
+        _ = closing => { let _ = timeout(SHUTDOWN_TIMEOUT, writer).await; }
     }
 }
 
@@ -96,7 +110,7 @@ async fn write_frames(mut send: SendStream, mut rx: mpsc::Receiver<Queued>) -> R
         .map_err(|_| ())?;
     }
     send.finish().map_err(|_| ())?;
-    let _ = timeout(Duration::from_secs(2), send.stopped()).await;
+    let _ = send.stopped().await;
     Ok(())
 }
 
