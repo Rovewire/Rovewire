@@ -392,7 +392,7 @@ export class ManagedConnections {
   async recover() {
     if (this.recovering) return;
     this.recovering=true;
-    let scans=Promise.resolve();
+    let scans=Promise.resolve(),manifests=Promise.resolve();
     try {
       this.journal={};
       this.save('switches',this.journal);
@@ -416,13 +416,21 @@ export class ManagedConnections {
         const slot=this.live.get(agent);
         if (!slot) continue;
         const current=()=>this.live.get(agent)===slot && !this.desktop.socket?.destroyed && !this.jobs.has(agent);
+        // Serialize startup discovery separately from launches and inventory.
+        // A foreground open can discover its own host before this reply arrives.
+        let discoveryStarted=false;
+        if (this.hub) manifests=manifests.then(async()=>{
+          discoveryStarted=true;
+          const needed=()=>current() && !this.hub.manifests.has(slot.host_ref);
+          if (await this.refreshManifest(agent,needed) && current()) this.changed(true);
+        });
         scans=scans.then(async()=>{
           if (!current()) return;
           try {
             await this.updates.runLimited(()=>current() && this.inventory(agent));
-            // A native list can reveal new capabilities. Re-read on the next
-            // open without blocking the remaining registrations.
-            if (current()) this.hub?.invalidateHost?.(slot.host_ref);
+            // Only a cached or in-flight manifest can predate the native list.
+            if (current() && (discoveryStarted || this.hub?.manifests.has(slot.host_ref)))
+              this.hub?.invalidateHost?.(slot.host_ref);
           } catch {
             if (current()) this.counts.delete(slot.installation_id);
           }
@@ -432,7 +440,7 @@ export class ManagedConnections {
     } finally {
       this.recovering=false;
       this.scheduleMonitor();
-      await scans;
+      await Promise.all([scans,manifests]);
     }
   }
   scheduleMonitor() {
@@ -472,18 +480,19 @@ export class ManagedConnections {
   }
   // Refresh only the committed installation. A late reply cannot replace a
   // newer generation or reset discovery for unrelated hosts.
-  async refreshManifest(agent) {
+  async refreshManifest(agent,needed=()=>true) {
     const slot=this.live.get(agent);
-    if (!this.hub || slot?.state!=='connected') return;
+    if (!this.hub || slot?.state!=='connected' || !needed()) return;
     const ref=slot.host_ref;
     const result=await this.hub.call('host.describe',{},{host_refs:[ref]}).catch(()=>null);
     // A failed read cannot undo a committed restart or mask a switch failure.
-    if (!result || this.live.get(agent)!==slot) return;
+    if (!result || this.live.get(agent)!==slot || !needed()) return;
     const manifest=result.hosts.find(h=>h.host_ref===ref);
     if (manifest) this.hub.manifests.set(ref,manifest);
     else this.hub.manifests.delete(ref);
     this.hub.failures=(this.hub.failures??[]).filter(f=>f.host_ref!==ref)
       .concat(result.failures.filter(f=>f.host_ref===ref));
+    return true;
   }
   // A read can outlive route withdrawal. Keep the committed generation and
   // its bindings until the owner can resume it, without restarting the host.
@@ -907,7 +916,8 @@ export class ManagedConnections {
       }
       throw error;
     } finally {
-      if (recovering || (job.touched && !committed)) await this.refreshManifest(agent);
+      const deferred=committed && options.deferInventory;
+      if ((recovering && !deferred) || (job.touched && !committed)) await this.refreshManifest(agent);
       this.jobs.delete(agent);
       if(this.live.get(agent)?.state==='connected' && this.applied.get(agent)!==this.directories)
         this.reconcile(agent).catch(()=>{});

@@ -841,6 +841,97 @@ test('a pending recovery inventory cannot block the next installation or overwri
   assert.equal(manager.live.get('zcode').state,'connected');
 });
 
+test('a slow startup manifest cannot block registration or survive a disable',async t=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const described=[];
+  const hub=new SessionHub({async call(op,target,body){
+    const [host_ref]=body.host_refs;
+    described.push(host_ref);
+    if (described.length===1) {
+      entered.resolve();
+      await release.promise;
+    }
+    if (host_ref===manager.live.get('zcode')?.host_ref) throw Error('unavailable');
+    return {hosts:[{host_ref}],failures:[]};
+  }});
+  const invalidated=t.mock.method(hub,'invalidateHost');
+  const f=managedFixture(t,['hermes','zcode','kilo'],hub);
+  const {manager,act}=f;
+  await manager.scan();
+  for (const row of f.rows) manager.connections[row.agent_id]={installation_id:row.installation_id,
+    enabled:true,adapter_id:row.agent_id,adapter_version:builtinVersion};
+  const recovering=manager.recover();
+  let refs;
+  try {
+    await entered.promise;
+    // Empty inventories and in-memory launcher replies complete in one turn.
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(manager.counts.size,3);
+    refs=f.rows.map(row=>manager.live.get(row.agent_id).host_ref);
+    assert.deepEqual(described,[refs[0]]);
+    await act('disable','hermes');
+  } finally {
+    release.resolve();
+    await recovering;
+  }
+  assert.deepEqual(described,refs);
+  assert.deepEqual([...hub.manifests.keys()],[refs[2]]);
+  // Queued discovery already observes the inventory. Do not force a second
+  // request on first open for those hosts.
+  assert.deepEqual(invalidated.mock.calls.map(call=>call.arguments[0]),[refs[0]]);
+});
+
+test('foreground creation can discover a recovering host and keeps its newer manifest',async t=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const described=[];
+  const hub=new SessionHub({async call(op,target,body,id,match){
+    manager.requireWorkspace(target);
+    const {host_ref}=manager.live.get('zcode');
+    const manifest={host_ref,profile_epoch:'current',operations:{'session.create':{enabled:true},
+      'message.submit':{enabled:false},'model.select':{enabled:false,scopes:[]}}};
+    if (op==='host.describe') {
+      described.push(body.host_refs);
+      if (described.length===1) {
+        entered.resolve();
+        await release.promise;
+        return {hosts:[{...manifest,profile_epoch:'old'}],failures:[]};
+      }
+      return {hosts:[manifest],failures:[]};
+    }
+    if (op==='session.create') {
+      assert.deepEqual(target,{host_ref,workspace_id:workspaceId});
+      assert.equal(match.profile_epoch,'current');
+      return {manifest,mode:'continue',binding_id:'binding',session_id:'session',session:{workspace_id:workspaceId}};
+    }
+    if (op==='state.read') return {state:'idle',profile_epoch:'current',capabilities:manifest,
+      controls:{},pending_interactions_summary:{count:0,kinds:[]}};
+    assert.equal(op,'history.page');
+    return {view_id:'view',cut:'0',records:[],has_more:false};
+  }});
+  const f=managedFixture(t,['zcode'],hub);
+  const {manager,act}=f;
+  await manager.scan();
+  f.project=join(f.dir,'project');
+  mkdirSync(f.project);
+  const {workspaceId}=await act('workspace');
+  manager.connections.zcode={installation_id:'zcode-1',enabled:true,adapter_id:'zcode',adapter_version:builtinVersion};
+  manager.changed=refresh=>{
+    if (refresh && manager.live.has('zcode')) hub.refs.zcode=manager.live.get('zcode').host_ref;
+  };
+  const recovering=manager.recover();
+  try {
+    await entered.promise;
+    assert.equal(hub.refs.zcode,manager.live.get('zcode').host_ref);
+    const session=await hub.createSession({host:'zcode',workspaceId});
+    assert.equal(session.epoch,'current');
+  } finally {
+    release.resolve();
+    await recovering;
+  }
+  assert.deepEqual(described,[[hub.refs.zcode],[hub.refs.zcode]]);
+  assert.equal(hub.manifests.get(hub.refs.zcode).profile_epoch,'current');
+});
+
 test('foreground registrations share two slots and cancellation never launches a queued installation',async t=>{
   const f=managedFixture(t);
   await f.manager.scan();
