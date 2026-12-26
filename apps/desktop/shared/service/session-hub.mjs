@@ -474,21 +474,6 @@ export class SessionHub {
     const running = state.state === 'busy';
     if (e.state && e.state.profile_epoch !== state.profile_epoch) this.#refreshHosts.add(e.hostRef);
     const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
-    if (!canList || e.presetRevision !== state.permissions.revision ||
-        e.state?.profile_epoch !== state.profile_epoch) {
-      e.presets = undefined;
-      e.presetRevision = undefined;
-    }
-    if (canList && !e.presets) {
-      // Keep history usable during a transient directory failure. A later read can retry.
-      try {
-        const {current, items} = await this.permissionCatalog(e);
-        if (current.revision === state.permissions.revision) {
-          e.presets = items;
-          e.presetRevision = current.revision;
-        }
-      } catch {}
-    }
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
     if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
@@ -514,9 +499,18 @@ export class SessionHub {
     const imageInputDisabled = Boolean(state.capabilities.content?.includes('image') &&
       (state.model?.image_input === false || profileExcludesImages));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
+    if (!canList || e.state?.permissions?.revision !== state.permissions.revision ||
+        e.state?.profile_epoch !== state.profile_epoch) {
+      e.presets = e.presetRead = undefined;
+      e.presetRetryAt = 0;
+    }
     Object.assign(e, {state, features, running, historyWindow, live, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    // The effective setting comes from state.read. Fetch selectable options
+    // separately so a slow native directory cannot delay a snapshot or receipt.
+    if (canList && !e.presets && !e.presetRead && !(e.presetRetryAt > Date.now()))
+      void this.#loadPresets(e).catch(() => {});
     if (e.followPending) {
       // Follow only an already-open list. Refreshes never claim or answer.
       await this.#readPending(e).catch(() => {});
@@ -676,6 +670,28 @@ export class SessionHub {
     return this.write(e, 'command.invoke', {command_id:commandId, arguments:args}, requestId, {head:requireState(e).head});
   }
 
+  #loadPresets(e) {
+    if (e.presetRead) return e.presetRead;
+    const lookup = this.runShared(() => this.permissionCatalog(e)).then(data => {
+      if (e.presetRead !== lookup) fail('stale_revision');
+      if (data.current.revision === e.state.permissions?.revision) {
+        const first = !e.presets;
+        e.presets = data.items;
+        if (first && this.sessions.get(e.key) === e) this.hint(e);
+      }
+      return data;
+    }).finally(() => {
+      if (e.presetRead === lookup) {
+        e.presetRead = undefined;
+        // Suppress repeated failed prefetches during a live stream. An explicit
+        // directory request always retries immediately.
+        if (!e.presets) e.presetRetryAt = Date.now() + 5000;
+      }
+    });
+    e.presetRead = lookup;
+    return lookup;
+  }
+
   async permissionCatalog(e) {
     const first = await this.call('permission.list', e.target, {});
     const items = [...first.items], seen = new Set();
@@ -808,11 +824,7 @@ export class SessionHub {
       return {result:{...data, models:data.models.map(m =>
         ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
     }
-    const data = await this.permissionCatalog(e);
-    if (data.current.revision === s.permissions?.revision) {
-      e.presets = data.items;
-      e.presetRevision = data.current.revision;
-    }
+    const data = await this.#loadPresets(e);
     return {result:{value:permissionView(data.current, data.items)}};
   }
 

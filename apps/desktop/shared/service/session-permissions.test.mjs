@@ -81,7 +81,49 @@ test('the current model supplies effort choices even on a later provider page', 
   await assert.rejects(hub.directory('key','reasoning'), /stale_cursor/);
 });
 
-test('a transient failure and a new native revision invalidate the preset directory', async () => {
+test('a stalled permission list cannot block history, share a stale epoch or overwrite the latest options', async () => {
+  let current = {revision:'one', preset_id:'first', live:true};
+  let epoch = 'A';
+  const approvals = [];
+  const operations = {'permission.list':{enabled:true}, 'message.submit':{}, 'model.select':{scopes:[]}};
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return {profile_epoch:epoch, state:'idle', controls:{}, permissions:current,
+      capabilities:{profile_epoch:epoch, operations}, pending_interactions_summary:{count:0, kinds:[]}};
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    assert.equal(op, 'permission.list');
+    const gate = Promise.withResolvers();
+    approvals.push(gate);
+    return gate.promise;
+  }});
+  const e = {key:'session', target:{},generation:0};
+  hub.sessions.set(e.key,e);
+  const pending = hub.syncSession(e);
+  try {
+    const yielded = new Promise(resolve => setImmediate(() => resolve('blocked')));
+    assert.notEqual(await Promise.race([pending, yielded]), 'blocked');
+    assert.equal(hub.snapshot(e).viewId, 'view');
+    assert.deepEqual(hub.snapshot(e).permissions,{current:'first',live:true,items:[]});
+    await hub.syncSession(e);
+    assert.equal(approvals.length,1);
+    const original = current;
+    epoch = 'B';
+    current = {...current,preset_id:'second'};
+    await hub.syncSession(e);
+    const explicit = hub.directory(e.key,'permissions',{});
+    assert.equal(approvals.length,2);
+    approvals[1].resolve({current,items:[{id:'second'}]});
+    assert.equal((await explicit).result.value.current, 'second');
+    approvals[0].resolve({current:original, items:[{id:'first'}]});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(hub.snapshot(e).permissions,{current:'second', live:true, items:[{id:'second'}]});
+  } finally {
+    for (const gate of approvals) gate.resolve({current,items:[]});
+    await pending;
+  }
+});
+
+test('a transient failure and a new native revision invalidate the preset directory', async t => {
+  t.mock.timers.enable({apis:['Date'],now:5000});
   const operations = {'permission.list':{enabled:true}};
   let current = {revision:'one', preset_id:'native-1', live:true};
   let attempts = 0;
@@ -97,13 +139,19 @@ test('a transient failure and a new native revision invalidate the preset direct
   const e = {target:{},generation:0};
   hub.sessions.set('key', e);
   await hub.read(e);
+  await e.presetRead?.catch(() => {});
   assert.equal(e.presets, undefined);
   await hub.read(e);
+  assert.equal(attempts,1);
+  t.mock.timers.tick(5000);
+  await hub.read(e);
+  await e.presetRead;
   assert.deepEqual(e.presets,[{id:'managed',selectable:false},{id:'native-1',selectable:true}]);
   await hub.read(e);
   assert.equal(attempts,3);
   current = {revision:'two',preset_id:'native-2', live:true};
   await hub.read(e);
+  await e.presetRead;
   assert.equal(e.presets[1].id,'native-2');
   assert.equal(attempts,5);
   operations['permission.list'].enabled = false;
