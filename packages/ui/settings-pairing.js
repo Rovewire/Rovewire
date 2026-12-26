@@ -14,6 +14,7 @@ const messages = new Map([
   ['pairing_busy', '已有配对请求正在处理，请稍后再试。'],
   ['no_workspaces', '暂无可用工作区，请检查本机的工作区授权。'],
   ['workspace_unavailable', '工作区已变更，请重新选择。'],
+  ['stale_revision', '配对或授权已变更，请核对后重试。'],
   ['peer_unavailable', '无法连接这台电脑，请确认双方在同一局域网内。'],
   ['already_paired', '已有配对设备，请先解除原有配对。'],
   ['lan_unavailable', '局域网连接暂不可用，请检查网络后重试。'],
@@ -256,7 +257,8 @@ export function createPairingPage(callbacks) {
   const note = paired.row('relationship', '配对关系', '', unpair).querySelector('.setting-note');
 
   let peer, localId, instance, blocked, modal, timer, pending, serviceError, editor;
-  let active, flow, poll, inspecting, syncing;
+  let active, flow, poll, syncing;
+  let sequence = 0;
 
   function updateActions() {
     const searching = flow?.action === 'discover';
@@ -270,11 +272,11 @@ export function createPairingPage(callbacks) {
     setText(invite, showing ? '隐藏配对信息' : '显示配对信息');
   }
 
-  async function cancelInteraction() {
+  async function cancelInteraction(id) {
     try {
-      await callbacks.onPairing({ action: 'cancel' });
+      await callbacks.onPairing({ action: 'cancel', flow: id });
     } catch {
-      if (active && !document.hidden && !peer && !flow && !notice.textContent) {
+      if (id === sequence && active && !document.hidden && !peer && !flow && !notice.textContent) {
         notice.textContent = '未能确认配对已停止，请检查本机服务。';
       }
     }
@@ -292,14 +294,14 @@ export function createPairingPage(callbacks) {
     hostStatus.textContent = '';
     computers.replaceChildren();
     updateActions();
-    if (cancel && previous) void cancelInteraction();
+    if (cancel && previous) void cancelInteraction(previous.id);
   }
 
   function start(action) {
     if (!active || document.hidden || blocked || peer || syncing) return;
     if (flow) return stop();
     notice.textContent = '';
-    flow = { action };
+    flow = { action, id: ++sequence };
     updateActions();
     if (action === 'discover') {
       flow.updateList = deviceList(computers, openCode);
@@ -368,12 +370,13 @@ export function createPairingPage(callbacks) {
   }
 
   function showRequest(device, workspaces) {
-    if (flow.approval?.id !== device.id) {
+    const { id, approvalId } = device;
+    if (flow.approval?.approvalId !== approvalId || flow.approval.id !== id) {
       const picker = workspaceChoices();
-      const approval = flow.approval = { id: device.id, picker };
+      const approval = flow.approval = { id, approvalId, picker };
       function respond(action) {
         if (flow?.approval !== approval || document.hidden || Date.now() >= flow.expiresAt) return;
-        const input = { action, id: device.id };
+        const input = { action, id, approvalId };
         if (action === 'accept') input.workspaces = picker.selected();
         clearInvitation();
         hostStatus.textContent = action === 'accept' ? '正在确认配对…' : '正在拒绝请求…';
@@ -400,6 +403,7 @@ export function createPairingPage(callbacks) {
     if (expiresAt !== flow.expiresAt) clearInvitation();
     flow.expiresAt = expiresAt;
     if (pending) {
+      if (!pending.approvalId) return fail('invite_closed');
       showRequest(pending, workspaces);
     } else if (flow.approval || !hosting.firstElementChild) {
       flow.approval = null;
@@ -425,28 +429,23 @@ export function createPairingPage(callbacks) {
   // any outstanding snapshot, including one from a previous visit.
   function inspect() {
     if (!flow || document.hidden) return;
-    if (inspecting) {
-      poll = setTimeout(inspect, 1000);
-      return;
-    }
     void request({ action: 'inspect' });
   }
 
   async function request(input) {
     clearTimeout(poll);
     const ticket = flow.ticket = {};
-    if (input.action === 'inspect') inspecting = ticket;
     let result;
     try {
-      result = await callbacks.onPairing(input);
+      result = await callbacks.onPairing({ ...input, flow: flow.id });
     } catch (error) {
-      if (flow?.ticket === ticket) fail(error);
-      return;
-    } finally {
-      if (inspecting === ticket) {
-        inspecting = null;
-        if (peer) updateManagement();
+      if (flow?.ticket !== ticket) return;
+      if (error?.code === 'stale_revision' && (input.action === 'accept' || input.action === 'deny')) {
+        notice.textContent = '配对请求已变更，请重新核对。';
+        return inspect();
       }
+      fail(error);
+      return;
     }
     if (flow?.ticket !== ticket || document.hidden) return;
     if (result?.error) return fail(result.error);
@@ -488,7 +487,7 @@ export function createPairingPage(callbacks) {
   function updateManagement() {
     const busy = blocked || Boolean(pending);
     toggle.disabled = unpair.disabled = busy || Boolean(editor);
-    adjust.disabled = busy || Boolean(inspecting);
+    adjust.disabled = busy;
     adjust.hidden = peer?.role !== 'host';
     adjust.setAttribute('aria-expanded', String(Boolean(editor)));
     setText(adjust, editor ? '取消调整' : pending?.action === 'inspect' ? '正在读取…' : '调整授权');
@@ -501,7 +500,8 @@ export function createPairingPage(callbacks) {
   }
 
   function editGrants(result) {
-    if (result?.peer?.id !== peer.id || result.peer.role !== 'host' || result.local?.id !== localId ||
+    if (result?.peer?.id !== peer.id || result.peer.revision !== peer.revision ||
+        result.peer.role !== 'host' || result.local?.id !== localId ||
         !Array.isArray(result.workspaces)) {
       notice.textContent = message('workspace_unavailable');
       return;
@@ -521,8 +521,8 @@ export function createPairingPage(callbacks) {
   async function manage(action, workspaces) {
     if (!active || document.hidden || blocked || pending || !peer || modal?.dialog.open) return;
     if ((action === 'inspect' || action === 'grants') && peer.role !== 'host') return;
-    const request = pending = action === 'grants' ? { action, workspaces } : { action };
-    if (action === 'inspect') inspecting = request;
+    const request = pending = action === 'inspect' ? { action } : { action, revision: peer.revision };
+    if (action === 'grants') request.workspaces = workspaces;
     notice.textContent = '';
     closeEditor();
     try {
@@ -533,7 +533,6 @@ export function createPairingPage(callbacks) {
     } catch (error) {
       if (pending === request) notice.textContent = message(error);
     } finally {
-      if (inspecting === request) inspecting = null;
       if (pending === request) pending = null;
       if (active && peer) updateManagement();
     }
@@ -575,10 +574,14 @@ export function createPairingPage(callbacks) {
     const offline = !store.sseConnected || store.status.ready === false || callbacks.connectionView?.sessionReady === false;
     if (localId !== lan.local.id || instance !== store.status.instance || peer?.id !== lan.peer?.id ||
         peer?.role !== lan.peer?.role || blocked !== offline) reset(!lan.peer);
-    if ((editor || pending?.action === 'inspect') && !sameGrants(lan.peer.workspaces, peer.workspaces.map(row => row.id))) {
+    const revised = peer && lan.peer && peer.revision !== lan.peer.revision;
+    const editing = editor || pending?.action === 'inspect';
+    if (revised || (editing && !sameGrants(lan.peer.workspaces, peer.workspaces.map(row => row.id)))) {
       pending = null;
+      modal?.close();
+      modal = null;
       closeEditor();
-      notice.textContent = '授权已变更，请重新打开「调整授权」。';
+      if (editing) notice.textContent = '授权已变更，请重新打开「调整授权」。';
     }
     if (!active) {
       active = new AbortController();

@@ -28,6 +28,8 @@ function selection(ids, choices) {
 export class LanPairing {
   #links = new Map();
   #found = new Map();
+  #flows = new Map();
+  #revision = randomUUID();
   #state = {state:'disconnected'};
   #epoch = 0;
 
@@ -51,7 +53,8 @@ export class LanPairing {
 
   status() {
     const p = this.peer;
-    return {local:this.local, ...(p && {peer:{...deviceInfo(p), role:p.role, workspaces:p.workspaces, ...this.#state}})};
+    return {local:this.local, ...(p && {peer:{...deviceInfo(p), role:p.role, workspaces:p.workspaces,
+      revision:this.#revision, ...this.#state}})};
   }
 
   #change(state) {
@@ -90,6 +93,7 @@ export class LanPairing {
     });
     if (this.stopping) { wire.shutdown(); return; }
     this.wire = wire;
+    if (!this.peer && !this.client) return this.#idle();
     try {
       const socket = await this.discovery({
         host, port:this.discoveryPort, self:{...this.local, port:wire.port},
@@ -145,6 +149,11 @@ export class LanPairing {
   }
 
   cancel(client) {
+    this.#flows.delete(client);
+    this.#cancel(client);
+  }
+
+  #cancel(client) {
     if (client !== this.client) return;
     const pending = this.pending, joining = this.joining;
     this.#endInteraction();
@@ -163,16 +172,41 @@ export class LanPairing {
     wire.shutdown();
   }
 
+  // Remember closed flows until the client leaves. An HTTP cancel may
+  // overtake its own start, or arrive after the next visit has started.
+  #selectFlow(client, action, flow) {
+    if (!Number.isSafeInteger(flow) || flow < 1) throw lanError('invalid_request');
+    const last = this.#flows.get(client) ?? 0;
+    if (action === 'cancel') {
+      if (flow >= last) {
+        this.#flows.set(client,flow);
+        this.#cancel(client);
+      }
+      return;
+    }
+    if (this.peer || (this.client && this.client !== client)) throw lanError('pairing_busy');
+    if (flow < last || (flow === last && !this.client) || (action === 'join' && flow !== last)) {
+      throw lanError('invite_closed');
+    }
+    if (flow > last) {
+      this.#cancel(client);
+      this.#flows.set(client,flow);
+    }
+    this.client = client;
+  }
+
   async action(input, client) {
-    const {action} = input;
+    const {action, flow} = input;
     if (!client || this.stopping) throw lanError('invalid_request');
-    if (['invite','discover','join'].includes(action)) {
-      if (this.peer || (this.client && this.client !== client)) throw lanError('pairing_busy');
-      this.client = client;
+    if (['grants','retry','disconnect','unpair'].includes(action) &&
+        (!this.peer || input.revision !== this.#revision)) throw lanError('stale_revision');
+    if (['invite','discover','join','cancel'].includes(action)) {
+      this.#selectFlow(client,action,flow);
+      if (action === 'cancel') return this.status();
       const epoch = this.#epoch;
       try { await this.#ensure(); }
       catch (error) {
-        if (this.client === client && epoch === this.#epoch) this.cancel(client);
+        if (this.client === client && epoch === this.#epoch) this.#cancel(client);
         throw error;
       }
       if (this.peer || epoch !== this.#epoch || this.client !== client) throw lanError('invite_closed');
@@ -180,15 +214,16 @@ export class LanPairing {
         if (this.browsing || this.joining) throw lanError('pairing_busy');
         if (!this.#currentInvite()) this.#rotate();
         await this.invitation.render;
+        if (epoch !== this.#epoch) throw lanError('invite_closed');
       } else if (action === 'discover') {
         if (this.invitation) throw lanError('pairing_busy');
         this.browsing = true;
         this.#browse();
       } else await this.#join(input,epoch);
-    } else if (action === 'cancel') this.cancel(client);
-    else if (action === 'accept' || action === 'deny') {
+    } else if (action === 'accept' || action === 'deny') {
       const entry = this.pending;
-      if (!entry || entry.id !== input.id || this.client !== client || !this.#currentInvite()) throw lanError('code_expired');
+      if (this.client !== client || !this.#currentInvite()) throw lanError('code_expired');
+      if (!entry || entry.id !== input.id || entry.approvalId !== input.approvalId) throw lanError('stale_revision');
       if (action === 'deny') {
         this.pending = null;
         this.#refuse(entry,'denied');
@@ -204,6 +239,7 @@ export class LanPairing {
     } else if (action === 'grants' && this.peer?.role === 'host') {
       const workspaces = selection(input.workspaces,this.workspaces());
       this.profile.save({...this.peer, workspaces});
+      this.#revision = randomUUID();
       if (this.active) this.#send(this.active, {t:'shares',workspaces});
       this.changed();
     } else if (action === 'retry' && this.peer) {
@@ -214,6 +250,9 @@ export class LanPairing {
     } else if ((action === 'disconnect' || action === 'unpair') && this.peer) {
       this.#leave(action === 'unpair', true);
     } else if (action !== 'inspect') throw lanError('invalid_request');
+    else if (flow !== undefined && !this.peer && (this.client !== client || this.#flows.get(client) !== flow)) {
+      throw lanError('invite_closed');
+    }
     return this.#inspect(client);
   }
 
@@ -229,7 +268,7 @@ export class LanPairing {
       for (const [key,item] of this.#found) if (this.now()-item.seen > 7000) this.#found.delete(key);
       status.discovered = Array.from(this.#found.values(), deviceInfo);
     }
-    if (this.pending) status.pending = this.pending.device;
+    if (this.pending) status.pending = {...this.pending.device, approvalId:this.pending.approvalId};
     if (this.joining) status.joining = this.joining.device;
     if (this.invitation || this.peer?.role === 'host') status.workspaces = this.workspaces();
     if (this.error) status.error = this.error;
@@ -298,12 +337,14 @@ export class LanPairing {
     clearTimeout(entry.timer);
     entry.port = data.port;
     entry.device = deviceInfo(data.device);
+    entry.approvalId = randomUUID();
     this.pending = entry;
     this.#send(entry,{t:'pending', proof:check('host')});
   }
 
   #remember(entry,role,association,workspaces) {
     this.profile.save({...entry.device, role, association, ip:entry.ip, port:entry.port, workspaces});
+    this.#revision = randomUUID();
     this.#endInteraction();
   }
 
@@ -316,6 +357,7 @@ export class LanPairing {
         const workspaces = shares(data.workspaces);
         if (JSON.stringify(workspaces) !== JSON.stringify(this.peer.workspaces)) {
           this.profile.save({...this.peer,workspaces});
+          this.#revision = randomUUID();
           this.changed();
         }
         return;

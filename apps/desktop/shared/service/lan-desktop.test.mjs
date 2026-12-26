@@ -144,13 +144,14 @@ test('two desktop services share only approved sessions, events, attachments and
       return {...f,app,client,action,dir};
     };
     const h = start('host'), c = start('controller');
-    const {invite,workspaces} = await h.action('invite');
+    const {invite,workspaces} = await h.action('invite',{flow:1});
     const shared = workspaces.find(w=>w.name === 'work');
-    await c.action('discover');
+    await c.action('discover',{flow:1});
     assert.ok(await waitFor(async()=>(await c.action('inspect')).discovered.length,7500));
-    await c.action('join',{id:h.app.pairing.local.id,code:invite.code});
+    await c.action('join',{flow:1,id:h.app.pairing.local.id,code:invite.code});
     assert.ok(await waitFor(async()=>(await h.action('inspect')).pending,7500));
-    await h.action('accept',{id:c.app.pairing.local.id,workspaces:[shared.id]});
+    const {id,approvalId} = (await h.action('inspect')).pending;
+    await h.action('accept',{id,approvalId,workspaces:[shared.id]});
     assert.ok(await waitFor(()=>c.app.index.online,7500));
     const combined = c.hub.combineStatus(c.hub.localStatus());
     const remote = Object.values(combined.agents).find(row=>row.deviceId);
@@ -194,7 +195,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal((await call('lookup',{requestId:[...h.receipts.keys()][0]})).lookup.found,false);
     const read = {op:'job.list',request_id:randomUUID(),target:{binding_id:binding,session_id:'session'}};
     assert.equal((await call('exchange',read)).request_id,read.request_id);
-    await c.action('disconnect');
+    await c.action('disconnect',{revision:c.app.pairing.status().peer.revision});
     const offline = await catalog();
     assert.equal(offline.sessions[0].offline,true);
     assert.equal(offline.sessions[0].boundKey,binding);
@@ -204,7 +205,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal(restored.catalog(query).sessions[0].boundKey,undefined);
     let ready = false;
     h.app.inventoryReady = ()=>ready;
-    await c.action('retry');
+    await c.action('retry',{revision:c.app.pairing.status().peer.revision});
     assert.ok(await waitFor(()=>h.app.pairing.connected && c.app.pairing.connected,7500));
     assert.equal(c.app.index.online,false);
     assert.equal((await catalog()).sessions[0].boundKey,binding);
@@ -216,7 +217,7 @@ test('two desktop services share only approved sessions, events, attachments and
     const pending = c.app.catalog(query,()=>scan.promise);
     // This second round trip completes after the remote catalog read.
     assert.equal((await call('snapshot')).session.key,binding);
-    await h.action('grants',{workspaces:[]});
+    await h.action('grants',{revision:h.app.pairing.status().peer.revision,workspaces:[]});
     assert.ok(await waitFor(()=>!Object.keys(c.app.index.agents()).length,7500));
     scan.resolve({hosts:{},sessions:[],workspaces:[]});
     assert.deepEqual((await pending).sessions,[]);
@@ -224,7 +225,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.ok(!readFileSync(join(c.dir,'config','lan-index.json'),'utf8').includes('Check repository'));
     assert.ok(![...h.hub.clients.values()].some(row=>row.notify));
     await assert.rejects(call('snapshot'),{code:'grant_denied'});
-    await c.action('unpair');
+    await c.action('unpair',{revision:c.app.pairing.status().peer.revision});
     await c.app.subscribe(c.client,{binding_id:binding,visible:false});
     await assert.rejects(c.app.subscribe(c.client,{binding_id:binding,visible:true}),{code:'grant_denied'});
   });

@@ -6,7 +6,8 @@ import { createPairingPage } from './settings-pairing.js';
 const local = { id: 'desktop', name: '本机', platform: 'win32' };
 const remote = { id: 'laptop', name: '书房电脑', platform: 'darwin' };
 const workspaces = [{ id: 'a', name: '项目' }, { id: 'b', name: '资料' }];
-const peer = { ...remote, role: 'controller', state: 'connected', workspaces };
+const pending = { ...remote, approvalId: 'first' };
+const peer = { ...remote, revision: 'revision-1', role: 'controller', state: 'connected', workspaces };
 
 function setup(t, initial = {}, respond = () => Promise.resolve({ local })) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
@@ -50,12 +51,12 @@ test('device management follows the local role and service retry schedule withou
   assert.match(find('#setting-pairing-workspaces').textContent, /项目、资料/);
   button('断开').click();
   await Promise.resolve();
-  assert.deepEqual(calls, [{ action: 'disconnect' }]);
+  assert.deepEqual(calls, [{ action: 'disconnect', revision: peer.revision }]);
   render({ peer: { ...peer, state: 'paused' } });
   assert.match(find('#setting-pairing-relationship').textContent, /保留/);
   button('连接').click();
   await Promise.resolve();
-  assert.deepEqual(calls.at(-1), { action: 'retry' });
+  assert.deepEqual(calls.at(-1), { action: 'retry', revision: peer.revision });
   for (let attempt = 1; attempt <= 5; attempt++) {
     const delay = 2 ** (attempt - 1);
     render({ peer: { ...peer, state: 'retrying', attempt, nextRetryAt: Date.now() + 1000 * delay } });
@@ -68,7 +69,7 @@ test('device management follows the local role and service retry schedule withou
   assert.match(find('#setting-pairing-peer').textContent, /本机是被控端.*5 次/);
   assert.match(find('#setting-pairing-relationship').textContent, /仍可接听/);
   button('重试').click();
-  assert.deepEqual(calls.at(-1), { action: 'retry' });
+  assert.deepEqual(calls.at(-1), { action: 'retry', revision: peer.revision });
   render({ peer: { ...peer, state: 'disconnected' } });
   assert.equal(status.textContent, '未连接');
   render({ peer });
@@ -94,7 +95,7 @@ test('unpair requires a fresh confirmation for the same peer and service instanc
   assert.deepEqual(calls, []);
   button('解除配对').click();
   button('确认解除配对').click();
-  assert.deepEqual(calls, [{ action: 'unpair' }]);
+  assert.deepEqual(calls, [{ action: 'unpair', revision: peer.revision }]);
   assert.equal(find('dialog'), null);
   render({});
   assert.equal(button('解除配对'), undefined);
@@ -145,7 +146,7 @@ test('discovery distinguishes identical names, keeps a live edit, and joins only
   });
   button('连接其他电脑').click();
   await Promise.resolve();
-  assert.deepEqual(calls, [{ action: 'discover' }]);
+  assert.deepEqual(calls, [{ action: 'discover', flow: 1 }]);
   const list = find('#pairing-computers');
   const devices = list.querySelectorAll('button');
   assert.equal(devices.length, 2);
@@ -182,7 +183,7 @@ test('discovery distinguishes identical names, keeps a live edit, and joins only
   assert.equal(input.value, '');
   assert.equal(find('dialog'), null);
   assert.equal(list.childElementCount, 0);
-  assert.deepEqual(calls.at(-1), { action: 'join', id: other.id, code });
+  assert.deepEqual(calls.at(-1), { action: 'join', flow: 1, id: other.id, code });
   t.mock.timers.tick(8000);
   assert.deepEqual(calls.map(call => call.action), ['discover', 'inspect', 'join']);
   handshake.resolve({ local, joining: other });
@@ -242,7 +243,7 @@ test('losing a discovery target clears the code instead of retargeting a same-na
   assert.match(find('#pairing-computers').textContent, /replacement/);
   button('停止查找').click();
   assert.equal(find('#pairing-computers').childElementCount, 0);
-  assert.deepEqual(calls.at(-1), { action: 'cancel' });
+  assert.deepEqual(calls.at(-1), { action: 'cancel', flow: 1 });
 });
 
 test('handshake and later inspection errors use actionable messages without echoing the code', async t => {
@@ -306,7 +307,7 @@ test('a host renders a white four-module margin and retires both credentials on 
   t.mock.timers.tick(1);
   assert.equal(find('.pairing-qr'), null);
   assert.equal(find('.pairing-code'), null);
-  assert.deepEqual(calls, [{ action: 'invite' }, { action: 'inspect' }]);
+  assert.deepEqual(calls, [{ action: 'invite', flow: 1 }, { action: 'inspect', flow: 1 }]);
   slow.resolve({ local, invite: initial });
   await slow.promise;
   assert.equal(find('.pairing-credentials'), null);
@@ -328,7 +329,7 @@ test('a host renders a white four-module margin and retires both credentials on 
 
 test('host confirmation follows the current pending device and only grants explicitly selected, still available IDs', async t => {
   const { calls, find, button, render } = setup(t, {}, async () => snapshot);
-  let snapshot = { local, invite: invitation(), pending: remote, workspaces };
+  let snapshot = { local, invite: invitation(), pending, workspaces };
   button('显示配对信息').click();
   await Promise.resolve();
   assert.equal(find('.pairing-credentials'), null);
@@ -353,7 +354,7 @@ test('host confirmation follows the current pending device and only grants expli
   snapshot = { local, peer: { ...peer, role: 'host', workspaces: [workspaces[1]] } };
   confirm.click();
   confirm.click();
-  assert.deepEqual(calls.at(-1), { action: 'accept', id: remote.id, workspaces: ['b'] });
+  assert.deepEqual(calls.at(-1), { action: 'accept', flow: 1, id: remote.id, approvalId: pending.approvalId, workspaces: ['b'] });
   await Promise.resolve();
   render();
   assert.equal(button('显示配对信息').disabled, true);
@@ -371,12 +372,12 @@ test('host confirmation follows the current pending device and only grants expli
 
 test('a replacement request never inherits grants, denial targets its ID and an empty grant is explicit', async t => {
   const { calls, find, button } = setup(t, {}, async () => snapshot);
-  let snapshot = { local, invite: invitation(), pending: remote, workspaces };
+  let snapshot = { local, invite: invitation(), pending, workspaces };
   button('显示配对信息').click();
   await Promise.resolve();
   find('input[value="a"]').checked = true;
   const approve = button('确认配对');
-  snapshot = { ...snapshot, pending: { ...remote, id: 'other' } };
+  snapshot = { ...snapshot, pending: { ...remote, id: 'other', approvalId: 'other-request' } };
   t.mock.timers.tick(1000);
   await Promise.resolve();
   approve.click();
@@ -385,22 +386,82 @@ test('a replacement request never inherits grants, denial targets its ID and an 
   snapshot = { local, workspaces };
   button('拒绝').click();
   await Promise.resolve();
-  assert.deepEqual(calls.at(-1), { action: 'deny', id: 'other' });
+  assert.deepEqual(calls.at(-1), { action: 'deny', flow: 1, id: 'other', approvalId: 'other-request' });
   assert.equal(find('.pairing-choices'), null);
   assert.equal(find('.pairing-code'), null);
-  snapshot = { local, invite: invitation(), pending: remote, workspaces: [] };
+  snapshot = { local, invite: invitation(), pending, workspaces: [] };
   t.mock.timers.tick(1000);
   await Promise.resolve();
   assert.match(find('.pairing-choices').textContent, /暂无可用工作区.*无法访问任何目录/);
   button('确认配对').click();
-  assert.deepEqual(calls.at(-1), { action: 'accept', id: remote.id, workspaces: [] });
+  assert.deepEqual(calls.at(-1), { action: 'accept', flow: 1, id: remote.id, approvalId: pending.approvalId, workspaces: [] });
+});
+
+test('a new request from the same device starts with a fresh, empty approval form', async t => {
+  let request = pending;
+  const { button, find, calls } = setup(t, {}, async () => ({ local, invite, pending: request, workspaces }));
+  const invite = invitation();
+  button('显示配对信息').click();
+  await Promise.resolve();
+  const previous = button('确认配对');
+  find('input[value="a"]').checked = true;
+  request = { ...pending, name: '新名称', approvalId: 'replacement' };
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  previous.click();
+  assert.equal(calls.length, 2);
+  assert.match(find('#pairing-host').textContent, /新名称/);
+  assert.equal(find('input[value="a"]').checked, false);
+  button('确认配对').click();
+  assert.deepEqual(calls.at(-1), { action: 'accept', flow: 1, id: remote.id, approvalId: 'replacement', workspaces: [] });
+});
+
+test('a response overtaken by another request refreshes consent without cancelling the replacement', async t => {
+  const { button, find, calls } = setup(t, {}, async ({ action }) => {
+    if (action === 'deny') throw { code: 'stale_revision' };
+    return { local, invite: invitation(), pending: { ...pending, approvalId: action }, workspaces };
+  });
+  button('显示配对信息').click();
+  await Promise.resolve();
+  find('input[value="b"]').checked = true;
+  button('拒绝').click();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls.map(c => c.action), ['invite', 'deny', 'inspect']);
+  assert.match(find('[role="alert"]').textContent, /重新核对/);
+  assert.equal(find('input[value="b"]').checked, false);
+});
+
+test('a new visit can poll while the previous inspection and cancellation are still in flight', async t => {
+  const slow = Promise.withResolvers();
+  const { button, page, render, find, calls } = setup(t, {}, ({ action, flow }) => {
+    if (flow === 1 && action !== 'discover') return slow.promise;
+    if (action === 'discover') return { local, discovered: [] };
+    return { local, invite: invitation(), pending: action === 'inspect' ? pending : undefined, workspaces };
+  });
+  button('连接其他电脑').click();
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  page.hide();
+  render();
+  button('显示配对信息').click();
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.deepEqual(calls.map(c => [c.action, c.flow]),
+    [['discover', 1], ['inspect', 1], ['cancel', 1], ['invite', 2], ['inspect', 2]]);
+  assert.ok(button('确认配对'));
+  slow.resolve({ local, error: 'invite_closed' });
+  await slow.promise;
+  assert.ok(button('确认配对'));
+  assert.equal(find('[role="alert"]').textContent, '');
 });
 
 test('an expired request and hidden or disconnected pages reject old approvals and late credentials', async t => {
   const deferred = Promise.withResolvers();
   const { doc, render, find, calls, button, store } = setup(t, {}, ({ action }) =>
     action === 'cancel' ? Promise.resolve({ local }) : next);
-  let next = Promise.resolve({ local, invite: { ...invitation(), expiresAt: Date.now() + 500 }, pending: remote, workspaces });
+  let next = Promise.resolve({ local, invite: { ...invitation(), expiresAt: Date.now() + 500 }, pending, workspaces });
   button('显示配对信息').click();
   await next;
   const confirm = button('确认配对');
@@ -412,7 +473,7 @@ test('an expired request and hidden or disconnected pages reject old approvals a
   t.mock.timers.tick(500);
   doc.hidden = true;
   doc.dispatchEvent({ type: 'visibilitychange' });
-  assert.deepEqual(calls.at(-1), { action: 'cancel' });
+  assert.deepEqual(calls.at(-1), { action: 'cancel', flow: 1 });
   doc.hidden = false;
   doc.dispatchEvent({ type: 'visibilitychange' });
   deferred.resolve({ local, invite: invitation() });
@@ -478,7 +539,7 @@ test('only a host can adjust grants, including clearing the last authorization w
   save.click();
   save.click();
   await Promise.resolve();
-  assert.deepEqual(calls.at(-1), { action: 'grants', workspaces: ['a', 'b'] });
+  assert.deepEqual(calls.at(-1), { action: 'grants', revision: peer.revision, workspaces: ['a', 'b'] });
   assert.equal(find('.pairing-choices'), null);
   assert.equal(button('解除配对').disabled, false);
   host.workspaces = workspaces;
@@ -491,7 +552,7 @@ test('only a host can adjust grants, including clearing the last authorization w
   }
   assert.match(find('.pairing-choices').textContent, /无法访问任何目录/);
   button('保存授权').click();
-  assert.deepEqual(calls.at(-1), { action: 'grants', workspaces: [] });
+  assert.deepEqual(calls.at(-1), { action: 'grants', revision: peer.revision, workspaces: [] });
   await Promise.resolve();
   render({ peer: { ...host, workspaces: [] } });
   assert.equal(find('#setting-pairing-workspaces .setting-note').textContent, '暂无授权');
@@ -552,6 +613,26 @@ test('a grant refresh invalidates an outstanding editor request before it can ex
   assert.equal(button('调整授权').disabled, false);
 });
 
+test('a fresh pairing with the same device invalidates both grant and removal confirmations', async t => {
+  const host = { ...peer, role: 'host' };
+  const { button, render, find, calls } = setup(t, { peer: host }, async () => ({ local, peer: host, workspaces }));
+  button('调整授权').click();
+  await Promise.resolve();
+  const a = find('input[value="a"]');
+  a.checked = false;
+  a.dispatchEvent({ type: 'change' });
+  const save = button('保存授权');
+  render({ peer: { ...host, revision: 'revision-2' } });
+  save.click();
+  assert.equal(find('.pairing-choices'), null);
+  button('解除配对').click();
+  const remove = button('确认解除配对');
+  render({ peer: { ...host, revision: 'revision-3' } });
+  remove.click();
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(calls, [{ action: 'inspect' }]);
+});
+
 test('an incomplete QR matrix never exposes the accompanying code or raw service error', async t => {
   const { button, find, calls } = setup(t, {}, async () =>
     ({ local, invite: { ...invitation(), qr: ['100', '01', '001'] } }));
@@ -560,7 +641,7 @@ test('an incomplete QR matrix never exposes the accompanying code or raw service
   assert.equal(find('.pairing-code'), null);
   assert.equal(find('.pairing-qr'), null);
   assert.match(find('[role="alert"]').textContent, /重新显示/);
-  assert.deepEqual(calls, [{ action: 'invite' }, { action: 'cancel' }]);
+  assert.deepEqual(calls, [{ action: 'invite', flow: 1 }, { action: 'cancel', flow: 1 }]);
 });
 
 test('a hidden page scrubs a live code dialog and never reconnects an old row after discovery restarts', async t => {
