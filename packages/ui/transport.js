@@ -153,8 +153,8 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return requestJson('POST', `/api/sessions/${encodeURIComponent(sessionKey)}/lookup`, { requestId }, signal);
     },
 
-    cancelTurn(sessionKey, { attemptId } = {}) {
-      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/cancel`, { attemptId, requestId:crypto.randomUUID() });
+    cancelTurn(sessionKey, { attemptId, requestId = crypto.randomUUID() } = {}) {
+      return post(`/api/sessions/${encodeURIComponent(sessionKey)}/cancel`, { attemptId, requestId });
     },
 
     updateQueue(sessionKey, payload) {

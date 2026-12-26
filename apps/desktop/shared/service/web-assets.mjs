@@ -25,7 +25,7 @@ for (const name of [
   'context-view', 'conversation-header', 'conversation-view',
   'diagnostics-drawer', 'dom', 'execution-mode', 'icons', 'interaction-form', 'interaction-options', 'interaction-view',
   'markdown', 'message-recovery',
-  'session-actions', 'session-launcher', 'session-readback', 'session-recovery', 'session-refresh', 'session-stream',
+  'session-actions', 'session-controls', 'session-launcher', 'session-readback', 'session-recovery', 'session-refresh', 'session-stream',
   'settings-appearance', 'settings-page', 'settings-view',
   'sidebar-list', 'sidebar-model', 'sidebar-view', 'state', 'theme', 'timeline-model', 'timeline-view', 'transport',
   'workbench', 'workbench-layout', 'workbench-navigation',

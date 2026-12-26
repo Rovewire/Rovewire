@@ -1871,8 +1871,7 @@ test('occupancy labels describe resumable and occupied states without sounding b
   warm.capabilities = { operations: { 'session.release': { enabled: false } } };
   assert.equal(canReleaseSession(warm), false);
   for (const key of ['detached_idle', 'external_unknown']) {
-    assert.match(occupancyLabels[key], /未接管/);
-    assert.match(occupancyLabels[key], /发送即续聊/);
+    assert.equal(occupancyLabels[key], '可续聊');
     assert.doesNotMatch(occupancyLabels[key], /未知|只读|错误|异常/);
   }
   assert.match(occupancyLabels.external_locked, /外部占用/);
@@ -1890,11 +1889,11 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   const notice = occupancyNotice(locked);
   assert.equal(notice.title, externalLockedCopy.title);
   assert.match(notice.title, /这段对话正在外部应用里进行/);
-  assert.match(notice.hint, /请回到外部应用手动停止该会话/);
-  assert.match(notice.hint, /重试/);
+  assert.match(notice.hint, /外部任务结束后即可继续发送/);
+  assert.match(notice.hint, /草稿/);
   assert.match(notice.independence, /可以直接分叉/);
   assert.match(notice.independence, /停止原会话也不影响新对话/);
-  assert.equal(notice.retryLabel, '重试');
+  assert.equal(notice.retryLabel, '继续对话');
   assert.equal(notice.forkLabel, '分叉');
   assert.equal(notice.canFork, true);
   assert.deepEqual(sendModes(locked), []);
@@ -1904,8 +1903,8 @@ test('external_locked gives retry and fork exits plus the independence note; unk
   assert.equal(occupancyNotice(unknown), null);
   assert.equal(occupancyNotice({ ...locked, occupancy: 'detached_idle' }), null);
   assert.doesNotMatch(occupancyLabels[unknown.occupancy], /外部占用/);
-  assert.equal(occupancyHint(unknown), '未接管，发送即续聊');
-  assert.equal(occupancyHint({ ...locked, occupancy: 'detached_idle' }), '未接管，发送即续聊');
+  assert.equal(occupancyHint(unknown), '发送消息继续对话');
+  assert.equal(occupancyHint({ ...locked, occupancy: 'detached_idle' }), '');
   assert.equal(sendMode(unknown), 'start');
 
   const readOnly = { ...locked, mode: 'read' };
@@ -2202,13 +2201,13 @@ test('conversation view renders the external-locked banner, keeps the draft, and
   view.render(store);
   const text = root.textContent;
   assert.match(text, /这段对话正在外部应用里进行/);
-  assert.match(text, /请回到外部应用手动停止该会话/);
+  assert.match(text, /外部任务结束后即可继续发送/);
   assert.ok(text.includes(externalLockedCopy.independence));
   assert.match(text, /Model One · p1/);
   const retry = root.querySelector('#occupancy-retry-btn');
   const fork = root.querySelector('#fork-session-btn');
   const send = root.querySelector('#send-btn');
-  assert.equal(retry.textContent, '重试');
+  assert.equal(retry.textContent, '继续对话');
   assert.equal(fork.textContent, '分叉');
   assert.equal(send.disabled, true);
   assert.equal(root.querySelector('#composer-input').value, '等会儿接着发');
@@ -2247,14 +2246,14 @@ test('external_unknown renders as sendable, has no occupied banner, and shows th
   assert.doesNotMatch(text, /这段对话正在外部应用里进行/);
   assert.equal(root.querySelector('.occupancy-notice'), null);
   assert.equal(root.querySelector('#fork-session-btn'), null);
-  assert.match(text, /未接管 · 发送即续聊/);
+  assert.doesNotMatch(text, /未接管|尝试续聊|重新检查|同步会话/);
   assert.equal(root.querySelector('.chat-fork-origin').textContent, '分叉自：重构工作台');
   const send = root.querySelector('#send-btn');
   assert.equal(send.disabled, false);
-  assert.equal(send.getAttribute('title'), '未接管，发送即续聊');
+  assert.equal(send.getAttribute('title'), '发送 (Enter)');
   const input = root.querySelector('#composer-input');
-  assert.equal(input.dataset.hint, '未接管，发送即续聊');
-  assert.equal(input.placeholder, '未接管，发送即续聊');
+  assert.equal(input.dataset.hint, '发送消息继续对话');
+  assert.equal(input.placeholder, '发送消息继续对话');
   root.querySelector('#model-selector-btn').click();
   assert.deepEqual(toggles, [[session.key, true]]);
 });
@@ -2388,7 +2387,7 @@ test('a list-only permission catalog works without snapshot presets and respects
   operations['permission.list'].enabled = false;
   view.render(store);
   assert.equal(root.querySelector('.perm-option'), null);
-  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：宿主管理');
+  assert.equal(root.querySelector('#permissions-selector-btn').getAttribute('aria-label'), '权限预设：由 Agent 管理');
 });
 
 test('composer focus follows the permission and send mode through catalog and session changes', t => {
@@ -2433,7 +2432,7 @@ test('shield explains unsupported permissions without offering a switch', t => {
   const {root} = useFakeDom(t);
   const view = createConversationView(root,{});
   view.render(roomyStore(roomySession({host:'pi'}),{permissionsPopoverOpen:true}));
-  assert.match(root.textContent,/由宿主管理/);
+  assert.match(root.textContent,/由 Pi 管理/);
   assert.equal(root.querySelector('.perm-option'),null);
 });
 

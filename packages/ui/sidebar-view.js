@@ -420,7 +420,7 @@ export function createSidebarView(rootEl, callbacks) {
     const action = (icon, title, run) => actionButton(icon, title, run, !ready);
     const items = [
       el('div', { class: 'popover-label' }, agentIcon(host?.label, 16), host?.label || item.host),
-      active ? action(refreshIcon(17), '同步会话', () => callbacks.onSyncSession?.())
+      active ? action(conversationIcon(17), '返回当前会话', () => callbacks.onShowCurrent?.())
         : action(conversationIcon(17), '打开会话', () => callbacks.onSelectSession?.(item)),
       action(sidePanelIcon(17), '会话详情', () => callbacks.onSelectSession?.(item, 'activity')),
       action(fileTypeIcon('generic', 17), '文件收发箱', () => callbacks.onSelectSession?.(item, 'files')),

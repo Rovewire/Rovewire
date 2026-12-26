@@ -24,11 +24,12 @@ function pendingButton(session, pending, callbacks) {
   // The service's /pending endpoint can claim a request. Never invoke it
   // from render, focus, a retry, or a background task.
   return el('button', {
-    id: 'pending-interactions-btn', class: 'btn-secondary', type: 'button', disabled: !canRead,
+    id: 'pending-interactions-btn', class: 'btn-secondary', type: 'button',
+    disabled: !canRead || callbacks.sessionControls?.pending(session.key, 'pending'),
     text: count > 1 && canRead ? label + ' · ' + count : label,
     onclick: () => {
       if (!canRead) return;
-      if (claim || !readback) callbacks.onControl?.(session.key, 'pending');
+      if (claim || !readback) callbacks.onControl?.(session.key, 'pending', session);
       else readback.retry(session);
     },
   });
@@ -208,7 +209,8 @@ export function createInteractionView(callbacks, changeMode = () => {}) {
     owner = session.key;
     selection = selections.get(owner);
     if (!selection || !pending.has(selection.key)) {
-      const preserve = editing || Boolean(store.queueConfirm) || (!firstVisit && selection?.collapsed);
+      const preserve = editing || Boolean(store.queueConfirm) || (!firstVisit && selection?.collapsed) ||
+        Boolean(button && !button.disabled && !visible[0].answerable && !visible[0].busy);
       selection = { key: visible[0].key, collapsed: preserve };
       selections.set(owner, selection);
     }

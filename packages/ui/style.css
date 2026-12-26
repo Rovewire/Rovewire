@@ -3144,24 +3144,10 @@ button.md-file-ref:hover { background: var(--accent-soft); }
 .queue-unknown-text {
   flex: 1;
 }
-.queue-placement.is-expired {
-  background: var(--surface-l1);
-  color: var(--text-muted);
-  border: 1px solid var(--border-l1);
-}
 .queue-expired-section {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border-l2);
-}
-.queue-expired-head {
   font-size: var(--ui-caption);
-  font-weight: var(--weight-label);
+  padding: 4px 8px;
   color: var(--text-muted);
-  margin-bottom: 4px;
-}
-.queue-card-row.is-expired {
-  opacity: 0.72;
 }
 
 .session-ownership {

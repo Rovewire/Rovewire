@@ -1,4 +1,5 @@
 import { canReleaseSession, featureEnabled, sendMode, occupancyLabels, occupancyNotice, occupancyHint } from './session-stream.js';
+import { canUpdateQueue } from './session-controls.js';
 import { IMAGE_INPUT_DISABLED } from './attachments.js';
 /**
  * Decoupled Conversation Detail & Floating Composer View (R3).
@@ -45,14 +46,19 @@ const effortName = value => effortNames.get(value) || value;
 
 function settingsNotice(session, store) {
   const { model, effort, presetId, modeId } = nextTurnSettings(session);
-  if (!model && !presetId && !modeId) return session.notice;
+  // Older services attach internal intent transitions to every snapshot.
+  // Keep only changes the person needs to know about.
+  const notice = session.notice === '待下次发送生效' ? '设置将在下次发送时生效'
+    : session.notice === '已交回，未生效设置已作废' ? '已交回会话，下次发送的设置已取消'
+    : session.notice === '会话已推进，待应用设置已结束，请核对实际设置' ? '' : session.notice;
+  if (!model && !presetId && !modeId) return notice;
   const target = model && resolveModelDisplay({ model }, store.modelCatalog.get(session.key));
   const presets = store.permissionsCatalog.get(session.key)?.data?.items || session.permissions?.items;
   const permission = presetId && (presets?.find(item => item.id === presetId)?.label || presetId);
   const changes = [target?.label, effort && '思考 ' + effortName(effort),
     permission && '权限 ' + permission, modeId && '模式 ' + modeId];
   const next = '下次发送 · ' + changes.filter(Boolean).join(' · ');
-  return session.notice && session.notice !== '待下次发送生效' ? next + ' · ' + session.notice : next;
+  return notice && session.notice !== '待下次发送生效' ? next + ' · ' + notice : next;
 }
 
 export function createConversationView(rootEl, callbacks) {
@@ -156,53 +162,42 @@ export function createConversationView(rootEl, callbacks) {
 
     if (!queue.length && !expired.length && !unknownStatus) return null;
 
-    const canUpdate = session.mode !== 'read' && session.features?.includes('queue.update');
+    const updating = callbacks.sessionControls?.pending(session.key, 'queue');
     const blocks = [];
 
     if (unknownStatus) {
-      blocks.push(
-        el(
-          'div',
-          { class: 'queue-unknown-banner', role: 'alert' },
-          alertIcon(13),
-          el('span', { class: 'queue-unknown-text', text: '当前无法确认运行时队列状态，发送前请先同步刷新会话。' }),
-          el('button', {
-            class: 'btn-ghost compact',
-            type: 'button',
-            text: '立即刷新',
-            onclick: () => callbacks.onSyncSession?.(),
-          })
-        )
-      );
+      blocks.push(el('div', { class: 'queue-unknown-banner', role: 'status' }, alertIcon(13),
+        el('span', { class: 'queue-unknown-text', text: '排队消息暂不可用，草稿会保留。' })));
     }
 
     if (queue.length) {
       blocks.push(
         ...queue.map(item => {
           const text = (item.content || []).filter((p) => p.type === 'text').map((p) => p.text).join(' ');
+          const steer = canUpdateQueue(session, 'steer', item.queue_id);
+          const remove = canUpdateQueue(session, 'remove', item.queue_id);
           return el(
             'div',
             { class: 'queue-card-row' },
             el('span', { class: 'queue-placement', text: '后续' }),
             el('span', { class: 'queue-row-text', text: text || '[队列消息]' }),
-            canUpdate
+            steer || remove
               ? el(
                   'div',
                   { class: 'queue-row-actions' },
-                  (item.placement === 'next_turn' || item.placement === 'follow_up') &&
-                  session.capabilities?.operations?.['queue.update']?.modes?.includes('steer')
+                  steer
                     ? el('button', {
                         class: 'btn-ghost compact',
                         type: 'button',
-                        text: '引导',
-                        onclick: () => callbacks.onQueueAction?.(session.key, 'steer', item.queue_id),
+                        text: '引导', disabled: updating,
+                        onclick: () => callbacks.onQueueAction?.(session.key, 'steer', item.queue_id, session),
                       })
                     : null,
-                  el('button', {
+                  remove && el('button', {
                     class: 'btn-ghost compact',
                     type: 'button',
-                    text: '移除',
-                    onclick: () => callbacks.onQueueAction?.(session.key, 'remove', item.queue_id),
+                    text: '移除', disabled: updating,
+                    onclick: () => callbacks.onQueueAction?.(session.key, 'remove', item.queue_id, session),
                   })
                 )
               : null
@@ -212,25 +207,8 @@ export function createConversationView(rootEl, callbacks) {
     }
 
     if (expired.length) {
-      blocks.push(
-        el(
-          'div',
-          { class: 'queue-expired-section' },
-          el('div', {
-            class: 'queue-expired-head',
-            text: `跨重启已失效队列（${expired.length} 条）· 不会自动执行`,
-          }),
-          ...expired.map((item) => {
-            const idPart = item.id ? `#${String(item.id).slice(0, 8)}` : '';
-            return el(
-              'div',
-              { class: 'queue-card-row is-expired' },
-              el('span', { class: 'queue-placement is-expired', text: '已失效' }),
-              el('span', { class: 'queue-row-text', text: `原运行实例排队消息 ${idPart}（未保留正文，不会自动执行）`.trim() })
-            );
-          })
-        )
-      );
+      blocks.push(el('div', { class: 'queue-expired-section', role: 'status',
+        text: '上次排队的 ' + expired.length + ' 条消息已失效，不会自动发送。' }));
     }
 
     return el('div', { class: 'queue-card', id: 'queue-panel' }, ...blocks);
@@ -246,13 +224,11 @@ export function createConversationView(rootEl, callbacks) {
       el(
         'div',
         { class: 'interaction-head' },
-        el('span', { class: 'status-dot is-warn' }),
-        el('span', { class: 'interaction-title', text: '确认保留待处理队列并发送' }),
-        el('span', { class: 'interaction-badge', text: `待处理 ${qc.queueCount} 条` })
+        el('span', { class: 'interaction-title', text: '保留之前的排队消息？' })
       ),
       el('div', {
         class: 'interaction-body',
-        text: `当前会话暂停前仍有 ${qc.queueCount} 条待处理指令。发送本条新消息后，原队列指令可能按顺序继续执行。确认保留以上队列并发送？`,
+        text: `还有 ${qc.queueCount} 条消息在排队。发送后，这些消息可能会继续按顺序执行。`,
       }),
       el(
         'div',
@@ -261,7 +237,7 @@ export function createConversationView(rootEl, callbacks) {
           id: 'confirm-queue-send-btn',
           class: 'btn-primary',
           type: 'button',
-          text: '确认保留队列并发送',
+          text: '保留并发送',
           onclick: () => callbacks.onConfirmQueueSend?.(),
         }),
         el('button', {
@@ -322,7 +298,7 @@ export function createConversationView(rootEl, callbacks) {
 
     const groups = tr.kind === 'slash'
       ? [
-          { key: 'backend', title: '宿主命令' },
+          { key: 'backend', title: 'Agent 命令' },
           { key: 'local', title: '工作台命令' },
         ]
       : [
@@ -367,17 +343,17 @@ export function createConversationView(rootEl, callbacks) {
     const perm = catState?.data || (supported && session.permissions) || {};
     const items = Array.isArray(perm.items) ? perm.items : [];
     const currentItem = items.find((i) => i.id === perm.current);
-    const currentLabel = currentItem?.label || perm.current || '宿主管理';
+    const currentLabel = currentItem?.label || perm.current || '由 Agent 管理';
     const pending = nextTurnSettings(session).presetId;
 
     const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false;
     const isLive = perm.live === true && !disabled;
     const unavailable = {
-      pi:'工具执行由宿主管理，Rovewire 不额外限制 Pi 的工具，也不提供权限档位。',
+      pi:'工具权限由 Pi 管理，Rovewire 不会额外限制工具执行。',
     };
-    const reason = !supported ? unavailable[session.host] || '由宿主管理，暂不支持在此切换。'
+    const reason = !supported ? unavailable[session.host] || '权限由 Agent 管理，无法在这里更改。'
       : session.mode === 'read' ? '只读会话，仅可查看。'
-      : session.running ? '回合结束后可切换。' : '当前宿主仅支持查看。';
+      : session.running ? '回合结束后可切换。' : '当前只能查看权限。';
     const popover = store.permissionsPopoverOpen
       ? el(
           'div',
@@ -388,7 +364,7 @@ export function createConversationView(rootEl, callbacks) {
             'aria-label': '切换权限预设',
             onclick: (e) => e.stopPropagation(),
           },
-          el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · ' + (supported ? currentLabel : '宿主管理') }),
+          el('div', { class: 'popover-label', text: hostLabel(session.host, store.status) + ' · ' + currentLabel }),
           !isLive
             ? el('div', { class: 'popover-warn-banner', text: reason })
             : null,
@@ -396,11 +372,11 @@ export function createConversationView(rootEl, callbacks) {
             ? el('div', { class: 'trigger-note', text: '切换仅影响此会话，从下一回合生效。' })
             : null,
           !supported ? null : catState?.loading
-            ? el('div', { class: 'trigger-note', text: '正在拉取最新权限预设目录…' })
+            ? el('div', { class: 'trigger-note', text: '正在加载权限选项…' })
             : catState?.error
-              ? el('div', { class: 'trigger-note', text: `目录拉取失败：${catState.error}` })
+              ? el('div', { class: 'trigger-note', text: '暂时无法读取权限选项。' })
               : !items.length
-                ? el('div', { class: 'trigger-note', text: '当前宿主未返回可配置权限预设' })
+                ? el('div', { class: 'trigger-note', text: '没有可切换的权限选项' })
                 : el(
                     'div',
                     { class: 'model-option-list' },
@@ -475,7 +451,7 @@ export function createConversationView(rootEl, callbacks) {
     const isHostDefaultScope = scopeEffect === 'session_and_host_default';
     const level = session.thinkingLevel?.trim();
     if (!canSwitch && !canSetEffort && !resolved?.modelId && !level) return el('span', {
-      class: 'model-readonly-chip', text: session.mode === 'read' ? '模型只读' : '宿主暂不支持切换模型'
+      class: 'model-readonly-chip', text: session.mode === 'read' ? '模型只读' : '模型不可切换'
     });
     const label = resolved?.label || (canSwitch ? '选择模型' : '模型');
     const providerMark = provider => agentKind(provider) ? agentIcon(provider, 16) : null;
@@ -501,10 +477,10 @@ export function createConversationView(rootEl, callbacks) {
             id: 'model-popover',
             class: 'popover-panel model-popover',
             role: 'alertdialog',
-            'aria-label': '确认切换模型并修改宿主默认设置',
+            'aria-label': '确认更改 Agent 的默认模型',
             onclick: (e) => e.stopPropagation(),
           },
-          el('div', { class: 'popover-label', text: '确认全局默认作用域切换' }),
+          el('div', { class: 'popover-label', text: '同时更改默认模型？' }),
           el(
             'div',
             { class: 'popover-warn-banner' },
@@ -520,7 +496,7 @@ export function createConversationView(rootEl, callbacks) {
               id: 'confirm-model-select-btn',
               class: 'btn-primary compact',
               type: 'button',
-              text: '确认切换（同时改默认）',
+              text: '切换并设为默认',
               onclick: () => callbacks.onConfirmSelectModel?.(confirmTarget),
             }),
             el('button', {
@@ -566,7 +542,7 @@ export function createConversationView(rootEl, callbacks) {
         const changesDefault = showOptions && canSwitch && isHostDefaultScope &&
           available.some(model => model !== current && model.available !== false);
         const message = modelState?.loading ? '正在读取模型…'
-          : modelState?.error ? '无法读取模型 · ' + modelState.error
+          : modelState?.error ? '暂时无法读取模型列表。'
           : session.running ? '运行中，暂不可调整'
           : !canSwitch && !canSetEffort ? '当前模型只读'
           : !available.length && canLoadMore ? '当前页没有可选模型，可继续加载。'
@@ -639,7 +615,7 @@ export function createConversationView(rootEl, callbacks) {
             title: !canSwitch
               ? [label, effortLabel].filter(Boolean).join(' · ')
               : isHostDefaultScope
-                ? '切换模型（同时修改宿主默认模型）'
+                ? '切换模型并更改此 Agent 的默认模型'
                 : '切换当前会话模型（仅当前会话生效）',
             'aria-expanded': String(Boolean(popoverBody)),
             onclick: (e) => {
@@ -661,13 +637,13 @@ export function createConversationView(rootEl, callbacks) {
     const notice = occupancyNotice(session);
     if (!notice) return null;
     const busy = store.forking?.has(session.key) || store.selectingSession;
-    const actions = [
+    const actions = session.mode === 'read' ? [] : [
       el('button', {
         id: 'occupancy-retry-btn',
         class: 'btn-secondary compact',
         type: 'button',
         text: notice.retryLabel,
-        title: '重新检查会话是否仍被外部应用占用',
+        title: '外部任务结束后继续对话，不会发送草稿',
         disabled: busy,
         onclick: (e) => { e.stopPropagation(); callbacks.onRetryOccupied?.(); },
       }),
@@ -690,7 +666,7 @@ export function createConversationView(rootEl, callbacks) {
       ),
       el('div', { class: 'occupancy-notice-body', text: notice.hint }),
       notice.independence && el('div', { class: 'occupancy-notice-body is-subtle', text: notice.independence }),
-      el('div', { class: 'occupancy-notice-actions' }, ...actions)
+      actions.length > 0 && el('div', { class: 'occupancy-notice-actions' }, ...actions)
     );
   }
 
@@ -720,7 +696,7 @@ export function createConversationView(rootEl, callbacks) {
     const isReadOnly = session.mode === 'read';
     const isRunning = Boolean(session.running);
     const isCancelling = store.cancelling.has(session.key);
-    const canCancel = isRunning && session.controls?.can_cancel && session.features?.includes('attempt.cancel');
+    const canCancel = isRunning && session.controls?.can_cancel && featureEnabled(session, 'attempt.cancel');
 
     const selectedIds = store.selectedFiles[session.key] || [];
     const attachedFiles = selectedIds.map(id => store.inbox.find(f => f.resource_id === id)
@@ -729,6 +705,7 @@ export function createConversationView(rootEl, callbacks) {
     const attachments = session.attachmentPolicy;
     const sending = store.sending.has(session.key);
     const pendingReq = Boolean(store.pendingRequests[session.key]);
+    const queueBlocked = !isRunning && session.queueRevision && session.queueStatus === 'unknown';
 
     const caps = session.capabilities || {};
     const hints = ['输入消息', caps.files && '@ 引用文件', caps.commands && '/ 查看命令'].filter(Boolean);
@@ -768,7 +745,7 @@ export function createConversationView(rootEl, callbacks) {
             disabled: !hostOnline || isCancelling,
             title: isCancelling ? '正在停止当前轮…' : '停止当前生成',
             'aria-label': isCancelling ? '停止中' : '停止',
-            onclick: () => callbacks.onCancel?.(),
+            onclick: () => callbacks.onCancel?.(session),
           },
           stopIcon(22)
         )
@@ -797,10 +774,9 @@ export function createConversationView(rootEl, callbacks) {
         }, sendIcon(20)));
       rightActions.push(queueActions);
     } else if (!canCancel && !isCancelling) {
-      const unmanaged = session.occupancy === 'external_unknown' || session.occupancy === 'detached_idle';
       const sendTitle = store.claimedCommand ? '执行命令'
         : session.occupancy === 'external_locked' ? occupancyLabels.external_locked
-        : unmanaged ? '未接管，发送即续聊'
+        : queueBlocked ? '排队消息暂不可用' : pendingReq ? '正在发送…'
         : '发送 (Enter)';
       rightActions.push(
         el(
@@ -810,7 +786,7 @@ export function createConversationView(rootEl, callbacks) {
             class: 'btn-primary composer-circle-btn',
             type: 'button',
             disabled: !hostOnline || !mode || session.occupancy === 'external_locked' ||
-              uploadingHere || store.selectingSession || sending || pendingReq,
+              uploadingHere || store.selectingSession || sending || pendingReq || queueBlocked,
             title: sendTitle,
             'aria-label': store.claimedCommand ? '执行命令' : '发送',
             onclick: () => callbacks.onSend?.(),
@@ -980,26 +956,24 @@ export function createConversationView(rootEl, callbacks) {
     conversationTabs.render(store, gapCount);
 
     if (store.mainTab !== 'chat' || store.settingsOpen) transcript.dismiss();
-    const control = (op, body) => callbacks.onControl?.(session.key,op,body);
     const pendingButton = interactions.update(session, store, {
       editing: !switchingSession && (composerHostEl.contains(document.activeElement) ||
         store.modelPopoverOpen || store.permissionsPopoverOpen || store.sendPopoverOpen || store.trigger?.open ||
         store.uploadKey === session.key),
       hasDraft: Boolean(store.drafts[session.key] || store.selectedFiles[session.key]?.length),
     });
-    const ownership = session.mode === 'read' || session.occupancy === 'external_locked' ||
-      session.occupancy === 'detached_idle' || session.occupancy === 'managed_cooling' ||
-      (session.occupancy === 'managed_active' && session.running) ? '' : occupancyLabels[session.occupancy];
-    const ownershipNode = el('div',{class:'session-ownership'},
-        el('span',{role:'status',text:[ownership,settingsNotice(session, store)].filter(Boolean).join(' · ')}),
-        canReleaseSession(session) &&
-          el('button',{class:'btn-secondary',type:'button',text:'释放会话',
-            title:'释放本机占用，便于在外部应用中继续',onclick:() => control('release')}),
-        session.occupancy === 'external_unknown' && session.controls?.can_submit &&
-          el('button',{class:'btn-secondary',type:'button',text:'尝试续聊',onclick:() => textareaEl?.value.trim() ? callbacks.onSend?.() : textareaEl?.focus()}),
-        session.mode !== 'read' && session.occupancy === 'external_unknown' &&
-          el('button',{class:'btn-secondary',type:'button',text:'重新检查',onclick:() => callbacks.onSyncSession?.()}),
-        pendingButton);
+    const release = canReleaseSession(session);
+    const deferred = nextTurnSettings(session);
+    const cancelChanges = release && (session.notice === '待下次发送生效' ||
+      deferred.model || deferred.effort || deferred.presetId || deferred.modeId);
+    const notice = settingsNotice(session, store);
+    const ownershipNode = el('div', { class: 'session-ownership' },
+      notice && el('span', { role: 'status', text: notice }),
+      cancelChanges && el('span', { text: '交回后将取消下次发送的设置' }),
+      release && el('button', { class: 'btn-secondary', type: 'button', text: '交回原应用',
+        title: '交回后可在原应用中继续对话', disabled: callbacks.sessionControls?.pending(session.key, 'release'),
+        onclick: () => callbacks.onControl?.(session.key, 'release', session) }),
+      pendingButton);
     dockStatus.replaceChildren(...[
       renderNotice(store),
       renderOccupancyNotice(session, store),

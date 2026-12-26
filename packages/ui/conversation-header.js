@@ -1,9 +1,9 @@
 import { el } from './dom.js';
 import {
-  agentIcon, backIcon, fileTypeIcon, moreIcon, pulseIcon, refreshIcon,
-  settingsIcon, sidePanelIcon, terminalIcon,
+  agentIcon, backIcon, fileTypeIcon, moreIcon, pulseIcon,
+  settingsIcon, sidePanelIcon,
 } from './icons.js';
-import { activeSessionHint, activeSessionTitle, forkOriginLabel, hostLabel, resolveWorkspaceName } from './state.js';
+import { activeSessionHint, activeSessionTitle, forkOriginLabel, hasPendingInteractions, hostLabel, resolveWorkspaceName } from './state.js';
 
 function button(label, icon, activate, attrs = {}) {
   return el('button', {
@@ -22,7 +22,7 @@ export function createConversationHeader(callbacks) {
   const project = el('span', { class: 'chat-workspace' });
   const state = el('span', { class: 'chat-host-status' });
   const indicator = el('div', { class: 'chat-host-indicator', role: 'status' }, state);
-  const tools = button('会话与文件', sidePanelIcon(19),
+  const tools = button('概览与文件', sidePanelIcon(19),
     () => callbacks.onToggleDiagnostics?.('activity', 'chat-tools-btn'),
     { id: 'chat-tools-btn', 'aria-controls': 'diagnostics-root' });
   const more = button('会话操作', moreIcon(19), null, {
@@ -41,11 +41,9 @@ export function createConversationHeader(callbacks) {
     menu.append(item);
     return item;
   }
-  const sync = action('同步会话', refreshIcon(17), callbacks.onSyncSession, 'sync-session-btn');
   const files = action('文件收发箱', fileTypeIcon('generic', 17),
     () => callbacks.onToggleDiagnostics?.('files', 'chat-more-btn'));
-  action('宿主状态', terminalIcon(17), () => callbacks.onMainTab?.('overview'));
-  action('协议与时序', pulseIcon(17), () => callbacks.onMainTab?.('session'));
+  action('会话诊断', pulseIcon(17), () => callbacks.onMainTab?.('session'));
   action('打开设置', settingsIcon(17), callbacks.onOpenSettings);
 
   const element = el('header', { class: 'chat-topbar' },
@@ -100,14 +98,13 @@ export function createConversationHeader(callbacks) {
     if (project.textContent !== directory) project.textContent = project.title = directory || '';
 
     const linked = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected;
-    const waiting = session.summary?.count || session.pending?.length || session.pendingKinds?.length;
+    const waiting = hasPendingInteractions(session);
     const status = !store.sseConnected ? '正在重连' : store.selectingSession ? '正在切换' : !linked ? '未连接' :
       store.cancelling.has(key) ? '正在停止' : waiting ? '待处理' : session.running ? '运行中' : '';
     if (state.textContent !== status) state.textContent = status;
     indicator.hidden = !status;
     indicator.title = host + ' · ' + status;
     indicator.dataset.state = !linked || waiting || !store.sseConnected ? 'waiting' : 'running';
-    sync.disabled = !store.bindingReady || !store.sseConnected || store.selectingSession;
     files.disabled = !store.bindingReady;
     const visible = Boolean(store.diagnosticsOpen && !store.settingsOpen);
     tools.classList.toggle('is-active', visible);

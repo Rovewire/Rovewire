@@ -20,6 +20,7 @@ import { createCatalogPages } from '../../packages/ui/catalog-pages.js';
 import { createComposerCandidates } from '../../packages/ui/composer-candidates.js';
 import { createModePicker } from '../../packages/ui/execution-mode.js';
 import { createHttpTransport } from '../../packages/ui/transport.js';
+import { createSessionControls } from '../../packages/ui/session-controls.js';
 import { createSessionReadback } from '../../packages/ui/session-readback.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
@@ -38,7 +39,6 @@ import { createWorkbench } from '../../packages/ui/workbench.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
 const STATIC_LOCAL_COMMANDS = [
-  { id: 'sync', label: '/sync', description: '同步当前会话状态与历史' },
   { id: 'clear-draft', label: '/clear-draft', description: '清空当前草稿' },
   { id: 'diag', label: '/diag', description: '打开或关闭连接与诊断' },
 ];
@@ -352,6 +352,7 @@ function clearChanges(key) {
 
 function retireSession(key) {
   interactionReplies.retire(key);
+  sessionControls.retire(key);
   if (store.loadingHistory?.key === key) store.loadingHistory = null;
   const outgoing = store.outgoing.get(key);
   if (outgoing?.acceptedScope || outgoing?.unsent) store.outgoing.delete(key);
@@ -408,6 +409,7 @@ function installSnapshot(session, { resetAccess = false } = {}) {
   }
   reconcileOutgoing(session);
   store.notice = reconcileCancelNotice(store.notice, session);
+  sessionControls.reconcile();
 }
 
 const readLink = () => parseSessionLink(location.hash);
@@ -928,7 +930,7 @@ async function runLocalCommand(cmd) {
     }
     return createSession(cmd.host, target.workspaceId);
   }
-  if (cmd.id === 'sync') return syncActiveSession();
+  if (cmd.id === 'sync') return syncActiveSession({ quiet: true });
   if (cmd.id === 'clear-draft') {
     if (store.activeKey) store.saveDraft(store.activeKey, '');
     setNotice('info', '已清空当前草稿');
@@ -965,14 +967,15 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   }
 
   if (!store.claimedCommand && !trimmed) {
-    if (files.length) setNotice('info', '当前宿主需要文字说明。请为附件输入一条消息。');
+    if (files.length) setNotice('info', '请为附件加一段文字说明。');
     return;
   }
 
   if (store.claimedCommand || trimmed.startsWith('/')) {
     const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
     const id = store.claimedCommand?.id || match?.[1] || '';
-    const local = !store.claimedCommand && getLocalCommands().find(cmd => cmd.id === id);
+    // Keep the old local command local without advertising a manual recovery step.
+    const local = !store.claimedCommand && (id === 'sync' ? { id } : getLocalCommands().find(cmd => cmd.id === id));
     if (local) {
       store.saveDraft(session.key, '');
       closeTriggerMenu();
@@ -991,7 +994,10 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   // Paused queue guard & explicit confirmation before sending
   if (session.queueRevision && !session.running) {
     if (session.queueStatus === 'unknown') {
-      setNotice('warn', '当前无法确认运行时队列状态，请先点击同步刷新会话后再发送。');
+      await syncActiveSession({ quiet: true });
+      if (store.activeKey === session.key && !store.selectingSession && store.sessions.get(session.key)?.queueStatus === 'unknown') {
+        setNotice('warn', '排队消息暂不可用，草稿已保留。');
+      }
       return;
     }
     const qLen = Array.isArray(session.queue) ? session.queue.length : 0;
@@ -1018,11 +1024,12 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   if (modified && !mode && session.runningEnterMode === 'steer')
     return setNotice('warn', '当前无法排队。请在任务运行时排队，草稿已保留。');
   if (modified && session.running && !mode) return setNotice('warn', '当前会话不支持插话，草稿已保留。');
-  if (!mode) return setNotice('warn', '当前状态不允许发送，请重新检查。');
+  if (!mode) return setNotice('warn', '当前无法发送，草稿已保留。');
 
   const send = { requestId: reqId, text: raw, files, fileKinds: attachments.map(item => item.kind),
     cut: session.cut, at: Date.now(), queued: session.running, mode };
   const submittedScope = accepted.scope(store.status, session);
+  if (!submittedScope) return setNotice('warn', '当前会话暂不可用，草稿已保留。');
   send.submittedScope = submittedScope;
   beginSubmission(store, key, send);
   closeTriggerMenu();
@@ -1080,7 +1087,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
       } else {
         setNotice('warn', current?.running && sendMode(current)
           ? '会话正在运行，草稿已保留。请按当前发送方式再发一次。'
-          : '暂时无法连接当前轮次。草稿已保留，请刷新后重试。');
+          : '暂时无法继续会话，草稿已保留。');
       }
       renderAll();
       return;
@@ -1135,60 +1142,10 @@ function settleMessage(key, send, result, scope) {
   return outcome;
 }
 
-async function handleCancel() {
-  const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
-  if (!session) return;
-  const key = session.key;
-  store.cancelling.add(key);
-  store.queueConfirm = null;
-  const pending = { kind: 'warn', text: '正在停止当前生成…', cancelTarget: {
-    key, cut: session.cut, viewId: session.viewId, turnId: session.controls?.turn_id, attemptId: session.activeAttemptId,
-  } };
-  store.notice = pending;
-  renderConversationAndDrawer();
-  try {
-    const res = await transport.cancelTurn(key, { attemptId: session.activeAttemptId });
-    if (res.snapshot) installSnapshot(res.snapshot);
-    if (store.activeKey !== key || store.notice !== pending) return;
-    const receipt = res.result?.receipt;
-    if ((receipt?.attempt_id && receipt.attempt_id !== pending.cancelTarget.attemptId) ||
-        (receipt?.turn_id && pending.cancelTarget.turnId && receipt.turn_id !== pending.cancelTarget.turnId)) {
-      pending.text = '停止回执与当前轮次不符，请核对执行记录。';
-    } else if (receipt?.state === 'accepted') pending.text = '停止请求已受理，等待结算';
-    else if (res.status === 'cancelled' || receipt?.state === 'completed') {
-      const qLen = res.snapshot?.queue?.length || 0;
-      const queueNote = qLen > 0 ? `；队列仍保留 ${qLen} 条待处理消息` : '';
-      setNotice('good', `已停止本轮生成${queueNote}`);
-    } else if (res.status === 'already_settled') {
-      setNotice('info', res.message || '当前轮已自然结束');
-    } else if (res.status === 'target_changed') {
-      setNotice('warn', res.message || '目标轮次已变化');
-    } else if (res.status === 'outcome_unknown' || receipt?.state === 'outcome_unknown') {
-      pending.text = '尚未收到宿主中止确认';
-    }
-  } catch (err) {
-    if (store.activeKey !== key || store.notice !== pending) return;
-    if (!err.code || ['http_error','outcome_unknown'].includes(err.code) || err.effect === 'unknown') {
-      pending.text = '尚未收到宿主中止确认，请核对执行记录。';
-    } else setNotice('error', `停止失败（${err.code}）：${err.message}`);
-  } finally {
-    store.cancelling.delete(key);
-    renderAll();
-  }
-}
-
-async function handleQueueAction(key, action, itemId) {
-  try {
-    const res = await transport.updateQueue(key, { action, itemId, requestId:crypto.randomUUID(), queueRevision:store.sessions.get(key)?.queueRevision });
-    installSnapshot(res.snapshot);
-    if (store.activeKey === key) {
-      store.notice = null;
-      renderAll();
-    }
-  } catch (err) {
-    if (store.activeKey === key) setNotice('error', `队列操作失败（${err.code}）：${err.message}`);
-  }
-}
+const sessionControls = createSessionControls({
+  store, transport, install: installSnapshot, render: renderAll, notify: setNotice,
+  sync: async (key, signal) => (await transport.getSnapshot(key, signal)).session,
+});
 
 const interactionReplies = createInteractionReplies({
   store, transport, install: installSnapshot, render: renderAll, sync: () => syncActiveSession({ quiet: true }),
@@ -1553,13 +1510,13 @@ const sidebarView = createSidebarView(sidebarRoot, {
   onToggleSidebar: () => workbench.toggleSidebar(),
   onReturnFocus: restoreWorkbenchFocus,
   onSelectSession: (item, tab) => void openCatalogSession(item, tab),
-  onSyncSession: () => {
+  onShowCurrent: () => {
     workbench.resetPanels();
     store.narrowView = 'conversation';
     store.saveActivePointer(store.sessions.get(store.activeKey));
     if (workbench.compact && workbench.fromList) workbench.link(location.href, true, true);
     renderAll();
-    void syncActiveSession();
+    liveRefresh.request();
   },
   onWorkspaces: updateWorkspaces,
   onDirectory: changeDirectory,
@@ -1613,7 +1570,7 @@ const conversationView = createConversationView(conversationRoot, {
   onPickWorkspace: startWithFolder,
   onCreateSession: (host, wsId) => void createSession(host, wsId),
   onRefresh: () => void fetchCatalog(),
-  onSyncSession: () => syncActiveSession(),
+  sessionControls,
   onDismissAdmission(key, requestId) {
     if (store.activeKey !== key || store.selectingSession || !dismissSubmission(store, accepted, key, requestId)) return;
     const focused = document.activeElement?.matches('.admission-actions button:focus-visible');
@@ -1641,7 +1598,7 @@ const conversationView = createConversationView(conversationRoot, {
     store.expandedChanges.set(changeKey, shouldOpen);
   },
   onToggleChangeFileDiff: (sessionKey, seq, index, shouldOpen) => void changes.toggleDiff(sessionKey, seq, index, shouldOpen),
-  onQueueAction: (key, action, itemId) => void handleQueueAction(key, action, itemId),
+  onQueueAction: sessionControls.queue,
   onConfirmQueueSend: () => {
     const qc = store.queueConfirm;
     if (!queueConfirmationValid(store)) {
@@ -1722,16 +1679,8 @@ const conversationView = createConversationView(conversationRoot, {
   onDismissCandidates: closeTriggerMenu,
   onSend: (modified = false) => void handleSend({ modified }),
   onToggleSendPopover: () => togglePopover('sendPopoverOpen'),
-  onCancel: () => void handleCancel(),
-  onControl: async (key, op, body) => {
-    try {
-      const result = await transport.control(key, op, body);
-      if (result.snapshot) installSnapshot(result.snapshot);
-      if (store.activeKey === key) renderAll();
-    } catch (err) {
-      if (store.activeKey === key) setNotice('warn', err.code || '请重新检查会话');
-    }
-  },
+  onCancel: sessionControls.cancel,
+  onControl: sessionControls.control,
   mediaReader,
   onPickFiles: () => pickFiles(store.activeKey),
   onToggleFileAttachment: toggleAttachment,
@@ -1862,6 +1811,7 @@ const recovery = createSessionRecovery({
   store, transport, applyCatalog: catalogPages.replace, activate: activateSession, render: renderAll, readLink,
   invalidate() {
     readback.disconnect();
+    sessionControls.retire();
     liveRefresh.reset();
     catalogPages.invalidate();
     linkRevision++;
@@ -1901,6 +1851,7 @@ function showShutdown() {
   if (stopped) return;
   stopped = true;
   interactionReplies.retire();
+  sessionControls.retire();
   readback.disconnect();
   messageRecovery.disconnect();
   accepted.clear();
