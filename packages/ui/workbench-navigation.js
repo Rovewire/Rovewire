@@ -70,20 +70,33 @@ export function createLayerHistory({ capture, restore, followLink, dismissTransi
 // Vertical scrolling and controls retain their native pointer behavior.
 export function bindBackGesture(root, target, back) {
   let drag;
+  // A native fling can consume the next tap even when the page did not
+  // scroll. Listen only on the starting element for the life of this edge
+  // touch, and only cancel native motion after choosing horizontal Back.
+  function preventFling(event) {
+    if (drag?.tracking && event.cancelable && event.touches.length === 1) event.preventDefault();
+  }
+  function release() {
+    drag.source.removeEventListener('touchmove', preventFling);
+    drag = null;
+  }
   root.addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'touch' || !event.isPrimary || event.clientX > 28 ||
-        event.target.closest('input, textarea, select, summary, [contenteditable], [role="separator"], dialog, [popover]')) return;
+    if (event.pointerType !== 'touch') return;
+    if (drag) end(false);
+    if (!event.isPrimary || event.clientX > 28 ||
+        event.target.closest('input, textarea, select, summary, [contenteditable], [role="separator"], dialog, [popover], .md-code-pre, .md-table-wrap')) return;
     const page = target();
     if (!page || !page.contains(event.target) || page.scrollLeft > 0) return;
-    drag = { page, id: event.pointerId, x: event.clientX, y: event.clientY,
+    drag = { page, source: event.target, id: event.pointerId, x: event.clientX, y: event.clientY,
       time: event.timeStamp, width: page.clientWidth, delta: 0 };
+    drag.source.addEventListener('touchmove', preventFling, { passive: false });
   });
   root.addEventListener('pointermove', event => {
     if (!drag || event.pointerId !== drag.id) return;
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!drag.tracking) {
       if (Math.abs(dx) + Math.abs(dy) < 9) return;
-      if (dx < Math.abs(dy) * 1.3 || target() !== drag.page) { drag = null; return; }
+      if (dx < Math.abs(dy) * 1.3 || target() !== drag.page) return release();
       root.setPointerCapture(drag.id);
       drag.tracking = true;
       drag.origin = drag.page.getBoundingClientRect().left;
@@ -106,13 +119,12 @@ export function bindBackGesture(root, target, back) {
       }
     }
   });
-  function finish(event) {
-    if (!drag || event.pointerId !== drag.id) return;
+  function end(completed, now) {
     const { page, delta, width, time, tracking, under } = drag;
-    drag = null;
+    release();
     if (!tracking) return;
-    const accepted = event.type === 'pointerup' && target() === page &&
-      (delta > width * .32 || (delta > 48 && delta / Math.max(1, event.timeStamp - time) > .55));
+    const accepted = completed && target() === page &&
+      (delta > width * .32 || (delta > 48 && delta / Math.max(1, now - time) > .55));
     page.classList.remove('is-dragging-back');
     page.style.translate = '';
     if (under) {
@@ -120,6 +132,9 @@ export function bindBackGesture(root, target, back) {
       under.previous.style.translate = '';
     }
     if (accepted) back();
+  }
+  function finish(event) {
+    if (drag && event.pointerId === drag.id) end(event.type === 'pointerup', event.timeStamp);
   }
   root.addEventListener('pointerup', finish);
   root.addEventListener('pointercancel', finish);
