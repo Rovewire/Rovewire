@@ -316,6 +316,61 @@ async fn r3_pi_checks_all_media_before_materializing_or_starting_a_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_pi_open_neither_blocks_discovery_nor_overrides_revocation() {
+    use tokio::io::AsyncWriteExt;
+    let dir = TempDir::new().unwrap();
+    prepare_dir(&dir);
+    let gate = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let scenario = format!("hold-open:{}", gate.local_addr().unwrap().port());
+    let (adapter, address) = spawn_fake(&dir, &scenario);
+    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let key = SecretKey::generate();
+    let (server, client, peer, _remote) =
+        start_r3_pair(&dir, address, &key, &SecretKey::generate()).await;
+    let host = json!({"host_ref":"pi-rovewire:0a71f1e1a8957b3bb6f53521"});
+    let catalog = peer
+        .exchange(r3_exchange(1, "catalog.list", host.clone(), json!({})))
+        .await
+        .unwrap()
+        .unwrap();
+    let handle = &catalog["result"]["sessions"][0]["native_handle"];
+    let bind = r3_exchange(
+        2,
+        "session.bind",
+        host,
+        json!({"mode":"continue","native_handle":handle}),
+    );
+    let (bound, ()) = tokio::join!(peer.exchange(bind), async {
+        let (mut release, _) = timeout(DEADLINE, gate.accept()).await.unwrap().unwrap();
+        // A different host must not have to wait for Pi to return its history.
+        let check = r3_exchange(
+            3,
+            "host.describe",
+            json!({}),
+            json!({"host_refs":["other:local"]}),
+        );
+        let catalog = timeout(Duration::from_secs(5), peer.exchange(check))
+            .await
+            .expect("discovery blocked by Pi open")
+            .unwrap()
+            .unwrap();
+        assert_eq!(catalog["result"]["hosts"], json!([]));
+        timeout(Duration::from_secs(5), server.revoke_member(key.public()))
+            .await
+            .expect("revocation blocked by Pi open")
+            .unwrap();
+        release.write_all(&[1]).await.unwrap();
+    });
+    assert_eq!(bound.unwrap().unwrap_err()["code"], "revoked");
+    assert_eq!(fake_op_count(&dir, "open"), 1);
+    client.dispose().await.unwrap();
+    server.dispose().await.unwrap();
+    stop_adapter(adapter).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r3_pi_bind_resolves_each_handle_once_and_replays_without_opening_again() {
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);

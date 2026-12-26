@@ -2,6 +2,7 @@
 use super::*;
 use crate::HostAccessMode;
 use crate::api::{Command, Output};
+use crate::core_service::HostRequest;
 use crate::host_registry::Lease;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rovewire_core::{
@@ -422,20 +423,20 @@ impl Route<'_> {
             .cloned()
             .ok_or("adaptation_incomplete")
     }
-    async fn api(&self, req: Command) -> R<Output> {
+    async fn api(&self, req: HostRequest) -> R<Output> {
+        let lease = self.connection(req.host_ref())?;
+        let LocalConnection::Executor(host) = &*lease else {
+            return Err("grant_denied");
+        };
         let data = self
             .state
             .core
             .as_ref()
             .ok_or("gateway_unavailable")?
-            .call(
-                self.link.requester.clone(),
-                self.link.selected.clone(),
-                req,
-                self.link.windows.clone(),
-            )
+            .host_request(self.link.requester.clone(), host, req)
             .await
             .map_err(code)?;
+        self.current(&host.expected_ref(), &lease)?;
         decode::<Reply<Output>>(&data.bytes)
             .and_then(Reply::into_result)
             .map_err(code)
@@ -455,7 +456,7 @@ impl Route<'_> {
             profile["schema"] = json!("rovewire.agent-profile.v1");
             profile["workspace_id"] = json!(w);
             let Output::Create(r) = self
-                .api(Command::Create {
+                .api(HostRequest::Create {
                     request_id,
                     host_ref: h.into(),
                     workspace_id: w.into(),
@@ -473,10 +474,7 @@ impl Route<'_> {
             )
         } else {
             let Output::Catalog(c) = self
-                .api(Command::Catalog {
-                    host_refs: vec![h.into()],
-                    workspace_ids: vec![],
-                })
+                .api(HostRequest::Catalog { host_ref: h.into() })
                 .await?
             else {
                 return Err("gateway_unavailable");
@@ -502,23 +500,14 @@ impl Route<'_> {
             }
             let native = entry.native_session_id.clone();
             let title = entry.title.clone();
-            let data = self
-                .state
-                .core
-                .as_ref()
-                .ok_or("gateway_unavailable")?
-                .bind_catalog_session(
-                    self.link.requester.clone(),
+            let Output::Bind(r) = self
+                .api(HostRequest::Bind {
                     request_id,
-                    entry,
+                    session: entry,
                     mode,
-                    x.body["max_entries"].as_u64().map(|n| n as u32),
-                )
-                .await
-                .map_err(code)?;
-            let Output::Bind(r) = decode::<Reply<Output>>(&data.bytes)
-                .and_then(Reply::into_result)
-                .map_err(code)?
+                    max_entries: x.body["max_entries"].as_u64().map(|n| n as u32),
+                })
+                .await?
             else {
                 return Err("outcome_unknown");
             };
@@ -884,9 +873,8 @@ impl Route<'_> {
         let mut reply = match op {
             "catalog.list" | "catalog.search" if executor => {
                 let Output::Catalog(c) = self
-                    .api(Command::Catalog {
-                        host_refs: vec![h.clone()],
-                        workspace_ids: vec![],
+                    .api(HostRequest::Catalog {
+                        host_ref: h.clone(),
                     })
                     .await?
                 else {
@@ -1324,20 +1312,14 @@ mod tests {
         // An expired per-host timer lets only an immediately ready reply win.
         let replies =
             describe_batch(requests, Instant::now() + DEFAULT_DEADLINE, Duration::ZERO).await;
-        assert_eq!(
-            replies,
-            [Err("timeout"), Ok(json!({"host_ref":"fast"}))]
-        );
+        assert_eq!(replies, [Err("timeout"), Ok(json!({"host_ref":"fast"}))]);
     }
 
     #[tokio::test]
     async fn describe_batch_does_not_start_queued_hosts_after_deadline() {
         let requests = (0..2).map(|_| ready(Ok(json!("late"))));
         let replies = describe_batch(requests, Instant::now(), DESCRIBE_TIMEOUT).await;
-        assert_eq!(
-            replies,
-            [Err("timeout"), Err("timeout")]
-        );
+        assert_eq!(replies, [Err("timeout"), Err("timeout")]);
     }
 
     #[test]

@@ -152,10 +152,24 @@ fn handle(
     if request["token"].as_str() != Some(token) {
         return reply(&mut stream, Err(("authentication", "bad token")));
     }
-    let result = {
+    let (result, gate) = {
         let mut held = state.lock().expect("fake adapter state");
-        held.dispatch(&request)
+        let gate = held
+            .scenario
+            .strip_prefix("hold-open:")
+            .and_then(|s| s.parse::<u16>().ok());
+        (held.dispatch(&request), gate)
     };
+    // Hold just this RPC. Other connections can still reach the same process.
+    if request["command"]["op"] == "open"
+        && let Some(port) = gate
+    {
+        let mut release = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        release
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        release.read_exact(&mut [0]).unwrap();
+    }
     match result {
         Ok(data) => reply(&mut stream, Ok(data)),
         Err((code, message)) => reply(&mut stream, Err((code, message))),

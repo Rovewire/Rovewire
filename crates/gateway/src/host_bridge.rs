@@ -516,6 +516,7 @@ pub struct HostRuntime(Arc<Inner>, Vec<HostRuntime>);
 struct Inner {
     managed: bool,
     jobs: Arc<()>,
+    requests: Arc<tokio::sync::Mutex<()>>,
     settings: Arc<PiHostSettings>,
     bridge: PiBridge,
     sessions: Arc<Mutex<HashMap<String, AdapterBinding>>>,
@@ -556,6 +557,7 @@ impl HostRuntime {
                 managed,
                 settings,
                 jobs: Arc::new(()),
+                requests: Arc::default(),
                 bridge,
                 sessions: Arc::default(),
                 host_ref: Mutex::new(None),
@@ -575,6 +577,7 @@ impl HostRuntime {
         let inner = Arc::get_mut(&mut next.0).ok_or_else(GatewayError::unavailable)?;
         inner.sessions = self.0.sessions.clone();
         inner.jobs = self.0.jobs.clone();
+        inner.requests = self.0.requests.clone();
         Ok(next)
     }
 
@@ -599,6 +602,12 @@ impl HostRuntime {
         self.instances()
             .find(|h| h.expected_ref() == reference)
             .ok_or_else(|| GatewayError::new(ErrorCode::NotFound, "unknown Pi installation"))
+    }
+
+    // Serialize native catalog, open and create calls per installation, including
+    // the Core commit. Other installations and member checks stay independent.
+    pub(crate) async fn reserve_request(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.0.requests.clone().lock_owned().await
     }
 
     pub(crate) fn pin_job(&self) -> Arc<()> {
