@@ -303,6 +303,42 @@ test('answered and replaced native questions disappear without repeating a claim
   assert.equal(f.answers,1);
 });
 
+test('a background question refresh cannot hold or undo an accepted answer', async () => {
+  const f = pendingFixture();
+  f.cards = [card('a'),card('b')];
+  await f.hub.syncSession(f.entry);
+  await f.hub.directory('session','pending');
+  const previous = Promise.withResolvers(), next = Promise.withResolvers();
+  const observed = [];
+  f.hub.hint = e => observed.push(e.pending.map(card => card.interaction_id));
+  f.read = () => previous.promise;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const refresh = f.hub.syncSession(f.entry);
+  await tick();
+  assert.equal(f.reads,2);
+  f.read = () => next.promise;
+  const delivered = f.hub.respondInteraction('session',answer);
+  try {
+    const reply = await Promise.race([delivered,tick()]);
+    assert.equal(reply?.result.receipt.state,'accepted');
+    assert.deepEqual(reply.snapshot.pending,[]);
+    await f.hub.syncSession(f.entry);
+    assert.equal(f.reads,3);
+    next.resolve({pending:[card('b')]});
+    await tick();
+    assert.deepEqual(f.entry.pending,[card('b')]);
+    assert.deepEqual(observed.at(-1),['b']);
+    previous.resolve({pending:[card('a'),card('b')]});
+    await tick();
+    assert.deepEqual(f.entry.pending,[card('b')]);
+    assert.equal(f.answers,1);
+  } finally {
+    previous.resolve({pending:[]});
+    next.resolve({pending:[]});
+    await Promise.all([refresh,delivered]);
+  }
+});
+
 test('a late interaction read cannot reopen a hidden or superseded request', async () => {
   const f = pendingFixture();
   f.cards = [card('a')];

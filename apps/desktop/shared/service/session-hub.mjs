@@ -479,10 +479,11 @@ export class SessionHub {
     e.pendingRequest = null;
   }
 
-  async #readPending(e) {
+  async #readPending(e, follow = false) {
     // Native questions can be withdrawn or replaced without changing their
     // count or kind. Never reuse a previous card after a failed refresh.
     const request = e.pendingRequest = {};
+    const prior = e.pending;
     try {
       const data = await this.call('interaction.read', e.target, e.claim ? {claim_id:e.claim} : {});
       if (e.pendingRequest !== request || this.sessions.get(e.key) !== e) fail('stale_revision');
@@ -490,6 +491,13 @@ export class SessionHub {
     } catch (error) {
       if (e.pendingRequest === request) e.pending = [];
       throw error;
+    } finally {
+      if (e.pendingRequest === request) {
+        e.pendingRequest = null;
+        if (follow && this.sessions.get(e.key) === e && (prior.length !== e.pending.length ||
+            prior.some((item,i) => item.interaction_id !== e.pending[i].interaction_id ||
+              item.revision !== e.pending[i].revision))) this.hint(e);
+      }
     }
   }
 
@@ -539,10 +547,9 @@ export class SessionHub {
     // separately so a slow native directory cannot delay a snapshot or receipt.
     if (canList && !e.presets && !e.presetRead && !(e.presetRetryAt > Date.now()))
       void this.#loadPresets(e).catch(() => {});
-    if (e.followPending) {
-      // Follow only an already-open list. Refreshes never claim or answer.
-      await this.#readPending(e).catch(() => {});
-    }
+    // Only an explicit open waits for the cards. A background refresh must
+    // not hold an accepted answer, retry it or claim any other question.
+    if (e.followPending && !e.pendingRequest) void this.#readPending(e,true).catch(() => {});
   }
 
   async historyOlder(key, {before, through}) {
