@@ -806,6 +806,41 @@ test('recovery serializes all fifteen trusted selections and respects changes wh
   assert.equal(manager.jobs.size,0);
 });
 
+test('a pending recovery inventory cannot block the next installation or overwrite a later disable',async t=>{
+  const f=managedFixture(t,['hermes','zcode']);
+  const {manager,act}=f;
+  await manager.scan();
+  for (const row of f.rows) manager.connections[row.agent_id]={installation_id:row.installation_id,
+    enabled:true,adapter_id:row.agent_id,adapter_version:builtinVersion};
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),second=Promise.withResolvers();
+  const scans=[];
+  f.onCommand=async({op,agent_id})=>{
+    if(op==='host.register' && agent_id==='zcode') second.resolve(true);
+    if(op!=='host.inventory') return;
+    scans.push(agent_id);
+    if(agent_id==='hermes'){
+      entered.resolve();
+      await release.promise;
+      return {roots:[]};
+    }
+  };
+  const recovering=manager.recover();
+  try {
+    await entered.promise;
+    // The fixture simulates discovery and verification in memory.
+    assert.ok(await Promise.race([second.promise,new Promise(resolve=>setImmediate(resolve))]));
+    assert.deepEqual(scans,['hermes']);
+    await act('disable','hermes');
+  } finally {
+    release.resolve();
+    await recovering;
+  }
+  assert.equal(manager.counts.has('hermes-1'),false);
+  assert.equal(manager.connections.hermes.enabled,false);
+  assert.deepEqual(scans,['hermes','zcode']);
+  assert.equal(manager.live.get('zcode').state,'connected');
+});
+
 test('foreground registrations share two slots and cancellation never launches a queued installation',async t=>{
   const f=managedFixture(t);
   await f.manager.scan();

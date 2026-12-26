@@ -210,6 +210,8 @@ export class SessionHub {
     Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels});
   }
 
+  invalidateHost(hostRef) { this.#refreshHosts.add(hostRef); }
+
   async describe(hostRef) {
     if (!hostRef) {
       const {hosts, failures} = await this.call('host.describe', {});

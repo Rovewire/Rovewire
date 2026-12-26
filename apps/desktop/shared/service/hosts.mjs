@@ -226,6 +226,7 @@ export class ManagedConnections {
   pendingReleases = new Map();
   errors = new Map();
   counts = new Map();
+  #inventories = new WeakMap();
   directories = [];
   updating = false;
   grantTasks = new Map();
@@ -391,13 +392,14 @@ export class ManagedConnections {
   async recover() {
     if (this.recovering) return;
     this.recovering=true;
+    let scans=Promise.resolve();
     try {
       this.journal={};
       this.save('switches',this.journal);
       // Retry disconnected volumes once per startup, not once per agent.
       await this.refreshDirectories();
-      // Recover one installation at a time. A foreground request can still
-      // use the second launch slot, including disabling a selection in line.
+      // Registrations stay ordered. Process recovered inventories separately,
+      // one at a time under the same two-start budget as foreground actions.
       for (const [agent,c] of Object.entries(this.connections)) {
         if (!agentNames.has(agent) || c?.enabled!==true) continue;
         // A concurrent update or revocation can finish while this agent is
@@ -408,11 +410,29 @@ export class ManagedConnections {
         if (c!==this.connections[agent] ||
             this.live.has(agent) || this.jobs.has(agent)) continue;
         const row=this.rows.find(r=>r.agent_id===agent && r.installation_id===c.installation_id);
-        if (row && !row.ignored) await this.switchTo(row,{recovering:true}).catch(()=>{});
+        if (!row || row.ignored) continue;
+        try { await this.switchTo(row,{recovering:true,deferInventory:true}); }
+        catch { continue; }
+        const slot=this.live.get(agent);
+        if (!slot) continue;
+        const current=()=>this.live.get(agent)===slot && !this.desktop.socket?.destroyed && !this.jobs.has(agent);
+        scans=scans.then(async()=>{
+          if (!current()) return;
+          try {
+            await this.updates.runLimited(()=>current() && this.inventory(agent));
+            // A native list can reveal new capabilities. Re-read on the next
+            // open without blocking the remaining registrations.
+            if (current()) this.hub?.invalidateHost?.(slot.host_ref);
+          } catch {
+            if (current()) this.counts.delete(slot.installation_id);
+          }
+          if (current()) this.changed();
+        });
       }
     } finally {
       this.recovering=false;
       this.scheduleMonitor();
+      await scans;
     }
   }
   scheduleMonitor() {
@@ -450,10 +470,9 @@ export class ManagedConnections {
   rollbackSlot(agent,slot) {
     return {...slot,row:this.liveRows.get(agent)};
   }
-  // Recovery has no successful HTTP action to refresh the discovery manifest.
-  // Query only this generation so serial startup does not probe every earlier
-  // host again or replace another host's capabilities with an older snapshot.
-  async describeRecovered(agent) {
+  // Refresh only the committed installation. A late reply cannot replace a
+  // newer generation or reset discovery for unrelated hosts.
+  async refreshManifest(agent) {
     const slot=this.live.get(agent);
     if (!this.hub || slot?.state!=='connected') return;
     const ref=slot.host_ref;
@@ -571,7 +590,7 @@ export class ManagedConnections {
             if (['session_busy','wait_confirmation','release_pending','recovery_required',
               'timeout','gateway_unavailable','disconnected'].includes(this.errors.get(id))) this.errors.delete(id);
           }
-          await this.describeRecovered(agent);
+          await this.refreshManifest(agent);
         } catch {
           if (this.pendingReleases.has(agent)) continue;
           // A failed probe must not trigger repeated validation or retire
@@ -836,7 +855,8 @@ export class ManagedConnections {
       const fact=this.rows.find(r=>r.installation_id===id);
       Object.assign(fact,{qualification:'qualified',version:status.version,version_source:'adapter'});
       this.save('installations',this.rows);
-      await this.updates.runLimited(()=>this.inventory(agent)).catch(()=>this.counts.delete(id));
+      if (!options.deferInventory)
+        await this.updates.runLimited(()=>this.inventory(agent)).catch(()=>this.counts.delete(id));
     } catch(error) {
       const {registered}=job;
       if (job.touched&&!committed) {
@@ -887,7 +907,7 @@ export class ManagedConnections {
       }
       throw error;
     } finally {
-      if (recovering || (job.touched && !committed)) await this.describeRecovered(agent);
+      if (recovering || (job.touched && !committed)) await this.refreshManifest(agent);
       this.jobs.delete(agent);
       if(this.live.get(agent)?.state==='connected' && this.applied.get(agent)!==this.directories)
         this.reconcile(agent).catch(()=>{});
@@ -899,6 +919,15 @@ export class ManagedConnections {
   }
   async inventory(agent){
     const slot=this.live.get(agent);
+    if (!slot) throw problem('stale_generation');
+    const pending=this.#inventories.get(slot);
+    if (pending) return pending;
+    const scan=this.#readInventory(agent,slot);
+    this.#inventories.set(slot,scan);
+    try { return await scan; }
+    finally { this.#inventories.delete(slot); }
+  }
+  async #readInventory(agent,slot){
     const {roots}=await this.command({op:'host.inventory',agent_id:agent,...fence(slot)});
     if(!Array.isArray(roots)||roots.some(row=>!Number.isSafeInteger(row?.count)||row.count<0))
       throw problem('bad_ready');
@@ -923,6 +952,7 @@ export class ManagedConnections {
       if(next.state!=='connected'||next.grants_revision!==revision||
         !sameSlot(next,slot)||this.live.get(agent)!==slot)throw problem('bad_ready');
       this.live.set(agent,next);
+      this.hub?.invalidateHost?.(next.host_ref);
       this.applied.set(agent,items);
       this.deferred.delete(agent);
     }catch(e){

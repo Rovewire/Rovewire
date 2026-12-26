@@ -181,7 +181,9 @@ async function start(prepared) {
       gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
       identity,
       env: {
-        ...(attached && {ROVEWIRE_BRIDGE_TAGGED:'1'}),
+        // Both owned and attached bridges support tagged replies. A slow
+        // exchange must not block a different agent on the same stdio link.
+        ROVEWIRE_BRIDGE_TAGGED:'1',
         ROVEWIRE_R3_CONTROL_GRANTS: controlGrants(identity, refs, targets),
       },
       connectTimeoutMs: 20000,
@@ -225,7 +227,10 @@ async function start(prepared) {
     void manager.recover().catch(gatewayError);
     publishConnections();
   }
-  for (const h of hosts) await check(h);
+  const pending=hosts.values();
+  await Promise.all(Array.from({length:Math.min(3,hosts.length)},async()=>{
+    for (const h of pending) await check(h);
+  }));
   if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
   state.gateway = {state:'ready', protocol_revision:3};
   state.ready = true;
@@ -408,7 +413,12 @@ const web = http.createServer(async (req, res) => {
       const input=await readJsonBody(req);
       try {
         const result=await manager.action(pick?{action:'workspace',agent:pick[1]}:{action:input.action,id:input.id});
-        if (pick || ['connect','offline','sync','workspace','remove','enable','disable','remove-adapter','rollback'].includes(input.action)) await hub.describe();
+        if (pick || ['connect','offline','sync','workspace','enable','rollback'].includes(input.action)) {
+          const agent=pick?.[1] ?? manager.rows.find(row=>row.installation_id===input.id)?.agent_id ?? input.id;
+          // The action is committed. Discovery failure in a different agent
+          // must not turn this into an apparent failed installation.
+          if (manager.live.has(agent)) await manager.refreshManifest(agent);
+        }
         if (pick) {
           const {workspaces}=await call('catalog.list',{host_ref:refs[pick[1]]});
           if (!workspaces.some(w=>w.workspace_id===result.workspaceId))
