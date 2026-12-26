@@ -87,6 +87,15 @@ fn serve_rpc(address: &str, scenario: &str) {
     let state = Arc::new(Mutex::new(State::new(&instance_id, scenario, state_dir)));
     let listener = TcpListener::bind(address).expect("fake Pi adapter address");
     let started = Instant::now();
+    if address == "127.0.0.1:0" {
+        // Report the assigned port only after binding. The listener stays open.
+        let port = listener.local_addr().expect("bound fake Pi adapter").port();
+        let mut ready = std::io::stdout().lock();
+        ready
+            .write_all(&port.to_be_bytes())
+            .expect("report fake Pi port");
+        ready.flush().expect("flush fake Pi port");
+    }
     loop {
         if started.elapsed() > Duration::from_secs(120) {
             return;
