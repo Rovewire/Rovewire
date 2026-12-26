@@ -142,6 +142,17 @@ test('an inaccessible file is distinct from losing access during a file preview'
   await assert.rejects(reply, denied);
 });
 
+test('a read deadline does not revoke access to other files or expose native errors', async () => {
+  const gate = Promise.withResolvers();
+  const f = fixture({ managed: true, read: () => gate.promise });
+  const pending = f.request();
+  f.controller.abort(new DOMException('private path', 'TimeoutError'));
+  gate.resolve({ entries: [] });
+  await assert.rejects(pending, { code: 'timeout', message: 'Read timed out' });
+  assert.equal(f.access.canBrowse(f.workspace), true);
+  assert.deepEqual(await f.request({ signal: new AbortController().signal }), { entries: [] });
+});
+
 test('a busy browser bounds concurrent reads and releases its slots after abort', async () => {
   const gate = Promise.withResolvers();
   const f = fixture({ read: () => gate.promise });

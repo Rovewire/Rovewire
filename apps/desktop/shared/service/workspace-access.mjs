@@ -76,6 +76,9 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
     const pin = grant(session);
     if (!pin) throw denied();
     const verify = openedRoot => {
+      if (signal.aborted && signal.reason?.name === 'TimeoutError') {
+        throw Object.assign(Error('Read timed out'), { code: 'timeout' });
+      }
       signal.throwIfAborted();
       if (openedRoot && !matchesOpenedRoot(pin, openedRoot)) throw denied();
       if (client.key !== key || client !== hub.clients.get(clientId) || session !== hub.sessions.get(key) ||
