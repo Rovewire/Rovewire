@@ -238,6 +238,11 @@ export class SessionHub {
   }
 
   statusPayload() {
+    const local = this.localStatus();
+    return this.combineStatus?.(local) ?? local;
+  }
+
+  localStatus() {
     const hosts = {};
     for (const [host, hostRef] of Object.entries(this.refs)) {
       const manifest = this.manifests.get(hostRef);
@@ -270,8 +275,9 @@ export class SessionHub {
     return first;
   }
 
-  async catalog({hostFilter, workspaceFilter, query, page, limit = 50} = {}) {
-    const targets = Object.entries(this.refs).filter(([host]) => !hostFilter || hostFilter === host);
+  async catalog({hostFilter, workspaceFilter, query, page, limit = 50, allowed} = {}) {
+    const targets = Object.entries(this.refs).filter(([host]) => (!hostFilter || hostFilter === host) &&
+      (!allowed || (workspaceFilter ? allowed.get(host)?.includes(workspaceFilter) : allowed.get(host)?.length)));
     if (targets.length) await this.describe(hostFilter ? targets[0][1] : undefined);
     const hosts = {}, sessions = [], workspaces = [];
     // Bound concurrent reads even when all agents are registered. Project
@@ -279,13 +285,13 @@ export class SessionHub {
     const pending = targets.entries();
     const results = [];
     const read = async () => {
-      for (const [i, [,hostRef]] of pending) {
+      for (const [i, [host,hostRef]] of pending) {
         if (!this.manifests.has(hostRef)) continue;
         const revision = ++this.#titleRevision;
         try {
           const data = await this.call('catalog.list', {host_ref:hostRef}, {
             ...(page && {page}), ...(query && {query}), limit,
-            ...(workspaceFilter && {workspace_ids:[workspaceFilter]}),
+            ...(workspaceFilter ? {workspace_ids:[workspaceFilter]} : allowed && {workspace_ids:allowed.get(host)}),
           });
           results[i] = {data, revision};
         } catch (error) { results[i] = {error}; }
@@ -295,9 +301,15 @@ export class SessionHub {
     for (const [i, [host, hostRef]] of targets.entries()) {
       const m = this.manifests.get(hostRef);
       if (this.refs[host] !== hostRef || !m || !results[i]) { hosts[host] = {state:'offline'}; continue; }
-      const {data, revision, error} = results[i];
+      const {data:response, revision, error} = results[i];
       try {
         if (error) throw error;
+        let data = response;
+        if (allowed) {
+          const visible = row => allowed.get(host).includes(row.workspace_id) &&
+            (!workspaceFilter || row.workspace_id === workspaceFilter);
+          data = {...data, workspaces:data.workspaces.filter(visible), sessions:data.sessions.filter(visible)};
+        }
         const canCreate = m.operations['session.create'].enabled;
         const label = this.labels[host]?.label;
         hosts[host] = {host, hostRef, label, state:'ready', count:data.sessions.length, next:data.next, hasMore:data.has_more};
@@ -317,6 +329,7 @@ export class SessionHub {
     }
     for (const e of this.sessions.values()) {
       if (e.persisted || !this.manifests.has(e.hostRef) ||
+        allowed && !allowed.get(e.host)?.includes(e.workspaceId) ||
         hostFilter && hostFilter !== e.host || workspaceFilter && workspaceFilter !== e.workspaceId ||
         query && !e.title.toLowerCase().includes(query.toLowerCase())) continue;
       sessions.unshift({host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, title:e.title, ephemeral:true,
@@ -925,8 +938,20 @@ export class SessionHub {
     this.clients.set(id,client);
     res.on('close', () => { this.clients.delete(id); this.unwatch(client.key); });
     this.event(client, 'hello', {id, ...this.statusPayload()});
+    return id;
+  }
+  addObserver(notify) {
+    if (this.clients.size >= 16) fail('backpressure');
+    const id = randomUUID();
+    const client = {key:null,notify};
+    this.clients.set(id,client);
+    return {id, close:() => { this.clients.delete(id); this.unwatch(client.key); }};
   }
   event(client, name, data) {
+    if (client.notify) {
+      if (name === 'changed') client.notify(data.binding_id);
+      return;
+    }
     const res = client.res;
     if (!res.writableEnded && !res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n')) res.destroy();
   }
@@ -1033,7 +1058,7 @@ export class SessionHub {
     for (const e of this.sessions.values()) e.controller?.abort();
     for (const c of this.clients.values()) {
       this.event(c, 'service.stopping', {});
-      c.res.end();
+      c.res?.end();
     }
     this.clients.clear();
   }

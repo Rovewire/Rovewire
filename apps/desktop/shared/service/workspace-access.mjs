@@ -131,5 +131,5 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
     }
   }
 
-  return { register, canBrowse, request };
+  return { register, canBrowse, request, grant };
 }
