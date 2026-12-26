@@ -18,8 +18,15 @@ export function createLayerHistory({ capture, restore, followLink, dismissTransi
   function enter(layer) {
     set(layer, { push: entry?.layer !== layer });
   }
-  function replace() {
-    set(entry?.layer, { fromList: entry?.fromList });
+  function replace(layer = entry?.layer) {
+    // During popstate the browser already points to the preceding entry.
+    // A menu or a maximized tool can consume Back and change our screen.
+    // Save that change only once we are back at the entry that owned it.
+    if (returning) {
+      if (entry) entry = { ...entry, layer };
+      return;
+    }
+    set(layer, { fromList: entry?.fromList });
   }
   function link(url, push, fromList = false) {
     set(push ? '' : entry?.layer, { push, url, fromList: fromList || (!push && entry?.fromList) });
@@ -32,15 +39,21 @@ export function createLayerHistory({ capture, restore, followLink, dismissTransi
 
   window.addEventListener('popstate', event => {
     const next = event.state?.rw;
+    const ours = next?.owner === owner;
     if (returning) {
       returning = false;
-      return;
+      if (ours && next.position === position && location.href === href) {
+        replace();
+        return;
+      }
     }
-    const ours = next?.owner === owner;
-    if (ours && next.position < position && dismissTransient()) {
+    if (ours && next.position < position) {
       returning = true;
-      history.go(position - next.position);
-      return;
+      if (dismissTransient()) {
+        history.go(position - next.position);
+        return;
+      }
+      returning = false;
     }
     const sameUrl = location.href === href;
     href = location.href;

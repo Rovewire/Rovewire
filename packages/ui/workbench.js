@@ -198,7 +198,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   }
 
   function selectMainTab(tab) {
-    if (tab === 'chat' && nav.back('inspection')) return;
+    if (!work && tab === 'chat' && nav.back('inspection')) return;
     if (overlay && nav.entry?.layer === 'context') {
       afterBack = () => selectMainTab(tab);
       closeDiagnostics();
@@ -208,7 +208,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     store.mainTab = tab;
     store.narrowView = 'conversation';
     render();
-    if (tab === 'chat') nav.replace();
+    // The two surfaces are siblings. Keep a single history entry while
+    // both are visible so closing either cannot resurrect the other.
+    if (work) nav.replace('work');
+    else if (tab === 'chat') nav.replace();
     else nav.enter('inspection');
     focusBack(document.getElementById(tab === 'chat' ? 'chat-more-btn' : 'main-tab-' + tab));
   }
@@ -259,10 +262,20 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       closeFloating(true);
       return true;
     }
+    if (layout.current.panel === 'docked' && store.mainTab !== 'chat' && nav.entry?.layer === 'work') {
+      selectMainTab('chat');
+      return true;
+    }
     if (workPanel.back()) return true;
-    if (!expanded || !layout.current.canSplit) return false;
-    toggleExpanded();
-    return true;
+    if (expanded && layout.current.canSplit) {
+      toggleExpanded();
+      return true;
+    }
+    if (store.mainTab !== 'chat') {
+      closeWork();
+      return true;
+    }
+    return false;
   }
 
   function focusWorkTrigger() {
@@ -279,7 +292,8 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     work = true;
     expanded = false;
     refreshLayout();
-    nav.enter('work');
+    if (nav.entry?.layer === 'inspection') nav.replace();
+    else nav.enter('work');
     workPanel.focus();
   }
 
@@ -294,10 +308,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   function closeWork() {
     if (!work || closingWork) return;
     closingWork = true;
-    if (nav.back('work')) return;
+    if (store.mainTab === 'chat' && nav.back('work')) return;
     work = expanded = floating = closingWork = false;
     refreshLayout();
-    nav.replace();
+    nav.replace(store.mainTab === 'chat' ? undefined : 'inspection');
     focusWorkTrigger();
   }
 
@@ -344,7 +358,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (work && floating) closeFloating();
     if (target.tab) return selectMainTab(target.tab);
     if (store.mainTab !== 'chat') {
-      if (nav.entry?.layer === 'inspection') afterBack = deferContextLocation(store, target, locate);
+      if (!work && nav.entry?.layer === 'inspection') afterBack = deferContextLocation(store, target, locate);
       selectMainTab('chat');
       if (store.mainTab !== 'chat') return;
     }

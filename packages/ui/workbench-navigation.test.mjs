@@ -4,9 +4,9 @@ import { bindBackGesture } from './workbench-navigation.js';
 import { createWorkbench } from './workbench.js';
 import { useFakeDom } from './test-dom.mjs';
 
-function compactWorkbench(t, dismissTransient = () => false) {
+function testWorkbench(t, dismissTransient = () => false, width = 390) {
   const { root, doc } = useFakeDom(t);
-  root.clientWidth = 390;
+  root.clientWidth = width;
   function add(selector, parent = root) {
     const node = doc.createElement(selector.endsWith('-btn') ? 'button' : 'div');
     if (selector.startsWith('.')) node.className = selector.slice(1);
@@ -19,6 +19,14 @@ function compactWorkbench(t, dismissTransient = () => false) {
   const newSession = add('new-session-btn', sidebar);
   const chat = add('conversation-root', add('.workbench-stage'));
   const more = add('chat-more-btn', chat);
+  add('work-panel-btn', chat);
+  add('work-panel-root').hidden = true;
+  const icon = () => doc.createElement('svg');
+  const tool = {
+    id: 'files', label: '文件', icon, resolve: () => ({ key: 'project' }),
+    describe: () => ({ label: '目录', icon }),
+    create: () => ({ element: doc.createElement('section'), select() {}, destroy() {} }),
+  };
   const entries = [];
   let cursor = 0;
   const history = {
@@ -45,17 +53,57 @@ function compactWorkbench(t, dismissTransient = () => false) {
   };
   const discovery = [];
   const workbench = createWorkbench({
-    root, store, settings: {}, diagnostics: { render() {} }, render: () => workbench.sync(),
+    root, store, providers: [tool], settings: {}, diagnostics: { render() {} }, render: () => workbench.sync(),
     closeMenus() {}, visibility() {}, dismissTransient,
     updateTasks({ visible }) { discovery.push(visible); },
     leaveSelection() { store.selectingSession = false; },
   });
   workbench.sync();
-  return { doc, workbench, store, sidebar, more, newSession, history, discovery };
+  return { root, doc, workbench, store, sidebar, more, newSession, history, discovery, entries };
 }
 
+test('Back from a maximized tool saves the split view without overwriting the conversation entry', t => {
+  const { history, workbench, root, entries } = testWorkbench(t, undefined, 1440);
+  workbench.toggleWork();
+  root.querySelector('#work-expand-btn').click();
+  assert.equal(root.dataset.work, 'page');
+  history.go(-1);
+  assert.equal(root.dataset.work, 'docked');
+  assert.deepEqual(entries.map(x => x.rw.screen.work), [false, true]);
+  root.querySelector('#work-close-btn').click();
+  assert.equal(root.dataset.work, 'closed');
+  history.go(1);
+  assert.equal(root.dataset.work, 'docked');
+  history.go(-1);
+  assert.equal(root.dataset.work, 'closed');
+});
+
+test('closing a tool or inspection while both are visible never reopens the dismissed sibling', t => {
+  const { history, workbench, store, root } = testWorkbench(t, undefined, 1440);
+  workbench.toggleWork();
+  workbench.selectMainTab('session');
+  history.go(-1);
+  assert.equal(store.mainTab, 'chat');
+  assert.equal(root.dataset.work, 'docked');
+  workbench.selectMainTab('session');
+  root.querySelector('#work-close-btn').click();
+  assert.equal(root.dataset.work, 'closed');
+  assert.equal(store.mainTab, 'session');
+  workbench.back();
+  assert.equal(store.mainTab, 'chat');
+  assert.equal(root.dataset.work, 'closed');
+  workbench.selectMainTab('session');
+  workbench.toggleWork();
+  history.go(-1);
+  assert.equal(root.dataset.work, 'closed');
+  assert.equal(store.mainTab, 'session');
+  history.go(-1);
+  assert.equal(store.mainTab, 'chat');
+  assert.equal(root.dataset.work, 'closed');
+});
+
 test('compact conversations discover tasks only when the overview is opened', t => {
-  const { workbench, discovery } = compactWorkbench(t, () => false);
+  const { workbench, discovery } = testWorkbench(t, () => false);
   assert.equal(discovery.at(-1), false);
   workbench.showDetails('activity');
   assert.equal(discovery.at(-1), true);
@@ -65,7 +113,7 @@ test('compact conversations discover tasks only when the overview is opened', t 
 
 test('Back within a session cancels a pending search selection before restoring the conversation', t => {
   let menu = true;
-  const { doc, workbench, store, more, history } = compactWorkbench(t, () => menu);
+  const { doc, workbench, store, more, history } = testWorkbench(t, () => menu);
   workbench.selectMainTab('session');
   store.selectingSession = true;
   workbench.resetPanels();
@@ -81,7 +129,7 @@ test('Back within a session cancels a pending search selection before restoring 
 });
 
 test('settings remembers the invoking button when pointer activation leaves focus elsewhere', t => {
-  const { doc, workbench, store, more, newSession } = compactWorkbench(t);
+  const { doc, workbench, store, more, newSession } = testWorkbench(t);
   newSession.focus();
   workbench.openSettings(more);
   assert.equal(store.settingsOpen, true);
@@ -91,7 +139,7 @@ test('settings remembers the invoking button when pointer activation leaves focu
 });
 
 test('compact return focuses the active row after rendering or the new session control if absent', async t => {
-  const { doc, workbench, store, sidebar, more, newSession } = compactWorkbench(t);
+  const { doc, workbench, store, sidebar, more, newSession } = testWorkbench(t);
   more.focus();
   workbench.showList();
   const row = doc.createElement('button');
@@ -111,7 +159,7 @@ test('compact return focuses the active row after rendering or the new session c
 });
 
 test('compact focus restoration respects a newer choice of keyboard target', async t => {
-  const { doc, workbench, sidebar, more } = compactWorkbench(t);
+  const { doc, workbench, sidebar, more } = testWorkbench(t);
   const filter = doc.createElement('button');
   sidebar.append(filter);
   more.focus();
