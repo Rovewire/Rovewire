@@ -32,7 +32,8 @@ import {
 import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
 import {
-  addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
+  activeSessionTitle, addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget,
+  gatewayReady, getHostEntries,
   hasUserEcho, hostLabel, launchTarget,
   reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
 } from '../../packages/ui/state.js';
@@ -106,8 +107,19 @@ function visibility() {
   const active = !document.hidden && (!workbench.compact || store.narrowView === 'conversation' || store.diagnosticsOpen);
   void transport.subscribe(active ? store.activeKey || null : null);
 }
+// Browsers emit focus and visibilitychange in different orders when
+// returning from another app. Reconcile once per actual foreground visit.
+let leftWorkbench = false;
+function onReturn() {
+  if (!leftWorkbench || document.hidden) return;
+  leftWorkbench = false;
+  void catalogPages.refreshTitle();
+}
+window.addEventListener('blur', () => { leftWorkbench = true; });
+window.addEventListener('focus', onReturn);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    leftWorkbench = true;
     store.flushDrafts();
     workbench.pauseTools();
     readback.disconnect();
@@ -118,6 +130,7 @@ document.addEventListener('visibilitychange', () => {
     workbench.sync();
     diagnosticsDrawer.render(store);
     if (store.catalogError && !store.catalogRefreshing && store.bindingReady && store.sseConnected) void fetchCatalog();
+    onReturn();
   }
   if (!document.hidden && store.activeKey && !readback.update({ foreground: true })) liveRefresh.request();
 });
@@ -395,7 +408,7 @@ function installSnapshot(session, { resetAccess = false } = {}) {
   if (accessChanged) {
     retireSession(session.key);
   } else if (current.cut && session.cut && BigInt(current.cut) > BigInt(session.cut)) {
-    for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId']) {
+    for (const field of ['rows', 'cut', 'next', 'hasMore', 'expandedHistory', 'drafts', 'live', 'liveTools', 'running', 'activeAttemptId', 'title']) {
       session[field] = current[field];
     }
   } else {
@@ -412,11 +425,7 @@ function installSnapshot(session, { resetAccess = false } = {}) {
   if (current?.persisted === false && session.persisted && session.key === store.activeKey) {
     void promoteSessionLink(session);
   }
-  if (current?.persisted === false && session.persisted === false && !session.running &&
-      session.key === store.activeKey && (current.running || session.rows !== current.rows) &&
-      session.rows?.some(row => row.kind === 'user')) {
-    void catalogPages.resolveCreatedSession(session);
-  }
+  void catalogPages.observeSession(current, session);
   if (store.sessions.size > 16) {
     const retired = [...store.sessions.keys()].find(k => k !== store.activeKey && k !== session.key);
     retireSession(retired);
@@ -855,7 +864,7 @@ async function handleForkSession() {
     const forked = res?.session;
     if (!forked?.key) throw new Error('分叉未返回新会话');
     if (forked.key === sourceKey) throw new Error('分叉没有产生新会话');
-    if (!forked.forkedFrom) forked.forkedFrom = { title: source.title || '原会话' };
+    if (!forked.forkedFrom) forked.forkedFrom = { title: activeSessionTitle(source, store) };
     if (forked.host !== source.host || forked.hostRef !== source.hostRef || forked.workspaceId !== source.workspaceId) {
       throw new Error('无法确认分叉会话所属的 Agent 和工作区');
     }
