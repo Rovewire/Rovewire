@@ -117,3 +117,26 @@ test('a mismatched or unavailable summary never exposes files, and legacy data c
   await toggle();
   assert.equal(entry().diffs.get(0).data.diff, 'legacy');
 });
+
+test('failed summary and file reads retain only bounded categories, never transport messages or identifiers', async () => {
+  for (const [code, category] of [
+    ['payload_too_large', 'oversized'], ['permission_denied', 'denied'], ['internal_private_code', 'failed'],
+    ['unsupported_capability', undefined],
+  ]) {
+    const { store, transport, load, toggle, entry } = setup();
+    const fail = async () => { throw Object.assign(Error('private path and request_id'), { code }); };
+    transport.getChangesSummary = fail;
+    await load();
+    assert.equal(entry().error, category);
+    assert.doesNotMatch(JSON.stringify(entry()), /private|request_id/);
+    store.changesCache.clear();
+    transport.getChangesSummary = async () => reply(first);
+    transport.getChangesDiff = fail;
+    await load();
+    await toggle();
+    const file = entry().diffs.get(0);
+    assert.equal(file.error, category);
+    assert.doesNotMatch(JSON.stringify(file), /private|request_id/);
+    assert.equal(file.availability, category ? 'error' : 'unavailable');
+  }
+});

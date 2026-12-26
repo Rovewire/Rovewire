@@ -67,6 +67,18 @@ test('changes to service, authorization, binding or history view prevent reuse a
   }
 });
 
+test('a saved display copy cannot cross permission presets in the same binding', () => {
+  const { reload, disk } = harness();
+  const bound = { ...session, permissions: { current: 'limited', items: ['private-rules'] } };
+  const copy = reload().save(status, bound, send);
+  assert.equal(reload().restore(status, bound).requestId, send.requestId);
+  assert.doesNotMatch([...disk.values()][0], /private-rules/);
+  const changed = { ...bound, permissions: { current: 'full' } };
+  assert.equal(reload().matches(status, changed, copy.acceptedScope), false);
+  assert.equal(reload().restore(status, changed), null);
+  assert.equal(disk.size, 0);
+});
+
 test('exact and post-cut echoed prompts clear recovery while earlier identical prompts do not', () => {
   const { reload, disk } = harness();
   const cache = reload();

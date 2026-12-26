@@ -7,7 +7,7 @@ import { featureEnabled, occupancyLabels } from './session-stream.js';
 import { getSessionStatus, hasPendingInteractions, hostLabel, resolveWorkspaceName } from './state.js';
 import {
   agentIcon, alertIcon, chevronIcon, conversationIcon, diffIcon, fileTypeIcon, folderIcon,
-  historyIcon, modeIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
+  modeIcon, modelIcon, pulseIcon, taskIcon, toolIcon,
 } from './icons.js';
 
 const records = new WeakMap();
@@ -111,11 +111,9 @@ function turnState(session, index) {
 function activity({ session, store, index }) {
   const status = getSessionStatus({}, session);
   const waiting = store.cancelling.has(session.key) ? '正在停止' : status.awaiting ? '待处理' : turnState(session, index);
-  const note = !store.sending.has(session.key) && store.pendingRequests[session.key] && '等待发送回执';
   const items = [];
   if (status.awaiting) items.push({ icon: alertIcon, label: '查看待处理请求', tone: 'warn',
     meta: status.pendingCount || '', target: { dock: 'interaction' } });
-  if (note) items.push({ icon: historyIcon, label: note, target: { dock: 'receipt' } });
   if (status.queueCount) items.push({ icon: conversationIcon, label: '排队消息',
     meta: status.queueCount, target: { dock: 'queue' } });
   if (index.prompt?.text) items.push({ label: index.prompt.text, target: { cursor: index.prompt.cursor },

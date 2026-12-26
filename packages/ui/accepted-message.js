@@ -9,9 +9,13 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 function identity(instance, session) {
   if (session?.mode !== 'continue') return null;
   const { host, hostRef, workspaceId, sessionId, key, epoch, bindingId = null, viewId = null } = session;
+  // A permission change can invalidate a local copy without changing the
+  // session key or the history cursor. Persist only the selected preset ID.
+  const permission = session.permissions?.current ?? session.permission ?? null;
   if (![instance, host, hostRef, workspaceId, sessionId, key, epoch].every(id) ||
-      (bindingId !== null && !id(bindingId)) || (viewId !== null && !id(viewId))) return null;
-  return { instance, host, hostRef, workspaceId, sessionId, key, epoch, bindingId, viewId, mode: 'continue' };
+      (bindingId !== null && !id(bindingId)) || (viewId !== null && !id(viewId)) ||
+      (permission !== null && !id(permission))) return null;
+  return { instance, host, hostRef, workspaceId, sessionId, key, epoch, bindingId, viewId, permission, mode: 'continue' };
 }
 
 function scope(status, session) {

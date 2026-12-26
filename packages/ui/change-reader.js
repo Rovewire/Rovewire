@@ -16,6 +16,13 @@ function summaryEntry(value, seq) {
     lifetime: value?.lifetime || 'session', data: available ? data : null, error: '', diffs: new Map() };
 }
 
+// Never retain transport messages, which may include local paths and IDs.
+function failure(code) {
+  if (code === 'unsupported_capability') return { availability: 'unavailable' };
+  const error = code === 'payload_too_large' ? 'oversized' : code === 'permission_denied' ? 'denied' : 'failed';
+  return { availability: 'error', error };
+}
+
 export function createChangeReader({ store, transport, render }) {
   const cache = store.changesCache;
   const readable = key => store.bindingReady && store.activeKey === key &&
@@ -34,9 +41,7 @@ export function createChangeReader({ store, transport, render }) {
     } catch (error) {
       if (cache.get(id) !== loading) return;
       if (!readable(key)) return cache.delete(id);
-      cache.set(id, { loading: false, diffs: new Map(),
-        availability: error.code === 'unsupported_capability' ? 'unavailable' : 'error',
-        error: error.message || error.code || '读取失败' });
+      cache.set(id, { loading: false, diffs: new Map(), ...failure(error?.code) });
     }
     if (store.activeKey === key) render();
   }
@@ -66,7 +71,7 @@ export function createChangeReader({ store, transport, render }) {
     }
     function changed(fresh) {
       store.expandedChangeFiles.delete(fileKey);
-      store.notice = { kind: 'warn', text: '文件列表已变化，请核对后重新展开差异。' };
+      store.notice = { kind: 'warn', text: '文件列表已变化，已收起原来的差异。' };
       if (fresh) cache.set(id, fresh);
       else cache.delete(id);
       const refresh = fresh ? undefined : loadSummary(key, seq);
@@ -83,7 +88,7 @@ export function createChangeReader({ store, transport, render }) {
         if (!current()) return;
         // The local service retains only a short list of summaries. Restore a
         // retired one once, and retry only for exactly the same file.
-        if (error.code !== 'invalid_request' || !file.file_id) throw error;
+        if (error?.code !== 'invalid_request' || !file.file_id) throw error;
         const response = await transport.getChangesSummary(key, { seq });
         if (!current()) return;
         const fresh = summaryEntry(response.result?.value, seq);
@@ -100,12 +105,8 @@ export function createChangeReader({ store, transport, render }) {
       } else entry.diffs.set(index, { loading: false, availability: 'unavailable' });
     } catch (error) {
       if (!current()) return;
-      if (error.code === 'stale_revision') return changed();
-      entry.diffs.set(index, {
-        loading: false, availability: 'error', error: error.code === 'payload_too_large'
-          ? '单文件 diff 超出 256 KiB 上限，无法展开完整差异'
-          : error.message || error.code || '读取差异失败',
-      });
+      if (error?.code === 'stale_revision') return changed();
+      entry.diffs.set(index, { loading: false, ...failure(error?.code) });
     }
     render();
   }

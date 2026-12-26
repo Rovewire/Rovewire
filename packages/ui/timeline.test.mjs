@@ -53,7 +53,7 @@ test('repeated turn updates expose one current summary without displacing public
   assert.equal(findTimelineEvent(segments, { cursor: '3' }).segment.cursor, '4');
 });
 
-test('collapsed tool and event details defer serialization and respect restricted input and output', () => {
+test('tools defer serialization and command events never serialize the underlying record', () => {
   let formatted = 0;
   const args = { command: 'pwd', toJSON() { formatted++; return { command: this.command }; } };
   const { segments } = buildTimelineSegments([
@@ -73,8 +73,8 @@ test('collapsed tool and event details defer serialization and respect restricte
   assert.match(tool.argsFormatted, /pwd/);
   assert.match(tool.argsFormatted, /pwd/);
   assert.equal(formatted, 1);
-  assert.match(event.detail, /pwd/);
-  assert.equal(formatted, 2);
+  assert.equal(event.detail, 'pwd');
+  assert.equal(formatted, 1);
 });
 
 test('tool outcomes stay distinct from restricted or unrecorded details', t => {
@@ -371,26 +371,28 @@ function transcript(t, overrides = {}, setup) {
   return { root, store, session, view, render, callbacks };
 }
 
-test('admission without an echo keeps the submitted text and sync action stable until there is a matching outcome', t => {
+test('admission without an echo keeps the submitted text and copy action stable until there is a matching outcome', t => {
   const { root, store, session, render } = transcript(t, { rows: [], running: false });
   const send = { text: '已提交的原文', attemptId: 'current', requestId: 'one', files: [], acceptedScope: {} };
   store.outgoing.set(session.key, send);
   store.drafts[session.key] = '不同的草稿';
   render();
   const label = () => root.querySelector('.send-status').textContent;
-  assert.match(label(), /尚未收到执行结果/);
+  assert.match(label(), /暂未收到回复/);
   const original = root.querySelector('.user-bubble-text');
-  const sync = root.querySelector('.admission-actions button');
-  sync.focus();
+  const copy = root.querySelector('.admission-actions button');
+  assert.equal(copy.textContent, '复制原文');
+  copy.focus();
   store.sessions.set(session.key, { ...session, rows: [{ kind: 'turn', status: 'failed', attemptId: 'other' }] });
   render();
-  assert.match(label(), /尚未收到执行结果/);
+  assert.match(label(), /暂未收到回复/);
   assert.equal(root.querySelector('.user-bubble-text'), original);
-  assert.equal(root.querySelector('.admission-actions button'), sync);
+  assert.equal(root.querySelector('.admission-actions button'), copy);
   assert.equal(store.drafts[session.key], '不同的草稿');
   store.sessions.set(session.key, { ...session, rows: [{ kind: 'turn', status: 'failed', attemptId: 'current' }] });
   render();
   assert.match(label(), /执行失败/);
+  assert.equal(root.querySelector('.user-bubble-text'), original);
   store.sessions.set(session.key, { ...session, running: true });
   render();
   assert.equal(root.querySelector('.admission-actions'), null);
@@ -399,14 +401,13 @@ test('admission without an echo keeps the submitted text and sync action stable 
   assert.equal(root.querySelector('.send-status'), null);
 });
 
-test('a host-reported failure after admission offers reads, not a retry or an editable draft', t => {
+test('a delivery followed by execution failure retains local copy controls without asking for a refresh', t => {
   const { root, store, session, render } = transcript(t, { rows: [], running: false });
   store.outgoing.set(session.key, { text: '原文', requestId: 'A', files: [], acceptedScope: {}, executionFailed: true });
   render();
-  assert.equal(root.querySelector('.send-status').textContent, '请求已送达，执行失败');
+  assert.equal(root.querySelector('.send-status').textContent, '消息已送达，但执行失败');
   const actions = root.querySelector('.admission-actions');
-  assert.match(actions.textContent, /同步会话/);
-  assert.doesNotMatch(actions.textContent, /重试|重新发送/);
+  assert.deepEqual(actions.querySelectorAll('button').map(button => button.textContent), ['复制原文', '移除副本']);
   assert.equal(store.drafts[session.key], undefined);
 });
 
@@ -421,7 +422,7 @@ test('admitted and rejected bubbles retain independent selection and removal tar
   store.selectedFiles[session.key] = ['Y'];
   render();
   const [a, b] = root.querySelectorAll('.admission-actions');
-  assert.match(a.textContent, /同步会话/);
+  assert.doesNotMatch(a.textContent, /同步|回执/);
   assert.doesNotMatch(b.textContent, /同步会话/);
   assert.deepEqual(root.querySelectorAll('.user-bubble-text').map(node => node.textContent), [admitted.text, rejected.text]);
   assert.equal(b.previousElementSibling.querySelector('.send-status').textContent, '未发送');
@@ -624,12 +625,12 @@ test('summary-only files never open a spinner, and absent or truncated data is n
   entry.diffs.set(0, { availability: 'available', data: { diff: '+line\n'.repeat(1000), truncated: true } });
   render();
   assert.ok(root.querySelectorAll('.diff-line').length < 20);
-  assert.match(root.textContent, /仅返回了部分差异/);
+  assert.match(root.textContent, /仅显示部分差异/);
   const fresh = { availability: 'available', data: { files: [{ path: 'src/next.js' }, { path: 'a.bin', binary: true },
     { path: 'big.txt', oversized: true }] }, diffs: new Map() };
   store.changesCache.set('bound:ch', fresh);
   render();
-  assert.doesNotMatch(root.textContent, /正在加载|仅返回了部分差异/);
+  assert.doesNotMatch(root.textContent, /正在加载|仅显示部分差异/);
   assert.equal(root.querySelector('.file-changes-item-btn').getAttribute('aria-expanded'), 'false');
   assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 1 }), true);
   assert.equal(view.locateEvent({ seq: 'ch', fileIndex: 2 }), true);
@@ -956,4 +957,101 @@ test('mounting an earlier page keeps the visible turn aligned and keeps keyboard
   observe([{ target: pages[1], isIntersecting: false }]);
   assert.equal(button.isConnected, false);
   assert.equal(view.pinned, false);
+});
+
+test('delivery checks keep the original selectable and expose only local copy controls after uncertainty', t => {
+  const { root, store, session, render } = transcript(t, { rows: [], running: false });
+  const send = { text: '原消息', requestId: 'A', files: [] };
+  store.outgoing.set(session.key, send);
+  store.pendingRequests[session.key] = send;
+  store.sending.add(session.key);
+  render();
+  const original = root.querySelector('.user-bubble-text');
+  store.sending.delete(session.key);
+  render();
+  assert.equal(root.querySelector('.user-bubble-text'), original);
+  assert.match(root.querySelector('.send-status').textContent, /确认消息是否送达/);
+  assert.equal(root.querySelector('.admission-actions'), null);
+  delete store.pendingRequests[session.key];
+  store.outgoing.set(session.key, { ...send, acceptedScope: {}, deliveryUnknown: true });
+  render();
+  assert.match(root.querySelector('.send-status').textContent, /暂时无法确认/);
+  assert.deepEqual(root.querySelectorAll('.admission-actions button').map(b => b.textContent), ['复制原文', '移除副本']);
+  assert.doesNotMatch(root.textContent, /重发|回执|同步|宿主|查阅/);
+});
+
+test('interaction history uses known decisions, with no disclosure for raw routing fields or private answers', t => {
+  const val = { kind: 'command_approval', decision: 'allow_once', request_id: 'private-id',
+    get answers() { throw Error('private answers were read'); } };
+  const row = { kind: 'event', cursor: '2', eventKey: 'interaction.history', value: val };
+  const { root, session, render } = transcript(t, { rows: [row] });
+  const label = () => root.querySelector('.process-step-label').textContent;
+  assert.equal(label(), '命令执行 · 已允许一次');
+  for (const [change, expected] of [
+    [{ kind: 'file_approval', decision: 'decline' }, '文件修改 · 已拒绝'],
+    [{ kind: 'question', reason: 'answered' }, '问题 · 已答复'],
+    [{ kind: 'new-private-kind', decision: 'internal_decision' }, '交互记录'],
+    [{ restricted: true, kind: 'permissions', decision: 'allow_session' }, '交互记录'],
+  ]) {
+    session.rows = [{ ...row, value: { ...change, task_id: 'private', answers: 'private' } }];
+    render();
+    assert.equal(label(), expected);
+    assert.equal(root.querySelector('.process-step').tagName, 'DIV');
+    assert.doesNotMatch(root.textContent, /task_id|request_id|private|internal_decision|allow_|工具详情/);
+  }
+  session.rows = [{ ...row, eventKey: 'compaction', value: { request_id: 'internal' } }];
+  render();
+  assert.equal(label(), '已压缩会话上下文');
+  assert.equal(root.querySelector('.process-step').tagName, 'DIV');
+});
+
+test('command projections and legacy command entries expose only readable command content', t => {
+  const cmd = { commandId: 'compact', arguments: '保留文件路径', requestId: 'private', taskId: 'internal', state: 'failed' };
+  const event = value => ({ kind: 'event', cursor: '1', eventKey: 'command', value });
+  const { root, session, store, render } = transcript(t, { rows: [event({ command: 'git status', request_id: 'private' })] });
+  store.expandedSteps.set('bound:event:1', true);
+  render();
+  assert.equal(root.querySelector('.step-detail-title').textContent, '命令内容');
+  assert.equal(root.querySelector('.step-detail-pre').textContent, 'git status');
+  assert.doesNotMatch(root.textContent, /工具详情|宿主命令|request_id|private/);
+  session.rows = [];
+  session.commands = [cmd];
+  store.expandedSteps.set('bound:cmd:private', true);
+  render();
+  assert.equal(root.querySelector('.step-detail-pre').textContent, '/compact 保留文件路径');
+  assert.match(root.textContent, /失败/);
+  assert.doesNotMatch(root.textContent, /task_id|request_id|internal|private|failed|state/);
+  session.commands = [{ ...cmd, arguments: '' }];
+  render();
+  assert.equal(root.querySelector('.process-step').tagName, 'DIV');
+  const hidden = { arguments_state: 'restricted', command_id: 'compact',
+    get arguments() { throw Error('restricted arguments were read'); },
+    get command() { throw Error('restricted command was read'); } };
+  const [group] = buildTimelineSegments([
+    event(hidden), event({ task_id: 'internal' }),
+    { ...event(null), restricted: true, get value() { throw Error('hidden event read'); } },
+    { kind: 'tool', callId: 'opaque', name: 'read', status: 'failed', error: { request_id: 'private' } },
+  ]).segments;
+  assert.ok(group.steps.every(step => !step.hasDetail && !step.detail));
+});
+
+test('file errors show bounded explanations even if a stale cache holds a raw transport exception', t => {
+  const { root, store, render } = transcript(t, {
+    rows: [{ kind: 'event', cursor: '1', eventKey: 'workspace.changes', value: { seq: 'ch' } }],
+    features: ['changes.summary', 'changes.diff'],
+  });
+  const raw = 'failed: request_id=/private/path';
+  store.changesCache.set('bound:ch', { availability: 'error', error: raw });
+  render();
+  assert.match(root.textContent, /暂时无法显示文件变更摘要/);
+  assert.doesNotMatch(root.textContent, /request_id|private/);
+  store.expandedChanges.set('bound:ch', true);
+  store.expandedChangeFiles.set('bound:ch:0', true);
+  for (const [error, text] of [[raw, /暂时无法显示文件差异/], ['denied', /没有权限查看文件差异/], ['oversized', /文件差异过大/]]) {
+    store.changesCache.set('bound:ch', { availability: 'available', data: { files: [{ path: 'script.js' }] },
+      diffs: new Map([[0, { availability: 'error', error }]]) });
+    render();
+    assert.match(root.textContent, text);
+    assert.doesNotMatch(root.textContent, /request_id|private|oversized|denied/);
+  }
 });

@@ -1196,7 +1196,9 @@ test('empty conversations keep pending, disconnected and read-only states distin
   assert.match(emptyConversationText({ ...session, mode: 'read' }, store), /只读/);
   assert.match(emptyConversationText({ ...session, summary: { count: 1 } }, store), /待处理/);
   assert.match(emptyConversationText(session, { ...store, bindingReady: false }), /恢复连接/);
-  assert.match(emptyConversationText(session, { ...store, pendingRequests: { k: {} } }), /回执/);
+  const pending = emptyConversationText(session, { ...store, pendingRequests: { k: {} } });
+  assert.match(pending, /正在发送/);
+  assert.doesNotMatch(pending, /回执|同步|刷新/);
   assert.match(emptyConversationText({ ...session, controls: { can_submit: false } }, store), /无法发送/);
 });
 

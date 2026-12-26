@@ -881,7 +881,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           el('div', { class: 'step-detail-note', text: step.piDetails.metaNotes.join(' · ') })
         );
       } else if (step.truncated) {
-        detailSections.push(el('div', { class: 'step-detail-note', text: '宿主仅返回了部分输出。' }));
+        detailSections.push(el('div', { class: 'step-detail-note', text: '仅显示部分输出。' }));
       }
 
       if (step.errorText) {
@@ -902,13 +902,8 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
       detailSections.push(el('pre', { class: 'step-detail-pre', text: step.detail }));
     }
 
-    const boxTitle = step.kind === 'thinking'
-      ? '思考过程'
-      : step.isShell
-        ? `Shell · ${step.name}`
-        : step.kind === 'command'
-          ? '宿主命令'
-          : step.name || '工具详情';
+    const boxTitle = step.detailTitle || (step.kind === 'thinking' ? '思考过程'
+      : step.isShell ? 'Shell · ' + step.name : step.name || '工具详情');
 
     return el(
       'div',
@@ -1012,6 +1007,12 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     return el('div', { class: 'process-layer' }, summaryBtn, children);
   }
 
+  function changeIssue(reason, subject) {
+    if (reason === 'oversized') return subject + '过大，无法完整显示。';
+    if (reason === 'denied') return '没有权限查看' + subject + '。';
+    return '暂时无法显示' + subject + '。';
+  }
+
   function renderTurnChangesSegment(seg, session, store) {
     const changeKey = `${session.key}:${seg.seq}`;
     const entry = store.changesCache.get(changeKey);
@@ -1062,7 +1063,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
           'div',
           { class: 'file-changes-head-row' },
           diffIcon(13),
-          el('span', { text: `无法读取变更摘要：${entry.error}` })
+          el('span', { text: changeIssue(entry.error, '文件变更摘要') })
         )
       );
     }
@@ -1113,14 +1114,14 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         if (diffEntry.loading) {
           diffPanel = el('div', { class: 'file-diff-note', text: '正在加载文件差异…' });
         } else if (diffEntry.error) {
-          diffPanel = el('div', { class: 'file-diff-note is-error', text: diffEntry.error });
+          diffPanel = el('div', { class: 'file-diff-note is-error', text: changeIssue(diffEntry.error, '文件差异') });
         } else if (diffEntry.availability !== 'available') {
           diffPanel = el('div', { class: 'file-diff-note', text: '文件差异不可用' });
         } else {
           const unified = diffEntry.data?.diff || formatHunksAsUnifiedDiff(diffEntry.data);
           diffPanel = unified
             ? el('div', { class: 'file-diff-wrap' }, renderDiffBlock(unified),
-              diffEntry.data?.truncated && el('div', { class: 'file-diff-note', text: '宿主仅返回了部分差异。' }))
+              diffEntry.data?.truncated && el('div', { class: 'file-diff-note', text: '仅显示部分差异。' }))
             : el('div', { class: 'file-diff-note', text: '没有可显示的文本差异' });
         }
       }
@@ -1217,21 +1218,23 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
   }
 
   function submissionStatus(send, session, store, admitted) {
+    if (send.deliveryUnknown) return '暂时无法确认消息是否送达';
     if (send.unsent) return '未发送';
-    if (send.executionFailed) return '请求已送达，执行失败';
-    if (store.sending.has(session.key)) return '发送中…';
-    if (store.pendingRequests[session.key]) return '等待确认';
-    if (!admitted) return '已受理';
-    const outcome = send.attemptId && session.rows?.find(row =>
+    if (send.executionFailed) return '消息已送达，但执行失败';
+    if (store.pendingRequests[session.key] === send) {
+      return store.sending.has(session.key) ? '发送中…' : '正在确认消息是否送达…';
+    }
+    if (!admitted) return '已发送';
+    const outcome = send.attemptId && session.rows?.findLast(row =>
       row.kind === 'turn' && row.attemptId === send.attemptId)?.status;
-    if (outcome === 'failed') return '请求已送达，执行失败';
+    if (outcome === 'failed') return '消息已送达，但执行失败';
     if (outcome === 'interrupted') return '执行已中断';
-    if (outcome === 'completed') return '执行已结束，等待会话记录';
-    return '请求已送达，尚未收到执行结果';
+    if (outcome === 'completed') return '本轮已结束';
+    return '已发送，暂未收到回复';
   }
 
-  // An accepted request is not proof that the host produced a conversation
-  // record. Keep the original selectable and offer reads only, never a retry.
+  // Keep the original selectable while a delayed history entry arrives.
+  // Checking delivery happens in the background and cannot replay the send.
   let recovery = new Map();
   function admissionActions(send, key) {
     const copy = el('button', {
@@ -1248,25 +1251,11 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         }
       },
     });
-    const sync = !send.unsent && el('button', {
-      type: 'button', class: 'btn-ghost compact', text: '同步会话',
-      onclick: async () => {
-        if (sync.hasAttribute('aria-busy')) return;
-        sync.setAttribute('aria-busy', 'true');
-        sync.textContent = '同步中…';
-        try {
-          const snapshot = await callbacks.onSyncSession?.();
-          sync.textContent = snapshot?.key === key ? '再次同步' : '同步会话';
-        } finally {
-          sync.removeAttribute('aria-busy');
-        }
-      },
-    });
     const row = el('div', { class: 'admission-actions', role: 'group',
-      'aria-label': send.unsent ? '未发送的消息副本' : '本次提交的本机副本' },
-      sync, copy, el('button', {
+      'aria-label': send.unsent ? '未发送的消息副本' : '保留的消息副本' },
+      copy, el('button', {
         type: 'button', class: 'btn-ghost compact', text: '移除副本',
-        title: send.unsent ? '仅移除此处未发送的消息，不改动当前草稿' : '仅移除此处的本机副本，已提交的请求不会撤销',
+        title: send.unsent ? '仅移除此处未发送的消息，不改动当前草稿' : '仅移除此处的消息副本，不会撤回消息',
         onclick: () => callbacks.onDismissAdmission?.(key, send.requestId),
       }));
     return row;
@@ -1283,14 +1272,16 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
         resourceId, type: item.fileKinds?.[index] || 'file', availability: 'available',
       }));
       const previous = recovery.get(item);
-      const bubble = !media.length && previous?.status === status ? previous.bubble
+      const bubble = !media.length && previous ? previous.bubble
         : userBubble(item.text, mediaView.row(session, store, media, 'user'), status);
-      nodes.push(bubble);
-      if (admitted || (item.unsent && store.bindingReady)) {
-        const row = previous?.row || admissionActions(item, session.key);
-        next.set(item, { row, bubble, status });
-        nodes.push(row);
+      if (previous?.bubble === bubble && previous.status !== status) {
+        bubble.querySelector('.send-status').textContent = status;
       }
+      nodes.push(bubble);
+      const actions = admitted || ((item.unsent || item.deliveryUnknown) && store.bindingReady);
+      const row = actions ? previous?.row || admissionActions(item, session.key) : null;
+      next.set(item, { row, bubble, status });
+      if (row) nodes.push(row);
     }
     recovery = next;
     syncChildren(outgoingHostEl, nodes);
@@ -1446,7 +1437,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     }
     const pending = store.pendingRequests[session.key];
     if (pending?.mode === 'steer' && !hasUserEcho(session.rows || [], pending)) {
-      nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '发送中…' : '等待确认'));
+      nodes.push(userBubble(pending.text, null, store.sending.has(session.key) ? '发送中…' : '正在确认消息是否送达…'));
     }
     if (nodes.length || steeringHostEl.firstChild) steeringHostEl.replaceChildren(...nodes);
   }
@@ -1485,6 +1476,7 @@ export function createTimelineView(callbacks, mediaView, readingPositions) {
     }
     if (changedAccess) {
       reading = null;
+      recovery.clear();
       stepPages.clear();
       mediaView.close();
     }

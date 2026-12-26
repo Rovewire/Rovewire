@@ -14,8 +14,8 @@ import { hostProblem } from './agent-connections.js';
 
 const RESTRICTED_REASONING_MARKERS = new Set(['[思考内容受限]', 'restricted']);
 const FAILURE_GUIDANCE = new Map([
-  ['authentication', '本轮认证失败。请在当前宿主的独立环境中登录或更新凭据，然后重试。'],
-  ['provider_ineligible', '当前账号或所在地区暂不支持这项服务。请在宿主中确认服务可用性。'],
+  ['authentication', '当前账号未通过验证。请重新登录或更新凭据后再试。'],
+  ['provider_ineligible', '当前账号或所在地区暂不支持这项服务。'],
 ]);
 
 export function safeString(value) {
@@ -259,7 +259,7 @@ export function formatToolError(rawErr) {
     const head = parts.join(' ');
     const reason = toolText(rawErr.reason || rawErr.message);
     if (head && reason) return `${head}: ${reason}`;
-    return head || reason || JSON.stringify(rawErr);
+    return head || reason;
   }
   return String(rawErr);
 }
@@ -517,26 +517,64 @@ function buildThinkingStep(row, baseId) {
   };
 }
 
-function buildEventStep(row, index) {
-  const key = safeString(row.eventKey) || 'event';
-  const val = row.value && typeof row.value === 'object' ? row.value : {};
-  let summary = `记录事件 · ${key}`;
-  if (key === 'compaction') summary = '已压缩会话上下文';
-  else if (key === 'command') summary = `已记录命令 · ${safeString(val.command_id || val.name) || 'command'}`;
-  else if (key === 'interaction.history') summary = `交互记录 · ${safeString(val.decision || val.kind || '已处理')}`;
+const interactionNames = new Map([
+  ['approval', '操作授权'], ['command_approval', '命令执行'], ['file_approval', '文件修改'],
+  ['permissions', '权限请求'], ['confirm', '操作确认'], ['question', '问题'],
+  ['request_user_input', '问题'], ['select', '选项'], ['input', '文本输入'],
+  ['editor', '内容编辑'], ['elicitation', '信息请求'],
+]);
+const decisions = new Map([
+  ['allow_once', '已允许一次'], ['allow_session', '本次会话已允许'], ['allow_rule', '已应用规则'],
+  ['decline', '已拒绝'], ['cancel', '已取消'],
+]);
+const closedReasons = new Map([
+  ['answered', '已答复'], ['resolved_externally', '已在其他窗口处理'],
+  ['withdrawn', '已撤回'], ['expired', '已过期'], ['unavailable', '已失效'],
+]);
 
-  const hasDetail = Object.keys(val).length > 0;
-  return {
-    id: `event:${safeString(row.cursor) || index}`,
+function readableEvent(value) {
+  return !value.restricted && !value.is_secret && (!value.availability || value.availability === 'available');
+}
+
+// Projections can contain routing IDs, private answers and future fields.
+// Only project recognized display fields, never serialize the payload.
+function commandFields(value) {
+  const visible = readableEvent(value);
+  const raw = visible ? safeString(value.name || value.command_id || value.commandId).trim().replace(/^\//, '') : '';
+  const name = /^[\p{L}\p{N}_.:-]{1,96}$/u.test(raw) && !/^[a-f0-9]{8}-[a-f0-9-]{27}$/i.test(raw)
+    ? '/' + raw : '';
+  const state = visible ? value.arguments_state ?? value.argumentsState : 'restricted';
+  const show = !state || state === 'available';
+  const command = show && toolText(value.command);
+  const args = show && toolText(value.arguments);
+  const detail = args ? [command || name, args].filter(Boolean).join(' ') : command || '';
+  return { toolKind: 'command', summary: name ? '命令 ' + name : '命令记录',
+    detailTitle: '命令内容', detail, hasDetail: Boolean(detail) };
+}
+
+function buildEventStep(row, index) {
+  const key = safeString(row.eventKey);
+  const value = readableEvent(row) && row.value;
+  const val = value && typeof value === 'object' && readableEvent(value) ? value : {};
+  const step = {
+    id: 'event:' + (safeString(row.cursor) || index),
     cursor: safeString(row.cursor),
-    kind: 'process-event',
-    eventKey: key,
-    summary,
-    get detail() { return hasDetail ? JSON.stringify(val, null, 2) : ''; },
-    hasDetail,
-    status: 'completed',
-    statusLabel: '已记录',
+    kind: 'process-event', eventKey: key, summary: '操作记录',
+    detail: '', hasDetail: false, status: 'completed', statusLabel: '已记录',
   };
+  const state = safeString(val.state || val.status);
+  if (Object.hasOwn(stepLabels, state)) {
+    step.status = state;
+    step.statusLabel = stepStatus(state);
+  }
+  if (key === 'command') return { ...step, ...commandFields(val) };
+  if (key === 'compaction') step.summary = step.status === 'completed' ? '已压缩会话上下文' : '压缩会话上下文';
+  if (key === 'interaction.history') {
+    const kind = interactionNames.get(val.kind) || '交互记录';
+    const outcome = decisions.get(val.decision) || closedReasons.get(val.reason);
+    step.summary = outcome ? kind + ' · ' + outcome : kind;
+  }
+  return step;
 }
 
 // The host combines calls and results within a history page. Across pages
@@ -645,8 +683,8 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       /^\d+$/.test(previous.cursor) && String(BigInt(previous.cursor) + 1n) === row.cursor;
     const code = matches ? previous.code : null;
     const guidance = FAILURE_GUIDANCE.get(code);
-    outcomes.set(row.turnId, { row, guidance: guidance ? guidance + '（' + code + '）'
-      : code ? hostProblem(code) : undefined, switchModel: Boolean(code && !guidance) });
+    outcomes.set(row.turnId, { row, guidance: guidance ?? (code ? hostProblem(code) : undefined),
+      switchModel: Boolean(code && !guidance) });
   }
 
   const { byCallId: liveByCallId, anonymous } = indexLiveTools(liveTools);
@@ -658,9 +696,9 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
       const latest = outcomes.get(row.turnId);
       if (latest?.row !== row || row.status === 'completed') continue;
       const text = {
-        failed: latest.guidance ?? '本轮执行失败，宿主未提供原因。请检查模型和服务配置，核对会话记录后重试。',
+        failed: latest.guidance ?? '本轮执行失败。',
         interrupted: '本轮已中断。',
-        unknown: '本轮结果未确认，请先核对宿主记录，避免重复执行。',
+        unknown: '本轮结果未确认。',
       }[row.status];
       if (text) rawItems.push({ type: 'turn-outcome', cursor: row.cursor, status: row.status, text,
         ...(row.status === 'failed' && latest.switchModel && {switchModel:true}) });
@@ -753,23 +791,12 @@ export function buildTimelineSegments(rows, commands = [], { isRunning = false, 
     const cmd = commands[i];
     if (!cmd || typeof cmd !== 'object') continue;
     const state = safeString(cmd.state) || 'accepted';
-    const args = safeString(cmd.arguments);
     rawItems.push({
       type: 'step',
       step: {
-        id: `cmd:${safeString(cmd.requestId) || i}`,
-        kind: 'command',
-        commandId: safeString(cmd.commandId) || 'command',
-        state,
-        status: state,
-        statusLabel: stepStatus(state),
-        summary: `命令 /${safeString(cmd.commandId)}${args ? ` ${args}` : ''}`,
-        detail: [
-          `request_id: ${safeString(cmd.requestId)}`,
-          cmd.taskId ? `task_id: ${safeString(cmd.taskId)}` : '',
-          `state: ${state}`,
-        ].filter(Boolean).join('\n'),
-        hasDetail: true,
+        id: 'cmd:' + (safeString(cmd.requestId) || i),
+        kind: 'command', status: state, statusLabel: stepStatus(state),
+        ...commandFields(cmd),
       },
     });
   }
