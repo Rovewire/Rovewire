@@ -53,7 +53,7 @@ export class LanChannel {
   receive(frame) {
     const {t,id,op,payload} = frame;
     if (this.pairing.peer?.role === 'controller') {
-      if (t === 'inventory' || t === 'changed') return this.notify(frame);
+      if (t === 'inventory' || t === 'changed' || t === 'catalog.changed') return this.notify(frame);
       if (t !== 'reply' || !isRequest(id)) throw lanError('invalid_request');
       const waiter = this.#pending.get(id);
       if (!waiter) return;

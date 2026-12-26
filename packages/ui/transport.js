@@ -297,7 +297,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
         handlers.onShutdown?.();
       });
       es.onerror = () => { resetClient(null); handlers.onError?.(); };
-      const eventNames = ['changed', 'status.changed','connections.changed'];
+      const eventNames = ['changed', 'status.changed','connections.changed','catalog.changed'];
       for (const name of eventNames) {
         es.addEventListener(name, (event) => {
           try {

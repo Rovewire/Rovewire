@@ -33,7 +33,7 @@ import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
 import {
   activeSessionTitle, addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget,
-  gatewayReady, getHostEntries, SESSION_CACHE_LIMIT,
+  gatewayReady, getHostEntries, hasRemoteWorkspaceAccess, SESSION_CACHE_LIMIT,
   hasUserEcho, hostLabel, launchTarget,
   reconcileCancelNotice, resolveWorkspaceGroupKey, watchCatalogSelection, workspaceChoices,
 } from '../../packages/ui/state.js';
@@ -526,7 +526,8 @@ function activateSession(session, view = 'conversation', push = false, tab) {
     conversationRoot.querySelector('.conversation-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
   }
   void updateSessionLink(session, push, tab);
-  if (session.mode === 'continue' && canListSessionModels(session)) void loadSessionModels(session.key);
+  if (session.mode === 'continue' && canListSessionModels(session) &&
+      (!session.deviceId || hasRemoteWorkspaceAccess(session,store.status))) void loadSessionModels(session.key);
 }
 
 async function selectSession(host, action, request, tab) {
@@ -793,6 +794,8 @@ function openCatalogSession(item, tab) {
 async function syncActiveSession({ occupancyRetry = false, fromStream = false, quiet = false } = {}) {
   if (!store.activeKey || !store.bindingReady || store.selectingSession) return null;
   const key = store.activeKey;
+  const active = store.sessions.get(key);
+  if (active?.deviceId && !hasRemoteWorkspaceAccess(active,store.status)) return null;
   const gen = store.selectionGen;
   try {
     const res = await transport.getSnapshot(key);
@@ -830,6 +833,8 @@ const forkingSessions = new Set();
 function forkCatalogEntry(session) {
   return {
     host: session.host, hostRef: session.hostRef, workspaceId: session.workspaceId,
+    ...(session.deviceId && {deviceId:session.deviceId,deviceName:session.deviceName,
+      agentId:session.agentId,shareId:session.shareId}),
     nativeHandle: session.nativeHandle, title: session.title || '新会话', mode: session.mode,
     occupancy: session.occupancy, boundKey: session.key, sessionId: session.sessionId,
     running: Boolean(session.running), catalogState: session.running ? 'busy' : 'idle',
@@ -989,6 +994,9 @@ async function handleSend(options) {
 async function dispatchSend({ modified = false, confirmedQueue = false, queueRevision = undefined } = {}) {
   const session = store.activeKey ? store.sessions.get(store.activeKey) : null;
   if (!session || !store.bindingReady || store.selectingSession || session.mode === 'read') return;
+  if (session.deviceId && !hasRemoteWorkspaceAccess(session,store.status)) {
+    return setNotice('warn','设备已离线，草稿已保留。');
+  }
   if (session.occupancy === 'external_locked') return setNotice('warn', externalLockedCopy.blockedSend);
   const raw = store.drafts[session.key] ?? '';
   const trimmed = raw.trim();
@@ -1790,9 +1798,17 @@ const events = transport.connectEvents({
     if (type === 'connections.changed') {
       updateConnections(msg);
       renderAll();
+    } else if (type === 'catalog.changed' && store.bindingReady) {
+      void fetchCatalog();
     } else if (type === 'status.changed') {
+      const active = store.sessions.get(store.activeKey);
+      const resumed = active?.deviceId && !hasRemoteWorkspaceAccess(active,store.status) &&
+        hasRemoteWorkspaceAccess(active,msg);
       checkAccess(recovery.observeAccess(msg));
-      void recovery.check().then(()=>{ if ((msg.connections || msg.lan) && store.bindingReady) return fetchCatalog(); });
+      void recovery.check().then(async()=>{
+        if ((msg.connections || msg.lan) && store.bindingReady) await fetchCatalog();
+        if (resumed && store.activeKey === active.key) await syncActiveSession({quiet:true});
+      });
     } else if (type === 'changed' && msg.binding_id === store.activeKey && !document.hidden) {
       liveRefresh.request();
     }

@@ -1,4 +1,4 @@
-import { catalogSession, gatewayReady, restoreEvictedDraft, waitingForAgent } from './state.js';
+import { catalogSession, gatewayReady, hasRemoteWorkspaceAccess, restoreEvictedDraft, waitingForAgent } from './state.js';
 import { retainsAccess } from './session-refresh.js';
 import { sidebarCatalogDepth } from './sidebar-model.js';
 
@@ -151,6 +151,15 @@ function unknownBinding(error) {
 // A new catalog selection always starts a separate request.
 export function createCatalogOpen(store, transport, item) {
   const { host, hostRef, workspaceId, nativeHandle, title, mode, boundKey } = item;
+  if (item.offline) return async () => {
+    const session = store.sessions.get(boundKey);
+    if (!session || session.host !== host || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||
+        session.deviceId !== item.deviceId || session.shareId !== item.shareId ||
+        !hasRemoteWorkspaceAccess(session,store.status,{allowOffline:true})) {
+      throw changed('暂无可用的会话快照。');
+    }
+    return {session};
+  };
   const instance = store.status?.instance;
   const snapshot = boundKey && (store.sessions.has(boundKey) || !nativeHandle);
   const target = { host, hostRef, workspaceId, nativeHandle, mode };

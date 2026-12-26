@@ -27,6 +27,12 @@ export class LanDesktop {
       const agents = {...local.agents,...this.index.agents()};
       return {...local,agents,hosts:agents,lan:this.pairing.status()};
     };
+    this.hub.onActivity = entry => {
+      if (!this.pairing.connected || this.pairing.peer?.role !== 'host' || !this.host.visible(entry)) return;
+      try { this.pairing.send({t:'catalog.changed'}); }
+      catch { /* A later refresh will recover the latest catalog. */ }
+      this.#refreshCatalog();
+    };
   }
 
   #clear(code) {
@@ -63,8 +69,18 @@ export class LanDesktop {
     this.#published = revision;
   }
 
+  #refreshCatalog() {
+    if (this.refresh) return;
+    this.refresh = setImmediate(()=>{
+      this.refresh = null;
+      for (const client of this.hub.clients.values()) this.hub.event(client,'catalog.changed',{});
+    });
+  }
+
   #notify(frame) {
+    if (frame.t === 'catalog.changed') return this.#refreshCatalog();
     if (frame.t === 'inventory') {
+      if (this.index.ready) this.channel.reset('grant_denied');
       this.index.inventory(frame.agents);
       this.index.prune();
       this.hub.broadcast('status');
@@ -185,6 +201,7 @@ export class LanDesktop {
   }
 
   stop() {
+    clearImmediate(this.refresh);
     this.pairing.stop();
     this.#detached();
   }

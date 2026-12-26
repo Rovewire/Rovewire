@@ -18,6 +18,7 @@ export const remoteId = value => typeof value === 'string' && value.startsWith('
 export class LanIndex {
   #agents = new Map();
   #cache = empty();
+  #bindings = new Map();
   #last;
 
   constructor(pairing,root) {
@@ -100,11 +101,16 @@ export class LanIndex {
   // Keep display metadata only. Cached entries cannot address a live session,
   // reveal a native path, or be reused as authority after a new pairing.
   remember({workspaces,sessions}) {
+    this.#bindings.clear();
     this.#cache = {
       workspaces:workspaces.filter(row=>this.#visible(row)).map(({host,hostRef,workspaceId,groupId,shareId,label})=>
         ({host,hostRef,workspaceId,groupId,shareId,label,canRead:false,canCreate:false,canContinue:false})),
-      sessions:sessions.filter(row=>this.#visible(row)).map(({host,hostRef,workspaceId,shareId,title,lastActivity})=>
-        ({host,hostRef,workspaceId,shareId,title,lastActivity,mode:'read'})),
+      sessions:sessions.filter(row=>this.#visible(row)).map(row=>{
+        const {host,hostRef,workspaceId,shareId,title,lastActivity,boundKey,sessionId,nativeHandle,mode} = row;
+        const display = {host,hostRef,workspaceId,shareId,title,lastActivity,mode:'read'};
+        if (boundKey) this.#bindings.set(display,{boundKey,sessionId,nativeHandle,mode});
+        return display;
+      }),
     };
     this.#save();
   }
@@ -127,6 +133,7 @@ export class LanIndex {
       if (!agent.shares.length) this.#agents.delete(key);
     }
     for (const list of ['workspaces','sessions']) this.#cache[list] = this.#cache[list].filter(row=>this.#visible(row));
+    for (const row of this.#bindings.keys()) if (!this.#visible(row)) this.#bindings.delete(row);
     if (this.#last || lstatSync(this.file,{throwIfNoEntry:false})) this.#save();
   }
 
@@ -144,7 +151,8 @@ export class LanIndex {
     }
     result.workspaces = workspaces.filter(matches).map(row=>this.project(row));
     result.sessions = sessions.filter(row=>matches(row) && (data || !query.query ||
-      row.title?.toLowerCase().includes(query.query.toLowerCase()))).map(row=>this.project(row));
+      row.title?.toLowerCase().includes(query.query.toLowerCase()))).map(row=>this.project(
+        data ? row : {...row,...this.#bindings.get(row)}));
     if (data && !query.hostFilter && !query.workspaceFilter && !query.page && !query.query) this.remember(data);
     return result;
   }

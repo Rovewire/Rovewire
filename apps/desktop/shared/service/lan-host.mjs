@@ -73,6 +73,11 @@ export class LanHost {
       (!hostRef || hostRef === row.hostRef)) ?? deny();
   }
 
+  visible(entry) {
+    return this.#authorized().some(row=>row.hostRef === entry.hostRef && row.host === entry.host &&
+      row.workspaceId === entry.workspaceId);
+  }
+
   inventory() {
     const agents = [];
     const roots = this.#authorized();
