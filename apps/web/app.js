@@ -35,7 +35,7 @@ import {
   activeSessionTitle, addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget,
   gatewayReady, getHostEntries,
   hasUserEcho, hostLabel, launchTarget,
-  reconcileCancelNotice, resolveWorkspaceGroupKey, workspaceChoices,
+  reconcileCancelNotice, resolveWorkspaceGroupKey, watchCatalogSelection, workspaceChoices,
 } from '../../packages/ui/state.js';
 import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
@@ -545,6 +545,7 @@ async function selectSession(host, action, request, tab) {
   recovery.select();
   sessionSettings.retire();
   const gen = ++store.selectionGen;
+  const selection = action === '打开' && watchCatalogSelection(store);
   store.selectingSession = true;
   workbench.resetPanels();
   closeAllPopovers();
@@ -564,6 +565,7 @@ async function selectSession(host, action, request, tab) {
     const { session } = await result;
     if (gen !== store.selectionGen) return;
     if (!session?.key) throw new Error('会话不可用');
+    if (selection) selection.restoreDraft(session);
     store.selectingSession = false;
     store.notice = null;
     activateSession(session, 'conversation', true, tab);
@@ -571,6 +573,10 @@ async function selectSession(host, action, request, tab) {
     return session;
   } catch (err) {
     if (gen !== store.selectionGen) return;
+    if (selection && err.staleSnapshotKey) {
+      await selection.recheck(err.staleSnapshotKey, fetchCatalog);
+      if (gen !== store.selectionGen) return;
+    }
     store.selectingSession = false;
     // The previously active session may have finished while its refresh was suspended.
     if (store.activeKey) liveRefresh.request();

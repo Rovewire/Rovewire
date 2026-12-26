@@ -754,6 +754,73 @@ export function reconcileCancelNotice(notice, session) {
   return result.status === 'completed' ? { kind: 'info', text: '本轮已结束。' } : null;
 }
 
+// A different tab may have exhausted the service's binding window. Read the
+// catalog again, but leave any new bind to an explicit user selection.
+export function watchCatalogSelection(store) {
+  const { catalog, selectionGen } = store;
+  const instance = store.status?.instance;
+  const snapshots = new Map(store.sessions);
+  const current = () => store.selectionGen === selectionGen && store.bindingReady && store.sseConnected &&
+    instance && instance === store.status?.instance;
+  const identity = s => JSON.stringify([instance, s.host, s.hostRef, s.workspaceId, s.nativeHandle]);
+
+  function access(row) {
+    const { status } = store;
+    const host = store.catalog?.hosts?.[row.host];
+    const agents = status.agents ?? status.hosts;
+    const dirs = status.connections?.directories;
+    if (store.catalogError || host?.state !== 'ready' || !row.hostRef || host.hostRef !== row.hostRef ||
+        (agents && agents[row.host]?.hostRef !== row.hostRef) ||
+        (dirs && !dirs.some(d => d.id === row.workspaceId && !d.offline))) return;
+    return store.catalog.workspaces?.find(w => w.host === row.host && w.hostRef === row.hostRef &&
+      w.workspaceId === row.workspaceId && w.canRead === true);
+  }
+
+  async function recheck(key, refresh) {
+    const old = snapshots.get(key);
+    const valid = () => current() && key !== store.activeKey && store.sessions.get(key) === old;
+    if (!valid() || catalog !== store.catalog || !catalog.sessions.some(row => row.boundKey === key)) return;
+    await refresh();
+    if (!valid()) return;
+    store.sessions.delete(key);
+    store.modelCatalog.delete(key);
+    store.permissionsCatalog.delete(key);
+    store.commandCache.delete(key);
+    for (const id of store.changesCache.keys()) if (id.startsWith(key + ':')) store.changesCache.delete(id);
+    if (old?.nativeHandle && store.drafts[key]) {
+      const drafts = store.evictedDrafts;
+      drafts.set(identity(old), key);
+      if (drafts.size > 16) drafts.delete(drafts.keys().next().value);
+    }
+    const fresh = store.catalog;
+    if (!fresh) return;
+    const sessions = fresh.sessions.flatMap(row => {
+      if (row.boundKey !== key && (!old?.nativeHandle || identity(row) !== identity(old))) return [row];
+      const workspace = fresh !== catalog && access(row);
+      if (!workspace || !row.nativeHandle) return [];
+      const mode = workspace.canContinue === true && old?.mode !== 'read' ? row.mode : 'read';
+      return [{ ...row, mode, boundKey: row.boundKey === key ? undefined : row.boundKey }];
+    });
+    store.catalog = { ...fresh, sessions };
+  }
+
+  function restoreDraft(session) {
+    if (!current() || !session.nativeHandle || session.mode !== 'continue') return;
+    const id = identity(session), key = store.evictedDrafts.get(id);
+    if (!key || !access(session)?.canContinue ||
+        !store.catalog.sessions.some(row => identity(row) === id && row.mode === 'continue')) return;
+    store.evictedDrafts.delete(id);
+    // Never move a request or an attachment grant across bindings.
+    if (session.key === key || store.sessions.has(key) || !store.drafts[key] || store.drafts[session.key] ||
+        store.pendingRequests[session.key] || store.selectedFiles[session.key]?.length) return;
+    const text = store.drafts[key];
+    delete store.drafts[key];
+    store.saveDraft(session.key, text);
+  }
+
+  return { recheck, restoreDraft };
+}
+
 export function catalogSession(catalog, saved) {
   return catalog.sessions.find(item => item?.host === saved.host && item.workspaceId === saved.workspaceId &&
     item.nativeHandle && item.nativeHandle === saved.nativeHandle);
@@ -865,6 +932,7 @@ export function createStore() {
     collapsedGroups: new Set(),
     // Sessions & live state
     sessions: new Map(), // key -> snapshot
+    evictedDrafts: new Map(), // native session identity -> previous draft key
     loadingHistory: null,
     modelCatalog: new Map(), // key -> { loaded, loading, models, failures, hasMore, next, error }
     permissionsCatalog: new Map(), // key -> { loaded, loading, data, error }
