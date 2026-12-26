@@ -7,6 +7,7 @@ import { lanError } from './lan-trust.mjs';
 
 export class LanDesktop {
   #clients = new Map();
+  #instance = randomUUID();
   #revision;
   #published;
 
@@ -69,7 +70,7 @@ export class LanDesktop {
     const revision = JSON.stringify(agents);
     if (this.#published === revision) return;
     if (this.#published) this.#clear('grant_denied');
-    this.pairing.send({t:'inventory',agents});
+    this.pairing.send({t:'inventory',instance:this.#instance,agents});
     this.#published = revision;
   }
 
@@ -85,7 +86,9 @@ export class LanDesktop {
     if (frame.t === 'catalog.changed') return this.#refreshCatalog();
     if (frame.t === 'inventory') {
       if (this.index.ready) this.channel.reset('grant_denied');
-      this.index.inventory(frame.agents);
+      const previous = this.index.instance;
+      this.index.inventory(frame.agents,frame.instance);
+      if (previous && this.index.instance !== previous) this.#clients.clear();
       this.index.prune();
       this.hub.broadcast('status');
       for (const client of this.#clients.values()) this.#watch(client,true).catch(()=>{});

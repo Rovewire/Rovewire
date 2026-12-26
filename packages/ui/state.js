@@ -1204,6 +1204,7 @@ export function createStore() {
         host: session.host,
         hostRef: session.hostRef,
         ...(session.deviceId && { deviceId: session.deviceId, agentId: session.agentId, shareId: session.shareId }),
+        ...(session.deviceInstance && { deviceInstance: session.deviceInstance }),
         mode: session.mode,
         workspaceId: session.workspaceId,
         nativeHandle: session.nativeHandle,

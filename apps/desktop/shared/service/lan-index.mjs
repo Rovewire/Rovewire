@@ -48,11 +48,12 @@ export class LanIndex {
   }
 
   #device() {
-    return {deviceId:this.peer.id,deviceName:this.peer.name,offline:!this.online};
+    return {deviceId:this.peer.id,deviceName:this.peer.name,deviceInstance:this.instance,offline:!this.online};
   }
 
-  inventory(rows) {
+  inventory(rows,instance) {
     if (!this.peer || !Array.isArray(rows) || rows.length > 128) deny();
+    if (instance != null && (typeof instance !== 'string' || !/^[0-9a-f-]{36}$/.test(instance))) deny();
     const grants = new Set(this.peer.workspaces.map(w=>w.id));
     const next = new Map();
     for (const {host,hostRef,label,version,shares,connected} of rows) {
@@ -66,6 +67,7 @@ export class LanIndex {
         version:name(version)?version:undefined,connected:connected === true,shares:valid});
     }
     this.#agents = next;
+    this.instance = instance;
     this.ready = this.pairing.connected;
   }
 

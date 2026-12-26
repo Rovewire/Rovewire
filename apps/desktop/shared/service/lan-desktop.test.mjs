@@ -157,6 +157,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal(combined.agents.pi.host,local.host);
     assert.notEqual(remote.host,local.host);
     assert.equal(remote.agentId,local.host);
+    assert.ok(remote.deviceInstance);
     assert.equal(remote.proof,undefined);
     const query = {hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50};
     const catalog = ()=>c.app.catalog(query,()=>({hosts:{pi:{state:'ready'}},sessions:[],workspaces:[]}));
@@ -166,6 +167,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal(data.workspaces[0].shareId,shared.id);
     assert.ok(!JSON.stringify(data).includes('/projects/'));
     const binding = data.sessions[0].boundKey;
+    assert.equal(data.sessions[0].deviceInstance,remote.deviceInstance);
     const call = (op,body={})=>c.app.request(op,binding,body,c.client);
     assert.equal((await call('snapshot')).session.key,binding);
     await assert.rejects(call('workspace',{hostRef:remote.hostRef}),{code:'grant_denied'});
@@ -209,6 +211,7 @@ test('two desktop services share only approved sessions, events, attachments and
     ready = true;
     h.app.publish();
     assert.ok(await waitFor(()=>c.app.index.online,7500));
+    assert.equal(c.app.index.agents()[remote.host].deviceInstance,remote.deviceInstance);
     const scan = Promise.withResolvers();
     const pending = c.app.catalog(query,()=>scan.promise);
     // This second round trip completes after the remote catalog read.

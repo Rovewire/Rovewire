@@ -118,6 +118,14 @@ function matches(session, saved, mode) {
 const changed = message => Object.assign(Error(message), { code: 'stale_binding' });
 const denied = code => ['grant_denied', 'workspace_unavailable', 'revoked'].includes(code);
 
+// A paired desktop can restart while this browser and its own service stay
+// alive. Reopen the native conversation instead of probing the old binding.
+function peerRestarted(session, status) {
+  const current = status?.agents?.[session?.host]?.deviceInstance;
+  return Boolean(session?.deviceInstance && current && session.deviceInstance !== current &&
+    hasRemoteWorkspaceAccess(session, status));
+}
+
 // A bind may be registered even when the first history read never returned.
 // Recover only from a fresh, authorized catalog row and its exact snapshot.
 async function readBoundSession(transport, catalog, pointer, mode, current, { knownRow, signal, search = true } = {}) {
@@ -266,10 +274,11 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   function open(stale = false) {
     pause();
     store.sseConnected = true;
-    store.catalog = null;
+    const keepView = stale && saved?.deviceId && retainsAccess(saved, store.status);
+    if (!keepView) store.catalog = null;
     if (stale && saved) {
       saved.instance = null;
-      store.activeKey = null;
+      if (!keepView) store.activeKey = null;
     }
     render();
     return check();
@@ -311,6 +320,8 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       const restarted = store.status && status.instance !== store.status.instance;
       if (store.bindingReady && (restarted || !gatewayReady(status) || waitingForAgent(status))) return open();
       store.status = status;
+      if (store.bindingReady && !store.selectingSession &&
+          peerRestarted(store.sessions.get(store.activeKey), status)) return open(true);
       if (store.bindingReady) return render();
       if (restarted) {
         // A reused binding key starts with a fresh generation and a new view.
@@ -383,7 +394,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       const identity = JSON.stringify([status.instance, pointer.host, pointer.hostRef, pointer.workspaceId, pointer.nativeHandle]);
       const previousBind = lastBind?.identity === identity ? lastBind : null;
       let mode = previousBind?.mode === 'read' ? 'read' : pointer.mode;
-      if (pointer.key && pointer.instance && pointer.instance === status.instance) {
+      if (pointer.key && pointer.instance && pointer.instance === status.instance && !peerRestarted(pointer, status)) {
         const scope = catalog.workspaces?.find(w => w.host === pointer.host && w.hostRef === pointer.hostRef &&
           w.workspaceId === pointer.workspaceId);
         if (scope?.canRead === false || !retainsAccess(pointer, store.status))

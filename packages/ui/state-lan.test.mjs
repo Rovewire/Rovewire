@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCatalogPages } from './catalog-pages.js';
+import { createSessionRecovery } from './session-recovery.js';
 import { retainsAccess } from './session-refresh.js';
 import {
   addedWorkspaceKey, catalogSession, createStore, firstDraftKey, firstMessageTarget,
@@ -177,6 +178,38 @@ test('all disconnected states preserve device labels, scoped drafts and cached o
   assert.equal(sessionDevice(session, store.status).name, '新书房');
   peer.workspaces = [];
   assert.equal(hasRemoteWorkspaceAccess(session, store.status, { allowOffline: true }), false);
+});
+
+test('a host restart reopens a granted conversation once without probing its stale binding or losing its draft', async () => {
+  const { store, agent, session } = fixture();
+  agent.deviceInstance = session.deviceInstance = 'previous';
+  store.activeKey = session.key;
+  store.sessions.set(session.key, session);
+  store.drafts[session.key] = 'unsent';
+  const catalog = structuredClone(store.catalog);
+  delete catalog.sessions[1].boundKey;
+  const current = { ...session, deviceInstance: 'current', key: prefix + 'current' };
+  const calls = [];
+  const recovery = createSessionRecovery({
+    store, render() {}, invalidate() {},
+    applyCatalog(data) { store.catalog = data; },
+    activate(entry) { store.activeKey = entry.key; store.sessions.set(entry.key, entry); },
+    transport: {
+      getStatus: async () => store.status,
+      getCatalog: async () => catalog,
+      getSnapshot: async key => { calls.push(key); throw new Error('stale'); },
+      bindSession: async input => { calls.push(input.nativeHandle); return { session: current }; },
+    },
+  });
+  await recovery.check();
+  assert.deepEqual(calls, []);
+  agent.deviceInstance = current.deviceInstance;
+  await recovery.check();
+  await recovery.check();
+  assert.deepEqual(calls, ['native']);
+  assert.equal(store.activeKey, current.key);
+  assert.equal(store.drafts[current.key], 'unsent');
+  assert.equal(store.sessionPointer(current).deviceInstance, agent.deviceInstance);
 });
 
 test('a saved remote binding can reopen only on the original installation and share', () => {
