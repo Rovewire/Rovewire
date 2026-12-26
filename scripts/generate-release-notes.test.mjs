@@ -1,3 +1,4 @@
+import { AGENT_IDS } from './distribution/adapter-catalog.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -62,7 +63,8 @@ test('CLI writes only the release body with the verified installer download, SHA
   const sha256 = 'cd'.repeat(32);
   const manifest = {
     repository, release_version: version, adapter_version: version,
-    packages: [{ name, kind: 'desktop-installer', version, release_tag: 'v' + version, url, sha256 }],
+    packages: [{ name, kind: 'desktop-installer', version, release_tag: 'v' + version, url, sha256,
+      bundled_adapters: Object.fromEntries(AGENT_IDS.map(id => [id, version])) }],
   };
   const input = join(dir, 'commits.json');
   writeFileSync(input, JSON.stringify(commits));

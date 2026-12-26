@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import catalog from '../../apps/desktop/shared/launcher/rules/catalog.json' with { type: 'json' };
+import { bundledAgentIds, catalogAgentIds } from './adapter-catalog.mjs';
 import { SIX_PART_VERSION } from './verify-adapter-pairing.mjs';
 
 const releaseUrl = (repository, tag, name) => `https://github.com/${repository}/releases/download/${tag}/${name}`;
@@ -29,6 +31,8 @@ export function buildReleaseManifest({
   const name = installerName(releaseVersion);
   assert.equal(adapterVersion, releaseVersion, 'Desktop and Adapter versions must match');
   assert.match(commit, /^[a-f0-9]{40}$/);
+  assert.equal(catalog.catalog_version, adapterVersion, 'Pinned catalog version mismatch');
+  const ids = catalogAgentIds(catalog, adapterVersion);
   const tag = 'v' + releaseVersion;
   return {
     schema_version: 1,
@@ -40,6 +44,7 @@ export function buildReleaseManifest({
     packages: [{
       name, kind: 'desktop-installer', agent_id: null, os: 'windows', arch: 'amd64',
       version: releaseVersion, release_tag: tag, url: releaseUrl(repository, tag, name),
+      bundled_adapters: Object.fromEntries(ids.map(id => [id, adapterVersion])),
       ...inspectInstaller(assetsDir, name),
     }],
   };
@@ -55,6 +60,9 @@ export function installerEntry(manifest) {
   assert.equal(entry.name, installerName(manifest.release_version));
   assert.equal(entry.release_tag, 'v' + manifest.release_version);
   assert.equal(entry.url, releaseUrl(manifest.repository, entry.release_tag, entry.name));
+  for (const id of bundledAgentIds(entry.bundled_adapters)) {
+    assert.equal(entry.bundled_adapters[id], manifest.adapter_version, 'Adapter version mismatch for ' + id);
+  }
   assert.match(entry.sha256, /^[a-f0-9]{64}$/);
   return entry;
 }

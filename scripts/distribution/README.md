@@ -158,7 +158,9 @@ save. Configure the reviewers before running with `dry_run=false`.
   `Rovewire` prefix). Never reuse a published tag for the installer transition.
 - The local `release-manifest.json` has matching `release_version` and
   `adapter_version` fields and one `desktop-installer` entry for Windows amd64.
-  The entry records the installer name, URL, byte size and SHA-256.
+  The entry records the installer name, URL, byte size, SHA-256 and the
+  paired version of each adapter in the embedded catalog under `bundled_adapters`.
+  Users download the individual adapter archives separately.
 - Before publishing, the workflow checks that the draft has exactly the
   expected asset and release notes, downloads the installer again and checks
   its size and digest against the local manifest. GitHub's automatically

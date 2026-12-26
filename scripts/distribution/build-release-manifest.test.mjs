@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildReleaseManifest, verifyDraft, verifyLocalAssets } from './build-release-manifest.mjs';
 
-const version = '0.0.1.26.1224.1';
+import catalog from '../../apps/desktop/shared/launcher/rules/catalog.json' with { type: 'json' };
+
+const version = catalog.catalog_version;
 const name = `Rovewire-${version}-windows-amd64-setup.exe`;
 const release = { releaseVersion: version, adapterVersion: version, commit: 'a'.repeat(40) };
 
@@ -34,9 +36,14 @@ test('the internal manifest describes exactly the versioned Windows installer', 
     name, kind: 'desktop-installer', agent_id: null, os: 'windows', arch: 'amd64',
     version, release_tag: 'v' + version,
     url: `https://github.com/Rovewire/Rovewire/releases/download/v${version}/${name}`,
+    bundled_adapters: Object.fromEntries(Object.keys(catalog.adapters).map(id => [id, version])),
     size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
   }]);
   assert.deepEqual(verifyLocalAssets(manifest, assetsDir), { ok: true, verified: 1 });
+  manifest.packages[0].bundled_adapters.dsh = '0.0.1';
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /version mismatch for dsh/);
+  delete manifest.packages[0].bundled_adapters.dsh;
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /Missing required adapter dsh/);
   assert.throws(() => buildReleaseManifest({ assetsDir, ...release, releaseVersion: '0.0.1' }), /six-part/);
   assert.throws(() => buildReleaseManifest({ assetsDir, ...release, adapterVersion: version + '2' }), /must match/);
 });
