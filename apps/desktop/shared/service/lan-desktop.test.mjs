@@ -224,4 +224,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.ok(!readFileSync(join(c.dir,'config','lan-index.json'),'utf8').includes('Check repository'));
     assert.ok(![...h.hub.clients.values()].some(row=>row.notify));
     await assert.rejects(call('snapshot'),{code:'grant_denied'});
+    await c.action('unpair');
+    await c.app.subscribe(c.client,{binding_id:binding,visible:false});
+    await assert.rejects(c.app.subscribe(c.client,{binding_id:binding,visible:true}),{code:'grant_denied'});
   });

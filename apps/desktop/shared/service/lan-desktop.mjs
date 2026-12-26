@@ -147,11 +147,13 @@ export class LanDesktop {
       if (visible && previous) this.closeClient(id);
       return;
     }
-    const key = this.index.unwrap(binding_id);
     if (!visible) {
-      if (previous?.key === key) this.closeClient(id);
+      // Removing a pairing can reach the service before the browser hides
+      // its old view. Teardown must never touch a newer subscription.
+      if (previous && this.index.prefix + previous.key === binding_id) this.closeClient(id);
       return;
     }
+    const key = this.index.unwrap(binding_id);
     const was = local.key;
     local.key = null;
     this.hub.unwatch(was);
