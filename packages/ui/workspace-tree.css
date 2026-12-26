@@ -71,12 +71,10 @@
 }
 .workspace-tree-rows {
   position: relative;
-  height: calc(var(--tree-count, 0) * var(--tree-track));
 }
 .workspace-tree-row {
   --indent: min(calc(var(--tree-indent) * var(--tree-depth)), 38%);
   position: absolute;
-  top: calc(var(--tree-index) * var(--tree-track));
   left: 0;
   right: 0;
   height: var(--tree-track);

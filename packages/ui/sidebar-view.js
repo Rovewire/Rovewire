@@ -14,6 +14,7 @@ import {
   closeIcon,
   connectionsIcon,
   conversationIcon,
+  draftIcon,
   filterIcon,
   fileTypeIcon,
   folderIcon,
@@ -67,12 +68,22 @@ export function createSidebarView(rootEl, callbacks) {
   const pagination = el('div', { class: 'sidebar-more-wrap' });
   listScrollEl.append(notices, list.root, pagination);
 
+  let saveTimer;
   function saveScroll() {
+    clearTimeout(saveTimer);
     if (!scrollScope || !listScrollEl.clientHeight) return;
-    positions.set(scrollScope, list.position);
+    const position = list.position;
+    if (positions.get(scrollScope) === position) return;
+    positions.set(scrollScope, position);
+    if (!SIDEBAR_GROUPS.some(({ value }) => value === scrollScope)) return;
     saveStorageJson(scrollKey, Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])));
   }
-  listScrollEl.addEventListener('scrollend', saveScroll);
+  // Discrete wheel steps and scrollTop changes may each fire scrollend.
+  // Flush immediately on scope change and pagehide, once per burst otherwise.
+  listScrollEl.addEventListener('scroll', () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveScroll, 180);
+  }, { passive: true });
   window.addEventListener('pagehide', saveScroll);
 
   // Keep keyboard traversal independent of which window is mounted.
@@ -660,7 +671,9 @@ export function createSidebarView(rootEl, callbacks) {
       if (!item || item.displayHint !== next.displayHint || item.hasDraft !== next.hasDraft) {
         main.replaceChildren(title);
         if (next.displayHint) main.append(el('span', { class: 'session-hint', text: next.displayHint }));
-        if (next.hasDraft) main.append(el('span', { class: 'session-draft-dot', title: '有未发送草稿' }));
+        if (next.hasDraft) main.append(el('span', {
+          class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
+        }, draftIcon(13)));
       }
       if (more && more.getAttribute('aria-label') !== name + ' · 会话操作') more.setAttribute('aria-label', name + ' · 会话操作');
       const status = rowStatus(next, active, trailing);

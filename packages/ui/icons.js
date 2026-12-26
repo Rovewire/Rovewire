@@ -270,6 +270,12 @@ export function backIcon(size = 16) {
   );
 }
 
+export function draftIcon(size = 16) {
+  return icon('0 0 20 20', size, '', svgEl('path', {
+    d: 'm3.4 13.1 9.9-9.9a2.45 2.45 0 0 1 3.5 3.5l-9.9 9.9-4.4.9.9-4.4Zm8.2-8.2 3.5 3.5',
+  }));
+}
+
 export function summaryIcon(size = 20) {
   return icon('0 0 20 20', size, 'rw-summary-icon',
     svgEl('circle', { cx: 4.5, cy: 5.6, r: 2.35 }),

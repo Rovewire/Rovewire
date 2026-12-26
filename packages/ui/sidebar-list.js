@@ -75,7 +75,9 @@ export function createSidebarList(scroller, label, renderRow, prefix) {
       const { node } = entry;
       node.dataset.index = String(i);
       node.setAttribute('aria-posinset', i + 1);
-      node.style.setProperty('--index', i);
+      // Keep the track responsive, but don't inherit a new custom property
+      // through every icon, control and label whenever a row is recycled.
+      node.style.top = `calc(${i} * var(--row-size))`;
       entry.key = row.key;
       mounted.set(i, entry);
       const next = mounted.get(i + 1)?.node || (pinned > i ? mounted.get(pinned)?.node : null);
@@ -139,7 +141,7 @@ export function createSidebarList(scroller, label, renderRow, prefix) {
     const hadRows = rows.length > 0;
     if (rows.length !== nextRows.length) {
       viewport = null;
-      root.style.setProperty('--rows', nextRows.length);
+      root.style.height = `calc(${nextRows.length} * var(--row-size))`;
     }
     rows = nextRows;
     version = nextVersion;

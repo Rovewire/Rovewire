@@ -104,7 +104,7 @@ export function createWorkspaceTree({ read, onOpen }) {
         tree.focus({ preventScroll: true });
         activate(rows[index]);
       } });
-    node.style.setProperty('--tree-index', index);
+    node.style.top = `calc(${index} * var(--tree-track))`;
     node.style.setProperty('--tree-depth', depth);
     if (item) {
       const name = base(item.path);
@@ -184,7 +184,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     cursor = Math.max(0, Math.min(keep >= 0 ? keep : restore?.index ?? cursor, rows.length - 1));
     tree.classList.toggle('is-filtered', Boolean(search));
     tree.setAttribute('aria-busy', String(Boolean(current().loading)));
-    canvas.style.setProperty('--tree-count', rows.length);
+    canvas.style.height = `calc(${rows.length} * var(--tree-track))`;
     for (const [i, node] of mounted) {
       if (rows[i]?.item && oldRows[i]?.item === rows[i].item && oldRows[i].depth === rows[i].depth) continue;
       node.remove();

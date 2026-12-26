@@ -191,6 +191,51 @@ test('revealing a retained selection reuses measurements until a notice moves th
   assert.equal(root.scrollTop, 145);
 });
 
+test('scroll bursts save once, then flush the current unfiltered position before hiding or changing scope', t => {
+  const { root } = useFakeDom(t);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = [];
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => null,
+    setItem(key, data) { if (key === 'rw_sidebar_position_v1') saved.push(JSON.parse(data).workspace); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  let hide;
+  window.addEventListener = (name, fn) => { if (name === 'pagehide') hide = fn; };
+  const store = catalogStore();
+  const sidebar = createSidebarView(root, {});
+  const scroll = root.querySelector('.sidebar-scroll');
+  scroll.clientHeight = 90;
+  sidebar.render(store);
+  const list = root.querySelector('.sidebar-list');
+  list.offsetHeight = list.children.length * 32;
+  function move(row) {
+    scroll.scrollTop = row * 32;
+    scroll.dispatchEvent({ type: 'scroll' });
+    scroll.dispatchEvent({ type: 'scrollend' });
+  }
+  for (const row of [1, 1.5, 2, 2.25]) move(row);
+  assert.deepEqual(saved, []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(saved, [2.25]);
+  move(3);
+  hide();
+  move(4);
+  store.hostFilter = 'pi';
+  sidebar.render(store);
+  assert.deepEqual(saved, [2.25, 3, 4]);
+  move(1);
+  t.mock.timers.tick(200);
+  assert.deepEqual(saved, [2.25, 3, 4]);
+  store.hostFilter = '';
+  sidebar.render(store);
+  assert.equal(scroll.scrollTop, 4 * 32);
+});
+
 test('a delayed startup binding preserves the restored scroll, then a search selection reveals its row', t => {
   const { root } = useFakeDom(t);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -402,7 +447,9 @@ test('catalog refreshes retain focused rows and replace their state, permissions
   assert.equal(row.getAttribute('aria-current'), null);
   assert.match(row.textContent, /新名称待处理3/);
   assert.match(more.getAttribute('aria-label'), /新名称/);
-  assert.ok(row.querySelector('.session-draft-dot'));
+  assert.equal(row.querySelector('.session-draft').getAttribute('aria-label'), '有未发送草稿');
+  assert.ok(row.querySelector('.session-draft svg'));
+  assert.equal(row.querySelectorAll('.status-dot').length, 1);
   row.click();
   more.click();
   const menu = doc.getElementById('session-actions');

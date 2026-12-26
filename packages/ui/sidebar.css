@@ -135,12 +135,10 @@
 /* A row track grows with density, type size and touch affordances. */
 .sidebar-list {
   position: relative;
-  height: calc(var(--rows, 0) * var(--row-size));
 }
 .sidebar-entry {
   position: absolute;
   inset-inline: 0;
-  top: calc(var(--index) * var(--row-size));
   height: var(--row-size);
   --indent: 0px;
 }
@@ -215,12 +213,10 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .session-row-main { display: flex; align-items: center; min-width: 0; flex: 1; gap: 4px; }
 .session-row-title { font-size: var(--ui-text); }
 .session-hint { flex: none; font: var(--ui-caption)/1.4 var(--font-mono); color: var(--text-secondary); }
-.session-draft-dot {
+.session-draft {
+  display: inline-flex;
   flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: var(--radius-full);
-  background: var(--warn);
+  color: var(--text-secondary);
 }
 .session-trailing.is-failed { color: var(--danger); }
 .session-trailing.is-completed { color: var(--text-muted); }
@@ -240,6 +236,14 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   pointer-events: auto;
 }
 .dir-group .workspace-create:disabled { display: none; }
+/* Skip painting the contents of hidden trailing actions on a mouse-driven
+   list. The button itself stays in tab order and owns its accessible name. */
+@media (hover: hover) and (pointer: fine) {
+  .session-item:not(:hover, :focus-within) .session-more[aria-expanded='false'],
+  .dir-group:not(:hover, :focus-within) button.dir-group-head + .workspace-create {
+    content-visibility: hidden;
+  }
+}
 .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-row { padding-inline-end: 31px; }
 .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
 .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
