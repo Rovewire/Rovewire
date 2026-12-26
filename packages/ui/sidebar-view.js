@@ -2,7 +2,8 @@ import { createQuickSettings } from './settings-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, getSidebarGrouping,
-  loadSidebarFolds, matchesDevice, saveSidebarFolds, sessionRowKey, setSidebarGrouping, sidebarDevice, sidebarPositionKey,
+  loadSidebarFolds, loadSidebarView, matchesDevice, saveSidebarFolds, sessionRowKey,
+  setSidebarGrouping, sidebarDevice, sidebarPositionKey, sidebarViewKey,
 } from './sidebar-model.js';
 import { createSidebarList } from './sidebar-list.js';
 import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
@@ -43,6 +44,7 @@ export function createSidebarView(rootEl, callbacks) {
   let actionAnchor;
   let hosts;
   let directories;
+  let view = loadSidebarView();
   let deviceFilter = '';
   let peerId;
   let listVersion;
@@ -50,10 +52,11 @@ export function createSidebarView(rootEl, callbacks) {
   let searchGroups;
   let pageVersion, searchPageVersion;
   let scrollScope, catalogDepth, pendingScroll;
+  const layoutKeys = [...SIDEBAR_GROUPS.map(({ value }) => value), 'recent'];
   const positions = new Map();
   const saved = loadStorageJson(sidebarPositionKey, {});
   let savedDepth = saved?.depth;
-  for (const { value } of SIDEBAR_GROUPS) {
+  for (const value of layoutKeys) {
     if (Number.isFinite(saved?.[value]) && saved[value] >= 0) positions.set(value, saved[value]);
   }
 
@@ -81,10 +84,10 @@ export function createSidebarView(rootEl, callbacks) {
     const depth = position && catalogDepth > 50 ? Math.min(256, catalogDepth) : undefined;
     if (positions.get(scrollScope) === position && savedDepth === depth) return;
     positions.set(scrollScope, position);
-    if (!SIDEBAR_GROUPS.some(({ value }) => value === scrollScope)) return;
+    if (!layoutKeys.includes(scrollScope)) return;
     savedDepth = depth;
     saveStorageJson(sidebarPositionKey, { depth,
-      ...Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])) });
+      ...Object.fromEntries(layoutKeys.map(value => [value, positions.get(value)])) });
   }
   // Discrete wheel steps and scrollTop changes may each fire scrollend.
   // Flush immediately on scope change and pagehide, once per burst otherwise.
@@ -272,9 +275,33 @@ export function createSidebarView(rootEl, callbacks) {
     },
   }, startAction.icon(17), el('span', { text: startAction.label }));
 
+  function switchView(next) {
+    if (view === next) return;
+    if (actionAnchor) actions.hidePopover();
+    view = next;
+    saveStorageJson(sidebarViewKey, view);
+    render(currentStore);
+    reveal(listScrollEl, 'translateY(3px)', true);
+  }
+
+  const viewButtons = ['workspace', 'recent'].map(value => el('button', {
+    type: 'button', class: 'btn-ghost compact', dataset: { sidebarView: value },
+    text: value === 'recent' ? '最近会话' : '工作区',
+    onclick: () => switchView(value),
+  }));
+  const views = el('div', {
+    class: 'sidebar-views', role: 'group', 'aria-label': '会话视图',
+    onkeydown: event => {
+      if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+      const next = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      viewButtons[next].focus({ preventScroll: true });
+      viewButtons[next].click();
+    },
+  }, ...viewButtons);
   const shortcuts = el('div', { class: 'activity-shortcuts' });
-  const collectionTitle = el('span', { class: 'sidebar-collection-title' });
-  const collection = el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts);
+  const collection = el('div', { class: 'sidebar-collection' }, views, shortcuts);
 
   header.append(el('div', { class: 'sidebar-commands' }, newButton, searchButton, reloadButton), collection);
 
@@ -368,7 +395,7 @@ export function createSidebarView(rootEl, callbacks) {
     return device.remote && el('span', { class: 'dir-device', text: '· ' + device.name });
   }
 
-  function renderFilter(store, hostEntries, counts, mode) {
+  function renderFilter(store, hostEntries, counts) {
     filterButton.classList.toggle('is-accent', store.statusFilter !== 'all' || Boolean(store.hostFilter || deviceFilter));
     filterButton.setAttribute('aria-expanded', String(store.filterPopoverOpen));
     const previous = filterWrap.querySelector('.filter-popover');
@@ -399,9 +426,10 @@ export function createSidebarView(rootEl, callbacks) {
         id === store.statusFilter, () => callbacks.onFilterChange({ statusFilter: id }), null, counts[id]))),
       peerId && section('设备', ['', 'local', 'peer'].map(value => option('device-filter', value, deviceLabel(value),
         value === deviceFilter, () => chooseDevice(value)))),
-      section('分组方式', SIDEBAR_GROUPS.map(({ value, label }) => option('grouping', value, label,
-        mode === value, () => {
+      section('工作区分组', SIDEBAR_GROUPS.map(({ value, label }) => option('grouping', value, label,
+        getSidebarGrouping() === value, () => {
           setSidebarGrouping(value);
+          switchView('workspace');
           if (store.filterPopoverOpen) callbacks.onFilterChange({});
         }))),
       section('Agent', options.map(({ host, label }) => {
@@ -653,7 +681,7 @@ export function createSidebarView(rootEl, callbacks) {
     callbacks.onSelectSession?.(offline ? { ...item, offline: true } : item, tab);
   }
 
-  function rowStatus(item, active, previous, offline) {
+  function rowStatus(item, active, offline) {
     if (offline) return el('span', { class: 'session-readonly-tag', text: '离线' });
     if (item.awaiting) {
       return el('span', { class: 'session-trailing is-awaiting', title: '等待你处理' },
@@ -676,6 +704,10 @@ export function createSidebarView(rootEl, callbacks) {
       return el('span', { class: 'session-trailing ' + (failed ? 'is-failed' : 'is-completed'), title },
         failed ? alertIcon(15) : checkIcon(15), el('span', { class: 'sr-only', text: title }));
     }
+    return null;
+  }
+
+  function rowTime(item, previous) {
     const time = formatRelativeTime(item.lastActivity);
     if (time && previous?.className === 'session-time') {
       if (previous.textContent !== time) previous.textContent = time;
@@ -696,10 +728,13 @@ export function createSidebarView(rootEl, callbacks) {
   function renderSessionRow(initial, search = false) {
     const { host } = initial.item;
     const depth = initial.depth;
+    const recent = initial.workspace !== undefined;
     const label = hostLabel(host, currentStore.status);
     const title = el('span', { class: 'session-row-title' });
     const main = el('span', { class: 'session-row-main' });
-    let item, trailing, more;
+    const location = recent && el('span', { class: 'session-location' });
+    const signals = recent && el('span', { class: 'session-signals' });
+    let item, trailing, time, more, draft;
     const row = el(
       'button',
       {
@@ -710,23 +745,27 @@ export function createSidebarView(rootEl, callbacks) {
         },
       },
       !search && depth > 0 ? el('span', { class: 'sr-only', text: label })
-        : el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
-      main, search && el('span', { class: 'search-host', text: label, title: label })
+        : el('span', { class: 'session-agent-slot' }, agentIcon(label, recent ? 30 : 16, { announce: !search, avatar: true })),
+      main, location, signals, search && el('span', { class: 'search-host', text: label, title: label })
     );
 
     // Keep the Agent mark and event listeners. Every action reads the latest
     // binding, including when a catalog response replaces a native handle.
     function update(entry) {
       const next = entry.item;
-      if (!next || entry.depth !== depth || next.host !== host || hostLabel(host, currentStore.status) !== label) return false;
+      if (!next || entry.depth !== depth || next.host !== host || (entry.workspace !== undefined) !== recent ||
+          hostLabel(host, currentStore.status) !== label) return false;
       if (more && actionAnchor?.trigger === more && actionAnchor.key !== entry.key) return false;
       if (item && !row.isConnected && row.lastElementChild?.className === 'rw-ripple') return false;
       const active = activeRow(next);
-      const offline = isOffline(next);
+      const device = sidebarDevice(next, currentStore.status);
+      const offline = device.offline || Boolean(directories.get(next.groupKey)?.offline);
       const disabled = !enabled(next, offline);
       const name = [next.displayTitle, next.displayHint].filter(Boolean).join(' ');
+      const path = recent && (device.remote ? device.name : '本机') + ' / ' + entry.workspace;
+      if (recent && location.textContent !== path) location.textContent = path;
       const note = offline ? (disabled ? '（离线，暂无快照）' : '（离线，只读快照）') : next.isReadOnly ? '（外部只读）' : '';
-      const tooltip = [label + ' · ' + name + note, forkOriginLabel(next)]
+      const tooltip = [label + ' · ' + name + note, path, forkOriginLabel(next)]
         .filter(Boolean).join(' · ');
       if (row.getAttribute('title') !== tooltip) row.setAttribute('title', tooltip);
       if (row.classList.contains('is-active') !== active) {
@@ -742,16 +781,26 @@ export function createSidebarView(rootEl, callbacks) {
       if (!item || item.displayHint !== next.displayHint || item.hasDraft !== next.hasDraft) {
         main.replaceChildren(title);
         if (next.displayHint) main.append(el('span', { class: 'session-hint', text: next.displayHint }));
-        if (next.hasDraft) main.append(el('span', {
-          class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
-        }, draftIcon(13)));
+        draft?.remove();
+        if (next.hasDraft) {
+          draft = el('span', {
+            class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
+          }, draftIcon(13));
+          (signals || main).append(draft);
+        }
       }
       if (more && more.getAttribute('aria-label') !== name + ' · 会话操作') more.setAttribute('aria-label', name + ' · 会话操作');
-      const status = rowStatus(next, active, trailing, offline);
+      const status = rowStatus(next, active, offline);
       if (status !== trailing) {
-        if (trailing) trailing.remove();
-        if (status) row.append(status);
+        trailing?.remove();
+        if (status) (signals || row).append(status);
         trailing = status;
+      }
+      const nextTime = recent || !status ? rowTime(next, time) : null;
+      if (nextTime !== time) {
+        if (time) time.remove();
+        if (nextTime) row.append(nextTime);
+        time = nextTime;
       }
       item = next;
       return true;
@@ -827,8 +876,10 @@ export function createSidebarView(rootEl, callbacks) {
     }
   }
 
-  function renderActivity(store, counts, mode) {
-    collectionTitle.textContent = mode === 'agent-workspace' ? 'Agent' : '工作区';
+  function renderActivity(store, counts) {
+    for (const button of viewButtons) {
+      button.setAttribute('aria-pressed', String(view === button.dataset.sidebarView));
+    }
     if (store.statusFilter !== 'all') {
       const label = statusLabels[store.statusFilter];
       shortcuts.replaceChildren(el('button', {
@@ -839,9 +890,10 @@ export function createSidebarView(rootEl, callbacks) {
     }
     shortcuts.replaceChildren(...['awaiting', 'running'].filter(id => counts[id]).map(id =>
       el('button', { type: 'button', class: 'btn-ghost compact',
+        title: statusLabels[id] + ' ' + counts[id], 'aria-label': statusLabels[id] + ' ' + counts[id],
         onclick: () => callbacks.onFilterChange({ statusFilter: id }) },
       el('span', { class: 'status-dot ' + (id === 'awaiting' ? 'is-warn' : 'is-running') }),
-      statusLabels[id] + ' ' + counts[id])));
+      el('span', { class: 'activity-label', text: statusLabels[id] }), ' ' + counts[id])));
   }
 
   function renderNotices(store, groups) {
@@ -947,7 +999,7 @@ export function createSidebarView(rootEl, callbacks) {
   function render(store) {
     if (!currentStore) for (const key of loadSidebarFolds()) store.collapsedGroups.add(key);
     currentStore = store;
-    const mode = getSidebarGrouping();
+    const mode = view === 'recent' ? view : getSidebarGrouping();
     const peer = store.status?.lan?.peer;
     if (peerId !== peer?.id) deviceFilter = '';
     peerId = peer?.id;
@@ -983,8 +1035,8 @@ export function createSidebarView(rootEl, callbacks) {
     ]);
     if (controlsVersion !== controls) {
       controlsVersion = controls;
-      renderFilter(store, hostEntries, counts, mode);
-      renderActivity(store, counts, mode);
+      renderFilter(store, hostEntries, counts);
+      renderActivity(store, counts);
     }
     if (groups !== visibleGroups || previousNotice !== store.notice || previousNarrowView !== store.narrowView ||
         pages !== pageVersion || version !== listVersion) {
@@ -996,11 +1048,11 @@ export function createSidebarView(rootEl, callbacks) {
       pageVersion = pages;
       renderLoadMore(pagination, store, store.hostFilter);
     }
-    const rows = groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups);
+    const rows = projection.rows ?? (groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups));
     const changed = rows !== list.rows || listVersion !== version;
     visibleGroups = groups;
     listVersion = version;
-    list.update(rows, version, restore);
+    list.update(rows, version, restore, view);
     if (restore > 0) {
       const more = Object.entries(store.catalog.hosts ?? {}).some(([host, info]) =>
         (!store.hostFilter || store.hostFilter === host) && availableHost(host, info) && info?.hasMore && info.next);
@@ -1041,7 +1093,9 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   window.addEventListener('rw-sidebar-grouping', () => {
-    if (currentStore) render(currentStore);
+    if (!currentStore) return;
+    if (view === 'recent') switchView('workspace');
+    else render(currentStore);
   });
   return { render, toggleSearch, goBack };
 }

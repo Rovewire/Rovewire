@@ -69,7 +69,7 @@
 }
 .sidebar-commands:not(:has(.sidebar-search-btn:not([hidden]))) .sidebar-new-btn { grid-column: 1 / -1; }
 .sidebar-search-btn { font-weight: 400; }
-.sidebar-collection-title, .dir-group-count, .session-time, .session-readonly-tag,
+.session-location, .dir-group-count, .session-time, .session-readonly-tag,
 .search-summary, .search-host, .sidebar-notice, .filter-count {
   font-size: var(--ui-caption);
   font-variant-numeric: tabular-nums;
@@ -80,11 +80,17 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  margin: 13px 0 2px var(--sidebar-inset);
-  min-height: 26px;
+  margin: 10px 0 4px;
+  min-height: 28px;
 }
-.sidebar-collection-title { font-weight: var(--weight-label); }
-.activity-shortcuts { display: flex; flex-wrap: wrap; }
+.sidebar-views, .activity-shortcuts { display: flex; align-items: center; }
+.sidebar-views { gap: 2px; }
+.sidebar-views .btn-ghost.compact { padding-inline: 6px; }
+.sidebar-views .btn-ghost[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  font-weight: var(--weight-heading);
+}
 .activity-shortcuts .btn-ghost.compact, .active-host-filter {
   gap: 5px;
   padding-inline: 6px;
@@ -136,6 +142,9 @@
 .sidebar-list {
   position: relative;
 }
+.sidebar-list[data-view='recent'] {
+  --row-size: max(54px, calc(1.4 * (var(--ui-text) + var(--ui-caption)) + 19px + var(--density-step)));
+}
 .sidebar-entry {
   position: absolute;
   inset-inline: 0;
@@ -169,8 +178,8 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .dir-icon .rw-chevron { opacity: 0; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .rw-chevron { opacity: 1; }
 .dir-group-head:is(:hover, :focus-visible, [aria-expanded='false']) .dir-icon:has(.rw-chevron) > :first-child { opacity: 0; }
-.dir-group-count { margin-inline-start: auto; font-weight: 400; }
-.dir-group-name, .dir-device, .session-row-title, .active-host-filter > span, .sidebar-status, .search-folder span,
+.dir-group-count { margin-inline-start: auto; min-width: 21px; text-align: end; font-weight: 400; }
+.dir-group-name, .dir-device, .session-row-title, .session-location, .active-host-filter > span, .sidebar-status, .search-folder span,
 .session-readonly-tag, .search-host {
   min-width: 0;
   text-overflow: ellipsis;
@@ -192,7 +201,10 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .sidebar-entry[data-depth='1'] .session-item .session-row {
   padding-inline-start: calc(var(--sidebar-inset) + var(--indent) + 25px);
 }
-.session-item .session-row { color: var(--text-secondary); }
+.session-item .session-row { color: var(--text-secondary); padding-inline-end: 31px; }
+/* The menu replaces the time in the same space. Keep the text column
+   identical throughout hover, keyboard focus and popover dismissal. */
+.session-item .session-time { min-width: 22px; margin-inline-end: -22px; text-align: end; }
 .session-row:disabled { color: var(--text-muted); opacity: 1; }
 .session-row:disabled .session-agent-slot { filter: grayscale(1); }
 .session-item:hover .session-row:enabled,
@@ -201,7 +213,7 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   color: var(--text-primary);
 }
 .session-item .session-row.is-active, .session-row.is-active, .session-row.is-active:hover {
-  background: var(--surface-active);
+  background: var(--accent-soft);
   font-weight: var(--weight-label);
 }
 .session-item .session-row.is-active:enabled { color: var(--text-primary); }
@@ -237,6 +249,42 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .trailing-count { font-size: var(--ui-caption); color: var(--warn); }
 .session-time { flex: none; font-weight: 400; }
 .session-readonly-tag { max-width: 46%; }
+.sidebar-list[data-view='recent'] .session-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) minmax(22px, max-content);
+  grid-template-rows: auto auto;
+  grid-template-areas: 'avatar title time' 'avatar location signals';
+  align-content: center;
+  gap: 2px 9px;
+  padding-inline: var(--sidebar-inset);
+  line-height: 1.35;
+}
+.sidebar-list[data-view='recent'] .session-agent-slot { grid-area: avatar; }
+.sidebar-list[data-view='recent'] .rw-agent-number {
+  inset-inline-start: auto;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  padding: 1px 3px;
+  background: var(--surface-l1);
+  border-radius: var(--radius-full);
+}
+.sidebar-list[data-view='recent'] .session-row-main { grid-area: title; }
+.sidebar-list[data-view='recent'] .session-row-title { font-weight: var(--weight-label); }
+.sidebar-list[data-view='recent'] .session-time { grid-area: time; margin: 0; }
+.session-location { grid-area: location; font-weight: 400; }
+.session-signals {
+  grid-area: signals;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  max-width: 6em;
+  font-weight: 400;
+}
+.session-signals .session-readonly-tag { max-width: 100%; }
+.session-agent-slot .rw-agent-icon[data-agent='pi'] { background: var(--accent-soft); color: var(--accent-bright); }
+.sidebar-list[data-view='recent'] .session-more { top: calc(50% - 10px); }
 .session-item .session-more, .dir-group .workspace-create {
   position: absolute;
   inset: 50% 1px auto auto;
@@ -257,13 +305,10 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
   .dir-group:not(:hover, :focus-within) button.dir-group-head + .workspace-create {
     content-visibility: hidden;
   }
+  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
+  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
+  .dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { opacity: 0; }
 }
-.session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-row { padding-inline-end: 31px; }
-.session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
-.dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
-.dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { display: none; }
-.dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-head,
-.dir-group:has(.workspace-create:enabled) div.dir-group-head { padding-inline-end: 31px; }
 .sidebar-more-wrap { display: grid; gap: 4px; }
 .sidebar-more-btn { font-size: var(--ui-caption); }
 
@@ -431,19 +476,21 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
     pointer-events: auto;
   }
   .dir-group:has(.workspace-create:enabled) .dir-group-head,
-  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-head,
-  .session-item .session-row, .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-row {
-    padding-inline-end: 42px;
-  }
-  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time { display: inline; }
-  .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count { display: inline; }
-  .activity-shortcuts .btn-ghost.compact, .active-host-filter { min-height: 36px; }
+  .session-item .session-row, .sidebar-list[data-view='recent'] .session-row { padding-inline-end: 42px; }
+  .session-item .session-time { margin-inline-end: 0; }
+  .sidebar-list[data-view='recent'] .session-more { top: 50%; }
+  .sidebar-views .btn-ghost.compact, .activity-shortcuts .btn-ghost.compact, .active-host-filter { min-height: 36px; }
   .filter-popover .popover-option, .session-actions .popover-option { min-height: max(38px, var(--menu-row)); }
+}
+@container sidebar (max-width: 310px) {
+  .activity-shortcuts:has(> :nth-child(2)) .activity-label { display: none; }
+  .activity-shortcuts .btn-ghost.compact { gap: 4px; padding-inline: 4px; }
 }
 @container sidebar (max-width: 230px) {
   .sidebar-brand-row .brand-mark { width: 116px; }
   .session-item .session-row { padding-inline-start: calc(var(--sidebar-inset) + 7px + var(--indent)); }
-  .activity-shortcuts .btn-ghost { padding-inline: 4px; }
+  .sidebar-views .btn-ghost.compact { padding-inline: 4px; }
+  .sidebar-list[data-view='recent'] .session-row { column-gap: 7px; }
 }
 @media (max-height: 480px) {
   .sidebar, #app-shell[data-layout='compact'] .sidebar {

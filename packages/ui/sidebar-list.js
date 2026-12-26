@@ -1,7 +1,7 @@
 import { el } from './dom.js';
 
-// All headers and sessions use the same CSS track. Measure the resulting
-// height instead of duplicating font, density and touch rules in JavaScript.
+// A list has one uniform track per view. Measure the resulting height instead
+// of duplicating font, density and touch rules in JavaScript.
 const eagerLimit = 80;
 
 export function visibleRange(count, offset, height, rowSize) {
@@ -123,8 +123,17 @@ export function createSidebarList(scroller, label, renderRow, prefix) {
   // A notice can move the list without resizing its rows or the scroll box.
   if (prefix) observer.observe(prefix);
 
-  function update(nextRows, nextVersion, position) {
-    const changed = rows !== nextRows || version !== nextVersion;
+  function update(nextRows, nextVersion, position, view) {
+    const switching = view && root.dataset.view !== view;
+    if (switching) {
+      // The caller saved the old position using the old track. Do not apply
+      // a second density correction when the new layout's resize arrives.
+      root.dataset.view = view;
+      measuredTrack = null;
+      viewport = null;
+      position ??= 0;
+    }
+    const changed = switching || rows !== nextRows || version !== nextVersion;
     if (!changed && position == null) return;
     let anchoredTop;
     if (position == null && rows !== nextRows && rows.length &&
