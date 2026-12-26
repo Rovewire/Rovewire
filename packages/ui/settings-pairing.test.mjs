@@ -338,7 +338,9 @@ test('host confirmation follows the current pending device and only grants expli
   assert.equal(first.checked, false);
   first.checked = second.checked = true;
   second.dispatchEvent({ type: 'change' });
-  assert.match(find('.pairing-choices').textContent, /只能访问选中/);
+  assert.match(find('.pairing-choices').textContent, /所选工作区的文件和会话/);
+  assert.match(find('.pairing-choices').textContent, /使用本机 Agent 发送消息和确认操作/);
+  assert.match(find('.pairing-choices').textContent, /只授权信任的电脑/);
   snapshot = { ...snapshot, workspaces: [{ ...workspaces[1] }, { id: 'new', name: '项目' }] };
   render();
   t.mock.timers.tick(1000);
