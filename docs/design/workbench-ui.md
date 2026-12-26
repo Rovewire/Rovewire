@@ -52,8 +52,10 @@ A saved session may still be unnamed. The header, sidebar and search use the
 same bound catalog row. An unchanged snapshot can repeat the name recorded
 at open, while a changed name on that binding supersedes older page reads.
 At the end of a turn and on returning to the app, `catalog-pages.js` checks
-the active installation's first page. It retains the loaded depth, activity
-order and cursors. A session outside that page can also receive a new name
+the active installation's first page. If a full refresh is still reading other
+hosts, these events request one follow-up check after publication for the
+same active session. The check retains the loaded depth, activity order and
+cursors. A session outside that page can also receive a new name
 through a live snapshot or a refreshed directory. Never derive titles from
 the first message or match on a file handle across installations.
 
@@ -77,6 +79,8 @@ catalog refresh. Leave the next open to the user. After this or a local
 cache eviction, match the service instance, installation, workspace and
 native session before recovering unsent text. Confirm the new binding is
 editable and check for another tab's changes before moving the text.
+On browser Back or Forward, use the evicted session's own draft reference.
+The previously visible page can belong to an unrelated conversation.
 Keep file grants, pending requests and earlier decisions on the original
 binding.
 
