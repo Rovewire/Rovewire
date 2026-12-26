@@ -331,6 +331,18 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     store.saveActivePointer(active());
   }
 
+  function showCurrent() {
+    // Returning to the active chat is navigation within the same session.
+    // Reuse the inspection history and keep open workspace tabs intact.
+    if (store.mainTab !== 'chat') return selectMainTab('chat');
+    closeMenus();
+    store.narrowView = 'conversation';
+    render();
+    if (layout.current.compact && nav.entry?.screen.view === 'list') nav.link(location.href, true, true);
+    else nav.replace();
+    store.saveActivePointer(active());
+  }
+
   function revealList() {
     if (!layout.current.compact) layout.collapse(false);
     else if (store.narrowView !== 'list') showList();
@@ -343,7 +355,9 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     else if (work) closeWork();
     else if (overlay) closeDiagnostics();
     else if (store.mainTab !== 'chat' && active()) selectMainTab('chat');
+    else if (manual && layout.current.context === 'docked') closeDiagnostics();
     else if (store.narrowView !== 'list' && conversation.collapseInteraction?.()) return true;
+    else if (layout.current.context === 'docked') closeDiagnostics();
     else if (layout.current.compact && store.narrowView === 'conversation') showList();
     else return false;
     return true;
@@ -427,7 +441,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   return {
     sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics, showDetails,
-    onSelectTab, showList, revealList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
+    onSelectTab, showList, showCurrent, revealList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
     toggleSidebar: collapseSidebar, toggleWork,
     pauseTools: () => workPanel && workPanel.pause(),
     get compact() { return layout.current.compact; },

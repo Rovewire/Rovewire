@@ -1419,11 +1419,7 @@ const sidebarView = createSidebarView(sidebarRoot, {
   onReturnFocus: restoreWorkbenchFocus,
   onSelectSession: (item, tab) => void openCatalogSession(item, tab),
   onShowCurrent: () => {
-    workbench.resetPanels();
-    store.narrowView = 'conversation';
-    store.saveActivePointer(store.sessions.get(store.activeKey));
-    if (workbench.compact && workbench.fromList) workbench.link(location.href, true, true);
-    renderAll();
+    workbench.showCurrent();
     liveRefresh.request();
   },
   onWorkspaces: updateWorkspaces,
@@ -1757,7 +1753,7 @@ function followLink(screen) {
   }
   activePath = null;
   catalogPages.invalidate();
-  void recovery.navigate();
+  void recovery.navigate(screen?.view);
 }
 
 let stopped = false;

@@ -20,6 +20,7 @@ function testWorkbench(t, dismissTransient = () => false, width = 390) {
   const chat = add('conversation-root', add('.workbench-stage'));
   const more = add('chat-more-btn', chat);
   add('work-panel-btn', chat);
+  add('chat-tools-btn', chat);
   add('work-panel-root').hidden = true;
   const icon = () => doc.createElement('svg');
   const tool = {
@@ -54,7 +55,7 @@ function testWorkbench(t, dismissTransient = () => false, width = 390) {
   const discovery = [];
   const workbench = createWorkbench({
     root, store, providers: [tool], settings: {}, diagnostics: { render() {} }, render: () => workbench.sync(),
-    closeMenus() {}, visibility() {}, dismissTransient,
+    closeMenus() {}, visibility() {}, dismissTransient, conversation: {},
     updateTasks({ visible }) { discovery.push(visible); },
     leaveSelection() { store.selectingSession = false; },
   });
@@ -100,6 +101,49 @@ test('closing a tool or inspection while both are visible never reopens the dism
   history.go(-1);
   assert.equal(store.mainTab, 'chat');
   assert.equal(root.dataset.work, 'closed');
+});
+
+test('returning to the current session closes inspection without losing file tabs or Forward', t => {
+  const { workbench, history, root, store, entries } = testWorkbench(t, undefined, 1440);
+  workbench.selectMainTab('session');
+  workbench.showCurrent();
+  assert.equal(store.mainTab, 'chat');
+  history.go(1);
+  assert.equal(store.mainTab, 'session');
+  workbench.toggleWork();
+  const tab = root.querySelector('[role="tab"]');
+  assert.ok(tab);
+  workbench.showCurrent();
+  assert.equal(store.mainTab, 'chat');
+  assert.equal(root.dataset.work, 'docked');
+  assert.equal(root.querySelector('[role="tab"]'), tab);
+  assert.equal(entries.at(-1).rw.layer, 'work');
+  history.go(-1);
+  assert.equal(root.dataset.work, 'closed');
+  assert.equal(store.mainTab, 'chat');
+});
+
+test('returning from the compact list pushes just one chat entry', t => {
+  const { root, workbench, entries } = testWorkbench(t);
+  workbench.showList();
+  workbench.showCurrent();
+  workbench.showCurrent();
+  assert.deepEqual(entries.map(entry => entry.rw.screen.view), ['list', 'conversation']);
+  workbench.showList();
+  assert.equal(root.dataset.view, 'list');
+});
+
+test('Escape dismisses menus before a docked summary and returns to the summary button', t => {
+  let menu = true;
+  const { root, doc, workbench } = testWorkbench(t, () => menu, 1440);
+  workbench.showDetails('activity');
+  assert.equal(workbench.back(), true);
+  assert.equal(root.dataset.context, 'docked');
+  menu = false;
+  assert.equal(workbench.back(), true);
+  assert.equal(root.dataset.context, 'closed');
+  assert.equal(doc.activeElement, root.querySelector('#chat-tools-btn'));
+  assert.equal(workbench.back(), false);
 });
 
 test('compact conversations discover tasks only when the overview is opened', t => {

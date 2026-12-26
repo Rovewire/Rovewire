@@ -207,7 +207,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
   let saved = store.loadActivePointer();
-  let resuming = false, lastBind;
+  let resuming = false, restoringList = false, lastBind;
   let epoch = 0, accessRevision = 0, timer, checking = false, delay = 250, failure;
 
   // A bind can resolve between the event announcing a new installation and
@@ -237,6 +237,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     delay = 250;
     const active = store.sessions.get(store.activeKey);
     if (active) {
+      restoringList = false;
       saved = { ...store.sessionPointer(active), narrowView: store.narrowView };
       resuming = true;
     }
@@ -452,13 +453,13 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         delete store.drafts[pointer.key];
         store.saveDraft(session.key, text);
       }
-      // Explicit deep links open the conversation. A transport reconnect
-      // retains the currently visible list for the same authorized binding.
-      const view = store.narrowView !== initialView ? store.narrowView
+      // A list reached via Back may point to a different session URL.
+      // Only a fresh deep link should override that history position.
+      const view = restoringList || store.narrowView !== initialView ? store.narrowView
         : link && (linked || !resuming) ? 'conversation' : pointer.narrowView;
       saved = null;
       lastBind = null;
-      resuming = false;
+      resuming = restoringList = false;
       store.bindingReady = true;
       activate(session, view);
     } catch (err) {
@@ -484,7 +485,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
 
   function select() {
     lastBind = null;
-    resuming = false;
+    resuming = restoringList = false;
     if (store.notice?.retry) store.notice = null;
     if (!store.bindingReady) store.activeKey = null;
     saved = null;
@@ -495,8 +496,9 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     cancel(timer);
   }
 
-  function navigate() {
+  function navigate(view) {
     select();
+    restoringList = view === 'list';
     store.selectionGen++;
     store.selectingSession = false;
     store.activeKey = null;

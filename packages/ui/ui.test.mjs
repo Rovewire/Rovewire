@@ -274,6 +274,27 @@ test('a direct link resolves the authorized catalog entry, preserving independen
   assert.deepEqual(store.pendingRequests, { before: { requestId: 'unsettled' } });
 });
 
+test('history can restore the list across different session links without reopening a conversation', async () => {
+  let link;
+  const { original, catalog, store, recovery, transport, status } = pagedFixture('continue', () => link);
+  const target = { ...original, key: 'other', boundKey: 'other', nativeHandle: 'other-handle' };
+  catalog.sessions.push(target);
+  link = parseSessionLink(await sessionPath(target, status.instance));
+  transport.getSnapshot = async () => ({ session: target });
+  store.sseConnected = true;
+  store.narrowView = 'list';
+  await recovery.navigate('list');
+  assert.equal(store.activeKey, target.key);
+  assert.equal(store.narrowView, 'list');
+  const next = recovery.navigate('list');
+  store.narrowView = 'conversation';
+  await next;
+  assert.equal(store.narrowView, 'conversation');
+  store.narrowView = 'list';
+  await recovery.navigate();
+  assert.equal(store.narrowView, 'conversation');
+});
+
 test('reconnecting from the list does not reopen the conversation behind a matching link', async () => {
   let link;
   const { original, catalog, status, store, recovery } = pagedFixture('continue', () => link);
