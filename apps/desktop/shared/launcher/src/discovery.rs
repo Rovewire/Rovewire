@@ -63,6 +63,19 @@ fn same(path: &Path, name: &str) -> bool {
     path.file_name()
         .is_some_and(|x| x.eq_ignore_ascii_case(name))
 }
+
+// A DSH release may change its declared Node range. Only the pinned rule
+// can override the default, and only for the exact installed version.
+fn matches_dsh_engine(meta: &Value, engines: &Value) -> bool {
+    let expected = meta["version"]
+        .as_str()
+        .and_then(|version| engines["node_by_version"].get(version))
+        .unwrap_or(&engines["node"]);
+    expected
+        .as_str()
+        .is_some_and(|range| !range.is_empty() && meta["engines"]["node"].as_str() == Some(range))
+}
+
 fn expand(s: &str) -> PathBuf {
     let mut s = s
         .replace('~', "${USERPROFILE}")
@@ -176,7 +189,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
                 .as_str()
                 .map(|b| b.trim_start_matches("./"))
                 != Some(bin)
-                || meta["engines"]["node"] != identity["engines"]["node"]
+                || !matches_dsh_engine(&meta, &identity["engines"])
             {
                 return;
             }

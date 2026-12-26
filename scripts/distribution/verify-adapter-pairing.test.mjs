@@ -118,7 +118,9 @@ function makeFromDir(dir, version = VERSION, overrides = {}) {
   ]);
   addCommon(entries, 'common', ids.some(id => NEW_IDS.includes(id)));
   for (const id of ids) {
-    const rule = { schema_version: 1, agent_id: id, adapter_id: id, display_name: id };
+    const rule = id === 'dsh'
+      ? JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/shared/launcher/rules/dsh.json'), 'utf8'))
+      : { schema_version: 1, agent_id: id, adapter_id: id, display_name: id };
     entries.set(`discovery/${id}.json`, Buffer.from(JSON.stringify(rule) + '\n'));
   }
   overrides.edit?.(entries);
@@ -136,6 +138,52 @@ function makeRoot() {
   cpSync(join(repoRoot, 'release.config.json'), join(root, 'release.config.json'));
   return root;
 }
+
+test('DSH runtime follows the paired rule and rejects an unknown override before updating pins', t => {
+  const root = makeRoot();
+  const from = mkdtempSync(join(tmpdir(), 'rw-dsh-pair-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(from, { recursive: true, force: true });
+  });
+  const runtime = join(root, 'scripts/distribution/node-windows-x64.json');
+  const lock = join(root, 'apps/desktop/shared/adapter-assets.lock.json');
+  const dsh = join(root, 'apps/desktop/shared/launcher/rules/dsh.json');
+  const rule = JSON.parse(readFileSync(dsh, 'utf8'));
+  const engines = rule.platforms[0].identity.engines;
+  const { entries, assetName } = makeFromDir(from);
+  function pair() {
+    entries.set('discovery/dsh.json', Buffer.from(JSON.stringify(rule) + '\n'));
+    writeFileSync(join(from, assetName), buildStoreZip(entries));
+    updatePairing({ root, adapterVersion: VERSION, fromDir: from });
+    return JSON.parse(readFileSync(runtime, 'utf8'));
+  }
+
+  delete engines.node_by_version;
+  const legacy = pair();
+  assert.equal(legacy.version, '24.17.0');
+  engines.node_by_version = { '0.3.0-rc.5': '^24.22.3 || >=26.13.1' };
+  const candidate = pair();
+  assert.equal(candidate.version, '24.24.0');
+  assert.equal(candidate.bytes, 91081032);
+  assert.equal(candidate.sha256, '48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e');
+  assert.equal(candidate.license_bytes, 157609);
+  assert.equal(candidate.license_sha256, '0d3371e921ea91519c5fb046f169eb2fb3ac3a9cee53d06a7e87604425dc491b');
+
+  const pins = () => [lock, dsh, runtime].map(file => readFileSync(file, 'utf8'));
+  const saved = pins();
+  for (const value of [null, {}, { '*': '*' }, { '0.3.0-rc.5': '>=24' }]) {
+    engines.node_by_version = value;
+    assert.throws(pair, /Unreviewed DSH engine override/);
+    assert.deepEqual(pins(), saved);
+  }
+  delete engines.node_by_version;
+  assert.deepEqual(pair(), legacy);
+  delete engines.node;
+  assert.throws(pair, /Unexpected legacy DSH engine/);
+  rule.platforms[0].arch = 'arm64';
+  assert.throws(pair, /Unexpected DSH architecture/);
+});
 
 test('VERSION_RE accepts one to six numeric segments and rejects seven or invalid characters', () => {
   for (const version of ['0.0.1', VERSION, '1', '1.2.3.4.5.6']) {

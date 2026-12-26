@@ -11,6 +11,7 @@ import { bundledAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
+import { runtimeForDsh } from './dsh-runtime.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
 const version = '0.0.1';
@@ -61,6 +62,7 @@ async function reference(dir, integration) {
     const source = readFileSync(join(dir,'service',name));
     const rule = readFileSync(join(root,'apps/desktop/shared/launcher/rules',id+'.json'),'utf8');
     assert.equal(source.toString(),rule.replaceAll('\r\n','\n'),'Frozen rule mismatch: '+id);
+    if (id === 'dsh') assert.deepEqual(node, runtimeForDsh(JSON.parse(rule)), 'Unpaired DSH runtime');
     files.set('resources/'+name,source);
   }
   return files;

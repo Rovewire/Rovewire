@@ -1192,3 +1192,69 @@ fn picked_native_and_js_entries_revalidate_on_local_or_unc_temp() {
         }
     }
 }
+
+#[test]
+fn overrides_apply_only_to_the_matching_release() {
+    let mut engines = json!({"node": ">=24.9.0"});
+    let old = json!({"version": "0.2.2-rc.5", "engines": {"node": ">=24.9.0"}});
+    let mut next = json!({"version": "0.3.0-rc.5", "engines": {"node": "^24.22.3 || >=26.13.1"}});
+    assert!(matches_dsh_engine(&old, &engines));
+    assert!(!matches_dsh_engine(&next, &engines));
+    engines["node_by_version"] = json!({"0.3.0-rc.5": "^24.22.3 || >=26.13.1"});
+    assert!(matches_dsh_engine(&old, &engines));
+    assert!(matches_dsh_engine(&next, &engines));
+    for version in [json!("0.3.0-rc.4"), json!("0.4.0-alpha.2"), Value::Null] {
+        next["version"] = version;
+        assert!(!matches_dsh_engine(&next, &engines));
+    }
+    next["version"] = json!("0.3.0-rc.5");
+    next["engines"] = old["engines"].clone();
+    assert!(!matches_dsh_engine(&next, &engines));
+}
+
+#[test]
+fn incomplete_engine_metadata_cannot_match_by_accident() {
+    for value in [Value::Null, json!(false), json!(""), json!(["*"])] {
+        let meta = json!({"version": "0.3.0-rc.5", "engines": {"node": value}});
+        assert!(!matches_dsh_engine(&meta, &json!({"node": value})));
+        let malformed = json!({"node": ">=24.9.0", "node_by_version": {"0.3.0-rc.5": value}});
+        assert!(!matches_dsh_engine(&meta, &malformed));
+    }
+}
+
+#[test]
+fn dsh_discovery_requires_a_paired_rule_and_an_owned_entry() {
+    let fixture = Fixture::new();
+    let dir = fixture.path("node_modules/@deepseek-ai/dsh");
+    let entry = dir.join("lib/bin.js");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, "throw Error('discovery must not execute the CLI')").unwrap();
+    let mut rule: Value = serde_json::from_str(include_str!("../../rules/dsh.json")).unwrap();
+    let engines = &mut rule["platforms"][0]["identity"]["engines"];
+    engines.as_object_mut().unwrap().remove("node_by_version");
+    let mut pkg = json!({
+        "name":"@deepseek-ai/dsh", "version":"0.3.0-rc.5",
+        "bin":{"dsh":"lib/bin.js"}, "engines":{"node":"^24.22.3 || >=26.13.1"}
+    });
+    let find = |rule: &Value, pkg: &Value| {
+        fs::write(dir.join("package.json"), pkg.to_string()).unwrap();
+        let mut scanner = Scanner {
+            platform: &fixture,
+            scope: fixture.scope(),
+            location: &|s| fixture.path(s),
+            found: BTreeMap::new(),
+            manual: Some(&entry),
+        };
+        scanner.rule(rule.clone(), &[]);
+        scanner.found.into_values().collect::<Vec<_>>()
+    };
+    assert!(find(&rule, &pkg).is_empty());
+    rule["platforms"][0]["identity"]["engines"]["node_by_version"] =
+        json!({"0.3.0-rc.5":"^24.22.3 || >=26.13.1"});
+    let rows = find(&rule, &pkg);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["version"], "0.3.0-rc.5");
+    assert_eq!(rows[0]["qualification"], "unverified");
+    pkg["bin"]["dsh"] = json!("lib/other.js");
+    assert!(find(&rule, &pkg).is_empty());
+}

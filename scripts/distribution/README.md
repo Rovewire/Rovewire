@@ -5,8 +5,9 @@ x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
 dumpbin, and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
 build directory outside the checkout. Use a fresh output directory.
 
-The Node executable is pinned to the [Windows x64 checksum](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt).
-Supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
+Use the executable and license in `node-windows-x64.json` for the paired version.
+For the original [Windows x64 pin](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt),
+supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
 with its original line endings. No npm install or network access during
 staging is required. Cargo needs its locked dependencies available.
 
@@ -113,12 +114,13 @@ save. Configure the reviewers before running with `dry_run=false`.
 
 ### Runtime pin and trusted update key
 
-- Node.js is pinned by `scripts/distribution/node-windows-x64.json` to version
-  `24.17.0`. The workflow downloads `node.exe` (falling back to the official
-  `node-v24.17.0-win-x64.zip`) and `LICENSE`, then checks exact byte lengths
-  and lowercase SHA-256 digests from that JSON file. `setup-node` also runs
-  Node `24.17.0` so `verify-package.mjs` and post-package verification run on
-  the exact pinned Node version.
+- Pairing selects a reviewed Windows runtime from `dsh-runtime.mjs` and writes
+  `node-windows-x64.json` alongside the launcher rules. The existing DSH rule
+  keeps Node 24.17.0. The exact 0.3.0-rc.5 override requires Node 24.24.0.
+  Review the [Windows x64 checksum](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
+  and [license](https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE)
+  when changing that pin. The workflow uses the selected version for setup and
+  verifies the executable and license lengths and SHA-256 digests before packaging.
 - Formal adapter-update verification is enabled with
   `apps/desktop/shared/update-public-keys/adapter-index-public.pem`. The
   workflow sets `ROVEWIRE_UPDATE_PUBLIC_KEYS` to a JSON array containing that
@@ -184,7 +186,7 @@ your computer with GitHub CLI (`gh`) authenticated:
 git switch -c chore/pair-adapters-<release_version> main
 node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>
 # Review the lock and rules changes, run tests, then commit:
-git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules
+git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules scripts/distribution/node-windows-x64.json
 git commit -m "chore: pair v<release_version>"
 git push -u origin chore/pair-adapters-<release_version>
 gh pr create --base main --title "chore: pair v<release_version>" --body "Update Adapter release pairing."

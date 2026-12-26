@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { runtimeForDsh } from './dsh-runtime.mjs';
 import { checkAdapterPairing, SIX_PART_VERSION, VERSION_RE } from './verify-adapter-pairing.mjs';
 import { readIntegration } from './adapter-archive.mjs';
 import { verifyAdapterDownloads } from './verify-adapter-downloads.mjs';
@@ -78,6 +79,10 @@ export function updatePairing({ root, adapterVersion, releaseVersion, fromDir })
     const publicKey = readFileSync(join(root, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'));
     verifyAdapterDownloads({ directory: fromDir, catalog, publicKey, integrationBytes: zipBytes });
   }
+  const runtime = runtimeForDsh(JSON.parse(rules.get('dsh')));
+  const runtimeDir = join(root, 'scripts/distribution');
+  mkdirSync(runtimeDir, { recursive: true });
+  writeFileSync(join(runtimeDir, 'node-windows-x64.json'), JSON.stringify(runtime, null, 2) + '\n');
   writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   writeFileSync(join(rulesDir, 'catalog.json'), catalogText);
   for (const [id, discovery] of rules) {
