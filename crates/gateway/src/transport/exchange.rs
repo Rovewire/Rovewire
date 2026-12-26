@@ -12,8 +12,37 @@ use rovewire_protocol::exchange::decimal;
 use rovewire_protocol::manifest::{self, enabled, includes};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
+use tokio::time::{Instant, timeout_at};
 
 mod media;
+
+const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(6);
+
+async fn describe_batch<F: Future<Output = R<Value>>>(
+    requests: impl ExactSizeIterator<Item = F>,
+    deadline: Instant,
+    per_host: Duration,
+) -> Vec<R<Value>> {
+    // Unfinished and unstarted requests both report a per-host failure.
+    let mut replies = vec![Err("timeout"); requests.len()];
+    // Take only the next request and its output slot under the lock.
+    let queue = Mutex::new(requests.zip(&mut replies));
+    let worker = || async {
+        while Instant::now() < deadline {
+            let Some((request, slot)) = queue.lock().unwrap().next() else {
+                break;
+            };
+            let by = deadline.min(Instant::now() + per_host);
+            if let Ok(reply) = timeout_at(by, request).await {
+                *slot = reply;
+            }
+        }
+    };
+    // Four independent workers refill as soon as a slot frees up. Borrowing
+    // the requests keeps cancellation scoped to the incoming exchange.
+    tokio::join!(worker(), worker(), worker(), worker());
+    replies
+}
 
 pub(super) struct Runtime {
     store: Arc<Mutex<Journal>>,
@@ -628,27 +657,44 @@ impl Route<'_> {
         })))
     }
     async fn run(&self, x: &Exchange) -> R<Value> {
+        let started = Instant::now();
         self.check().await?;
         x.validate()?;
         let peer = self.link.requester.clone();
         let remote = self.link.conn.remote_id();
         let op = x.op.as_str();
         if op == "host.describe" {
+            // Include admission in the budget and reserve 5s of the default
+            // 30s call for projection, validation, encoding and delivery.
+            let budget = self.link.deadline.min(DEFAULT_DEADLINE);
+            let deadline = started + (budget - budget / 6);
+            let mut targets: Vec<_> = self
+                .rt
+                .registry
+                .visible(remote)
+                .into_iter()
+                .filter(|h| x.body.get("host_refs").is_none_or(|refs| includes(refs, h)))
+                .map(|h| (h, None))
+                .collect();
+            // Queued hosts must not pin a registration while it is draining.
+            let requests = targets.iter_mut().map(|(h, lease)| async move {
+                let conn = lease.insert(self.connection(h)?);
+                self.describe(conn, h, x).await
+            });
+            let replies = describe_batch(requests, deadline, DESCRIBE_TIMEOUT).await;
             let mut hosts = vec![];
             let mut failures = vec![];
-            for h in &self.rt.registry.visible(remote) {
-                if x.body.get("host_refs").is_some() && !includes(&x.body["host_refs"], h) {
-                    continue;
-                }
-                let Ok(conn) = self.connection(h) else {
+            for ((h, lease), reply) in targets.into_iter().zip(replies) {
+                // A queued timeout has no lease. Only report it if still visible.
+                let Some(conn) = lease.or_else(|| self.connection(&h).ok()) else {
                     continue;
                 };
-                match self.describe(&conn, h, x).await {
+                if self.current(&h, &conn).is_err() {
+                    continue;
+                }
+                match reply {
                     Ok(mut profile) => {
-                        if self.current(h, &conn).is_err() {
-                            continue;
-                        }
-                        self.project(&conn, &mut profile, h, "", true, None);
+                        self.project(&conn, &mut profile, &h, "", true, None);
                         hosts.push(profile)
                     }
                     Err(e) => failures.push(json!({"host_ref":h,"error":x.reply(Err(e))["error"]})),
@@ -1221,8 +1267,78 @@ impl Route<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Journal, finish_projection, restrict_state_kinds};
+    use super::{
+        DEFAULT_DEADLINE, DESCRIBE_TIMEOUT, Instant, Journal, describe_batch, finish_projection,
+        restrict_state_kinds,
+    };
     use serde_json::json;
+    use std::{
+        cell::Cell,
+        future::{pending, ready},
+        task::{Context, Waker},
+        time::Duration,
+    };
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn describe_batch_refills_free_slots_and_preserves_registry_order() {
+        let gate = Notify::new();
+        let started = Cell::new(0);
+        let requests = (0..7).map(|i| {
+            let (gate, started) = (&gate, &started);
+            async move {
+                started.set(started.get() + 1);
+                match i {
+                    1 | 6 => return Ok(json!(i)),
+                    2 => return Err("adaptation_incomplete"),
+                    _ => gate.notified().await,
+                }
+                Ok(json!(i))
+            }
+        });
+        let batch = describe_batch(
+            requests,
+            Instant::now() + DEFAULT_DEADLINE,
+            DESCRIBE_TIMEOUT,
+        );
+        tokio::pin!(batch);
+        // The first host is blocked. Two others have already completed and
+        // been replaced, leaving four in flight and the last host queued.
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(batch.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(started.get(), 6);
+        gate.notify_waiters();
+        let mut expected: Vec<_> = (0..7).map(|i| Ok(json!(i))).collect();
+        expected[2] = Err("adaptation_incomplete");
+        assert_eq!(batch.await, expected);
+    }
+
+    #[tokio::test]
+    async fn describe_batch_keeps_fast_host_when_another_times_out() {
+        let requests = [true, false].into_iter().map(|stalled| async move {
+            if stalled {
+                pending::<()>().await;
+            }
+            Ok(json!({"host_ref":"fast"}))
+        });
+        // An expired per-host timer lets only an immediately ready reply win.
+        let replies =
+            describe_batch(requests, Instant::now() + DEFAULT_DEADLINE, Duration::ZERO).await;
+        assert_eq!(
+            replies,
+            [Err("timeout"), Ok(json!({"host_ref":"fast"}))]
+        );
+    }
+
+    #[tokio::test]
+    async fn describe_batch_does_not_start_queued_hosts_after_deadline() {
+        let requests = (0..2).map(|_| ready(Ok(json!("late"))));
+        let replies = describe_batch(requests, Instant::now(), DESCRIBE_TIMEOUT).await;
+        assert_eq!(
+            replies,
+            [Err("timeout"), Err("timeout")]
+        );
+    }
 
     #[test]
     fn controls_discovered_during_a_wait_keep_the_next_writable_epoch() {
