@@ -23,8 +23,8 @@ export function canUpdateQueue(session, mode, itemId) {
     ['next_turn', 'follow_up'].includes(item.placement));
 }
 
-function canReadPending(session) {
-  if (!hasPendingInteractions(session) || !featureEnabled(session, 'interaction.read')) return false;
+export function canReadPending(session) {
+  if (session?.mode !== 'continue' || !hasPendingInteractions(session) || !featureEnabled(session, 'interaction.read')) return false;
   const claim = featureEnabled(session, 'interaction.claim');
   return session.summary?.claimable ? claim : claim || session.controls?.can_respond === true;
 }

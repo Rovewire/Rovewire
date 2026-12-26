@@ -177,6 +177,11 @@ test('unknown pending counts stay actionable only with an available host operati
   const unavailable = view.update(session, store);
   assert.equal(unavailable.disabled, true);
   unavailable.click();
+  delete operations['interaction.claim'];
+  session.features = Object.keys(operations);
+  const missing = view.update(session, store);
+  assert.equal(missing.disabled, true);
+  assert.equal(missing.textContent, '请在原应用中处理');
   session.summary.claimable = false;
   operations['interaction.read'].enabled = false;
   assert.equal(view.update(session, store).disabled, true);

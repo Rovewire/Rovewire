@@ -2,6 +2,7 @@ import { el, reveal } from './dom.js';
 import { chevronIcon, conversationIcon, shieldIcon } from './icons.js';
 import { hasPendingInteractions } from './state.js';
 import { canRespondInteraction, interactionKey } from './session-actions.js';
+import { canReadPending } from './session-controls.js';
 import { createInteractionForm } from './interaction-form.js';
 
 export { canRespondInteraction, interactionKey };
@@ -15,11 +16,8 @@ function pendingButton(session, pending, callbacks) {
   if (covered) return null;
   const readback = callbacks.readback;
   const status = readback?.status(session);
-  const ops = session.capabilities?.operations;
   const claim = claimable || status === 'explicit';
-  const canRead = status !== 'unavailable' && status !== 'loading' && session.mode !== 'read' &&
-    ops?.['interaction.read']?.enabled !== false &&
-    (claim ? ops?.['interaction.claim']?.enabled !== false : Boolean(session.controls?.can_respond));
+  const canRead = status !== 'unavailable' && status !== 'loading' && canReadPending(session);
   const label = status === 'loading' ? '正在加载请求…' : !canRead ? '请在原应用中处理' : claim ? '接手作答' : '查看请求';
   // The service's /pending endpoint can claim a request. Never invoke it
   // from render, focus, a retry, or a background task.
