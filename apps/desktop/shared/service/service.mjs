@@ -524,7 +524,8 @@ const web = http.createServer(async (req, res) => {
         limit: Number(url.searchParams.get('limit') || 50),
       };
       const read = input => hub.catalog(input);
-      const data = await (lan ? lan.catalog(query,read) : read(query));
+      const localOnly = url.searchParams.get('device') === 'local';
+      const data = await (lan && !localOnly ? lan.catalog(query,read) : read(query));
       if (manager) {
         // A catalog requested before a revoke or switch may arrive after it.
         const visible = row => row.deviceId || (refs[row.host] === row.hostRef &&

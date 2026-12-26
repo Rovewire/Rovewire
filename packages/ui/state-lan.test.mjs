@@ -212,6 +212,37 @@ test('a host restart reopens a granted conversation once without probing its sta
   assert.equal(store.sessionPointer(current).deviceInstance, agent.deviceInstance);
 });
 
+test('a stalled peer cannot block local startup or replace a new selection', async () => {
+  const { store, localWorkspace } = fixture();
+  const combined = store.catalog;
+  store.catalog = null;
+  store.bindingReady = false;
+  store.status.connections.directories.push({ id: 'local' });
+  const blocked = Promise.withResolvers();
+  const local = { hosts: { pi: combined.hosts.pi }, workspaces: [localWorkspace], sessions: [combined.sessions[0]] };
+  const transport = {
+    getStatus: async () => store.status,
+    getCatalog: async options => options?.localOnly ? local : blocked.promise,
+  };
+  const pages = createCatalogPages({ store, transport, commit: data => { store.catalog = data; }, render() {} });
+  let refresh;
+  const recovery = createSessionRecovery({
+    store, transport, applyCatalog: pages.replace, render() {},
+    refreshCatalog: () => refresh = pages.refresh(),
+  });
+  await recovery.check();
+  assert.equal(store.bindingReady, true);
+  assert.equal(store.catalog, local);
+  assert.ok(refresh);
+  store.activeKey = 'old';
+  store.drafts.old = '本机草稿';
+  blocked.resolve(combined);
+  await refresh;
+  assert.equal(store.catalog.sessions.length, 2);
+  assert.equal(store.activeKey, 'old');
+  assert.equal(store.drafts.old, '本机草稿');
+});
+
 test('a saved remote binding can reopen only on the original installation and share', () => {
   const { store, session, workspace, peer } = fixture();
   const pointer = store.sessionPointer(session);

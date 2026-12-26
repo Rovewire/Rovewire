@@ -220,7 +220,7 @@ export function createCatalogOpen(store, transport, item) {
   };
 }
 
-export function createSessionRecovery({ store, transport, applyCatalog, activate, render, invalidate, readLink,
+export function createSessionRecovery({ store, transport, applyCatalog, refreshCatalog, activate, render, invalidate, readLink,
   schedule = setTimeout, cancel = clearTimeout }) {
   let pendingCheck = false;
   let saved = store.loadActivePointer();
@@ -308,7 +308,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     const selection = store.selectionGen;
     const initialView = store.narrowView;
     const current = () => connection === epoch && store.selectionGen === selection;
-    let binding = false, pointer = saved;
+    let binding = false, pointer = saved, localFirst = false;
     try {
       const revision = accessRevision;
       const status = await transport.getStatus();
@@ -354,7 +354,23 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       // not multiply a previous page size across every connected Agent.
       const depth = Object.keys(status.agents ?? status.hosts ?? {}).length === 1 ? sidebarCatalogDepth() : 0;
       const options = depth > 50 ? { limit: Math.min(256, depth) } : undefined;
-      let catalog = await transport.getCatalog(options);
+      // A slow paired computer must not hold the local list or a local
+      // session hostage. Remote pointers still require the authorized list.
+      const peer = status.lan?.peer;
+      let catalog;
+      if (!store.catalog && peer?.role === 'controller' && peer.state === 'connected') {
+        const local = await transport.getCatalog({ ...options, localOnly: true });
+        if (!authorized()) return;
+        if (local.workspaces.length || local.sessions.length) {
+          const link = readLink?.();
+          if (refreshCatalog && (link ? Object.hasOwn(local.hosts, link.host)
+            : !pointer || Object.hasOwn(local.hosts, pointer.host))) {
+            catalog = local;
+            localFirst = true;
+          } else applyCatalog(local);
+        }
+      }
+      catalog ??= await transport.getCatalog(options);
       if (!authorized()) return;
       if (store.notice === failure) store.notice = null;
       applyCatalog(catalog);
@@ -490,6 +506,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
     } finally {
       if (connection === epoch) {
         checking = false;
+        if (localFirst && current() && store.catalog) void refreshCatalog();
         if (pendingCheck) {
           pendingCheck = false;
           void check();

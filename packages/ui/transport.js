@@ -104,8 +104,9 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post('/api/sessions/'+encodeURIComponent(key)+'/'+op,{requestId:crypto.randomUUID(), ...body});
     },
 
-    getCatalog({ host = '', workspace = '', query = '', page = '', limit, signal } = {}) {
+    getCatalog({ host = '', workspace = '', query = '', page = '', limit, signal, localOnly } = {}) {
       const params = new URLSearchParams();
+      if (localOnly) params.set('device', 'local');
       if (host) params.set('host', host);
       if (workspace) params.set('workspace', workspace);
       if (query) params.set('q', query);

@@ -1729,6 +1729,7 @@ filePicker.addEventListener('change', (event) => {
 
 // --- SSE Event Stream via Thin Transport ---
 const recovery = createSessionRecovery({
+  refreshCatalog: catalogPages.refresh,
   store, transport, applyCatalog: catalogPages.replace, activate: activateSession, render: renderAll, readLink,
   invalidate() {
     readback.disconnect();
