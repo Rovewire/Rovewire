@@ -3,6 +3,7 @@ import { LanDesktop } from './lan-desktop.mjs';
 import { remoteId } from './lan-index.mjs';
 import { lanError } from './lan-trust.mjs';
 import { sessionAction, sessionRead } from './session-api.mjs';
+import { sessionActivity } from './session-activity.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { createGatewayScheduler } from './gateway-scheduler.mjs';
@@ -87,6 +88,7 @@ async function dispatch(op, target, body, request_id, if_match) {
 
 const hub = new SessionHub({
   call,
+  activity:sessionActivity(root),
   runShared: scheduler.runShared,
   attachments: (entry, ids) => grantAttachments(fileLink(transport), entry, ids),
   refs, labels,
@@ -684,7 +686,7 @@ export async function serve(options = {}) {
       await once(server, 'listening');
     }
     try {
-      web.listen(17860, ip);
+      web.listen(options.port ?? 17860, ip);
       await once(web, 'listening');
     } catch (err) {
       if (err.code !== 'EADDRINUSE') throw err;

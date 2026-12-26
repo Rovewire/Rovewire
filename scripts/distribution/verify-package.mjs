@@ -30,7 +30,7 @@ async function reference(dir, integration) {
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
     'lan-channel','lan-desktop','lan-discovery','lan-host','lan-index','lan-pairing','lan-trust','lan-wire',
-    'paths','request-validation','service','session-api','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
+    'paths','request-validation','service','session-activity','session-api','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
   add('service/mode-requests.json');
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{

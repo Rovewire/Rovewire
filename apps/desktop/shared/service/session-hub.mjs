@@ -2,6 +2,7 @@ import { uiModule } from './layout.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readHistoryWindow } from './history-window.mjs';
+import { navigationTitle, sessionActivity } from './session-activity.mjs';
 const { mergeLive } = await uiModule('session-stream');
 const { attachmentPolicy } = await uiModule('attachments');
 
@@ -212,8 +213,9 @@ export class SessionHub {
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
-  constructor({call, runShared = handle => handle(), attachments, refs = {}, state = {}, getTargets, labels = {}}) {
-    Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels});
+  constructor({call, runShared = handle => handle(), attachments, refs = {}, state = {}, getTargets, labels = {},
+    activity = sessionActivity()}) {
+    Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels, activity});
   }
 
   invalidateHost(hostRef) { this.#refreshHosts.add(hostRef); }
@@ -317,13 +319,14 @@ export class SessionHub {
           label:this.labels[host]?.cli ? `${w.label || w.workspace_id} · ${label}` : w.label,
           canCreate, canRead:true, canContinue:m.operations['message.submit'].enabled});
         for (const item of data.sessions) {
-          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, item.title, true, revision);
+          const title = navigationTitle(item.title);
+          const e = this.#updateBindings(hostRef, item.workspace_id, item.native_handle, title, true, revision);
           const pending = item.pending_interactions_summary;
           sessions.push({host, hostRef, workspaceId:item.workspace_id, nativeHandle:item.native_handle,
-            title:e?.title ?? item.title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
+            title:e?.title ?? title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
-            lastActivity:Number(item.updated_at || 0)});
+            lastActivity:this.activity.latest(hostRef,item.workspace_id,item.native_handle,item.updated_at)});
         }
       } catch (err) { hosts[host] = {state:'error', code:err.code}; }
     }
@@ -333,6 +336,7 @@ export class SessionHub {
         hostFilter && hostFilter !== e.host || workspaceFilter && workspaceFilter !== e.workspaceId ||
         query && !e.title.toLowerCase().includes(query.toLowerCase())) continue;
       sessions.unshift({host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, title:e.title, ephemeral:true,
+        lastActivity:e.lastActivity,
         forkedFrom:e.state?.forked_from ?? e.forkedFrom ?? null,
         mode:e.mode, boundKey:e.key, sessionId:e.target.session_id, occupancy:e.state?.occupancy});
     }
@@ -412,11 +416,11 @@ export class SessionHub {
     if (opened.manifest.profile_epoch !== this.manifests.get(target.host_ref)?.profile_epoch)
       this.#refreshHosts.add(target.host_ref);
     const key = opened.binding_id;
-    this.#updateBindings(target.host_ref, target.workspace_id, opened.session.native_handle,
-      opened.session.title, opened.persisted);
+    const title = navigationTitle(opened.session.title);
+    this.#updateBindings(target.host_ref, target.workspace_id, opened.session.native_handle, title, opened.persisted);
     if (this.sessions.has(key)) return this.requireSession(key);
     const e = {key, host, hostRef:target.host_ref, workspaceId:target.workspace_id, mode:opened.mode,
-      title:opened.session.title || "新会话", titleRevision:this.#titleRevision, nativeHandle:opened.session.native_handle, persisted:opened.persisted,
+      title:title || "新会话", titleRevision:this.#titleRevision, nativeHandle:opened.session.native_handle, persisted:opened.persisted,
       forkedFrom:opened.session.forked_from ?? null,
       target:{binding_id:key, session_id:opened.session_id}, features:enabled(opened.manifest), pending:[],
       changes:new Map(), generation:0};
@@ -557,6 +561,8 @@ export class SessionHub {
       e.presets = e.presetRead = undefined;
       e.presetRetryAt = 0;
     }
+    if (e.historyWindow && historyWindow.cut !== e.historyWindow.cut &&
+        historyWindow.view_id === e.historyWindow.view_id && historyWindow.records.length) this.#activity(e);
     Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
@@ -588,6 +594,7 @@ export class SessionHub {
     return {
       key:e.key, host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, nativeHandle:e.nativeHandle,
       sessionId:e.target.session_id, bindingId:e.key, title:e.title, mode:e.mode, persisted:e.persisted,
+      lastActivity:e.lastActivity,
       forkedFrom:s.forked_from ?? e.forkedFrom ?? null,
       epoch:s.profile_epoch, head:s.head, viewId:h.view_id, generation:e.generation, features:[...e.features],
       controls:c, source:c.source, activeAttemptId:c.active_attempt_id, occupancy:s.occupancy, running:e.running,
@@ -610,6 +617,11 @@ export class SessionHub {
     };
   }
 
+  #activity(entry) {
+    this.activity.record(entry);
+    this.onActivity?.(entry);
+  }
+
   async write(e, op, body, id, match = {}) {
     const {head, profile_epoch:epoch} = requireState(e);
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
@@ -617,6 +629,8 @@ export class SessionHub {
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
     if (result.receipt?.effect === 'unknown') throw unknownOutcome(requestId);
     if (['failed','expired'].includes(result.receipt?.state)) fail(result.receipt.state);
+    if (['message.submit','interaction.respond','command.invoke'].includes(op) &&
+        ['accepted','completed'].includes(result.receipt?.state)) this.#activity(e);
     if (op === 'attempt.cancel') this.#forgetPending(e);
     if (op === 'interaction.respond') {
       e.pendingRequest = null;
@@ -631,7 +645,7 @@ export class SessionHub {
     if (op === 'session.rename') this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.title);
     if (op === 'session.resume' && e.nativeHandle && result.session?.native_handle === e.nativeHandle &&
         result.session.workspace_id === e.workspaceId) {
-      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, result.session.title);
+      this.#updateBindings(e.hostRef, e.workspaceId, e.nativeHandle, navigationTitle(result.session.title));
     }
     if (op === 'session.release' && e.intent) {
       e.intent = null;
