@@ -94,5 +94,5 @@ jobs:
       - name: Test native installation with a locally signed fifteen-adapter release
         shell: pwsh
         run: |
-          $env:ROVEWIRE_TEST_NODE = (Get-Command node.exe -CommandType Application).Source
+          $env:ROVEWIRE_TEST_NODE = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
           cargo test --locked --manifest-path apps/desktop/windows/Cargo.toml --bin Rovewire native::tests::adapter_installation:: -- --include-ignored --test-threads=1 --skip published_
