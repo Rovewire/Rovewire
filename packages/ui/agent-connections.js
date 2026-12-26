@@ -62,7 +62,7 @@ const remedies = {
   invalid_request:'无法处理本次操作，请检查所选内容。',
   http_error:'暂时无法连接本机服务，请检查连接状态。',
   cancelled:'操作已取消。',
-  wait_confirmation:'仍有任务未结束。请先核对当前状态，再决定是否重试。',
+  wait_confirmation:'有任务正在运行，结束后可以继续。',
   not_installed:'未找到适配器，请重新连接或导入离线包。',
   gateway_unavailable:'本机服务不可用，请重新打开 Rovewire。',
   gateway_missing:'本机服务缺少必要文件，请重新安装 Rovewire。',
@@ -161,6 +161,7 @@ export class AgentConnectionStore {
     this.snapshotRevision = 0;
   }
   update(data, instance = this.instance) {
+    this.info = '';
     if (instance !== this.instance) {
       this.error = '';
       this.removal = null;
@@ -194,6 +195,7 @@ export class AgentConnectionStore {
     }
     const request = this.latestRequest = {};
     this.error = '';
+    this.info = '';
     this.removal = null;
     if (lifecycle) this.render?.();
     try {
@@ -212,7 +214,9 @@ export class AgentConnectionStore {
       const rowId = action === 'enable' || action === 'disable' ? target : id;
       const row = this.data?.installations?.find(r => r.id === rowId);
       const shown = e.code && row?.error === e.code && !row.phase;
-      if (e.code !== 'cancelled' && !shown) {
+      if (action === 'sync' && e.code === 'wait_confirmation' && !shown && request === this.latestRequest) {
+        this.info = '工作区已保存，当前任务结束后会自动同步。';
+      } else if (e.code !== 'cancelled' && !shown) {
         const hint = action === 'offline' && offlineIndexHint(row, this.data?.adapters);
         this.error = (action === 'scan' ? '未能扫描本机安装。' : '') + installationProblem(e.code, hint, e.message);
       }
@@ -422,7 +426,8 @@ export class AgentConnectionsView {
         updates.checking || Boolean(pending(a.id)), 'btn-secondary');
     const result=a=>a?.error?el('span',{class:'agent-error',text:remedy(a.error)})
       :a?.active&&a.active!==a.current&&el('span',{class:'agent-ok',text:settings?'下次连接生效':'已安装 '+a.current+'，下次连接生效'});
-    const message=el('span',{role:error?'alert':'status',class:'agent-error',text:error||''});
+    const message=el('span',{role:error?'alert':'status',class:!error && this.model.info?'agent-state':'agent-error',
+      text:error || this.model.info || ''});
     const installations=Array.isArray(data.installations) ? data.installations : [];
     let tools;
     if (settings && updates) {

@@ -28,6 +28,7 @@ import {
 import { createMessageMedia } from './markdown.js';
 import { createComposerField, navigatePicker, restoreToolbarFocus } from './composer-field.js';
 import { composerText } from './session-actions.js';
+import { hasSessionPermissionScope } from './session-settings.js';
 import { createTimelineView } from './timeline-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import { createInteractionView } from './interaction-view.js';
@@ -44,6 +45,27 @@ const effortNames = new Map([
 ]);
 const effortName = value => effortNames.get(value) || value;
 
+const permissionNames = new Map([
+  ['codex:read-only', '只读'], ['codex:readOnly', '只读'],
+  ['codex:workspace-write', '工作区可写'], ['codex:workspaceWrite', '工作区可写'],
+  ['codex:danger-full-access', '完全访问'], ['dsh:custom', '自定义'],
+  ['claude-code:manual', '手动审批'], ['claude-code:acceptEdits', '自动接受编辑'],
+  ['antigravity:request-review', '请求审核'], ['antigravity:always-proceed', '始终允许'],
+]);
+function permissionName(host, id, item) {
+  const label = item?.label;
+  if (label && label !== id && !(host === 'dsh' && id === 'custom' && label === 'Custom')) return label;
+  return permissionNames.get(host + ':' + id) || id || '由 Agent 管理';
+}
+function permissionDescription(host, item) {
+  if (host === 'dsh' && item.id === 'custom' &&
+      item.description === 'Current sandbox and approval settings do not match a preset.') {
+    return '当前的沙盒与审批设置不属于已有的权限预设。';
+  }
+  if (host === 'codex' && item.description === 'on-request') return '需要时请求批准';
+  return item.description;
+}
+
 function settingsNotice(session, store) {
   const { model, effort, presetId, modeId } = nextTurnSettings(session);
   // Older services attach internal intent transitions to every snapshot.
@@ -54,7 +76,7 @@ function settingsNotice(session, store) {
   if (!model && !presetId && !modeId) return notice;
   const target = model && resolveModelDisplay({ model }, store.modelCatalog.get(session.key));
   const presets = store.permissionsCatalog.get(session.key)?.data?.items || session.permissions?.items;
-  const permission = presetId && (presets?.find(item => item.id === presetId)?.label || presetId);
+  const permission = presetId && permissionName(session.host, presetId, presets?.find(item => item.id === presetId));
   const changes = [target?.label, effort && '思考 ' + effortName(effort),
     permission && '权限 ' + permission, modeId && '模式 ' + modeId];
   const next = '下次发送 · ' + changes.filter(Boolean).join(' · ');
@@ -343,10 +365,12 @@ export function createConversationView(rootEl, callbacks) {
     const perm = catState?.data || (supported && session.permissions) || {};
     const items = Array.isArray(perm.items) ? perm.items : [];
     const currentItem = items.find((i) => i.id === perm.current);
-    const currentLabel = currentItem?.label || perm.current || '由 Agent 管理';
+    const currentLabel = permissionName(session.host, perm.current, currentItem);
     const pending = nextTurnSettings(session).presetId;
 
-    const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false;
+    const disabled = session.running || session.mode === 'read' || !supported || ops?.['permission.select']?.enabled === false ||
+      !hasSessionPermissionScope(session) || session.permissions?.live === false ||
+      (session.permissions?.current != null && session.permissions.current !== perm.current);
     const isLive = perm.live === true && !disabled;
     const unavailable = {
       pi:'工具权限由 Pi 管理，Rovewire 不会额外限制工具执行。',
@@ -398,9 +422,9 @@ export function createConversationView(rootEl, callbacks) {
                         el(
                           'div',
                           { class: 'model-option-main' },
-                          el('span', { class: 'popover-option-title', text: item.label || item.id }),
+                          el('span', { class: 'popover-option-title', text: permissionName(session.host, item.id, item) }),
                           item.description
-                            ? el('span', { class: 'perm-option-desc', text: item.description })
+                            ? el('span', { class: 'perm-option-desc', text: permissionDescription(session.host, item) })
                             : null
                         ),
                         isPending ? el('span', { class: 'model-level-label', text: '下次发送' }) : isCurrent

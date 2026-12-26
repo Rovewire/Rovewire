@@ -479,11 +479,25 @@ test('an installation and adapter reporting the same failure present only one re
   assert.doesNotMatch(root.textContent, /invalid_package/);
 });
 
-test('a rejected operation asks for a status check while a pending switch still offers confirmation', async t => {
+test('only a deferred workspace sync announces automatic continuation', async t => {
+  const { root, model, pending, last, calls, sync } = setup(t);
+  await last();
+  const result = model.act('sync', 'one');
+  pending[0].reject({ code: 'wait_confirmation' });
+  assert.equal(await result, false);
+  assert.equal(model.error, '');
+  assert.match(root.textContent, /工作区已保存，当前任务结束后会自动同步/);
+  assert.doesNotMatch(root.textContent, /核对|重试/);
+  sync(snapshot());
+  assert.doesNotMatch(root.textContent, /自动同步/);
+  assert.deepEqual(calls, [['sync', 'one']]);
+});
+
+test('a busy operation is distinct from a pending switch that still offers confirmation', async t => {
   const code = 'wait_confirmation';
   const transportMessage = hostProblem(code, code);
   assert.equal(hostProblem(code, transportMessage), transportMessage);
-  assert.match(transportMessage, /核对当前状态/);
+  assert.match(transportMessage, /任务正在运行/);
   assert.doesNotMatch(transportMessage, /继续同步/);
   const { root, button, accept, sync, pending, last, calls } = setup(t);
   await last();
@@ -493,7 +507,7 @@ test('a rejected operation asks for a status check while a pending switch still 
   pending[0].reject({ code });
   assert.equal(await last(), false);
   assert.ok(button('disable'));
-  assert.equal(root.textContent.match(/核对当前状态/g)?.length, 1);
+  assert.equal(root.textContent.match(/任务正在运行/g)?.length, 1);
   assert.doesNotMatch(root.textContent, /继续同步|继续切换/);
   sync(snapshot({ phase: code }));
   const confirm = root.querySelector('[data-focus="confirmone"]');

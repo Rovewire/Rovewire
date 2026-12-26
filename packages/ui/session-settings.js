@@ -12,6 +12,13 @@ const validId = value => typeof value === 'string' && value.trim().length > 0;
 const labels = { model: '模型', reasoning: '思考等级', permission: '权限' };
 const legacyIntent = session => session.notice === '待下次发送生效' && !session.pendingSettings;
 
+// Older services apply the first advertised scope. Never present a global
+// write as a change limited to the current session.
+export function hasSessionPermissionScope(session) {
+  const scopes = operation(session, 'permission.select')?.scopes;
+  return scopes == null || scopes[0] === 'session';
+}
+
 function sameChoice(a, b) {
   return stable(a, b) && a.model?.revision === b.model?.revision && level(a) === level(b) &&
     a.model?.model_id === b.model?.model_id &&
@@ -206,9 +213,7 @@ export function createSessionSettings({ store, transport, install, render, notif
     const policy = catalog?.data ?? session.permissions;
     const op = operation(session, 'permission.select');
     const pending = nextTurnSettings(session).presetId;
-    // The permission picker only offers session-local changes. Older services
-    // use the first advertised scope when no scope is sent by the transport.
-    if (op?.scopes && op.scopes[0] !== 'session')
+    if (!hasSessionPermissionScope(session))
       return notify('warn', '当前无法单独更改此会话的权限。');
     if (!validId(item?.id) || catalog?.loading || catalog?.error || !Array.isArray(policy?.items) || !policy.items.includes(item) ||
         item.selectable !== true || policy.live !== true || session.permissions?.live === false ||

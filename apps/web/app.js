@@ -26,7 +26,9 @@ import { createSessionReadback } from '../../packages/ui/session-readback.js';
 import { createBackgroundTasks } from '../../packages/ui/background-tasks.js';
 import { createRefreshQueue, onlyLiveText, retainsAccess, sameScope } from '../../packages/ui/session-refresh.js';
 import { createCatalogOpen, createSessionRecovery, parseSessionLink, sessionPath } from '../../packages/ui/session-recovery.js';
-import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
+import {
+  AttachmentError, attachmentAccept, attachmentProblem, checkAttachments, createMediaReader, preflightFiles,
+} from '../../packages/ui/attachments.js';
 import { bindGlobalRipple } from '../../packages/ui/dom.js';
 import { setThemePreference } from '../../packages/ui/theme.js';
 import {
@@ -114,6 +116,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     workbench.sync();
     diagnosticsDrawer.render(store);
+    if (store.catalogError && !store.catalogRefreshing && store.bindingReady && store.sseConnected) void fetchCatalog();
   }
   if (!document.hidden && store.activeKey && !readback.update({ foreground: true })) liveRefresh.request();
 });
@@ -203,6 +206,7 @@ function toggleDiagnostics(tab, trigger) {
 function applyCatalog(catalog) {
   store.catalog = catalog;
   store.catalogError = false;
+  if (store.workspaceNotice?.waitingForList) store.workspaceNotice = null;
   const dirs = workspaceChoices(catalog.workspaces);
   if (!dirs.some(dir => dir.key === store.newWorkspaceKey)) {
     const first = dirs.find((dir) => [...dir.byHost.values()].some(Boolean)) || dirs[0];
@@ -271,7 +275,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       next: result.next ?? null,
       error: '',
     });
-  } catch (err) {
+  } catch {
     if (store.modelCatalog.get(sessionKey) !== loading) return;
     store.modelCatalog.set(sessionKey, {
       loaded: true,
@@ -280,7 +284,7 @@ async function loadSessionModels(sessionKey, force = false, page = null) {
       failures: [],
       hasMore: Boolean(page),
       next: page,
-      error: err.message || err.code || 'unknown_error',
+      error: true,
     });
   }
   if (store.activeKey === sessionKey) conversationView.refreshModel(store);
@@ -318,13 +322,13 @@ async function loadSessionPermissions(sessionKey, force = false) {
     }
     store.permissionsCatalog.set(sessionKey, { loaded: true, loading: false, data, error: '' });
     if (changed && store.activeKey === sessionKey) return renderAll();
-  } catch (err) {
+  } catch {
     if (store.permissionsCatalog.get(sessionKey) !== loading) return;
     store.permissionsCatalog.set(sessionKey, {
       loaded: true,
       loading: false,
       data: ses.permissions,
-      error: err.message || err.code || 'unknown_error',
+      error: true,
     });
   }
   if (store.activeKey === sessionKey) conversationView.render(store);
@@ -569,6 +573,8 @@ async function selectSession(host, action, request, tab) {
           if (gen === store.selectionGen) return selectSession(host, action, request, tab);
         },
       };
+    } else if (err.created) {
+      uncertainSessionChange(host, '会话已创建，首条消息未发送，草稿已保留。');
     } else if (unknown) {
       uncertainSessionChange(host, '暂时无法确认新会话是否已创建。');
     } else {
@@ -661,14 +667,22 @@ async function changeDirectory(action, id) {
   store.updatingWorkspaces = true;
   store.workspaceNotice = null;
   renderAll();
+  let saved = false;
   try {
     const result = await transport.connections(action, id);
     if (store.status?.instance !== status.instance) return;
+    saved = true;
     updateConnections(result.connections);
     await recovery.check();
     await fetchCatalog();
     if (store.status?.instance !== status.instance) return;
-    if (store.catalogError) throw new Error('catalog_unavailable');
+    if (store.catalogError) {
+      store.workspaceNotice = { kind: 'info', waitingForList: true, text: '工作区设置已保存，列表暂时无法显示。' };
+      // Retry only the read. A second folder change could prompt again or
+      // remove an unrelated replacement while a connection is recovering.
+      if (store.bindingReady && store.sseConnected && !store.catalogRefreshing) void catalogPages.refresh();
+      return;
+    }
     if (action === 'workspace' && result.workspaceId) {
       const entry = store.catalog?.workspaces?.find(ws => ws.workspaceId === result.workspaceId);
       if (entry) store.newWorkspaceKey = resolveWorkspaceGroupKey(entry.workspaceId, entry.host, store.catalog.workspaces)?.key;
@@ -676,7 +690,10 @@ async function changeDirectory(action, id) {
     }
   } catch (error) {
     if (error.code !== 'cancelled' && store.status?.instance === status.instance) {
-      store.workspaceNotice = { kind: 'error', text: store.catalogError ? '目录刷新失败，请重试。' : hostProblem(error.code, error.message) };
+      store.workspaceNotice = saved
+        ? { kind: 'info', waitingForList: true, text: '工作区设置已保存，列表暂时无法显示。' }
+        : { kind: 'error', text: ambiguousWrite(error) ? '暂时无法确认工作区设置是否已保存。' : hostProblem(error.code, error.message) };
+      if (saved || ambiguousWrite(error)) void recovery.check().then(fetchCatalog);
     }
   } finally {
     store.updatingWorkspaces = false;
@@ -741,12 +758,13 @@ async function startWithFolder(host, text, selectedWorkspace) {
   const session = await selectSession(host, '新建', async () => {
     const result = await transport.createSession({ host, workspaceId });
     const created = result.session;
-    if (!created?.key || created.host !== host || created.hostRef !== entry.hostRef ||
-        created.workspaceId !== workspaceId || created.mode !== 'continue' || created.running ||
+    const verified = created?.key && created.host === host && created.hostRef === entry.hostRef &&
+      created.workspaceId === workspaceId;
+    if (!verified || created.mode !== 'continue' || created.running ||
         sendMode(created) !== 'start' || store.drafts[created.key] || store.pendingRequests[created.key] ||
         store.selectedFiles[created.key]?.length || store.initialDrafts.get(key) !== text ||
         firstDraftKey(store.status, entry) !== key || !firstMessageTarget(store, entry, workspaceId)) {
-      throw new Error('无法确认发送目标，已保留首条消息。');
+      throw Object.assign(Error('first_message_not_sent'), { created: Boolean(verified) });
     }
     return result;
   });
@@ -979,7 +997,7 @@ async function dispatchSend({ modified = false, confirmedQueue = false, queueRev
   try {
     checkAttachments(session, attachments);
   } catch (err) {
-    return setNotice('warn', err.message);
+    return setNotice('warn', attachmentProblem(err));
   }
 
   if (!store.claimedCommand && !trimmed) {
@@ -1270,7 +1288,7 @@ function toggleAttachment(key, resourceId, attach) {
     store.saveFiles();
     store.deliveryStatus = '';
   } catch (err) {
-    store.deliveryStatus = err.message;
+    store.deliveryStatus = attachmentProblem(err);
   }
   renderAll();
 }
@@ -1290,12 +1308,14 @@ async function handleFilesPicked(files, key) {
   store.uploading = true;
   store.uploadKey = key;
   filePicker.disabled = true;
+  let step = 'read';
   renderAll();
   try {
-    if (key && !session) throw Error('会话已失效，请重新打开会话');
+    if (key && !session) throw new AttachmentError('会话已失效，请重新打开会话。');
     await preflightFiles(files, session, selectedAttachments(store.selectedFiles[key] || []));
     for (const file of files) {
-      report('info', `正在送达 ${file.name}…`);
+      step = 'read';
+      report('info', `正在添加 ${file.name}…`);
       const bytes = new Uint8Array(await file.arrayBuffer());
       const hash = await crypto.subtle.digest('SHA-256', bytes);
       const sha256 = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -1304,8 +1324,9 @@ async function handleFilesPicked(files, key) {
         blocks.push(btoa(String.fromCharCode(...bytes.subarray(n, n + 24576))));
       }
       if (!store.sseConnected || !gatewayReady(store.status) || store.status.instance !== instance) {
-        throw Error('本机服务已断开或重启，请重新选择文件。');
+        throw new AttachmentError('连接已中断，请在恢复后重新选择文件。');
       }
+      step = 'upload';
       const meta = await transport.deliverFile({
         name: file.name,
         transfer_id: crypto.randomUUID(),
@@ -1313,10 +1334,10 @@ async function handleFilesPicked(files, key) {
         data: blocks.join(''),
       });
       if (!store.sseConnected || store.status?.instance !== instance) {
-        throw Error('本机服务已变更，请重新选择文件。');
+        throw new AttachmentError('连接已更改，请重新选择文件。');
       }
       if (!meta.resource_id || meta.sha256 !== sha256 || Number(meta.bytes) !== bytes.length) {
-        throw Error('文件交付校验失败');
+        throw new AttachmentError('文件内容不完整，未添加到会话。');
       }
       mediaReader.remember(meta, bytes);
       store.inbox = [meta, ...store.inbox.filter(file => file.resource_id !== meta.resource_id)];
@@ -1328,7 +1349,7 @@ async function handleFilesPicked(files, key) {
             checkAttachments(store.sessions.get(key), [...selectedAttachments(cur), meta]);
           } catch (err) {
             store.saveFiles();
-            throw Error(`${file.name} 已送达收发箱，未附加到会话。${err.message}`);
+            throw new AttachmentError(`${file.name} 已存入收发箱，未附加到会话。${attachmentProblem(err)}`);
           }
           store.selectedFiles[key] = [...cur, meta.resource_id];
         }
@@ -1338,7 +1359,7 @@ async function handleFilesPicked(files, key) {
       if (file !== files.at(-1)) renderConversationAndDrawer();
     }
   } catch (err) {
-    report('error', err.message);
+    report('error', attachmentProblem(err, step));
   } finally {
     store.uploading = false;
     store.uploadKey = null;
@@ -1354,8 +1375,8 @@ async function handleSaveFileCopy(resourceId) {
     store.deliveryStatus = `已另存到 ${result.directory}/${result.name}`;
     if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('good', store.deliveryStatus);
   } catch (err) {
-    store.deliveryStatus = err.message;
-    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('error', '另存失败。' + err.message);
+    store.deliveryStatus = attachmentProblem(err, 'save');
+    if (!store.diagnosticsOpen || store.diagnosticsTab !== 'files') setNotice('error', store.deliveryStatus);
   }
   diagnosticsDrawer.render(store);
 }

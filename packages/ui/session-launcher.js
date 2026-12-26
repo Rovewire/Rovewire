@@ -403,7 +403,7 @@ function createWorkspaceForm(submit, cancel, clearNotice) {
     if (badName) {
       hint.textContent = '名称应为单个文件夹名，不能包含路径或使用 . 和 ..。';
     } else if (folder.value && !validFolder(folder.value.trim(), create)) {
-      hint.textContent = '请输入宿主上的完整文件夹路径。';
+      hint.textContent = '请输入运行 Agent 的电脑上的完整文件夹路径。';
     } else if (input?.path.length > 4096) {
       hint.textContent = '路径过长，请缩短名称或路径。';
     } else if (create) {

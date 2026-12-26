@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, checkAttachments, createMediaReader, preflightFiles } from './attachments.js';
+import {
+  attachmentAccept, attachmentDetails, attachmentKind, attachmentPolicy, attachmentProblem,
+  checkAttachments, createMediaReader, preflightFiles,
+} from './attachments.js';
 import { useFakeDom } from './test-dom.mjs';
 import { createConversationView } from './conversation-view.js';
 import {
@@ -632,6 +635,16 @@ const manifest = (content, transfer_bytes = 8388608) => ({
   content, limits: { transfer_bytes },
 });
 const image = bytes => ({ kind: 'image', media_type: 'image/png', bytes });
+
+test('file operations expose local validation but not native exceptions, paths or network errors', async () => {
+  const error = Object.assign(Error('Failed to fetch /private/example.png'), { code: 'invalid_request' });
+  assert.match(attachmentProblem(error, 'read'), /读取/);
+  assert.match(attachmentProblem(error, 'upload'), /添加/);
+  assert.match(attachmentProblem(error, 'save'), /另存/);
+  for (const step of ['read', 'upload', 'save']) assert.doesNotMatch(attachmentProblem(error, step), /fetch|private|example/);
+  await assert.rejects(preflightFiles([{ size: 8388609 }]), e =>
+    e.code === 'payload_too_large' && attachmentProblem(e) === '单文件不能超过 8 MiB');
+});
 
 test('DSH preflight uses R3 transfer limits and shares the batch budget with checked images', async () => {
   const png = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), new Uint8Array(32760)], 'screen.dat');
@@ -2462,6 +2475,29 @@ test('workspace plus selects a connected writable host and never falls back to a
   ws.canCreate=false;
   sidebar.render(store);
   assert.ok(root.querySelector('.workspace-create').disabled);
+});
+
+test('permission menus localize known presets and never offer a global fallback as session-local', t => {
+  const { root } = useFakeDom(t);
+  const view = createConversationView(root, {});
+  const items = [{ id: 'custom', label: 'Custom', selectable: false,
+    description: 'Current sandbox and approval settings do not match a preset.' },
+    { id: 'project', label: '项目只读策略', selectable: true }];
+  const session = roomySession({ host: 'dsh', permissions: { current: 'custom', live: true, items } });
+  const store = roomyStore(session, { permissionsPopoverOpen: true });
+  for (const scopes of [[], ['global'], ['global', 'session'], ['session']]) {
+    session.capabilities = { operations: { 'permission.select': { enabled: true, scopes } } };
+    view.render(store);
+    assert.match(root.textContent, /自定义/);
+    assert.match(root.textContent, /项目只读策略/);
+    assert.doesNotMatch(root.textContent, /Custom|Current sandbox/);
+    assert.equal(root.querySelectorAll('.perm-option')[1].disabled, scopes[0] !== 'session');
+  }
+  session.host = 'codex';
+  session.permissions = { current: 'workspaceWrite', live: false };
+  view.render(store);
+  assert.match(root.textContent, /工作区可写/);
+  assert.doesNotMatch(root.textContent, /workspaceWrite/);
 });
 
 for (const [host, current, next] of [

@@ -21,7 +21,7 @@ function itemFor(kind, row) {
   return {
     group: command ? 'backend' : kind,
     id: row.id, label: (command ? '/' : '@') + (row.label || row.id),
-    description: command ? row.description || '宿主命令' : kind === 'file' ? '工作区文件' : '工作区会话',
+    description: command ? row.description || 'Agent 命令' : kind === 'file' ? '工作区文件' : '工作区会话',
   };
 }
 
