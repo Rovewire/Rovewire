@@ -100,6 +100,48 @@ test('composition commits once, same names keep parent paths and clearing restor
   assert.equal(calls.length, 3);
 });
 
+test('a matching directory and its nested search hits have only one selectable row per path', async t => {
+  const { calls, tree, input, row, key, filter, resolve } = setup(t);
+  await resolve([dir('src')]);
+  filter('src');
+  key('Enter', input);
+  await resolve([file('src/ui/a.ts'), dir('src/ui'), dir('src')]);
+  row('src/ui').click();
+  await resolve([file('src/ui/a.ts')]);
+  row('src').click();
+  await resolve([dir('src/ui')]);
+  row('src/ui/a.ts').click();
+  assert.equal(tree.querySelectorAll('[role="treeitem"]').length, 3);
+  assert.equal(tree.querySelectorAll('[aria-selected="true"]').length, 1);
+  assert.equal(row('src/ui/a.ts').getAttribute('aria-level'), '3');
+  assert.equal(row('src').getAttribute('aria-setsize'), '1');
+  row('src').click();
+  assert.equal(row('src/ui/a.ts').getAttribute('aria-level'), '2');
+  row('src/ui').click();
+  assert.equal(row('src/ui/a.ts').getAttribute('aria-level'), '1');
+  assert.equal(row('src/ui/a.ts').getAttribute('aria-selected'), 'true');
+  assert.equal(calls.length, 4);
+});
+
+test('clearing a filter after a slow folder expands restores the same file and scroll anchor', async t => {
+  const { calls, tree, input, key, opened, active, filter, resolve } = setup(t);
+  await resolve([dir('src'), ...Array.from({ length: 22 }, (_, i) => file('note-' + i))]);
+  key('ArrowRight');
+  key('End');
+  const top = tree.scrollTop;
+  const earlier = calls.at(-1);
+  filter('check');
+  key('Enter', input);
+  await resolve([file('check.md')]);
+  earlier.resolve({ entries: [file('src/a'), file('src/b'), file('src/c')] });
+  await settled();
+  key('Escape', input);
+  assert.equal(active().title, 'note-21');
+  assert.ok(tree.scrollTop > top);
+  key('Enter');
+  assert.deepEqual(opened, ['note-21']);
+});
+
 test('late searches and late reads after teardown cannot update the active view', async t => {
   const { calls, view, filter, input, row, key, resolve, tree } = setup(t);
   await resolve([file('original')]);

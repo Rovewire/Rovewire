@@ -44,11 +44,24 @@ function notice(folder) {
 
 function flatten(root) {
   const rows = [];
+  // A path search may match both a directory and its descendants. Prefer
+  // the nested row while its parent is open, and the flat hit otherwise.
+  const nested = new Set();
+  function collect(folder) {
+    for (const child of folder.children.values()) {
+      if (nested.has(child.path)) continue;
+      nested.add(child.path);
+      if (child.open) collect(child);
+    }
+  }
+  if (root.query) for (const item of root.children.values()) if (item.open) collect(item);
   function visit(folder, depth, parent) {
     const extra = notice(folder);
-    const total = folder.children.size + Number(Boolean(extra));
+    const hits = folder.query && nested.size
+      ? Array.from(folder.children.values()).filter(item => !nested.has(item.path)) : null;
+    const total = (hits?.length ?? folder.children.size) + Number(Boolean(extra));
     let position = 0;
-    for (const item of folder.children.values()) {
+    for (const item of hits ?? folder.children.values()) {
       const index = rows.length;
       rows.push({ item, depth, parent, position: ++position, total });
       if (item.open) visit(item, depth + 1, index);
@@ -74,7 +87,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     el('div', { class: 'workspace-tree-toolbar' },
       el('div', { class: 'workspace-tree-filter' }, searchIcon(16), input, clear), reload), tree, status);
 
-  let root, search, selected, rows = [], cursor = 0, savedTop = 0, savedCursor = 0;
+  let root, search, selected, rows = [], cursor = 0, saved;
   let disposed = false, composing = false, delay, frame, range;
   const requests = new Map();
   const mounted = new Map();
@@ -155,21 +168,32 @@ export function createWorkspaceTree({ read, onOpen }) {
   observer.observe(canvas);
   tree.addEventListener('scroll', schedule, { passive: true });
 
-  function render(position, index) {
+  function position() {
+    const size = track();
+    const top = tree.scrollTop;
+    const first = Math.floor(top / size);
+    return { top, offset: top - first * size, anchor: rows[first]?.item?.path, index: cursor, path: rows[cursor]?.item?.path };
+  }
+
+  function render(restore) {
     if (disposed) return;
     const previous = rows[cursor]?.item, oldRows = rows;
     rows = flatten(current());
-    const keep = index ?? (previous ? rows.findIndex(row => row.item === previous) : -1);
-    cursor = Math.max(0, Math.min(keep >= 0 ? keep : cursor, rows.length - 1));
+    const path = restore ? restore.path : previous?.path;
+    const keep = path ? rows.findIndex(row => row.item?.path === path) : -1;
+    cursor = Math.max(0, Math.min(keep >= 0 ? keep : restore?.index ?? cursor, rows.length - 1));
     tree.classList.toggle('is-filtered', Boolean(search));
     tree.setAttribute('aria-busy', String(Boolean(current().loading)));
     canvas.style.setProperty('--tree-count', rows.length);
     for (const [i, node] of mounted) {
-      if (rows[i]?.item && oldRows[i]?.item === rows[i].item) continue;
+      if (rows[i]?.item && oldRows[i]?.item === rows[i].item && oldRows[i].depth === rows[i].depth) continue;
       node.remove();
       mounted.delete(i);
     }
-    if (position != null) tree.scrollTop = position;
+    if (restore) {
+      const first = restore.anchor ? rows.findIndex(row => row.item?.path === restore.anchor) : -1;
+      tree.scrollTop = first >= 0 ? first * track() + restore.offset : restore.top;
+    }
     draw();
   }
 
@@ -195,13 +219,13 @@ export function createWorkspaceTree({ read, onOpen }) {
     cancel();
     clearTimeout(delay);
     delay = null;
-    search = selected = null;
+    saved = search = selected = null;
     input.value = '';
     clear.hidden = true;
     root = directory('');
     root.error = { text: '工作区暂不可用' };
     status.textContent = root.error.text;
-    render(0, 0);
+    render({ top: 0, index: 0 });
   }
 
   async function load(folder, mode, cursorToken) {
@@ -221,7 +245,10 @@ export function createWorkspaceTree({ read, onOpen }) {
       for (const entry of result.entries) {
         if (!validPath(entry?.path) || !['file', 'directory'].includes(entry.kind) ||
             (!folder.query && dirname(entry.path) !== folder.path) || entries.has(entry.path)) continue;
-        entries.set(entry.path, entry.kind === 'directory' ? directory(entry.path) : { path: entry.path, kind: 'file' });
+        const hit = mode.query && mode.children.get(entry.path);
+        const child = hit?.kind === entry.kind ? hit :
+          entry.kind === 'directory' ? directory(entry.path) : { path: entry.path, kind: 'file' };
+        entries.set(entry.path, child);
       }
       folder.children = entries;
       if (!cursorToken) folder.cursors.clear();
@@ -278,11 +305,11 @@ export function createWorkspaceTree({ read, onOpen }) {
     clearTimeout(delay);
     delay = null;
     if (search) cancel(search);
-    else { savedTop = tree.scrollTop; savedCursor = cursor; }
+    else saved = position();
     search = query ? directory('', query) : null;
-    if (!search) return render(savedTop, savedCursor);
+    if (!search) return render(saved);
     search.loading = true;
-    render(0, 0);
+    render({ top: 0, index: 0 });
     delay = setTimeout(searchNow, 160);
   }
 
@@ -297,7 +324,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     if (delay != null) return searchNow();
     if (current().loading || current().refreshing) return;
     const expanded = new Set(rows.filter(row => row.item?.open).map(row => row.item.path));
-    const top = tree.scrollTop, path = rows[cursor]?.item?.path;
+    const prior = position();
     cancel(current());
     const fresh = directory('', search?.query);
     if (search) search = fresh;
@@ -317,7 +344,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     }
     fresh.refreshing = false;
     if (current() === fresh && !tree.scrollTop && !cursor) {
-      render(top, rows.findIndex(row => row.item?.path === path));
+      render(prior);
     }
   }
 
@@ -398,7 +425,7 @@ export function createWorkspaceTree({ read, onOpen }) {
     canvas.replaceChildren();
     input.value = status.textContent = '';
     rows = [];
-    root = search = selected = null;
+    saved = root = search = selected = null;
     element.replaceChildren();
   }
 
