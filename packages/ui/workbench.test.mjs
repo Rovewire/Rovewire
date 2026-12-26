@@ -48,6 +48,12 @@ test('default list keeps room for device labels while manual sizing remains auth
   assert.equal(layoutFor(1024,{},context).context,'closed');
   assert.equal(layoutFor(1024,{}, {...context,manual:true}).context,'docked');
   assert.equal(layoutFor(780,{},context).inset,0);
+  assert.equal(layoutFor(1024,{}, {textSize:20}).left,314);
+  assert.equal(layoutFor(1024,{left:277}, {textSize:20}).left,277);
+  for (let width=781;width<=1366;width++) {
+    const layout = layoutFor(width,{}, {...context,textSize:20});
+    assert.ok(width-layout.inset-(layout.context==='docked'?layout.right:0)>=480);
+  }
 });
 
 function setup(extra) {

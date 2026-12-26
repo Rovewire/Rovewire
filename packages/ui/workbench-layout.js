@@ -1,6 +1,6 @@
 import { loadStorageJson, saveStorageJson, reducedMotion, el } from './dom.js';
 import { sidePanelIcon } from './icons.js';
-import { motionTiming } from './theme.js';
+import { currentAppearance, defaultAppearance, motionTiming } from './theme.js';
 
 const preferenceKey = 'rw_workbench_layout_v1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
@@ -13,12 +13,13 @@ const toolMin = 352;
 // Keep preferred widths separate from the widths that fit this window. A
 // temporary split screen should not rewrite a layout chosen on a wide display.
 export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false,
-  manual = false, work = false, expanded = false, floating = false } = {}) {
+  manual = false, work = false, expanded = false, floating = false, textSize = defaultAppearance.size } = {}) {
   const compact = width <= 780;
   const sidebar = !compact && !prefs.collapsed;
   // Keep the list stable across view switches. Automatic summaries may use
   // spare room, but must not squeeze the wider device and conversation labels.
-  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(88 + width * .15, 264, 336);
+  const typeAllowance = Math.max(0, textSize - defaultAppearance.size) * 10;
+  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(88 + width * .15, 264, 336) + typeAllowance;
   const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
   const canSplit = !compact && width >= splitMin + toolMin + (sidebar ? leftMin : 0);
   const panel = !session || !work ? 'closed' : canSplit && !expanded ? 'docked' : 'page';
@@ -181,7 +182,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
 
   function apply() {
     const before = current;
-    const next = layoutFor(width, prefs, state);
+    const next = layoutFor(width, prefs, {...state, textSize:currentAppearance()?.prefs?.size});
     const move = paneToggle && !next.compact && next.panel !== 'page' && capturePanes(stage);
     paneToggle = false;
     const overlay = next.context === 'overlay';
@@ -233,6 +234,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
 
   apply();
   bindViewport();
+  window.addEventListener('rw-appearance', adjust);
   const observer = new ResizeObserver(entries => {
     const size = Math.floor(entries[0].contentRect.width);
     if (width === size || size <= 0) return;

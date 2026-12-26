@@ -276,6 +276,8 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .sidebar-list[data-view='recent'] .session-row-title { font-weight: var(--weight-label); }
 .sidebar-list[data-view='recent'] .session-time { grid-area: time; margin: 0; }
 .session-location { grid-area: location; font-weight: 400; }
+.session-row:has(.session-signals:empty) .session-location { grid-column-end: -1; }
+.session-signals:empty { display: none; }
 .session-signals {
   grid-area: signals;
   display: flex;
