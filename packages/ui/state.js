@@ -13,16 +13,20 @@ export const STORAGE_KEYS = {
   SELECTED_FILES: 'rw_selected',
 };
 
-const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|local-[a-z0-9_-]+)$/i;
+const UUID_OR_HASH_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
 const remoteHost = /^lan-[\w-]{16}-(.+)$/;
 
 export function isRemoteHost(host) {
   return typeof host === 'string' && remoteHost.test(host);
 }
 
-function deviceName(name, id) {
+export function readableName(name, ...ids) {
   const value = typeof name === 'string' ? name.trim() : '';
-  return value !== id && !UUID_OR_HASH_RE.test(value) ? value : '';
+  return value && !ids.includes(value) && !UUID_OR_HASH_RE.test(value) && !isRemoteHost(value) ? value : '';
+}
+
+function workspaceIdentifier(value) {
+  return UUID_OR_HASH_RE.test(value) || /^local-[a-z0-9_-]+$/i.test(value);
 }
 
 // Status can change before the next catalog. A replacement peer must not
@@ -33,8 +37,8 @@ export function sessionDevice(row, status) {
   const id = row?.deviceId || agent?.deviceId;
   const remote = Boolean((id && id !== local?.id) || isRemoteHost(row?.host));
   const device = remote ? (id && id === peer?.id ? peer : null) : local;
-  const name = deviceName(device?.name, id || local?.id) || deviceName(row?.deviceName, id) ||
-    (agent?.deviceId === id && deviceName(agent?.deviceName, id)) || (remote ? '远端设备' : '本机');
+  const name = readableName(device?.name, id || local?.id) || readableName(row?.deviceName, id) ||
+    (agent?.deviceId === id && readableName(agent?.deviceName, id)) || (remote ? '远端设备' : '本机');
   const offline = Boolean(row?.offline || agent?.offline || (remote && status && device?.state !== 'connected'));
   return { remote, name, offline };
 }
@@ -201,7 +205,7 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = [], sou
   const remote = Boolean(deviceId || isRemoteHost(host));
   const fallback = remote ? '远端工作区' : '本地工作区';
   const scope = remote ? {
-    deviceId, deviceName: deviceName(exact?.deviceName || source?.deviceName, deviceId) || '远端设备',
+    deviceId, deviceName: readableName(exact?.deviceName || source?.deviceName, deviceId) || '远端设备',
     offline: Boolean(exact?.offline), shareId,
   } : {};
   function groupKey(base) {
@@ -218,12 +222,12 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = [], sou
   if (rawPath) {
     const fullPath = normalizeWorkspacePath(rawPath);
     const { baseName, parentName } = splitPathParts(fullPath);
-    const safeBase = baseName && !UUID_OR_HASH_RE.test(baseName) ? baseName : fallback;
+    const safeBase = baseName && !workspaceIdentifier(baseName) ? baseName : fallback;
     return {
       ...scope,
       key: groupKey('path:' + fullPath),
       baseName: safeBase,
-      parentName: parentName && !UUID_OR_HASH_RE.test(parentName) ? parentName : '',
+      parentName: parentName && !workspaceIdentifier(parentName) ? parentName : '',
       fullPath,
     };
   }
@@ -237,9 +241,9 @@ export function resolveWorkspaceGroupKey(workspaceId, host, workspaces = [], sou
       if (stripped) candidates.push(stripped);
     }
   }
-  if (!remote && !UUID_OR_HASH_RE.test(wsId)) candidates.push(wsId);
+  if (!remote && !workspaceIdentifier(wsId)) candidates.push(wsId);
 
-  const readable = candidates.find(c => c && !UUID_OR_HASH_RE.test(c) &&
+  const readable = candidates.find(c => c && !workspaceIdentifier(c) &&
     (!remote || ![shareId, deviceId, exact?.groupId, exact?.hostRef].includes(c))) || fallback;
   return {
     ...scope,
@@ -818,7 +822,7 @@ export function forkOriginOf(session) {
 
 export function forkOriginLabel(session) {
   const origin = forkOriginOf(session);
-  return origin ? '分叉自：' + origin.title : '';
+  return origin && readableName(origin.title, origin.nativeId) ? '分叉自：' + origin.title : '';
 }
 
 // A host can assign its own message ID. Only match text beyond the history

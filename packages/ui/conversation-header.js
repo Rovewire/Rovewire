@@ -3,7 +3,24 @@ import {
   agentIcon, backIcon, fileTypeIcon, moreIcon, pulseIcon,
   settingsIcon, sidePanelIcon, summaryIcon,
 } from './icons.js';
-import { activeSessionHint, activeSessionTitle, forkOriginLabel, hasPendingInteractions, hostLabel, resolveWorkspaceName } from './state.js';
+import {
+  activeSessionHint, activeSessionTitle, forkOriginLabel, hasPendingInteractions,
+  hostLabel, readableName, resolveWorkspaceName, sessionDevice,
+} from './state.js';
+
+function workspaceName(session, store, remote) {
+  const { workspaceId, host, deviceId, shareId, hostRef } = session;
+  if (!workspaceId) return '通用会话';
+  const name = resolveWorkspaceName(workspaceId, host, store.catalog?.workspaces);
+  const label = readableName(name, workspaceId, deviceId, shareId, hostRef);
+  if (!remote) return label || '本地工作区';
+  if (label && label !== '远端工作区') return label;
+  // During catalog replacement the approved share can still name the workspace.
+  const peer = store.status?.lan?.peer;
+  const share = peer?.role === 'controller' && peer.id === deviceId && shareId &&
+    peer.workspaces?.find(row => row.id === shareId);
+  return readableName(share?.name, workspaceId, deviceId, shareId, hostRef) || '远端工作区';
+}
 
 function button(label, icon, activate, attrs = {}) {
   return el('button', {
@@ -19,7 +36,11 @@ export function createConversationHeader(callbacks) {
   const title = el('h1', { class: 'chat-title' });
   const origin = el('span', { class: 'chat-fork-origin sr-only' });
   const hint = el('span', { class: 'session-hint' });
+  const device = el('span', { class: 'chat-device' });
   const project = el('span', { class: 'chat-workspace' });
+  const divider = () => el('span', { class: 'chat-path-divider', 'aria-hidden': 'true', text: ' / ' });
+  const path = el('div', { class: 'chat-path' }, device, divider(), project, divider(),
+    el('div', { class: 'chat-path-title' }, title, hint));
   const state = el('span', { class: 'chat-host-status' });
   const indicator = el('div', { class: 'chat-host-indicator', role: 'status' }, state);
   const tools = button('摘要', summaryIcon(19),
@@ -52,7 +73,7 @@ export function createConversationHeader(callbacks) {
     el('div', { class: 'chat-topbar-left' },
       button('返回会话列表', backIcon(19), callbacks.onBackToList,
         { class: 'btn-ghost icon-only compact mobile-back-btn' }),
-      mark, title, origin, hint, project),
+      mark, path, origin),
     el('div', { class: 'chat-topbar-right' }, indicator, more, tools, workPanel, menu));
 
   function positionMenu() {
@@ -84,30 +105,35 @@ export function createConversationHeader(callbacks) {
   function update(session, store) {
     if (session.key !== key && key) menu.hidePopover();
     key = session.key;
-    const host = hostLabel(session.host, store.status);
+    const host = readableName(hostLabel(session.host, store.status), session.hostRef, session.deviceId) || 'Agent';
     if (host !== lastHost) {
       lastHost = host;
-      mark.replaceChildren(agentIcon(host, 19, { announce: true }));
+      mark.replaceChildren(agentIcon(host, 19, { announce: true, avatar: true }));
     }
-    const label = activeSessionTitle(session, store);
-    const directory = resolveWorkspaceName(session.workspaceId, session.host, store.catalog?.workspaces || []);
-    const fork = forkOriginLabel(session) || '';
+    const { name, remote, offline } = sessionDevice(session, store.status);
+    const label = readableName(activeSessionTitle(session, store), session.key, session.nativeHandle,
+      session.sessionId, session.hostRef, session.workspaceId, session.deviceId, session.shareId) || '新会话';
+    const directory = workspaceName(session, store, remote);
+    const fork = forkOriginLabel(session);
+    if (device.textContent !== name) device.textContent = name;
+    if (project.textContent !== directory) project.textContent = directory;
     if (title.textContent !== label) title.textContent = label;
-    title.title = [label, host, directory, fork].filter(Boolean).join(' · ');
     if (origin.textContent !== fork) origin.textContent = fork;
     const disambiguation = activeSessionHint(session, store, label);
     if (hint.textContent !== disambiguation) hint.textContent = disambiguation;
-    if (project.textContent !== directory) project.textContent = project.title = directory || '';
+    const fullPath = [name, directory, [label, disambiguation].filter(Boolean).join(' ')].join(' / ');
+    if (path.title !== fullPath) path.title = fullPath;
+    title.title = [fullPath, host, fork].filter(Boolean).join(' · ');
 
     const linked = (store.status?.agents ?? store.status?.hosts)?.[session.host]?.connected;
     const waiting = hasPendingInteractions(session);
-    const status = !store.sseConnected ? '正在重连' : store.selectingSession ? '正在切换' : !linked ? '未连接' :
-      store.cancelling.has(key) ? '正在停止' : waiting ? '待处理' : session.running ? '运行中' : '';
+    const status = offline ? '设备离线' : !store.sseConnected ? '正在重连' : store.selectingSession ? '正在切换' :
+      !linked ? '未连接' : store.cancelling.has(key) ? '正在停止' : waiting ? '待处理' : session.running ? '运行中' : '';
     if (state.textContent !== status) state.textContent = status;
     indicator.hidden = !status;
     indicator.title = host + ' · ' + status;
-    indicator.dataset.state = !linked || waiting || !store.sseConnected ? 'waiting' : 'running';
-    files.disabled = !store.bindingReady;
+    indicator.dataset.state = offline ? 'offline' : !linked || waiting || !store.sseConnected ? 'waiting' : 'running';
+    files.disabled = offline || !store.bindingReady;
     const visible = Boolean(store.diagnosticsOpen && store.diagnosticsTab === 'activity' && !store.settingsOpen);
     tools.classList.toggle('is-active', visible);
     tools.setAttribute('aria-expanded', String(visible));
