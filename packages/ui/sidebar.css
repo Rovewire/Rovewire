@@ -1,7 +1,7 @@
 /* Session navigation. The shell owns the available width and panel position. */
 .sidebar {
-  --sidebar-gutter: 10px;
-  --row-size: max(var(--menu-row), calc(var(--ui-text) + 15px));
+  --sidebar-gutter: 12px;
+  --row-size: max(var(--menu-row), calc(var(--ui-text) + 22px + var(--density-step)));
   --sidebar-tool: 30px;
   --sidebar-top: 52px;
   --sidebar-bottom: 7px;
@@ -80,12 +80,16 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  margin: 10px 0 4px;
-  min-height: 28px;
+  margin: 13px 0 7px;
+  min-height: 30px;
 }
 .sidebar-views, .activity-shortcuts { display: flex; align-items: center; }
-.sidebar-views { gap: 2px; }
-.sidebar-views .btn-ghost.compact { padding-inline: 6px; }
+.sidebar-views { gap: 3px; }
+.sidebar-views .btn-ghost.compact {
+  padding-inline: 9px;
+  font-size: var(--ui-text);
+  min-height: 30px;
+}
 .sidebar-views .btn-ghost[aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--accent-bright);
@@ -143,7 +147,7 @@
   position: relative;
 }
 .sidebar-list[data-view='recent'] {
-  --row-size: max(54px, calc(1.4 * (var(--ui-text) + var(--ui-caption)) + 19px + var(--density-step)));
+  --row-size: max(58px, calc(1.4 * (var(--ui-text) + var(--ui-caption)) + 27px + var(--density-step)));
 }
 .sidebar-entry {
   position: absolute;
@@ -250,16 +254,16 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 .session-readonly-tag { max-width: 46%; }
 .sidebar-list[data-view='recent'] .session-row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) max-content;
+  grid-template-columns: 34px minmax(0, 1fr) minmax(24px, max-content);
   grid-template-rows: auto auto;
   grid-template-areas: 'avatar title time' 'avatar location signals';
   align-content: center;
-  gap: 2px 9px;
-  /* Keep time and task visible beside the menu even with keyboard focus. */
+  gap: 4px 11px;
   padding-inline-start: var(--sidebar-inset);
   line-height: 1.35;
 }
-.sidebar-list[data-view='recent'] .session-agent-slot { grid-area: avatar; }
+.sidebar-list[data-view='recent'] .session-agent-slot { grid-area: avatar; justify-content: center; }
+.sidebar-list[data-view='recent'] .rw-agent-icon { width: 34px; height: 34px; }
 .sidebar-list[data-view='recent'] .rw-agent-number {
   inset-inline-start: auto;
   inset-inline-end: -3px;
@@ -300,11 +304,19 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 /* Skip painting the contents of hidden trailing actions on a mouse-driven
    list. The button itself stays in tab order and owns its accessible name. */
 @media (hover: hover) and (pointer: fine) {
+  /* Reuse the time slot for actions while preserving the second line and
+     the measured width of the title. Touch input keeps a dedicated target. */
+  .sidebar-list[data-view='recent'] .session-row { padding-inline-end: 11px; }
+  .sidebar-list[data-view='recent'] .session-more {
+    inset: calc(50% - .7 * var(--ui-caption) - 2px) 5px auto auto;
+    width: 26px;
+    height: 22px;
+  }
   .session-item:not(:hover, :focus-within) .session-more[aria-expanded='false'],
   .dir-group:not(:hover, :focus-within) button.dir-group-head + .workspace-create {
     content-visibility: hidden;
   }
-  .sidebar-list:not([data-view='recent']) .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
+  .session-item:is(:hover, :focus-within, :has([aria-expanded='true'])) .session-time,
   .dir-group:has(.workspace-create:enabled):is(:hover, :focus-within) .dir-group-count,
   .dir-group:has(.workspace-create:enabled) div.dir-group-head .dir-group-count { opacity: 0; }
 }
@@ -483,6 +495,11 @@ button.dir-group-head, .session-row:enabled { cursor: pointer; }
 @container sidebar (max-width: 310px) {
   .activity-shortcuts:has(> :nth-child(2)) .activity-label { display: none; }
   .activity-shortcuts .btn-ghost.compact { gap: 4px; padding-inline: 4px; }
+}
+@container sidebar (max-width: 270px) {
+  .sidebar-views .btn-ghost.compact { padding-inline: 6px; }
+  .sidebar-list[data-view='recent'] .session-row { column-gap: 7px; padding-inline-start: 6px; }
+  .session-item .session-row { padding-inline-start: calc(var(--sidebar-inset) + 10px + var(--indent)); }
 }
 @container sidebar (max-width: 230px) {
   .sidebar-brand-row .brand-mark { width: 116px; }

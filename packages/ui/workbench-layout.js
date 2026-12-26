@@ -16,14 +16,17 @@ export function layoutFor(width, prefs = {}, { session = false, useful = false, 
   manual = false, work = false, expanded = false, floating = false } = {}) {
   const compact = width <= 780;
   const sidebar = !compact && !prefs.collapsed;
+  // Keep the list stable across view switches. Automatic summaries may use
+  // spare room, but must not squeeze the wider device and conversation labels.
+  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(88 + width * .15, 264, 336);
   const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
   const canSplit = !compact && width >= splitMin + toolMin + (sidebar ? leftMin : 0);
   const panel = !session || !work ? 'closed' : canSplit && !expanded ? 'docked' : 'page';
   const tools = panel === 'docked';
-  const dock = session && !work && dockable && (overlay || manual || (prefs.context !== 'closed' && useful));
+  const fits = !sidebar || width >= centerMin + rightMin + clamp(preferredLeft, leftMin, 480);
+  const dock = session && !work && dockable && (overlay || manual || (fits && prefs.context !== 'closed' && useful));
   const context = tools && floating ? 'floating' : dock ? 'docked' : session && !work && overlay ? 'overlay' : 'closed';
   const maxLeft = Math.min(480, width - (tools ? splitMin + toolMin : dock ? rightMin + centerMin : splitMin));
-  const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
   const left = clamp(preferredLeft, leftMin, compact ? 320 : maxLeft);
   const inset = sidebar ? left : 0;
   const minRight = tools ? toolMin : rightMin;
