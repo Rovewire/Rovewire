@@ -338,6 +338,25 @@ function capacityFixture() {
   return {hub,target,create,opened,writes};
 }
 
+test('a failed description is retried on demand without waiting for a global refresh', async () => {
+  const {hub,create,writes} = capacityFixture();
+  const manifest = hub.manifests.get('host');
+  const call = hub.call;
+  let count = 0;
+  hub.call = async (...args) => {
+    if (args[0] !== 'host.describe') return call(...args);
+    assert.deepEqual(args[2],{host_refs:['host']});
+    if (++count === 1) return {hosts:[],failures:[{host_ref:'host',code:'timeout'}]};
+    return {hosts:[{...manifest,host_ref:'host'}]};
+  };
+  await hub.describe('host');
+  assert.equal(hub.manifests.has('host'),false);
+  assert.equal((await create('after-timeout')).key,'after-timeout');
+  assert.equal(count,2);
+  assert.deepEqual(writes,[['session.create','after-timeout']]);
+  assert.deepEqual(hub.failures,[]);
+});
+
 test('a full non-evictable workbench rejects creation before the host writes but can reopen a binding', async () => {
   const {hub,create,writes} = capacityFixture();
   for (let i=0;i<16;i++) await create(String(i));
@@ -390,7 +409,8 @@ test('an accepted create retries only the receipt and sync even with all slots o
     if (args[0] === 'state.read' && !lookup) throw Error('offline');
     return call(...args);
   };
-  await assert.rejects(create('accepted'),unknown);
+  await assert.rejects(create('accepted'),{...unknown,stage:'refresh',
+    confirmed:{bindingId:'accepted', sessionId:'accepted', receipt}});
   const entry = hub.requireSession('accepted');
   assert.equal(hub.sessions.size,16);
   await assert.rejects(create('overflow'),{code:'backpressure'});
@@ -400,7 +420,12 @@ test('an accepted create retries only the receipt and sync even with all slots o
     {found:true,result:{...saved,binding_id:'wrong'}},
   ]) {
     lookup = response;
-    await assert.rejects(create('accepted'),unknown);
+    await assert.rejects(create('accepted'),error => {
+      assert.equal(error.code,'outcome_unknown');
+      assert.equal(error.requestId,'accepted');
+      assert.equal(error.confirmed,undefined);
+      return true;
+    });
   }
   lookup = {found:true,result:saved};
   assert.equal((await create('accepted')).key,'accepted');
@@ -612,8 +637,10 @@ test('disconnect after dispatch preserves the refresh failure and recovery never
   client.emit('close');
   head = '1';
   offline = true;
-  reply.resolve({receipt:{state:'accepted'}});
-  await assert.rejects(sending,{code:'outcome_unknown',effect:'unknown',requestId:'send',cause:failure});
+  const receipt = {state:'accepted',effect:'admitted',receipt_id:'send'};
+  reply.resolve({receipt:{...receipt,internal:'private detail'}});
+  await assert.rejects(sending,{code:'outcome_unknown',effect:'unknown',requestId:'send',cause:failure,
+    stage:'refresh',confirmed:{bindingId:'b',sessionId:'s',receipt}});
   assert.equal(entry.flight,null);
   assert.equal(hub.snapshot(entry).head,'0');
   offline = false;

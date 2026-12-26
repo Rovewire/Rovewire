@@ -444,7 +444,13 @@ const web = http.createServer(async (req, res) => {
       : errCode === 'payload_too_large' ? 413
       : errCode === 'gateway_unavailable' ? 503
       : 422;
-    return sendJson(res, httpStatus, { status: 'error', code: errCode, effect: err.effect, message: message(err) });
+    return sendJson(res, httpStatus, {
+      status:'error', code:errCode, effect:err.effect, message:message(err),
+      ...(errCode === 'outcome_unknown' && {
+        requestId:err.requestId,
+        ...(err.stage === 'refresh' && {stage:'refresh', refreshCode:code(err.cause), confirmed:err.confirmed}),
+      }),
+    });
   }
 
   async function sessionRequest() {

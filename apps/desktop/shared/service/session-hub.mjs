@@ -13,6 +13,19 @@ function unknownOutcome(requestId, cause) {
   const message = cause ? '已受理，请刷新核对' : '操作结果未知，请刷新核对';
   return Object.assign(Error(message, {cause}), {code:'outcome_unknown', effect:'unknown', requestId});
 }
+// Keep the existing recovery signal until the snapshot is usable. Only a
+// matching receipt may tell a caller what the host has already acknowledged.
+function refreshFailure(requestId, cause, entry, receipt) {
+  const error = unknownOutcome(requestId, cause);
+  error.stage = 'refresh';
+  if (requestId && receipt?.receipt_id === requestId &&
+      ((receipt.state === 'completed' && receipt.effect === 'applied') ||
+       (receipt.state === 'accepted' && receipt.effect === 'admitted'))) {
+    error.confirmed = {bindingId:entry.key, sessionId:entry.target.session_id,
+      receipt:{receipt_id:requestId, state:receipt.state, effect:receipt.effect}};
+  }
+  return error;
+}
 const SESSION_LIMIT = 16;
 const enabled = m => new Set(Object.keys(m.operations).filter(k => m.operations[k].enabled));
 function permissionView(policy, items = []) {
@@ -363,7 +376,7 @@ export class SessionHub {
       try { await this.syncSession(entry); }
       catch (cause) {
         if (intent) entry.failedOpen = intent;
-        throw unknownOutcome(request_id, cause);
+        throw refreshFailure(request_id, cause, entry, data.result.receipt);
       }
       if (retry && entry.failedOpen === intent) delete entry.failedOpen;
     }
@@ -396,7 +409,7 @@ export class SessionHub {
     if (!host_ref || !workspaceId) fail('workspace_unavailable');
     const target = {host_ref, workspace_id:workspaceId};
     const {entry:e} = await this.openExchange({op, target, body, request_id:requestId}, async () => {
-      if (this.#refreshHosts.has(host_ref)) await this.describe(host_ref);
+      if (!this.manifests.has(host_ref) || this.#refreshHosts.has(host_ref)) await this.describe(host_ref);
       const manifest = this.manifests.get(host_ref);
       if (!manifest) fail('workspace_unavailable');
       return {result:await this.call(op, target, body, requestId, {profile_epoch:manifest.profile_epoch})};
@@ -585,7 +598,7 @@ export class SessionHub {
     }
     await e.flight?.catch(() => {});
     try { await this.syncSession(e); }
-    catch (cause) { throw unknownOutcome(requestId, cause); }
+    catch (cause) { throw refreshFailure(requestId, cause, e, result.receipt); }
     this.hint(e);
     return {status:'ok', requestId, result, snapshot:this.snapshot(e), activeAttemptId:result.receipt?.attempt_id};
   }
