@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { useFakeDom } from './test-dom.mjs';
+import { layoutFor } from './workbench-layout.js';
+import { createWorkPanel } from './work-panel.js';
+import { workspaceScope, workspaceFilesProvider, previewFormat } from './workspace-view.js';
+import { createHttpTransport } from './transport.js';
+
+function ready() {
+  const session = { key: 'bound', bindingId: 'bound', sessionId: 'thread', workspaceId: 'project',
+    host: 'a', hostRef: 'installation', mode: 'read', capabilities: { files: true } };
+  const mount = { ...session, canBrowseFiles: true, canRead: true, path: '/examples/project' };
+  const host = { hostRef: 'installation', connected: true };
+  const directory = { id: 'project', path: mount.path };
+  const status = { ready: true, instance: 'app', agents: { a: host }, connections: { directories: [directory] } };
+  const store = { activeKey: 'bound', bindingReady: true, sseConnected: true,
+    sessions: new Map([['bound', session]]), catalog: { workspaces: [mount] }, status };
+  return { store, host, session, mount, directory };
+}
+
+test('the file tool requires an advertised grant for the live installation, path and binding', () => {
+  const { store } = ready();
+  assert.deepEqual(workspaceScope(store).target,
+    { key: 'bound', sessionId: 'thread', hostRef: 'installation', workspaceId: 'project' });
+  assert.equal(workspaceFilesProvider({ sessionReady: false }).resolve(store), false);
+  for (const alter of [
+    f => f.store.sseConnected = false, f => f.store.bindingReady = false, f => f.store.selectingSession = true,
+    f => f.session.bindingId = 'wrong', f => delete f.session.sessionId, f => f.host.connected = false,
+    f => delete f.mount.canBrowseFiles, f => f.mount.canRead = false, f => f.mount.hostRef = 'new-install',
+    f => f.directory.offline = true, f => f.directory.path = '/replacement', f => f.host.hostRef = 'new-install',
+    f => f.store.status.instance = '', f => f.store.status.gateway = { state: 'offline' },
+  ]) {
+    const fixture = ready();
+    alter(fixture);
+    assert.equal(workspaceScope(fixture.store), undefined, String(alter));
+  }
+});
+
+test('only bounded complete markdown renders, and executable document types remain source', () => {
+  for (const path of ['test.svg', 'page.html', 'x.js', 'about.md.js', 'data.xml']) {
+    assert.equal(previewFormat({ path, kind: 'text', content: '<script></script>' }), 'source');
+  }
+  const doc = { path: 'docs/Guide.MD', kind: 'text', content: '## Heading' };
+  assert.equal(previewFormat(doc), 'markdown');
+  assert.equal(previewFormat({ ...doc, truncated: true }), 'source');
+  assert.equal(previewFormat({ ...doc, content: '# x\n'.repeat(2000) }), 'source');
+  assert.equal(previewFormat({ ...doc, content: '*'.repeat(132000) }), 'unavailable');
+  assert.equal(previewFormat({ ...doc, kind: 'image', mime: 'image/svg+xml', size: 12 }), 'unavailable');
+  assert.equal(previewFormat({ kind: 'binary', path: 'test.png' }), 'unavailable');
+});
+
+test('a tool displaces a docked summary without touching either preferred width', () => {
+  for (const collapsed of [true, false]) for (const left of [233, 900]) {
+    const prefs = { left, collapsed, right: 270, work: 686 };
+    for (const width of [320, 360, 390, 768, 780, 781, 834, 980, 1055, 1056, 1280, 1366, 1920, 2560, 3440]) {
+      const view = { session: true, useful: true, work: true, floating: true };
+      const layout = layoutFor(width, prefs, view);
+      assert.ok(['floating', 'closed'].includes(layout.context));
+      assert.equal(layout.panel, layout.canSplit ? 'docked' : 'page');
+      if (layout.panel === 'docked') {
+        assert.equal(layout.context, 'floating');
+        assert.ok(width - layout.inset - layout.right >= 480);
+        assert.ok(layout.right >= 352);
+      } else assert.equal(layout.context, 'closed');
+      const expanded = layoutFor(width, prefs, { ...view, expanded: true });
+      assert.equal(expanded.panel, 'page');
+      assert.equal(expanded.context, 'closed');
+    }
+    assert.equal(layoutFor(1920, prefs, { session: true, work: true }).right, 686);
+    assert.equal(layoutFor(1920, prefs, { session: true, useful: true }).right, 270);
+  }
+});
+
+test('a registered tool shares the same tabs, reuses a matching target and retires its view on scope loss', t => {
+  const { root, doc } = useFakeDom(t);
+  root.hidden = true;
+  const scope = { first: { key: '1' }, second: { key: '2' } };
+  const retired = [], mounted = [], open = {};
+  const providers = Object.keys(scope).map(id => {
+    const icon = () => doc.createElement('svg');
+    return {
+      id, label: id, icon, resolve: store => store[id],
+      describe: target => ({ label: target || 'start', icon }),
+      create(value, api) {
+        mounted.push(value.key);
+        open[id] = api.open;
+        const element = doc.createElement('section');
+        return {
+          element, select(target) { element.textContent = id + ' ' + (target || 'start'); },
+          destroy() { element.remove(); retired.push(value.key); },
+        };
+      },
+    };
+  });
+  let closed = 0;
+  const panel = createWorkPanel(root, providers, { onClose() { closed++; } });
+  assert.equal(panel.discover(scope), true);
+  assert.deepEqual(mounted, []);
+  const render = () => panel.render({ panel: 'docked', canSplit: true });
+  render();
+  open.first('a');
+  open.first('b');
+  open.first('a');
+  const tabs = () => root.querySelectorAll('[role="tab"]');
+  assert.equal(tabs().length, 2);
+  assert.deepEqual(mounted, ['1']);
+  root.querySelectorAll('#work-menu button')[1].click();
+  open.second('a');
+  assert.equal(tabs().length, 3);
+  assert.deepEqual(mounted, ['1', '2']);
+  const stale = open.second;
+  delete scope.second;
+  assert.equal(panel.discover(scope), true);
+  render();
+  stale('stale');
+  assert.deepEqual(retired, ['2']);
+  assert.equal(tabs().length, 2);
+  assert.doesNotMatch(root.textContent, /stale|second/);
+  assert.equal(panel.discover({}), false);
+  assert.equal(tabs().length, 0);
+  assert.deepEqual(retired, ['2', '1']);
+  assert.equal(closed, 0);
+});
+
+test('file reads wait for subscription and cannot replay with a replacement client', async t => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const original = globalThis.EventSource;
+  let events;
+  globalThis.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+  };
+  t.after(() => {
+    if (original) globalThis.EventSource = original;
+    else delete globalThis.EventSource;
+  });
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push({ path, body: JSON.parse(init.body) });
+    if (path === '/api/subscriptions') await gate.promise;
+    return Response.json({ entries: [] });
+  });
+  const transport = createHttpTransport();
+  const hello = id => events.dispatchEvent(new MessageEvent('hello', { data: JSON.stringify({ id, revision: 3 }) }));
+  const { session } = ready();
+  transport.connectEvents();
+  hello('one');
+  const subscription = transport.subscribe(session.key);
+  const stale = transport.readWorkspace(session, { action: 'list', path: '' });
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  hello('two');
+  gate.resolve();
+  await subscription;
+  await assert.rejects(stale, { code: 'grant_denied' });
+  assert.equal(calls.length, 1);
+  await transport.subscribe(session.key);
+  await transport.readWorkspace(session, { action: 'list', path: '', sessionId: 'wrong' });
+  assert.deepEqual(calls.at(-1), { path: '/api/sessions/bound/workspace', body: {
+    action: 'list', path: '', sessionId: 'thread', hostRef: 'installation', workspaceId: 'project',
+  } });
+  await transport.subscribe(null);
+  await assert.rejects(transport.readWorkspace(session, { action: 'search', query: 'file' }), { code: 'grant_denied' });
+});

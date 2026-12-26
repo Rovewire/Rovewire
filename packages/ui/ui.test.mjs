@@ -1249,12 +1249,12 @@ test('host and protocol tabs always share the main stage, independent of host co
   }
 });
 
-test('the session rail keeps its own tabs as the inbox grows', () => {
+test('summary and attachment inbox use independent surfaces as the inbox grows', () => {
   for (const length of [0, 6, 7, 100]) {
     for (const diagnosticsTab of ['activity', 'files']) {
       const view = diagnosticsView({ activeKey: 'bound', diagnosticsTab, inbox: Array(length).fill({}) });
-      assert.equal(view.layout, 'rail');
-      assert.deepEqual(view.tabs, ['activity', 'files']);
+      assert.equal(view.layout, diagnosticsTab === 'activity' ? 'rail' : 'page');
+      assert.deepEqual(view.tabs, [diagnosticsTab]);
     }
   }
 });

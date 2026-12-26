@@ -1,20 +1,20 @@
 /**
  * Workbench diagnostics, protocol telemetry and the local file inbox.
  *
- * The conversation and settings share inspection content. Session activity
- * and file actions stay in the independent side rail.
+ * The conversation and settings share inspection content. The summary stays
+ * mounted when its presentation switches between docked and floating.
  */
 import { el, reveal } from './dom.js';
 import { attachmentDetails, IMAGE_INPUT_DISABLED } from './attachments.js';
-import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon } from './icons.js';
+import { agentIcon, backIcon, closeIcon, fileTypeIcon, plusIcon, sidePanelIcon, summaryIcon } from './icons.js';
 import { featureEnabled } from './session-stream.js';
 import { environmentLabel, getHostEntries, hostLabel, hostModelLabel, modelGrants } from './state.js';
-import { createContextView, fileModules, indexContext } from './context-view.js';
+import { createContextView, fileModules, indexContext, summaryModules } from './context-view.js';
 import { present } from './workbench-layout.js';
 
 // A tab group never moves when the host catalog or inbox changes.
 const connections = { title: '连接与诊断', layout: 'page', tabs: ['overview', 'session'] };
-const sessionDetails = { title: '概览与文件', layout: 'rail', tabs: ['activity', 'files'] };
+const sessionDetails = { title: '摘要', layout: 'rail', tabs: ['activity'] };
 const fileInbox = { title: '文件收发箱', layout: 'page', tabs: ['files'] };
 
 export function diagnosticsView({ settingsOpen, activeKey, diagnosticsTab }) {
@@ -327,7 +327,7 @@ function createFileInbox(callbacks) {
 }
 
 function createDrawerPanels(callbacks) {
-  const context = createContextView(callbacks);
+  const context = createContextView(callbacks, summaryModules);
   const files = createContextView(callbacks, fileModules);
   const inbox = createFileInbox(callbacks);
   const combined = el('div', { class: 'conversation-files' });
@@ -342,7 +342,7 @@ function createDrawerPanels(callbacks) {
 
   return {
     ...inspectionPanels,
-    activity: { label: '概览', body: context.render },
+    activity: { label: '摘要', body: context.render },
     files: { label: '文件', body: renderFiles },
   };
 }
@@ -433,7 +433,13 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     id: 'drawer-close-btn', class: 'btn-ghost icon-only', type: 'button', onclick: callbacks.onClose,
   }, closeIcon(20));
   const bar = createTabList(callbacks.onSelectTab);
-  const toolbar = el('div', { class: 'drawer-toolbar' }, bar, close);
+  const title = el('h2', { class: 'chat-title drawer-title' });
+  const work = el('button', {
+    id: 'summary-work-btn', class: 'btn-ghost icon-only compact', type: 'button',
+    'aria-label': '打开工作栏', title: '打开工作栏', 'aria-controls': 'work-panel-root',
+    onclick: callbacks.onToggleWorkPanel,
+  }, sidePanelIcon(20));
+  const toolbar = el('div', { class: 'drawer-toolbar' }, title, bar, close, work);
   const content = el('div', { class: 'drawer-body', id: 'diagnostics-content', tabindex: '0' });
   const panel = el('div', { class: 'drawer-panel' }, toolbar, content);
   let lastView;
@@ -443,7 +449,7 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     if (!store.diagnosticsOpen) {
       if (!lastView) return;
       rootEl.setAttribute('aria-hidden', 'true');
-      present(rootEl, false, '100% 0', () => {
+      present(rootEl, false, rootEl.dataset.presentation === 'floating' ? '0 -6px' : '100% 0', () => {
         rootEl.replaceChildren();
         content.replaceChildren();
       });
@@ -455,14 +461,26 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
     const context = store.settingsOpen ? 'settings' : store.activeKey ? 'conversation' : 'workbench';
     const entering = lastView !== view || rootEl.dataset.context !== context;
     const tabbed = view.tabs.length > 1;
+    const rail = view.layout === 'rail';
+    const presentation = rail ? rootEl.parentElement.dataset.context : 'page';
+    const floating = presentation === 'floating';
+    if (rootEl.dataset.presentation !== presentation) {
+      rootEl.dataset.presentation = presentation;
+      if (!entering && floating) reveal(panel, 'translateY(-5px)', true);
+    }
+    toolbar.hidden = floating || (!tabbed && store.settingsOpen);
+    work.hidden = presentation !== 'docked';
     if (entering) {
       rootEl.dataset.layout = view.layout;
       rootEl.dataset.context = context;
       rootEl.setAttribute('aria-label', view.title);
       rootEl.setAttribute('aria-hidden', 'false');
-      present(rootEl, true, '100% 0');
-      heading.textContent = view.title;
+      present(rootEl, true, floating ? '0 -6px' : '100% 0');
+      title.textContent = heading.textContent = view.title;
+      title.hidden = tabbed;
       close.hidden = store.settingsOpen;
+      close.replaceChildren(rail ? summaryIcon(19) : closeIcon(20));
+      close.classList.toggle('is-active', rail);
       close.setAttribute('aria-label', '关闭' + view.title);
       close.title = '关闭' + view.title + ' (Esc)';
       bar.setAttribute('aria-label', view.title);
@@ -471,7 +489,6 @@ export function createDiagnosticsDrawer(rootEl, callbacks) {
         'data-tab': id, 'aria-controls': 'diagnostics-content',
         text: tabs[id].label, onclick: () => callbacks.onSelectTab(id),
       })));
-      toolbar.hidden = !tabbed && store.settingsOpen;
       bar.hidden = !tabbed;
       content.setAttribute('role', tabbed ? 'tabpanel' : 'region');
       if (tabbed) content.removeAttribute('aria-label');

@@ -1,0 +1,293 @@
+import { el, reveal } from './dom.js';
+import { backIcon, checkIcon, copyIcon, filesIcon, refreshIcon } from './icons.js';
+import { imageCanvas, renderMarkdown } from './markdown.js';
+import { size as fileSize } from './attachments.js';
+import { retainsAccess } from './session-refresh.js';
+import { gatewayReady } from './state.js';
+import { panelButton } from './work-panel.js';
+import { createWorkspaceTree, workspaceFileIcon } from './workspace-tree.js';
+
+const base = path => path.slice(path.lastIndexOf('/') + 1);
+const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
+const markdown = /\.(?:markdown|md|mdown)$/i;
+
+// A file picker capability or an attachment grant does not authorize browsing.
+// The service publishes this separately for each connected installation.
+export function workspaceScope(store) {
+  const session = store.sessions.get(store.activeKey);
+  const status = store.status;
+  if (!session?.key || !session.hostRef || !session.workspaceId || !session.sessionId ||
+      session.bindingId !== session.key || !['read', 'continue'].includes(session.mode) ||
+      !store.bindingReady || !store.sseConnected || !status?.instance || !gatewayReady(status) ||
+      store.selectingSession || !retainsAccess(session, status)) return;
+  const host = (status.agents ?? status.hosts)?.[session.host];
+  if (!host?.connected || host.hostRef !== session.hostRef) return;
+  const mount = store.catalog?.workspaces?.find(row => row.host === session.host &&
+    row.hostRef === session.hostRef && row.workspaceId === session.workspaceId);
+  if (mount?.canBrowseFiles !== true || mount.canRead !== true) return;
+  const directory = status.connections?.directories?.find(row => row.id === session.workspaceId);
+  if (directory?.path && mount.path !== directory.path) return;
+  const { key, sessionId, hostRef, workspaceId } = session;
+  return {
+    key: JSON.stringify([status.instance, key, sessionId, hostRef, workspaceId, mount.path]),
+    label: mount.label || '工作区', target: { key, sessionId, hostRef, workspaceId },
+  };
+}
+
+export function workspaceFilesProvider(transport) {
+  return {
+    id: 'files', label: '文件', icon: filesIcon,
+    resolve: store => transport.sessionReady && workspaceScope(store),
+    describe: path => path ? { title: path, label: base(path), icon: () => workspaceFileIcon(path) }
+      : { label: '打开文件', icon: filesIcon },
+    create(scope, { open, invalidate }) {
+      async function read(input, signal) {
+        try {
+          return await transport.readWorkspace(scope.target, input, signal);
+        } catch (error) {
+          if (!signal.aborted && ['grant_denied', 'stale_binding', 'workspace_unavailable'].includes(error.code)) {
+            invalidate();
+          }
+          throw error;
+        }
+      }
+      return createWorkspaceView({ label: scope.label, read, open });
+    },
+  };
+}
+
+function message(title, detail, icon) {
+  return el('div', { class: 'workspace-message', role: 'status' }, icon,
+    el('strong', { text: title }), detail && el('span', { text: detail }));
+}
+
+function sourceText(content) {
+  // Use two text nodes, not a DOM row per line. Even a long single line can
+  // be selected, copied and scrolled without wrapping every update.
+  const count = content.split('\n', 5001).length;
+  const numbers = count > 5000 ? null : el('span', { class: 'source-numbers', 'aria-hidden': 'true',
+    text: Array.from({ length: count }, (_, index) => index + 1).join('\n') });
+  return el('pre', { class: 'preview-source' }, numbers, el('code', { text: content }));
+}
+
+export function previewFormat(file) {
+  if (file?.kind === 'image' && imageTypes.includes(file.mime) && typeof file.content === 'string' &&
+      file.size <= 2 * 1024 * 1024 && file.content.length <= 2796204) return 'image';
+  if (file?.kind !== 'text' || typeof file.content !== 'string' || file.content.length > 128 * 1024) return 'unavailable';
+  // Avoid parsing unbounded or partial documents. HTML and SVG are text only.
+  if (markdown.test(file.path) && !file.truncated && file.content.length <= 49152 &&
+      file.content.split('\n', 1201).length <= 1200) return 'markdown';
+  return 'source';
+}
+
+function createWorkspaceView({ label, read, open }) {
+  let request, current, tab, file, narrow = false, treeHidden = false, picking = false, disposed = false;
+  let feedback;
+  const tree = createWorkspaceTree({ read, onOpen: open });
+  const preview = el('div', { class: 'workspace-preview', role: 'region', tabindex: '0', 'aria-label': '文件预览' });
+  const area = el('div', { class: 'workspace-area' }, preview, tree.element);
+  const path = el('div', { class: 'preview-path', tabindex: '-1' });
+  const back = panelButton('返回文件树', backIcon(19), showTree);
+  const copy = panelButton('复制相对路径', copyIcon(16), copyPath);
+  const reload = panelButton('重新读取文件', refreshIcon(16), () => load(true));
+  const format = el('button', { class: 'btn-ghost compact workspace-format', type: 'button',
+    onclick() {
+      if (!file) return;
+      savePosition();
+      tab.source = !tab.source;
+      showText();
+    },
+  });
+  const toggle = panelButton('文件树', filesIcon(19), () => {
+    if (narrow) {
+      if (picking && current) picking = false;
+      else return showTree();
+    } else treeHidden = !treeHidden;
+    layout();
+  }, { id: 'workspace-tree-btn' });
+  const toolbar = el('div', { class: 'workspace-bar' }, back, path, format, copy, reload, toggle);
+  const element = el('section', { class: 'workspace-view', 'aria-label': '工作区文件' }, toolbar, area);
+  const observer = new ResizeObserver(([entry]) => {
+    if (!entry.contentRect.width || disposed) return;
+    const single = entry.contentRect.width < 530;
+    if (single === narrow) return;
+    narrow = single;
+    layout();
+  });
+  observer.observe(element);
+
+  async function copyPath() {
+    const target = current;
+    if (!target) return;
+    let copied = false;
+    try { await navigator.clipboard.writeText(target); copied = true; } catch { /* Show feedback locally. */ }
+    if (disposed || target !== current) return;
+    clearTimeout(feedback);
+    copy.title = copied ? '已复制' : '未能复制路径';
+    copy.setAttribute('aria-label', copy.title);
+    if (copied) copy.replaceChildren(checkIcon(16));
+    else {
+      const selection = window.getSelection();
+      path.focus({ preventScroll: true });
+      selection?.selectAllChildren(path);
+    }
+    feedback = setTimeout(resetCopy, 1400);
+  }
+
+  function resetCopy() {
+    clearTimeout(feedback);
+    copy.title = '复制相对路径';
+    copy.setAttribute('aria-label', copy.title);
+    copy.replaceChildren(copyIcon(16));
+  }
+
+  function layout() {
+    const treeOnly = narrow && (picking || !current);
+    const shown = treeOnly || (!narrow && (!treeHidden || !current));
+    const wasPreview = !preview.hidden;
+    tree.element.hidden = !shown;
+    preview.hidden = treeOnly;
+    back.hidden = !narrow || treeOnly;
+    format.hidden = treeOnly || previewFormat(file) !== 'markdown';
+    reload.hidden = copy.hidden = !current || treeOnly;
+    toggle.hidden = !current || narrow;
+    toggle.setAttribute('aria-pressed', String(shown));
+    toggle.title = shown ? '隐藏文件树' : '显示文件树';
+    element.dataset.single = String(narrow);
+    if (treeOnly) {
+      path.title = label;
+      path.replaceChildren(el('bdi', { text: label }));
+    } else {
+      const prefix = current?.slice(0, current.lastIndexOf('/') + 1);
+      path.title = current || label;
+      path.replaceChildren(...(prefix ? [el('bdi', { class: 'workspace-prefix', text: prefix })] : []),
+        el('bdi', { text: current ? base(current) : label }));
+    }
+    if (!wasPreview && !preview.hidden && narrow) reveal(preview, 'translateX(16px)');
+  }
+
+  function showTree() {
+    savePosition();
+    picking = true;
+    treeHidden = false;
+    layout();
+    tree.focus();
+  }
+
+  function savePosition() {
+    if (tab && file && !preview.hidden) {
+      tab[tab.source ? 'raw' : 'rendered'] = { top: preview.scrollTop, left: preview.scrollLeft };
+    }
+  }
+
+  function showContent(node) {
+    preview.replaceChildren(node);
+    const offset = tab[tab.source ? 'raw' : 'rendered'];
+    preview.scrollTop = offset?.top || 0;
+    preview.scrollLeft = offset?.left || 0;
+    if (!preview.hidden) reveal(node, 'translateY(3px)', true);
+  }
+
+  function showText() {
+    const canRender = previewFormat(file) === 'markdown';
+    const source = !canRender || tab.source;
+    format.hidden = !canRender || preview.hidden;
+    format.textContent = source ? '预览' : '查看源码';
+    const text = file.content.replace(/\r\n?/g, '\n');
+    const body = !text ? message('空文件') : source ? sourceText(text)
+      : el('article', { class: 'md-body workspace-markdown' }, renderMarkdown(text));
+    showContent(file.truncated ? el('div', { class: 'truncated-preview' },
+      el('div', { class: 'preview-note', text: '显示前 128 KiB，共 ' + fileSize(file.size) }), body) : body);
+  }
+
+  async function load(refresh = false) {
+    if (!current || disposed) return;
+    if (refresh) savePosition();
+    request?.abort();
+    const { signal } = request = new AbortController();
+    file = undefined;
+    format.hidden = true;
+    preview.setAttribute('aria-busy', 'true');
+    preview.replaceChildren(message('正在读取…'));
+    try {
+      const result = await read({ action: 'preview', path: current }, signal);
+      if (signal.aborted) return;
+      if (result?.path !== current || !Number.isSafeInteger(result.size) || result.size < 0) throw Error();
+      const type = previewFormat(result);
+      if (type === 'image') {
+        const bytes = Uint8Array.from(atob(result.content), c => c.charCodeAt(0));
+        if (bytes.length !== result.size) throw Error();
+        const canvas = await imageCanvas(new Blob([bytes], { type: result.mime }), base(current), signal);
+        if (signal.aborted) return;
+        showContent(el('div', { class: 'workspace-image' }, canvas));
+      } else if (type === 'unavailable') {
+        showContent(message(result.kind === 'large' ? '文件过大，无法预览' : '此文件不支持预览', fileSize(result.size)));
+      } else {
+        file = result;
+        showText();
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const reason = error.code === 'not_found' ? '文件已移动或移除'
+        : error.code === 'preview_unavailable' ? '此文件无法预览' : '暂时无法读取文件';
+      showContent(message(reason, null, workspaceFileIcon(current)));
+    } finally {
+      if (!signal.aborted) preview.removeAttribute('aria-busy');
+    }
+  }
+
+  function select(resource, state) {
+    if (disposed) return;
+    const changed = state !== tab;
+    const fromTree = tree.element.contains(document.activeElement);
+    if (changed) {
+      savePosition();
+      request?.abort();
+      resetCopy();
+      file = undefined;
+      tab = state;
+      current = resource;
+      tree.select(resource);
+    }
+    picking = !current || (changed && tab.picking === true);
+    tab.picking = false;
+    layout();
+    void tree.open(label + ' 文件');
+    if (changed && current) void load();
+    if (!current) {
+      preview.removeAttribute('aria-busy');
+      preview.replaceChildren(message('打开文件', '从工作区目录树中选择文件', filesIcon(34)));
+    }
+    if (narrow && current && fromTree) preview.focus({ preventScroll: true });
+  }
+
+  function suspend() {
+    savePosition();
+    if (tab) tab.picking = picking && narrow;
+    request?.abort();
+    tab = file = current = undefined;
+    resetCopy();
+  }
+
+  function destroy() {
+    disposed = true;
+    suspend();
+    observer.disconnect();
+    tree.destroy();
+    preview.replaceChildren();
+    element.remove();
+  }
+
+  return {
+    element, select, suspend, destroy,
+    back() {
+      if (!narrow || !current || picking) return false;
+      showTree();
+      return true;
+    },
+    focusSearch() {
+      showTree();
+      tree.focusSearch();
+    },
+  };
+}

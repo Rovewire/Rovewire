@@ -2,6 +2,7 @@ import { sameScope } from './session-refresh.js';
 import { hasContext } from './context-view.js';
 import { createWorkbenchLayout, present } from './workbench-layout.js';
 import { bindBackGesture, createLayerHistory } from './workbench-navigation.js';
+import { createWorkPanel } from './work-panel.js';
 
 // The queue confirmation and session controls share the same dock. Only
 // the pending stack contains requests, and focusing it must not start an IME.
@@ -34,26 +35,32 @@ export function deferContextLocation(store, target, locate) {
 
 // Layout decisions and browser navigation share the mounted views. The
 // session controller still owns binding, recovery and link authorization.
-export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics,
+export function createWorkbench({ root, store, settings, conversation, sidebar, diagnostics, providers = [],
   render, closeMenus, dismissTransient, visibility, updateTasks, followLink, leaveSelection }) {
   const chat = root.querySelector('#conversation-root');
   const settingsRoot = root.querySelector('#settings-root');
   const inspector = root.querySelector('#diagnostics-root');
   let overlay = false;
   let manual = false;
-  let contextTab = 'activity';
+  let work = false;
+  let expanded = false;
+  let floating = false;
+  let closingWork = false;
   let page = null;
   let trigger;
   let returnFromSettings;
   let afterBack;
   const layout = createWorkbenchLayout(root, refreshLayout, closeDiagnostics);
-  const nav = createLayerHistory({ capture, restore, followLink, dismissTransient });
+  const workPanel = providers.length && createWorkPanel(root.querySelector('#work-panel-root'), providers, {
+    onClose: closeWork, onExpand: toggleExpanded, onUnavailable: closeWork,
+  });
+  const nav = createLayerHistory({ capture, restore, followLink, dismissTransient: dismissTop });
   const active = () => store.sessions.get(store.activeKey);
 
   function capture() {
     return {
       view: store.narrowView, tab: store.mainTab, settings: store.settingsOpen, detail: settings.page,
-      page, overlay, manual, contextTab,
+      page, overlay, manual, work, expanded,
     };
   }
 
@@ -73,18 +80,24 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     const returningToList = root.dataset.view === 'conversation' && store.narrowView === 'list';
     const session = active();
     if (!session) overlay = manual = false;
+    const available = Boolean(workPanel && workPanel.discover(store));
+    if (!available) work = expanded = floating = false;
+    root.toggleAttribute('data-work-enabled', available);
     // A narrow screen or an explicitly closed rail has no use for polling.
     // Leave live task discovery independent of transcript and plan length.
     updateTasks({ visible: Boolean(session && !store.settingsOpen && !page &&
-      (overlay || (layout.current.dockable && (manual || layout.automatic)))) });
-    const { compact, context } = layout.update({
+      (work ? floating && layout.current.panel !== 'page'
+        : overlay || (layout.current.dockable && (manual || layout.automatic)))) });
+    const next = layout.update({
       session: Boolean(session), view: store.narrowView, settings: store.settingsOpen, page,
-      useful: hasContext(session, store.backgroundTasks), overlay, manual,
+      useful: hasContext(session, store.backgroundTasks), overlay, manual, work, expanded, floating,
     });
+    const { compact, context } = next;
+    if (workPanel) workPanel.render(next, Boolean(page || store.settingsOpen));
     if (compact && returningToList) queueMicrotask(focusList);
     const hasRail = context !== 'closed' && !store.settingsOpen && !page;
     store.diagnosticsOpen = Boolean(page || hasRail);
-    store.diagnosticsTab = page || contextTab;
+    store.diagnosticsTab = page || 'activity';
     present(settingsRoot, store.settingsOpen, compact ? '100% 0' : '16px 0');
     settingsRoot.toggleAttribute('inert', !store.settingsOpen || Boolean(page));
     const toggle = chat.querySelector('#chat-tools-btn');
@@ -111,6 +124,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function restore(screen) {
     const wasSettings = store.settingsOpen;
+    const wasWork = work;
     const wasInspector = Boolean(page || overlay);
     const wasInspection = store.mainTab !== 'chat';
     // A same-URL traversal (e.g. inspection to chat) supersedes a pending
@@ -123,10 +137,14 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     page = screen.page;
     overlay = screen.overlay;
     manual = Boolean(screen.manual);
-    contextTab = screen.contextTab;
+    work = Boolean(screen.work);
+    expanded = Boolean(screen.expanded);
+    floating = closingWork = false;
     render();
     if (store.settingsOpen && !page && settings.page !== screen.detail) settings.navigate(screen.detail);
     if (wasSettings && !store.settingsOpen) focusBack(returnFromSettings);
+    else if (wasWork && !work) focusWorkTrigger();
+    else if (!wasWork && work) workPanel.focus();
     else if (wasInspector && !page && !overlay) focusBack(document.getElementById(trigger));
     else if (wasInspection && store.mainTab === 'chat') focusBack(document.getElementById('chat-more-btn'));
     store.saveActivePointer(active());
@@ -165,12 +183,12 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function closeDiagnostics() {
     if (page && nav.back('inspector')) return;
+    if (!page && work) return closeFloating(true);
     if (!page && !afterBack) layout.preferContext(false);
     if (overlay && nav.back('context')) return;
     overlay = false;
     manual = false;
     page = null;
-    contextTab = 'activity';
     refreshLayout();
     nav.replace();
     focusBack(document.getElementById(trigger || 'chat-tools-btn'));
@@ -204,12 +222,14 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     if (!store.settingsOpen && active() && (tab === 'overview' || tab === 'session')) return selectMainTab(tab);
     closeMenus();
     trigger = source;
-    if (store.settingsOpen || !active()) {
+    if (store.settingsOpen || !active() || tab === 'files') {
       page = tab;
       refreshLayout();
       nav.enter('inspector');
+    } else if (work) {
+      floating = true;
+      refreshLayout();
     } else {
-      contextTab = tab;
       manual = true;
       overlay = !layout.current.dockable;
       if (layout.current.context !== 'docked') layout.preferContext(true);
@@ -221,13 +241,70 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
 
   function onSelectTab(tab) {
     if (page) page = tab;
-    else {
-      contextTab = tab;
-      manual = true;
-    }
     refreshLayout();
     nav.replace();
   }
+
+  function closeFloating(focus = false) {
+    floating = false;
+    refreshLayout();
+    if (focus) focusBack(chat.querySelector('#chat-tools-btn'));
+  }
+
+  // A transient summary never owns the file panel's place in history.
+  function dismissTop() {
+    if (dismissTransient()) return true;
+    if (!work || closingWork || store.settingsOpen || page) return false;
+    if (layout.current.context === 'floating') {
+      closeFloating(true);
+      return true;
+    }
+    if (workPanel.back()) return true;
+    if (!expanded || !layout.current.canSplit) return false;
+    toggleExpanded();
+    return true;
+  }
+
+  function focusWorkTrigger() {
+    const trigger = layout.current.context === 'docked' ?
+      inspector.querySelector('#summary-work-btn') : chat.querySelector('#work-panel-btn');
+    focusBack(trigger);
+  }
+
+  function toggleWork() {
+    if (work) return closeWork();
+    if (!workPanel || !active() || !workPanel.discover(store)) return;
+    closeMenus();
+    floating = layout.current.context === 'docked';
+    work = true;
+    expanded = false;
+    refreshLayout();
+    nav.enter('work');
+    workPanel.focus();
+  }
+
+  function toggleExpanded() {
+    if (!work || !layout.current.canSplit) return;
+    expanded = !expanded;
+    floating = false;
+    refreshLayout();
+    nav.replace();
+  }
+
+  function closeWork() {
+    if (!work || closingWork) return;
+    closingWork = true;
+    if (nav.back('work')) return;
+    work = expanded = floating = closingWork = false;
+    refreshLayout();
+    nav.replace();
+    focusWorkTrigger();
+  }
+
+  document.addEventListener('pointerdown', event => {
+    if (layout.current.context === 'floating' && !store.settingsOpen && !page &&
+        !event.target.closest('#chat-tools-btn, #diagnostics-root')) closeFloating();
+  }, true);
 
   function showList() {
     if (store.mainTab !== 'chat') return selectMainTab('chat');
@@ -246,9 +323,10 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   }
 
   function back() {
-    if (dismissTransient()) return true;
+    if (dismissTop()) return true;
     if (page) closeDiagnostics();
     else if (store.settingsOpen) backSettings({ exit: !layout.current.compact });
+    else if (work) closeWork();
     else if (overlay) closeDiagnostics();
     else if (store.mainTab !== 'chat' && active()) selectMainTab('chat');
     else if (store.narrowView !== 'list' && conversation.collapseInteraction?.()) return true;
@@ -258,11 +336,12 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   }
 
   function locate(target) {
-    if (overlay) {
+    if (page || (overlay && !work)) {
       afterBack = deferContextLocation(store, target, locate);
       closeDiagnostics();
       return;
     }
+    if (work && floating) closeFloating();
     if (target.tab) return selectMainTab(target.tab);
     if (store.mainTab !== 'chat') {
       if (nav.entry?.layer === 'inspection') afterBack = deferContextLocation(store, target, locate);
@@ -283,7 +362,8 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
     overlay = false;
     manual = false;
     page = null;
-    contextTab = 'activity';
+    work = expanded = floating = closingWork = false;
+    if (workPanel) workPanel.reset();
     store.settingsOpen = false;
     store.diagnosticsOpen = false;
   }
@@ -293,6 +373,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
         store.modelPopoverOpen || store.permissionsPopoverOpen || store.sendPopoverOpen) return;
     if (page) return inspector;
     if (store.settingsOpen) return settings.page ? settingsRoot.querySelector('.settings-detail-pane') : settingsRoot;
+    if (work) return workPanel.element;
     if (overlay) return inspector;
     if (store.mainTab !== 'chat') return root.querySelector('#conversation-inspection');
     if (store.narrowView === 'conversation') {
@@ -317,6 +398,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
       event.preventDefault();
       closeMenus();
       if (store.settingsOpen) settings.focusSearch();
+      else if (work) workPanel.focusSearch();
       else sidebar.toggleSearch(true);
     } else if (key === 'b' && !layout.current.compact && !store.settingsOpen && !page && !overlay) {
       event.preventDefault();
@@ -332,7 +414,7 @@ export function createWorkbench({ root, store, settings, conversation, sidebar, 
   return {
     sync, back, openSettings, backSettings, selectMainTab, closeDiagnostics, toggleDiagnostics, showDetails,
     onSelectTab, showList, revealList, locate, resetPanels, onSettingsNavigate: () => nav.enter('detail'),
-    toggleSidebar: collapseSidebar,
+    toggleSidebar: collapseSidebar, toggleWork,
     get compact() { return layout.current.compact; },
     get fromList() { return nav.entry?.screen.view === 'list'; },
     link: nav.link, replace: nav.replace,

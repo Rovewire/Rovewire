@@ -1,7 +1,7 @@
 import { el } from './dom.js';
 import {
   agentIcon, backIcon, fileTypeIcon, moreIcon, pulseIcon,
-  settingsIcon, sidePanelIcon,
+  settingsIcon, sidePanelIcon, summaryIcon,
 } from './icons.js';
 import { activeSessionHint, activeSessionTitle, forkOriginLabel, hasPendingInteractions, hostLabel, resolveWorkspaceName } from './state.js';
 
@@ -22,9 +22,11 @@ export function createConversationHeader(callbacks) {
   const project = el('span', { class: 'chat-workspace' });
   const state = el('span', { class: 'chat-host-status' });
   const indicator = el('div', { class: 'chat-host-indicator', role: 'status' }, state);
-  const tools = button('概览与文件', sidePanelIcon(19),
+  const tools = button('摘要', summaryIcon(19),
     () => callbacks.onToggleDiagnostics?.('activity', 'chat-tools-btn'),
     { id: 'chat-tools-btn', 'aria-controls': 'diagnostics-root' });
+  const workPanel = button('打开工作栏', sidePanelIcon(20), callbacks.onToggleWorkPanel,
+    { id: 'work-panel-btn', 'aria-controls': 'work-panel-root', 'aria-expanded': 'false' });
   const more = button('会话操作', moreIcon(19), null, {
     id: 'chat-more-btn', popovertarget: 'chat-menu', 'aria-expanded': 'false', 'aria-controls': 'chat-menu',
   });
@@ -51,7 +53,7 @@ export function createConversationHeader(callbacks) {
       button('返回会话列表', backIcon(19), callbacks.onBackToList,
         { class: 'btn-ghost icon-only compact mobile-back-btn' }),
       mark, title, origin, hint, project),
-    el('div', { class: 'chat-topbar-right' }, indicator, more, tools, menu));
+    el('div', { class: 'chat-topbar-right' }, indicator, more, tools, workPanel, menu));
 
   function positionMenu() {
     const rect = more.getBoundingClientRect();
@@ -106,7 +108,7 @@ export function createConversationHeader(callbacks) {
     indicator.title = host + ' · ' + status;
     indicator.dataset.state = !linked || waiting || !store.sseConnected ? 'waiting' : 'running';
     files.disabled = !store.bindingReady;
-    const visible = Boolean(store.diagnosticsOpen && !store.settingsOpen);
+    const visible = Boolean(store.diagnosticsOpen && store.diagnosticsTab === 'activity' && !store.settingsOpen);
     tools.classList.toggle('is-active', visible);
     tools.setAttribute('aria-expanded', String(visible));
   }

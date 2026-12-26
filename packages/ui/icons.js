@@ -270,6 +270,27 @@ export function backIcon(size = 16) {
   );
 }
 
+export function summaryIcon(size = 20) {
+  return icon('0 0 20 20', size, 'rw-summary-icon',
+    svgEl('circle', { cx: 4.5, cy: 5.6, r: 2.35 }),
+    svgEl('circle', { cx: 4.5, cy: 14.4, r: 2.35 }),
+    svgEl('path', { d: 'M10.2 5.6h7.6m-7.6 8.8h7.6' })
+  );
+}
+
+export function filesIcon(size = 20) {
+  return icon('0 0 20 20', size, 'rw-files-icon',
+    svgEl('path', { d: 'M1.8 8.1A2.1 2.1 0 0 1 3.9 6h3l1.8 1.7h4.2a2 2 0 0 1 2 2v5.2a2.1 2.1 0 0 1-2.1 2.1H3.9a2.1 2.1 0 0 1-2.1-2.1Z' }),
+    svgEl('path', { d: 'M5.3 3.6a2 2 0 0 1 1.6-.8h3.2l1.7 1.5H16a2.2 2.2 0 0 1 2.2 2.2v5.2a2 2 0 0 1-1 1.8' })
+  );
+}
+
+export function expandPanelIcon(expanded, size = 18) {
+  return icon('0 0 20 20', size, '', svgEl('path', {
+    d: expanded ? 'M3 8h5V3m9 9h-5v5' : 'M12 3h5v5M8 17H3v-5',
+  }));
+}
+
 export function sidePanelIcon(size = 20) {
   return icon('0 0 20 20', size, '',
     svgEl('rect', { x: '2.7', y: '3.5', width: '14.6', height: '13', rx: '2.6' }),

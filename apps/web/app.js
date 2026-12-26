@@ -38,6 +38,7 @@ import { createSettingsView } from '../../packages/ui/settings-view.js';
 import { createSidebarView } from '../../packages/ui/sidebar-view.js';
 import { createConversationView } from '../../packages/ui/conversation-view.js';
 import { createWorkbench } from '../../packages/ui/workbench.js';
+import { workspaceFilesProvider } from '../../packages/ui/workspace-view.js';
 import { createDiagnosticsDrawer } from '../../packages/ui/diagnostics-drawer.js';
 
 const STATIC_LOCAL_COMMANDS = [
@@ -134,10 +135,11 @@ function renderAll({ opening = false } = {}) {
 }
 
 function renderSidebarAndDrawer() {
+  workbench.sync();
   sidebarView.render(store);
   if (store.activeKey) conversationView.refreshSessionHint(store);
   if (store.settingsOpen) settingsView.render(store);
-  if (store.diagnosticsOpen) diagnosticsDrawer.render(store);
+  diagnosticsDrawer.render(store);
 }
 
 function renderConversationAndDrawer() {
@@ -1471,6 +1473,7 @@ const conversationView = createConversationView(conversationRoot, {
   },
   onLoadOlder: () => void loadOlderHistory(),
   onToggleDiagnostics: toggleDiagnostics,
+  onToggleWorkPanel: () => workbench.toggleWork(),
   onToggleGroupSteps: (groupKey, shouldExpand) => {
     store.expandedGroups.set(groupKey, shouldExpand);
   },
@@ -1614,6 +1617,7 @@ const conversationView = createConversationView(conversationRoot, {
 
 const diagnosticsDrawer = createDiagnosticsDrawer(diagnosticsRoot, {
   onClose: () => workbench.closeDiagnostics(),
+  onToggleWorkPanel: () => workbench.toggleWork(),
   onSelectTab: tab => workbench.onSelectTab(tab),
   onLocate: target => workbench.locate(target),
   onPickFiles: () => pickFiles(null),
@@ -1674,6 +1678,7 @@ function leaveSelection() {
 
 const workbench = createWorkbench({
   root: shellRoot, store, settings: settingsView, conversation: conversationView,
+  providers: [workspaceFilesProvider(transport)],
   sidebar: sidebarView, diagnostics: diagnosticsDrawer, render: renderAll,
   closeMenus: () => {
     document.querySelectorAll(':popover-open').forEach(panel => panel.hidePopover());
@@ -1737,6 +1742,7 @@ let stopped = false;
 function showShutdown() {
   if (stopped) return;
   stopped = true;
+  workbench.resetPanels();
   interactionReplies.retire();
   sessionControls.retire();
   sessionSettings.retire();

@@ -776,6 +776,20 @@ export function createStreamingMarkdown(host) {
 
 // Binary content arrives through the active transport, never through a URL in
 // Markdown. Keep object URLs and decoded pixels local to a visible surface.
+export async function imageCanvas(blob, name, signal, max = 2560) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    signal.throwIfAborted();
+    const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+    const canvas = el('canvas', { role: 'img', 'aria-label': name,
+      width: Math.max(1, Math.round(bitmap.width * ratio)), height: Math.max(1, Math.round(bitmap.height * ratio)) });
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function createMessageMedia(root, reader) {
   const surfaces = new Map();
   let expanded;
@@ -836,18 +850,10 @@ export function createMessageMedia(root, reader) {
         if (item.preview === 'image') {
           const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
           if (attachmentKind(header).kind !== 'image') throw Error('Unsupported image');
-          const bitmap = await createImageBitmap(blob);
-          try {
-            signal.throwIfAborted();
-            const max = mode === 'thumb' ? 260 : mode === 'full' ? 2560 : 1024;
-            const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-            const canvas = el('canvas', { role: 'img', 'aria-label': item.name,
-              width: Math.max(1, Math.round(bitmap.width * ratio)), height: Math.max(1, Math.round(bitmap.height * ratio)) });
-            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            node.replaceChildren(canvas);
-          } finally {
-            bitmap.close();
-          }
+          const max = mode === 'thumb' ? 260 : mode === 'full' ? 2560 : 1024;
+          const canvas = await imageCanvas(blob, item.name, signal, max);
+          signal.throwIfAborted();
+          node.replaceChildren(canvas);
         } else if (item.preview === 'text') {
           const text = await blob.slice(0, 32768).text();
           signal.throwIfAborted();

@@ -8,28 +8,35 @@ const leftMin = 224;
 const rightMin = 244;
 const splitMin = 480;
 const centerMin = 540;
+const toolMin = 352;
 
 // Keep preferred widths separate from the widths that fit this window. A
 // temporary split screen should not rewrite a layout chosen on a wide display.
-export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false, manual = false } = {}) {
+export function layoutFor(width, prefs = {}, { session = false, useful = false, overlay = false,
+  manual = false, work = false, expanded = false, floating = false } = {}) {
   const compact = width <= 780;
   const sidebar = !compact && !prefs.collapsed;
   const dockable = !compact && width >= centerMin + rightMin + (sidebar ? leftMin : 0);
-  const dock = session && dockable && (overlay || manual || (prefs.context !== 'closed' && useful));
-  const context = dock ? 'docked' : session && overlay ? 'overlay' : 'closed';
-  const maxLeft = Math.min(480, width - (dock ? rightMin + centerMin : splitMin));
+  const canSplit = !compact && width >= splitMin + toolMin + (sidebar ? leftMin : 0);
+  const panel = !session || !work ? 'closed' : canSplit && !expanded ? 'docked' : 'page';
+  const tools = panel === 'docked';
+  const dock = session && !work && dockable && (overlay || manual || (prefs.context !== 'closed' && useful));
+  const context = tools && floating ? 'floating' : dock ? 'docked' : session && !work && overlay ? 'overlay' : 'closed';
+  const maxLeft = Math.min(480, width - (tools ? splitMin + toolMin : dock ? rightMin + centerMin : splitMin));
   const preferredLeft = Number.isFinite(prefs.left) ? prefs.left : clamp(width * .172, 232, 304);
   const left = clamp(preferredLeft, leftMin, compact ? 320 : maxLeft);
   const inset = sidebar ? left : 0;
-  const maxRight = Math.min(520, width - inset - centerMin);
-  const preferredRight = Number.isFinite(prefs.right) ? prefs.right : clamp(width * .186, 260, 340);
-  const right = clamp(preferredRight, rightMin, maxRight);
-  return { compact, sidebar, dockable, context, inset, left, right, maxLeft, maxRight };
+  const minRight = tools ? toolMin : rightMin;
+  const maxRight = tools ? width - inset - splitMin : Math.min(520, width - inset - centerMin);
+  const fallback = tools ? clamp((width - inset) * .56, 548, 1120) : clamp(width * .186, 260, 340);
+  const preference = tools ? prefs.work : prefs.right;
+  const right = clamp(Number.isFinite(preference) ? preference : fallback, minRight, maxRight);
+  return { compact, sidebar, dockable, context, panel, canSplit, inset, left, right, maxLeft, minRight, maxRight };
 }
 
 function resizer(handle, side, get, resize) {
   const dir = side === 'left' ? 1 : -1;
-  const min = dir > 0 ? leftMin : rightMin;
+  const min = layout => dir > 0 ? leftMin : layout.minRight;
   const max = dir > 0 ? 'maxLeft' : 'maxRight';
   let drag, frame;
   handle.addEventListener('pointerdown', event => {
@@ -60,16 +67,21 @@ function resizer(handle, side, get, resize) {
     const step = event.shiftKey ? 48 : 12;
     const layout = get();
     const actions = { ArrowLeft: layout[side] - dir * step, ArrowRight: layout[side] + dir * step,
-      Home: min, End: layout[max], Enter: null };
+      Home: min(layout), End: layout[max], Enter: null };
     if (!Object.hasOwn(actions, event.key)) return;
     event.preventDefault();
     resize(side, actions[event.key], true);
   });
   return layout => {
-    const hidden = side === 'left' ? !layout.sidebar : layout.context !== 'docked';
+    const tools = layout.panel === 'docked';
+    const hidden = side === 'left' ? !layout.sidebar : !tools && layout.context !== 'docked';
     if (handle.hidden !== hidden) handle.hidden = hidden;
     if (handle.hidden) return;
-    handle.setAttribute('aria-valuemin', min);
+    if (side === 'right') {
+      handle.setAttribute('aria-controls', tools ? 'work-panel-root' : 'diagnostics-root');
+      handle.setAttribute('aria-label', tools ? '调整工作栏宽度' : '调整摘要宽度');
+    }
+    handle.setAttribute('aria-valuemin', min(layout));
     handle.setAttribute('aria-valuemax', layout[max]);
     handle.setAttribute('aria-valuenow', layout[side]);
     handle.setAttribute('aria-valuetext', layout[side] + ' 像素');
@@ -133,7 +145,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   const saved = loadStorageJson(preferenceKey, null);
   const prefs = {
     collapsed: saved?.collapsed === true,
-    left: saved?.left, right: saved?.right,
+    left: saved?.left, right: saved?.right, work: saved?.work,
     context: ['open', 'closed'].includes(saved?.context) ? saved.context : 'auto',
   };
   let width = root.clientWidth;
@@ -156,7 +168,8 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   const save = () => saveStorageJson(preferenceKey, prefs);
   function resize(side, value, persist) {
     const max = side === 'left' ? current.maxLeft : current.maxRight;
-    prefs[side] = value == null ? undefined : clamp(value, side === 'left' ? leftMin : rightMin, max);
+    const name = side === 'right' && current.panel === 'docked' ? 'work' : side;
+    prefs[name] = value == null ? undefined : clamp(value, side === 'left' ? leftMin : current.minRight, max);
     apply();
     if (persist) save();
   }
@@ -166,18 +179,20 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
   function apply() {
     const before = current;
     const next = layoutFor(width, prefs, state);
-    const move = paneToggle && !next.compact && capturePanes(stage);
+    const move = paneToggle && !next.compact && next.panel !== 'page' && capturePanes(stage);
     paneToggle = false;
     const overlay = next.context === 'overlay';
     const list = next.compact && state.view === 'list';
     const hidden = state.settings || state.page;
-    const block = overlay || hidden;
+    const block = overlay || hidden || next.panel === 'page';
     if (!before || before.left !== next.left) root.style.setProperty('--sidebar-width', next.left + 'px');
-    if (!before || before.right !== next.right) root.style.setProperty('--context-width', next.right + 'px');
+    if (!before || before.right !== next.right || before.panel !== next.panel) {
+      root.style.setProperty(next.panel === 'docked' ? '--work-width' : '--context-width', next.right + 'px');
+    }
     const mode = next.compact ? 'compact' : next.dockable ? 'wide' : 'split';
     const attributes = {
       layout: mode, sidebar: next.sidebar ? 'visible' : 'collapsed', view: state.view || 'list',
-      context: next.context, workspace: state.settings ? 'settings' : 'sessions',
+      context: next.context, work: next.panel, workspace: state.settings ? 'settings' : 'sessions',
     };
     for (const [key, value] of Object.entries(attributes)) {
       if (root.dataset[key] !== value) root.dataset[key] = value;
@@ -187,7 +202,8 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     right.toggleAttribute('inert', Boolean(!state.page && (next.context === 'closed' || state.settings)));
     present(backdrop, overlay && !state.settings, null);
     if (!before || next.sidebar !== before.sidebar || next.left !== before.left || next.maxLeft !== before.maxLeft) syncLeft(next);
-    if (!before || next.context !== before.context || next.right !== before.right || next.maxRight !== before.maxRight) syncRight(next);
+    if (!before || next.panel !== before.panel || next.context !== before.context ||
+        next.right !== before.right || next.maxRight !== before.maxRight) syncRight(next);
     for (const divider of root.querySelectorAll('.pane-divider')) divider.toggleAttribute('inert', Boolean(block));
     showSidebar.toggleAttribute('hidden', next.sidebar || next.compact);
     current = next;
@@ -199,7 +215,8 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     const before = current;
     const next = apply();
     if (before.compact !== next.compact || before.context !== next.context ||
-        before.sidebar !== next.sidebar || before.dockable !== next.dockable) onModeChange();
+        before.sidebar !== next.sidebar || before.dockable !== next.dockable ||
+        before.panel !== next.panel || before.canSplit !== next.canSplit) onModeChange();
   }
 
   function collapse(value = !prefs.collapsed) {
@@ -224,6 +241,7 @@ export function createWorkbenchLayout(root, onModeChange, onCloseOverlay) {
     get current() { return current; },
     get automatic() { return prefs.context !== 'closed'; },
     update(next) {
+      if (state.work !== next.work || state.expanded !== next.expanded) paneToggle = true;
       state = next;
       return apply();
     },

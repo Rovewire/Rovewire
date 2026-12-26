@@ -195,7 +195,7 @@ export function attachmentPolicy(manifest) {
   return { images, files, fileBytes: Math.min(transferBytes, FILE_BYTES) };
 }
 
-function size(bytes) {
+export function size(bytes) {
   if (bytes >= MIB) return `${+(bytes / MIB).toFixed(1)} MiB`;
   if (bytes >= 1024) return `${+(bytes / 1024).toFixed(1)} KiB`;
   return `${bytes} B`;
