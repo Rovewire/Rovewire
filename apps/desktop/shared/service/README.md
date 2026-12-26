@@ -5,6 +5,54 @@ Use the service origin and the `X-Rovewire-Session` header from `GET /status`
 for POST requests. Keep this value private. The session key in
 `/api/sessions/{key}/` is the binding ID returned by create or bind.
 
+## Desktop pairing and access
+
+Use [the pairing steps](../../../../README.md#connect-two-desktop-workbenches)
+to connect a controller to a host. The host runs the agent. Connection
+direction does not change those roles.
+
+The local browser uses `POST /api/pairing` through the existing service
+origin, session header and event-stream client ID. Only the initiating
+client can inspect its invitation. Leaving the pairing screen closes the
+invitation. The browser never receives the device private key.
+
+- Discovery uses IPv4 multicast at `239.255.82.87:41871` with TTL 1.
+  While displaying an invitation the host answers a browse request with
+  its public identity, name, platform, port and invitation identifier.
+  Discovery provides candidates. Check the ID displayed on both computers.
+- The Gateway opens a separate Iroh QUIC endpoint on a dynamic UDP port.
+  It uses a dedicated protocol identifier and Ed25519 device identity.
+  Relays, address lookup services and port mapping are disabled. The service
+  restricts peers to on-link private or link-local addresses.
+- The endpoints exchange HMAC-SHA256 proofs over the authenticated link.
+  Each proof covers both device IDs, the invitation, a fresh request and the
+  proving role. Five incorrect proofs block that invitation. A new code
+  invalidates the previous code and pending approval. Successful pairing
+  consumes the invitation. Existing connections use the saved peer identity
+  and association independently of code rotation.
+- The host starts with no shared directories. It checks the current local
+  workspace grants and directory identity for each operation. Shared
+  sessions use the same agent permissions and execution environment as
+  local sessions. A workspace grant does not sandbox the agent. Keep
+  privileged tools and approval settings appropriate for the paired user.
+  Raw Gateway control, adapter management and local service administration
+  stay on the owning computer.
+- On startup each peer dials immediately. Following a failure or link loss
+  the five retry delays are 1, 2, 4, 8 and 16 seconds. A verified incoming
+  connection cancels the retry sequence, including during backoff. Exhaustion
+  stops outgoing attempts only. A manual disconnect pauses the connection
+  until resumed locally or the service restarts.
+- The controller stores a bounded index of display metadata in its local
+  profile. Previously opened history can remain available in memory while
+  disconnected. Access changes take effect on the host immediately and
+  prune the controller's view when received. Revocation cannot erase copies
+  already made by the peer. For a write with an uncertain outcome, use
+  the receipt lookup on the original binding before considering a retry.
+
+To exercise the paired transport in the Node tests, build `rovewire-gateway`
+and set `ROVEWIRE_GATEWAY_BIN` to the absolute executable path. The two
+service tests use isolated profiles and explicit loopback listeners.
+
 ## Session snapshot
 
 `GET /api/sessions/{key}/snapshot` refreshes the bound state. Use

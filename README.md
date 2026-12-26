@@ -43,6 +43,33 @@ not include that adapter in its catalog, place the signed `index.json` from
 the same release beside the ZIP before selecting it. Later updates require
 an explicit request.
 
+## Connect two desktop workbenches
+
+Open **Settings → Pairing and connections** (设置 → 配对与连接) on both
+computers. Use builds with desktop pairing support on the same private IPv4
+network. The network must allow multicast discovery and direct UDP traffic.
+
+1. On the computer that runs the sessions, select **显示配对信息**.
+2. On the other computer, select **连接其他电脑**. Check the device name
+   and short ID, choose **连接**, and enter the case-sensitive 16-character
+   code. Both the code and the locally generated QR symbol refresh every
+   three minutes. Desktop clients use the code. QR scanning is reserved for
+   a future mobile client.
+3. Check the requesting computer on the first screen, select the workspaces
+   to share and confirm. Only pair a computer you trust. Its user can read
+   shared files and conversations, send messages to the agent and respond to
+   prompts with the capabilities available on the first computer.
+
+Switch between **工作区** and **最近会话** in the sidebar, or filter by
+device. Offline sessions appear dimmed. Both computers reconnect on startup.
+After five retries either one can still accept its paired peer's connection.
+Use **重试** in settings to start another round. Each computer remembers one
+peer. To change partners, remove the pairing first. If the computers are
+offline, remove it on both.
+
+See [desktop pairing and access](apps/desktop/shared/service/README.md#desktop-pairing-and-access)
+for permissions, network requirements and cache behavior.
+
 ## Current status
 
 Use the [local acceptance page](scripts/local-agents/README.md) with matching [host connectors](https://github.com/Rovewire/Rovewire-Adapter). The Gateway requires `host_session_v1_r3`. Session calls use `host_exchange` with revision 3. The device file service can deliver and save a file before a conversation exists. Each session needs a separate grant to use that file.
