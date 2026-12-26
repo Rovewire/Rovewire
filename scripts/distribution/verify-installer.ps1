@@ -64,6 +64,7 @@ $start = "$Root\Start\Rovewire.lnk"
 [IO.Directory]::CreateDirectory("$Root\Logs") | Out-Null
 
 function Invoke-Setup([string]$Case, [string]$Exe, [string[]]$Options = @(), [switch]$Reject) {
+    Write-Host "Checking $Case"
     Invoke-InstallerCheck -Exe $Exe -Log "$Root\Logs\$Case.log" -Options $Options -Reject:$Reject
 }
 
@@ -168,12 +169,14 @@ function Test-ShortcutConflict {
     $hash = (Get-FileHash -LiteralPath $desktop).Hash
     Invoke-Setup conflict $Installer @("/DIR=$first") -Reject
     Assert-Result ((Get-FileHash -LiteralPath $desktop).Hash -ceq $hash) 'Overwrote an unrelated shortcut'
-    # A shortcut for a user-defined launch command is also user-owned.
-    $foreign.TargetPath = "$first\Rovewire.exe"
+    # WScript.Shell can only create targets in the active system code page.
+    # Use the default path for this custom command. Setup itself creates
+    # the Unicode shortcuts in the subsequent install and upgrade tests.
+    $foreign.TargetPath = "$default\Rovewire.exe"
     $foreign.Arguments = '--custom'
     $foreign.Save()
     $hash = (Get-FileHash -LiteralPath $desktop).Hash
-    Invoke-Setup custom-link $Installer @("/DIR=$first") -Reject
+    Invoke-Setup custom-link $Installer @("/DIR=$default") -Reject
     Assert-Result ((Get-FileHash -LiteralPath $desktop).Hash -ceq $hash) 'Overwrote a custom launch command'
     [IO.File]::Delete($desktop)
     # Inno can remove same-name shortcuts of other types before writing a .lnk.
@@ -365,6 +368,9 @@ try {
     Test-DisplacedInstallation $default
     Test-Data $false
     Write-Host 'PASS - uninstall and opt-in data purge spared both moved copies and both reused directories'
+} catch {
+    Write-Warning $_.ScriptStackTrace
+    throw
 } finally {
     if (Test-Path -LiteralPath $key) {
         try { Invoke-Setup cleanup (Get-Uninstaller) }
