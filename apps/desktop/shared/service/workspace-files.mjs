@@ -122,13 +122,16 @@ async function browse(dir, input, { check, excluded }) {
   const search = input.action === 'search';
   const query = search ? input.query.trim().normalize().toLowerCase() : '';
   const limit = search ? MAX_SEARCH : MAX_LIST;
-  const deadline = performance.now() + (search ? 1500 : 3000);
+  // A WSL share can take several round trips per component. Keep every
+  // identity check but allow a small number of siblings to make progress.
+  const shared = windows && dir.full.startsWith('\\\\');
+  const deadline = performance.now() + (shared ? 4500 : search ? 1500 : 3000);
   const entries = [];
-  let visited = 0, partial = false, next;
+  let visited = 0, found = 0, partial = false, next;
   const compare = (a, b) => a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) :
     order.compare(a.path, b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
-  async function scan(current, prefix, depth) {
+  async function scan(current, prefix, depth, output, lanes) {
     // Sort candidate names first. Only check identities for the visible
     // page, and let slow volumes continue from the last inspected name.
     const candidates = [], children = [];
@@ -149,38 +152,49 @@ async function browse(dir, input, { check, excluded }) {
     const start = Number(input.cursor ?? 0);
     let offset = start;
     while (offset < candidates.length) {
-      if (entries.length === PAGE || ((search || offset > start) && performance.now() >= deadline)) {
+      if (found === PAGE || ((search || offset > start) && performance.now() >= deadline)) {
         if (search) partial = true;
         else next = String(offset);
         return;
       }
       if ((offset - start) % 32 === 0) check();
-      const batch = candidates.slice(offset, offset + Math.min(8, PAGE - entries.length));
-      const kinds = await Promise.all(batch.map(({ name }) => inspect(current, name)));
+      const batch = candidates.slice(offset, offset + Math.min(8, PAGE - found));
+      const kinds = await Promise.all(batch.map(row => row.match ? inspect(current, row.name) : row.kind));
       offset += batch.length;
       for (const [i, kind] of kinds.entries()) {
         const row = batch[i];
         if (kind !== row.kind) continue;
-        if (row.match) entries.push({ path: row.path, kind });
+        if (row.match) {
+          if (found === PAGE) { partial = true; return; }
+          output.push({ path: row.path, kind });
+          found++;
+        }
         if (search && kind === 'directory') children.push(row);
       }
     }
-    for (const child of children) {
-      if (depth >= 10 || entries.length === PAGE || visited >= limit || performance.now() >= deadline) {
+    for (let i = 0; i < children.length; i += lanes) {
+      if (depth >= 10 || found === PAGE || visited >= limit || performance.now() >= deadline) {
         partial = true;
         break;
       }
-      const saved = entries.length;
-      try {
-        await withHandle(current, child.name, true, childDir => scan(childDir, child.path, depth + 1));
-      } catch (error) {
-        if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-        entries.length = saved;
-        partial = true;
+      check();
+      const batch = children.slice(i, i + lanes);
+      // Split a fixed budget, never multiplying the number of readers at
+      // deeper levels. Hold the parent handle until every child is finished.
+      const results = await Promise.allSettled(batch.map(async child => {
+        const rows = [];
+        await withHandle(current, child.name, true, childDir =>
+          scan(childDir, child.path, depth + 1, rows, Math.floor(lanes / batch.length)));
+        return rows;
+      }));
+      for (const result of results) {
+        if (result.status === 'fulfilled') output.push(...result.value);
+        else if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(result.reason?.code)) partial = true;
+        else throw result.reason;
       }
     }
   }
-  await scan(dir, input.path ?? '', 0);
+  await scan(dir, input.path ?? '', 0, entries, shared ? 4 : 1);
   if (search) entries.sort(compare);
   return { entries, ...(next && { next }), ...(partial && { partial: true }) };
 }
