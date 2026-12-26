@@ -101,6 +101,44 @@ test('a WSL file ID stays bound to its distribution and exact workspace path', a
   await assert.rejects(f.request(), denied);
 });
 
+test('reading a WSL share may change a legacy timestamp without changing the live grant', async () => {
+  const root = '\\\\wsl.localhost\\Ubuntu\\home\\Example';
+  const identity = (stamp, id = '202', device = '0') => JSON.stringify(['ubuntu', device, id, stamp]);
+  let opened = { dev: 0n, ino: 202n, birthtimeNs: 120n };
+  const f = fixture({ managed: true, root, read: ({ verify }) => {
+    verify(opened);
+    f.actual.identity = identity('130');
+    return { entries: [] };
+  } });
+  const pin = f.manager.directories[0];
+  pin.identity = f.actual.identity = identity('110');
+  f.manager.applied.set('a', [{ ...pin }]);
+  assert.deepEqual(await f.request(), { entries: [] });
+  assert.deepEqual(await f.request(), { entries: [] });
+  assert.equal(pin.identity, identity('110'));
+  for (const changed of [identity('130', '203'), identity('130', '202', '1'), identity('broken')]) {
+    f.actual.identity = changed;
+    await assert.rejects(f.request(), denied);
+  }
+  f.actual.identity = identity('130');
+  f.actual.path = root.toLowerCase();
+  await assert.rejects(f.request(), denied);
+  f.actual.path = root;
+  opened = { ...opened, ino: 203n };
+  await assert.rejects(f.request(), denied);
+  opened = { ...opened, ino: 202n };
+  f.manager.applied.get('a')[0].identity = identity('130');
+  await assert.rejects(f.request(), denied);
+});
+
+test('an ordinary local directory still requires an exact timestamp, even on device zero', async () => {
+  const f = fixture({ managed: true });
+  f.manager.directories[0].identity = JSON.stringify(['', '0', '202', '110']);
+  f.actual.identity = JSON.stringify(['', '0', '202', '130']);
+  await assert.rejects(f.request(), denied);
+  assert.equal(f.calls.length, 0);
+});
+
 test('unapplied, offline and revoking workspace grants never enable the browser', async () => {
   for (const change of [
     f => f.manager.applied.clear(), f => f.manager.directories[0].offline = true,
@@ -122,6 +160,7 @@ test('the service withholds an in-flight result after disconnect, replacement or
     f => f.session.target.binding_id = 'other', f => f.session.state = null, f => f.session.mode = 'closed',
     f => f.manager.directories = [], f => f.manager.applied.clear(),
     f => f.actual.identity = 'replaced', f => f.state.a.status = 'offline',
+    f => f.manager.directories[0].identity = f.actual.identity = 'refreshed',
   ]) {
     const gate = Promise.withResolvers();
     const f = fixture({ managed: true, read: () => gate.promise });

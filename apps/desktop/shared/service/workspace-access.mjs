@@ -4,17 +4,33 @@ import { readWorkspaceFiles } from './workspace-files.mjs';
 
 const denied = () => Object.assign(Error('Workspace unavailable'), { code: 'grant_denied' });
 
-// directory() checks the complete grant before and after each read. Also
-// match the handle we actually opened to that pin before accessing children.
-// A WSL pin may use the case-sensitive Linux path instead of a birth time
-// synthesized by Windows. Neither form may change the volume or file ID.
-function matchesOpenedRoot({ path, identity }, stat) {
-  const wsl = path.match(/^\\\\wsl\.localhost\\([^\\]+)\\/i);
+const wslShare = /^\\\\wsl\.localhost\\([^\\]+)\\(.+)$/i;
+const linuxPath = share => '/' + share[2].replaceAll('\\', '/');
+
+// Windows can change a WSL folder's synthetic birth time on first listing.
+// For legacy zero-device WSL records only, compare the same case-sensitive
+// path as newer pins. The live and applied grants must still match exactly.
+function readIdentity({ path, identity }) {
+  const share = path.match(wslShare);
+  if (!share) return identity;
+  let fields;
+  try { fields = JSON.parse(identity); } catch { return identity; }
+  if (!Array.isArray(fields) || fields.length !== 4) return identity;
+  const [volume, device, id, stamp] = fields;
+  if (volume !== share[1].toLowerCase() || device !== '0' ||
+      typeof id !== 'string' || !/^-?[1-9]\d*$/.test(id) ||
+      typeof stamp !== 'string' || !/^(?:0|-?[1-9]\d*)$/.test(stamp)) return identity;
+  return JSON.stringify([volume, device, id, linuxPath(share)]);
+}
+
+// Match the handle we actually opened before accessing any child.
+function matchesOpenedRoot(path, identity, stat) {
+  const wsl = path.match(wslShare);
   const volume = wsl?.[1].toLowerCase() ?? '';
   const matches = stamp => identity === JSON.stringify([volume, String(stat.dev), String(stat.ino), stamp]);
   if (!stat.ino || stat.dev == null) return false;
   if (matches(String(stat.birthtimeNs))) return true;
-  return wsl && matches('/' + path.slice(wsl[0].length).replaceAll('\\', '/'));
+  return wsl && matches(linuxPath(wsl));
 }
 
 // Only the local service resolves a binding into a root. No path supplied by
@@ -75,12 +91,15 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
         session.hostRef !== hostRef || session.workspaceId !== workspaceId) throw denied();
     const pin = grant(session);
     if (!pin) throw denied();
+    const { path: root, identity } = pin;
+    const expected = readIdentity(pin);
     const verify = openedRoot => {
       if (signal.aborted && signal.reason?.name === 'TimeoutError') {
         throw Object.assign(Error('Read timed out'), { code: 'timeout' });
       }
       signal.throwIfAborted();
-      if (openedRoot && !matchesOpenedRoot(pin, openedRoot)) throw denied();
+      if (pin.path !== root || pin.identity !== identity ||
+          (openedRoot && !matchesOpenedRoot(root, expected, openedRoot))) throw denied();
       if (client.key !== key || client !== hub.clients.get(clientId) || session !== hub.sessions.get(key) ||
           session.target?.binding_id !== key || session.target.session_id !== sessionId || !session.state ||
           !['read', 'continue'].includes(session.mode) || session.hostRef !== hostRef || session.workspaceId !== workspaceId ||
@@ -89,14 +108,14 @@ export function createWorkspaceAccess({ hub, refs, state, mounts, managed, servi
     function checkRoot() {
       verify();
       let actual;
-      try { actual = identify(pin.path); } catch { throw denied(); }
-      if (actual.path !== pin.path || actual.identity !== pin.identity) throw denied();
+      try { actual = identify(root); } catch { throw denied(); }
+      if (actual.path !== root || readIdentity(actual) !== expected) throw denied();
     }
     if (inFlight >= 4) throw Object.assign(Error('Busy'), { code: 'backpressure' });
     checkRoot();
     inFlight++;
     try {
-      const result = await read({ root: pin.path, verify, signal, excludedRoots: [serviceRoot] }, input);
+      const result = await read({ root, verify, signal, excludedRoots: [serviceRoot] }, input);
       checkRoot();
       return result;
     } catch (error) {

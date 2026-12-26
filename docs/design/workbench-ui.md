@@ -160,7 +160,13 @@ The browser supplies no absolute path. This route has no Agent operation.
 | `preview` | Relative file `path` | `kind`, `path`, `size`, and content only for supported text or images |
 
 Recheck the client, binding, installation and directory identity during
-reads and before releasing results. Directory pages contain at most 100
+reads and before releasing results. On Windows, the first listing of a WSL
+directory can change its reported creation time. For legacy WSL records
+with a zero device number, compare the distribution, device, file ID and
+case-sensitive Linux path. This comparison only applies to filesystem
+observations. The current grant must still match the applied grant exactly.
+
+Directory pages contain at most 100
 entries. Treat `next` as opaque. If a change to the directory invalidates
 the prefix already listed, `stale_cursor` restarts that directory at the
 first page. Listing and search have traversal and time budgets. Preserve
