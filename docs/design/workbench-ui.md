@@ -72,6 +72,14 @@ an explicit retry on the same selection. Recheck the installation,
 workspace, catalog entry and mode. A new selection gets a new ID.
 Never replay creation or a fork automatically.
 
+An explicit stale snapshot response for an inactive binding triggers one
+catalog refresh. Leave the next open to the user. After this or a local
+cache eviction, match the service instance, installation, workspace and
+native session before recovering unsent text. Confirm the new binding is
+editable and check for another tab's changes before moving the text.
+Keep file grants, pending requests and earlier decisions on the original
+binding.
+
 Keep observed model, mode and permission values separate from the optional
 `pendingSettings` in a session snapshot. Only a provider and model ID together
 identify a reasoning target. When a host defers a model change, recheck the
