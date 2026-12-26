@@ -110,6 +110,7 @@ name = "rovewire-desktop-windows"
 version = "0.0.1"
 dependencies = [
  "rovewire-desktop-launcher",
+ "serde_json",
  "tempfile",
  "windows-sys",
 ]

@@ -30,7 +30,8 @@ cargo test --locked --workspace
 node --test apps/desktop/shared/service/*.test.mjs packages/ui/*.test.mjs
 ```
 
-For Windows x64 portable packaging and verification, follow [scripts/distribution/README.md](scripts/distribution/README.md).
+For the Windows x64 installer, build tools and upgrade checks, follow the [distribution guide](scripts/distribution/README.md).
+
 ## Release versioning and automated releases
 
 All Rovewire product releases use a six-part release version:
@@ -63,11 +64,11 @@ Rules:
 
 ### Automated release notes
 
-Use English Conventional Commit subjects. GitHub Actions groups the changes since the previous release and publishes the same English body with short hashes and available PR links in CHANGELOG.md and on the release page.
+Use English Conventional Commit subjects. GitHub Actions groups the changes since the previous release and includes short hashes and available PR links on the release page, along with the installer link and SHA-256 checksum.
 
 ### Desktop release workflow
 
-- Desktop release workflow: `.github/workflows/release.yml` (runs on `windows-2022` with MSVC to build the Rust launcher and Gateway and assemble the portable ZIP). Production publishing requires manual `workflow_dispatch` with `dry_run=false`; preflight runs use `dry_run=true`.
+- The [desktop release workflow](.github/workflows/release.yml) builds the launcher and Gateway with MSVC on `windows-2022`. It verifies the intermediate ZIP and uses a pinned portable Inno Setup compiler to build a per-user installer. Run `workflow_dispatch` with `dry_run=true` to validate a build. Only `dry_run=false` publishes a release.
 - The release workflow downloads and verifies the locked Node.js runtime and license pinned in `scripts/distribution/node-windows-x64.json`, verifies the Adapter integration bundle against `apps/desktop/shared/adapter-assets.lock.json`, and runs `scripts/distribution/verify-package.mjs` before publishing.
 - Adapter update public keys are embedded during packaging through `ROVEWIRE_UPDATE_PUBLIC_KEYS` (configured from `apps/desktop/shared/update-public-keys/adapter-index-public.pem`). Private signing keys never enter this repository.
-- Desktop releases use tag `v<release_version>` and title `<release_version>` (bare six-part version, no prefix). Release assets are attached flat to the release page: `Rovewire-<release_version>-windows-amd64.zip` (manifest `os: "windows"`, `arch: "amd64"`), `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md`. Releases are created as drafts, downloaded back to verify SHA-256 digests, and published only after verification passes.
+- Desktop releases use tag `v<release_version>` and title `<release_version>`. The only uploaded release asset is `Rovewire-<release_version>-windows-amd64-setup.exe`. The workflow tests upgrades and uninstallation, installs the exact production build on a fresh hosted runner and checks the draft's asset list, notes and downloaded bytes before publication.

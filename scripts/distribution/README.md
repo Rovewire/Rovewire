@@ -1,9 +1,20 @@
-# Windows x64 portable release
+# Windows x64 installer release
+
+Distribute only `Rovewire-<release_version>-windows-amd64-setup.exe`.
+The intermediate ZIP is an internal input to the installer and the launcher
+tests. Keep it, the test installers and the workflow metadata out of the
+public assets. The release body carries the download link, SHA-256 and changes.
+
+## Build locally
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
 x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
 dumpbin, and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
-build directory outside the checkout. Use a fresh output directory.
+build directory outside the checkout. Use an x64 developer shell and a fresh
+local Windows directory for each output. The build uses the portable
+[Inno Setup](https://jrsoftware.org/isinfo.php) 7.1.1 compiler. Its bootstrap
+checks the download digest and Authenticode publisher. End users need no
+compiler or separate runtime. The installer itself is currently unsigned.
 
 The Node executable is pinned to the [Windows x64 checksum](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt).
 Supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
@@ -13,9 +24,24 @@ staging is required. Cargo needs its locked dependencies available.
 ```powershell
 $env:CARGO_TARGET_DIR = 'D:\build\rust'
 $node = 'C:\Program Files\nodejs\node.exe'
-$integration = 'D:\inputs\rovewire-integration-v0.0.1.26.1224.1.zip'
-$out = 'D:\build\windows-release'
-./apps/desktop/windows/packaging/portable.ps1 -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out
+$version = (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version
+$integration = "D:\inputs\rovewire-integration-v$version.zip"
+$out = 'D:\build\payload'
+$dumpbin = (Get-Command dumpbin.exe).Source
+$env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).Path
+$packaging = './apps/desktop/windows/packaging'
+& "$packaging/compiler.ps1" -OutDir D:\build\compiler
+& "$packaging/portable.ps1" -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out -Dumpbin $dumpbin
+$zip = "$out\Rovewire-0.0.1-windows-x64.zip"
+$build = @{
+    PortableZip = $zip
+    Integration = $integration
+    ReleaseVersion = $version
+    Commit = (git rev-parse HEAD)
+    Dumpbin = $dumpbin
+    CompilerDir = 'D:\build\compiler'
+}
+& "$packaging/installer.ps1" @build -OutDir D:\build\release
 ```
 
 The packager statically links the CRT, stages the release and verifies the
@@ -23,17 +49,48 @@ actual ZIP before writing SHA256SUMS. The manifest covers every other file.
 SHA256SUMS covers the entire archive including the manifest. Preserve the
 trusted checksum separately. These digests do not authenticate the publisher.
 
-Use -DevelopmentOverride only for local work. It permits a dirty checkout,
-retains all input pins and records development_override=true. The default
-verifier rejects that flag. To verify again on the build revision in an
-x64 developer shell, run
+The installer build rechecks the exact archive, paired release, launcher
+version and trusted update key. It embeds the digest of the verified file
+inventory. Uninstall checks this digest and each file before removal so an
+edited file or a repurposed folder is left alone.
+
+Use `-DevelopmentOverride` only for local work. Pass it
+to both build scripts, omit the production build and use the isolated
+`-TestRoot` below. The default verifier rejects development builds.
+
+## Installer acceptance
+
+Use a new test root for each run. These installers have a separate identity,
+shortcuts, user data and uninstall registration. The two synthetic earlier
+versions share the verified payload. They exercise consecutive upgrades and
+numeric version ordering across a single-digit to double-digit build number.
 
 ```powershell
-$zip = "$out\Rovewire-0.0.1-windows-x64.zip"
-& $node scripts/distribution/verify-package.mjs --zip $zip --integration $integration --git (git rev-parse HEAD) --dumpbin (Get-Command dumpbin.exe).Source
+$root = Join-Path $env:TEMP ('rovewire-qa-' + [guid]::NewGuid().ToString('N'))
+$qa = 'D:\build\installer-tests'
+& "$packaging/installer.ps1" @build -OutDir $qa -TestRoot $root -TestUpgradeChain
+$prior = @("$qa\Rovewire-Test-Previous-1.exe", "$qa\Rovewire-Test-Previous-2.exe")
+./scripts/distribution/verify-installer.ps1 -Installer "$qa\Rovewire-Test-Setup.exe" -Zip $zip -Root $root -PreviousInstallers $prior
 ```
 
-## Acceptance
+For migration testing, add `-LegacyZip` with the path to a verified public
+Windows ZIP from `0.0.1.26.1224.1` or `0.0.1.26.1225.1`. The installer checks
+the original manifest and files before adopting an extracted folder.
+Subsequent releases keep the same per-user AppId and record the folder,
+six-part version and manifest digest. New releases show an upgrade screen,
+the same version offers repair, and an older version cannot replace a newer
+one. Keep the file inventory readable across releases. Test migration before
+changing the manifest layout.
+
+The checks exercise the English and Chinese upgrade screens, failed
+replacement and rollback, repair, moving the program, shortcut ownership,
+reused directories and both data choices. The production build
+always keeps data on silent uninstall. Only a separate test build can inject
+an interrupted copy or request silent data removal. The workflow also installs
+and removes the exact distribution EXE on a clean GitHub-hosted Windows runner
+using `verify-release-install.ps1`. This last check uses real per-user folders.
+
+## Launcher acceptance
 
 Use a non-elevated Windows x64 test account with Edge, no running Rovewire
 instance, empty settings and adapter registry, and free TCP 17860 and UDP
@@ -73,8 +130,8 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
 - `dry_run` (boolean, default `true`): when `true`, the workflow builds,
-  verifies, generates English notes and manifest files, and uploads a single
-  workflow artifact named `rovewire-portable-dry-run-<release_version>`. It
+  verifies, generates English notes and a local manifest, and uploads just
+  `Rovewire-<release_version>-windows-amd64-setup.exe` as a direct artifact. It
   creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
   only for a real production release.
 
@@ -97,18 +154,14 @@ save. Configure the reviewers before running with `dry_run=false`.
   standalone development use.
 - Desktop release tags use `v<release_version>` and release titles use the bare
   six-part `<release_version>` (for example `0.0.1.26.1224.1`, with no `v` or
-  `Rovewire` prefix). The release page body uses the English changelog. The portable archive is staged and attached as
-  `Rovewire-<release_version>-windows-amd64.zip` (`portable.ps1` itself still
-  produces the intermediate `Rovewire-0.0.1-windows-x64.zip`).
-- In `release-manifest.json`, top-level `release_version` and
-  `adapter_version` are both the same six-part version (for example
-  `0.0.1.26.1224.1`). The `desktop-portable` package entry has `name` equal to
-  `Rovewire-<release_version>-windows-amd64.zip`, `os: "windows"`,
-  `arch: "amd64"`, and records `bundled_adapters` (the six-part bundled
-  version of each of the five agents).
-- Release assets are attached flat to the release page: the renamed portable
-  zip, `release-manifest.json`, `SHA256SUMS.txt`, and `CHANGELOG.md`. Draft releases are downloaded back and checked against
-  `release-manifest.json` before the release is switched from draft to public.
+  `Rovewire` prefix). Never reuse a published tag for the installer transition.
+- The local `release-manifest.json` has matching `release_version` and
+  `adapter_version` fields and one `desktop-installer` entry for Windows amd64.
+  The entry records the installer name, URL, byte size and SHA-256.
+- Before publishing, the workflow checks that the draft has exactly the
+  expected asset and release notes, downloads the installer again and checks
+  its size and digest against the local manifest. GitHub's automatically
+  generated source archives are separate from uploaded release assets.
 
 ### Runtime pin and trusted update key
 
@@ -122,8 +175,8 @@ save. Configure the reviewers before running with `dry_run=false`.
   `apps/desktop/shared/update-public-keys/adapter-index-public.pem`. The
   workflow sets `ROVEWIRE_UPDATE_PUBLIC_KEYS` to a JSON array containing that
   file's absolute path before invoking `portable.ps1`, and keeps the same
-  variable set when re-running `verify-package.mjs --zip` on the renamed zip.
-- After packaging, `verify-portable-trusted-keys.mjs` reads the final zip's
+  variable set for the installer build and its payload checks.
+- Before compilation, `verify-portable-trusted-keys.mjs` reads the payload's
   `service/adapter-updates.mjs` directly and asserts that `const trusted = [`
   is populated (never `const trusted = [];`) with the formal public key.
 
@@ -192,4 +245,5 @@ Adapter version pairings:
 4. **Publish the desktop release.** Start **Release desktop** again with
    `dry_run=false`. Approve the `release` environment prompt if reviewers are
    configured. The workflow creates a draft `v<release_version>` release,
-   downloads its assets back to verify hashes, and only then makes it public.
+   checks its asset list, release body and downloaded installer, and only then
+   makes it public.

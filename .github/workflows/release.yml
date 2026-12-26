@@ -8,7 +8,7 @@ on:
         type: string
         default: ''
       dry_run:
-        description: 'Build, verify, and upload a workflow artifact without creating or publishing a GitHub Release.'
+        description: 'Build, verify, and upload the single Windows installer as a workflow artifact without creating a GitHub Release.'
         type: boolean
         default: true
 
@@ -25,8 +25,6 @@ jobs:
     timeout-minutes: 120
     environment: release
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - name: Checkout repository
@@ -52,6 +50,7 @@ jobs:
         id: version
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
@@ -84,6 +83,7 @@ jobs:
         id: pairing
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
@@ -121,6 +121,18 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
         run: cargo test -p rovewire-desktop-launcher --locked
+
+      - name: Test the Windows shell and real Node child process
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/windows-test-target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path apps/desktop/windows/Cargo.toml --locked
+          if ($LASTEXITCODE) { throw 'Windows shell tests failed' }
+          $env:ROVEWIRE_TEST_NODE = (Get-Command node.exe).Source
+          cargo test --manifest-path apps/desktop/windows/Cargo.toml --locked real_node_auth_wake_and_job_cleanup -- --ignored
+          if ($LASTEXITCODE) { throw 'Windows shell Node lifecycle test failed' }
 
       - name: Build Gateway for service tests
         shell: pwsh
@@ -173,7 +185,7 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "node_dir=$nodeDir"
 
-      - name: Build and verify Windows portable archive
+      - name: Build and verify the intermediate Windows payload
         id: package
         shell: pwsh
         env:
@@ -195,12 +207,12 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"
 
-      - name: Re-verify archive, trusted key, notes, and release manifest
-        id: assets
+      - name: Build and exercise the Windows installer
+        id: installer
         shell: pwsh
         env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          PAIRED_ADAPTER_VERSION: ${{ steps.pairing.outputs.paired_adapter_version }}
           HEAD_SHA: ${{ steps.version.outputs.commit }}
           PORTABLE_ZIP: ${{ steps.package.outputs.portable_zip }}
           DUMPBIN: ${{ steps.package.outputs.dumpbin }}
@@ -210,67 +222,105 @@ jobs:
           $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
           if ((node -v) -ne ('v' + $pin.version)) { throw "Expected setup-node Node v$($pin.version) on PATH" }
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
-          # -AsArray wraps the scalar once; wrapping $pubPath in @() first would produce a nested array.
           $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
-          $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
-          New-Item -ItemType Directory -Path $assetsDir | Out-Null
-          $zipName = "Rovewire-$env:RELEASE_VERSION-windows-amd64.zip"
-          $destZip = Join-Path $assetsDir $zipName
-          Copy-Item -LiteralPath $env:PORTABLE_ZIP -Destination $destZip
-          node scripts/distribution/verify-package.mjs --zip $destZip --integration $env:INTEGRATION_ZIP --git $env:HEAD_SHA --dumpbin $env:DUMPBIN
-          if ($LASTEXITCODE) { throw 'Post-rename package verification failed' }
-          node scripts/distribution/verify-portable-trusted-keys.mjs --zip $destZip --public-key $pubPath
-          if ($LASTEXITCODE) { throw 'Trusted public key assertion failed' }
-          node scripts/generate-release-notes.mjs --release-version $env:RELEASE_VERSION --out-dir $assetsDir
-          if ($LASTEXITCODE) { throw 'Release notes generation failed' }
-          node scripts/distribution/build-release-manifest.mjs --assets-dir $assetsDir --portable-zip $destZip --release-version $env:RELEASE_VERSION --adapter-version $env:PAIRED_ADAPTER_VERSION --commit $env:HEAD_SHA
-          if ($LASTEXITCODE) { throw 'Release manifest generation or local verification failed' }
-          foreach ($name in @($zipName, 'release-manifest.json', 'SHA256SUMS.txt', 'CHANGELOG.md', 'release-notes.md')) {
-            if (!(Test-Path -LiteralPath (Join-Path $assetsDir $name))) { throw "Missing release asset $name" }
-          }
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
 
-      - name: Upload dry-run workflow artifact
+          $compilerDir = Join-Path $env:RUNNER_TEMP ('installer-compiler-' + [guid]::NewGuid())
+          pwsh apps/desktop/windows/packaging/compiler.ps1 -OutDir $compilerDir
+          if ($LASTEXITCODE) { throw 'Installer compiler verification failed' }
+          $build = @(
+            'apps/desktop/windows/packaging/installer.ps1',
+            '-PortableZip', $env:PORTABLE_ZIP, '-ReleaseVersion', $env:RELEASE_VERSION,
+            '-Integration', $env:INTEGRATION_ZIP, '-Commit', $env:HEAD_SHA,
+            '-Dumpbin', $env:DUMPBIN, '-CompilerDir', $compilerDir
+          )
+          $qaDir = Join-Path $env:RUNNER_TEMP ('installer-test-' + [guid]::NewGuid())
+          $qaRoot = Join-Path $env:RUNNER_TEMP ('rovewire-qa-' + [guid]::NewGuid().ToString('N'))
+          pwsh @build -OutDir $qaDir -TestRoot $qaRoot -TestUpgradeChain
+          if ($LASTEXITCODE) { throw 'Isolated installer build failed' }
+          $previousInstallers = @(
+            (Join-Path $qaDir 'Rovewire-Test-Previous-1.exe'),
+            (Join-Path $qaDir 'Rovewire-Test-Previous-2.exe')
+          )
+          & ./scripts/distribution/verify-installer.ps1 -Installer (Join-Path $qaDir 'Rovewire-Test-Setup.exe') -Zip $env:PORTABLE_ZIP -Root $qaRoot -PreviousInstallers $previousInstallers
+
+          $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
+          pwsh @build -OutDir $assetsDir
+          if ($LASTEXITCODE) { throw 'Windows installer build failed' }
+          & ./scripts/distribution/verify-release-install.ps1 -Installer (Join-Path $assetsDir "Rovewire-$env:RELEASE_VERSION-windows-amd64-setup.exe") -Zip $env:PORTABLE_ZIP -ReleaseVersion $env:RELEASE_VERSION
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
+
+      - name: Verify the single installer and prepare release notes
+        id: assets
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          PAIRED_ADAPTER_VERSION: ${{ steps.pairing.outputs.paired_adapter_version }}
+          HEAD_SHA: ${{ steps.version.outputs.commit }}
+          ASSETS_DIR: ${{ steps.installer.outputs.assets_dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metadataDir = Join-Path $env:RUNNER_TEMP ('release-metadata-' + [guid]::NewGuid())
+          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --assets-dir $env:ASSETS_DIR --release-version $env:RELEASE_VERSION --adapter-version $env:PAIRED_ADAPTER_VERSION --commit $env:HEAD_SHA --repository $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Release manifest generation failed' }
+          node scripts/generate-release-notes.mjs --metadata-dir $metadataDir
+          if ($LASTEXITCODE) { throw 'Release notes generation failed' }
+          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --verify-dir $env:ASSETS_DIR
+          if ($LASTEXITCODE) { throw 'Release installer verification failed' }
+          $entry = (Get-Content -LiteralPath (Join-Path $metadataDir 'release-manifest.json') -Raw | ConvertFrom-Json).packages[0]
+          $installerPath = Join-Path $env:ASSETS_DIR $entry.name
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_path=$installerPath"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "metadata_dir=$metadataDir"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('### ' + $entry.name + "`n`n" + 'SHA-256 `' + $entry.sha256 + '`')
+
+      - name: Upload the dry-run installer
         if: steps.version.outputs.dry_run == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: rovewire-portable-dry-run-${{ steps.version.outputs.release_version }}
-          path: ${{ steps.assets.outputs.assets_dir }}
+          path: ${{ steps.assets.outputs.installer_path }}
+          archive: false
           if-no-files-found: error
 
       - name: Create draft GitHub Release
         if: steps.version.outputs.dry_run == 'false'
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
           COMMIT: ${{ steps.version.outputs.commit }}
-          ASSETS_DIR: ${{ steps.assets.outputs.assets_dir }}
-          ZIP_NAME: ${{ steps.assets.outputs.zip_name }}
+          INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
+          METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
-          gh release create $tag --draft --target $env:COMMIT --title "$env:RELEASE_VERSION" --notes-file (Join-Path $env:ASSETS_DIR 'release-notes.md') (Join-Path $env:ASSETS_DIR $env:ZIP_NAME) (Join-Path $env:ASSETS_DIR 'release-manifest.json') (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') (Join-Path $env:ASSETS_DIR 'CHANGELOG.md')
+          gh release create $tag --draft --target $env:COMMIT --title $env:RELEASE_VERSION --notes-file (Join-Path $env:METADATA_DIR 'release-notes.md') $env:INSTALLER_PATH
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
-      - name: Download back draft assets and verify hashes
+      - name: Download and verify draft installer, asset list and notes
         if: steps.version.outputs.dry_run == 'false'
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          ASSETS_DIR: ${{ steps.assets.outputs.assets_dir }}
+          INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
+          METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $tag = "v$env:RELEASE_VERSION"
           $verifyDir = Join-Path $env:RUNNER_TEMP ('draft-verify-' + [guid]::NewGuid())
-          gh release download "v$env:RELEASE_VERSION" --dir $verifyDir
-          if ($LASTEXITCODE) { throw 'Draft release asset download failed' }
-          node scripts/distribution/build-release-manifest.mjs --assets-dir $env:ASSETS_DIR --verify-dir $verifyDir
-          if ($LASTEXITCODE) { throw 'Downloaded draft assets failed manifest hash verification' }
+          gh release download $tag --pattern ([IO.Path]::GetFileName($env:INSTALLER_PATH)) --dir $verifyDir
+          if ($LASTEXITCODE) { throw 'Draft installer download failed' }
+          $draft = Join-Path $env:METADATA_DIR 'draft.json'
+          gh release view $tag --json 'isDraft,tagName,assets,body' > $draft
+          if ($LASTEXITCODE) { throw 'Draft release lookup failed' }
+          node scripts/distribution/build-release-manifest.mjs --metadata-dir $env:METADATA_DIR --verify-dir $verifyDir --draft $draft
+          if ($LASTEXITCODE) { throw 'Draft release verification failed' }
 
       - name: Publish verified release
         if: steps.version.outputs.dry_run == 'false'
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
           $ErrorActionPreference = 'Stop'

@@ -1,160 +1,108 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { SIX_PART_VERSION } from './verify-adapter-pairing.mjs';
 
-export const AGENT_IDS = ['codex', 'claude-code', 'antigravity', 'dsh', 'pi'];
-const sha256Hex = data => createHash('sha256').update(data).digest('hex');
+const releaseUrl = (repository, tag, name) => `https://github.com/${repository}/releases/download/${tag}/${name}`;
 
-export function packageEntry({ filePath, name, kind, agentId = null, os = 'windows', arch = 'amd64', version, releaseTag, url, extra }) {
-  const data = readFileSync(filePath);
-  const entry = {
-    name: name || basename(filePath),
-    kind,
-    agent_id: agentId,
-    os,
-    arch,
-    version,
-    size_bytes: data.length,
-    sha256: sha256Hex(data),
-    release_tag: releaseTag,
-    url,
-  };
-  if (extra && typeof extra === 'object') Object.assign(entry, extra);
-  return entry;
+function installerName(version) {
+  assert.match(version, SIX_PART_VERSION, 'Expected a six-part release version');
+  return `Rovewire-${version}-windows-amd64-setup.exe`;
 }
 
-export function buildReleaseManifest({ repository = 'Rovewire/Rovewire', releaseVersion, adapterVersion, commit, createdAt = new Date().toISOString(), packages }) {
+function inspectInstaller(dir, name) {
+  const files = readdirSync(dir, { withFileTypes: true });
+  assert(files.length === 1 && files[0].isFile() && files[0].name === name,
+    `Expected exactly one release file: ${name}`);
+  const data = readFileSync(join(dir, name));
+  const pe = data.length < 64 ? 0 : data.readUInt32LE(0x3c);
+  assert(data.toString('latin1', 0, 2) === 'MZ' && pe >= 64 && pe + 24 <= data.length &&
+    data.readUInt32LE(pe) === 0x4550, 'Expected a Windows PE installer');
+  return { size_bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') };
+}
+
+export function buildReleaseManifest({
+  assetsDir, releaseVersion, adapterVersion, commit, repository = 'Rovewire/Rovewire',
+}) {
+  const name = installerName(releaseVersion);
+  assert.equal(adapterVersion, releaseVersion, 'Desktop and Adapter versions must match');
+  assert.match(commit, /^[a-f0-9]{40}$/);
+  const tag = 'v' + releaseVersion;
   return {
     schema_version: 1,
     repository,
     release_version: releaseVersion,
     adapter_version: adapterVersion,
     commit,
-    created_at: createdAt,
-    packages,
+    created_at: new Date().toISOString(),
+    packages: [{
+      name, kind: 'desktop-installer', agent_id: null, os: 'windows', arch: 'amd64',
+      version: releaseVersion, release_tag: tag, url: releaseUrl(repository, tag, name),
+      ...inspectInstaller(assetsDir, name),
+    }],
   };
 }
 
-function sumLine(item) {
-  if (typeof item === 'string') {
-    const data = readFileSync(item);
-    return sha256Hex(data) + '  ' + basename(item) + '\n';
-  }
-  const name = item.name || basename(item.filePath);
-  if (name === 'SHA256SUMS.txt') return '';
-  const sha = item.sha256 || sha256Hex(readFileSync(item.filePath));
-  return sha + '  ' + name + '\n';
-}
-
-export function writeSha256Sums(entriesOrFiles, outPath) {
-  const lines = (entriesOrFiles || []).map(item => {
-    if (typeof item === 'object' && (item.name || item.filePath) && (item.name || basename(item.filePath)) === 'SHA256SUMS.txt') return '';
-    return sumLine(item);
-  }).filter(Boolean);
-  writeFileSync(outPath, lines.join(''));
-  return outPath;
+// Only the local workflow manifest is trusted. The public release has no sidecars.
+export function installerEntry(manifest) {
+  assert.equal(manifest.adapter_version, manifest.release_version);
+  assert.equal(manifest.packages.length, 1, 'Expected one installer in the manifest');
+  const [entry] = manifest.packages;
+  assert.equal(entry.kind, 'desktop-installer');
+  assert.equal(entry.version, manifest.release_version);
+  assert.equal(entry.name, installerName(manifest.release_version));
+  assert.equal(entry.release_tag, 'v' + manifest.release_version);
+  assert.equal(entry.url, releaseUrl(manifest.repository, entry.release_tag, entry.name));
+  assert.match(entry.sha256, /^[a-f0-9]{64}$/);
+  return entry;
 }
 
 export function verifyLocalAssets(manifest, dir) {
-  let verified = 0;
-  for (const entry of manifest.packages || []) {
-    if (entry.name === 'release-manifest.json') continue;
-    const file = join(dir, entry.name);
-    if (!existsSync(file)) throw new Error('Missing release asset: ' + entry.name);
-    const data = readFileSync(file);
-    if (data.length !== entry.size_bytes) throw new Error('Size mismatch for ' + entry.name);
-    if (sha256Hex(data) !== entry.sha256) throw new Error('SHA-256 mismatch for ' + entry.name);
-    verified++;
-  }
-  return { ok: true, verified };
+  const entry = installerEntry(manifest);
+  const actual = inspectInstaller(dir, entry.name);
+  assert.equal(actual.size_bytes, entry.size_bytes, 'Installer size mismatch');
+  assert.equal(actual.sha256, entry.sha256, 'Installer SHA-256 mismatch');
+  return { ok: true, verified: 1 };
 }
 
-function bundledFromCatalog(catalog) {
-  const result = {};
-  for (const id of AGENT_IDS) {
-    const url = catalog.adapters && catalog.adapters[id] && catalog.adapters[id].artifacts && catalog.adapters[id].artifacts[0] && catalog.adapters[id].artifacts[0].url;
-    const m = url && url.match(/-v([^/]+)\.zip$/);
-    result[id] = (m ? m[1] : '') || catalog.catalog_version;
-  }
-  return result;
-}
-
-export function prepareReleaseAssets({
-  assetsDir,
-  portableZipPath,
-  releaseVersion,
-  adapterVersion,
-  bundledAdapters,
-  catalogPath,
-  commit,
-  repository = 'Rovewire/Rovewire',
-  releaseTag = 'v' + releaseVersion,
-  createdAt,
-}) {
-  mkdirSync(assetsDir, { recursive: true });
-  const zipName = 'Rovewire-' + releaseVersion + '-windows-amd64.zip';
-  const destZip = join(assetsDir, zipName);
-  if (resolve(portableZipPath) !== resolve(destZip)) copyFileSync(portableZipPath, destZip);
-  if (!bundledAdapters && catalogPath) bundledAdapters = bundledFromCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')));
-  const releaseUrl = name => 'https://github.com/' + repository + '/releases/download/' + releaseTag + '/' + name;
-  const portable = packageEntry({
-    filePath: destZip, name: zipName, kind: 'desktop-portable', os: 'windows', arch: 'amd64', version: releaseVersion,
-    releaseTag, url: releaseUrl(zipName), extra: bundledAdapters ? { bundled_adapters: bundledAdapters } : {},
-  });
-  const name = 'CHANGELOG.md';
-  const changelog = packageEntry({
-    filePath: join(assetsDir, name), name, kind: 'changelog', version: releaseVersion,
-    releaseTag, url: releaseUrl(name),
-  });
-  const payload = [portable, changelog];
-  const sumsPath = join(assetsDir, 'SHA256SUMS.txt');
-  writeSha256Sums(payload, sumsPath);
-  const sumsEntry = packageEntry({
-    filePath: sumsPath, name: 'SHA256SUMS.txt', kind: 'checksums', version: releaseVersion,
-    releaseTag, url: releaseUrl('SHA256SUMS.txt'),
-  });
-  const packages = [portable, sumsEntry, changelog];
-  const manifest = buildReleaseManifest({ repository, releaseVersion, adapterVersion, commit, createdAt, packages });
-  writeFileSync(join(assetsDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  verifyLocalAssets(manifest, assetsDir);
-  return { manifest, manifestPath: join(assetsDir, 'release-manifest.json'), sumsPath, zipName, assetsDir };
+export function verifyDraft(manifest, notes, draft) {
+  const entry = installerEntry(manifest);
+  assert.equal(draft.isDraft, true, 'Expected an unpublished draft');
+  assert.equal(draft.tagName, entry.release_tag);
+  assert.deepEqual(draft.assets.map(asset => asset.name), [entry.name], 'Unexpected draft assets');
+  assert(notes.includes(entry.url) && notes.includes(entry.sha256), 'Release notes lack the installer link or checksum');
+  const normalize = text => text.replaceAll('\r\n', '\n').trimEnd();
+  assert.equal(normalize(draft.body), normalize(notes), 'Draft release notes differ');
 }
 
 if (import.meta.main) {
+  const str = { type: 'string' };
   const { values } = parseArgs({ options: {
-    'assets-dir': { type: 'string' },
-    'portable-zip': { type: 'string' },
-    'release-version': { type: 'string' },
-    'adapter-version': { type: 'string' },
-    'commit': { type: 'string' },
-    'repository': { type: 'string' },
-    'catalog': { type: 'string' },
-    'verify-dir': { type: 'string' },
+    'metadata-dir': str, 'assets-dir': str, 'release-version': str, 'adapter-version': str,
+    commit: str, repository: str, 'verify-dir': str, draft: str,
   } });
-  const defaultCatalog = resolve(import.meta.dirname, '../../apps/desktop/shared/launcher/rules/catalog.json');
+  const dir = values['metadata-dir'];
+  if (values.draft && !values['verify-dir']) throw new Error('Provide --verify-dir with --draft');
+  if (!dir || Boolean(values['assets-dir']) === Boolean(values['verify-dir'])) {
+    throw new Error('Provide --metadata-dir and either --assets-dir or --verify-dir');
+  }
+  const manifestPath = join(dir, 'release-manifest.json');
   if (values['verify-dir']) {
-    if (!values['assets-dir']) throw new Error('Provide --assets-dir with local release-manifest.json');
-    const manifest = JSON.parse(readFileSync(join(values['assets-dir'], 'release-manifest.json'), 'utf8'));
-    const result = verifyLocalAssets(manifest, values['verify-dir']);
-    const localManifestBytes = readFileSync(join(values['assets-dir'], 'release-manifest.json'));
-    const downloadedManifest = join(values['verify-dir'], 'release-manifest.json');
-    assert.ok(readFileSync(downloadedManifest).equals(localManifestBytes), 'Downloaded release-manifest.json differs from local manifest');
-    process.stdout.write(JSON.stringify(result) + '\n');
-  } else {
-    for (const required of ['assets-dir', 'portable-zip', 'release-version', 'adapter-version', 'commit']) {
-      if (!values[required]) throw new Error('Missing --' + required);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (values.draft) {
+      verifyDraft(manifest, readFileSync(join(dir, 'release-notes.md'), 'utf8'),
+        JSON.parse(readFileSync(values.draft, 'utf8')));
     }
-    const result = prepareReleaseAssets({
-      assetsDir: values['assets-dir'],
-      portableZipPath: values['portable-zip'],
-      releaseVersion: values['release-version'],
-      adapterVersion: values['adapter-version'],
-      commit: values.commit,
-      repository: values.repository || undefined,
-      catalogPath: values.catalog || defaultCatalog,
+    console.log(JSON.stringify(verifyLocalAssets(manifest, values['verify-dir'])));
+  } else {
+    const manifest = buildReleaseManifest({
+      assetsDir: values['assets-dir'], releaseVersion: values['release-version'],
+      adapterVersion: values['adapter-version'], commit: values.commit, repository: values.repository,
     });
-    process.stdout.write(JSON.stringify({ ok: true, manifestPath: result.manifestPath, zipName: result.zipName, packages: result.manifest.packages.length }) + '\n');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+    console.log(JSON.stringify(installerEntry(manifest)));
   }
 }

@@ -1,0 +1,104 @@
+#Requires -Version 7.2
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$Zip,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9]{1,6}(\.[0-9]{1,6}){5}$')][string]$ReleaseVersion
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+# This check writes to the runner account's real Windows folders and HKCU.
+# Local and self-hosted testing must use the isolated verify-installer.ps1.
+if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -cne 'true' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or
+    $env:RUNNER_TEMP -notmatch '^[A-Za-z]:\\' -or !$env:GITHUB_WORKSPACE -or
+    $PSCommandPath -ne (Join-Path $env:GITHUB_WORKSPACE 'scripts\distribution\verify-release-install.ps1')) {
+    throw 'Production installation checks require a fresh GitHub-hosted Windows x64 runner'
+}
+. "$PSScriptRoot\installer-checks.ps1"
+
+$temp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName.TrimEnd('\')
+$setup = Get-Item -LiteralPath $Installer
+$payload = Get-Item -LiteralPath $Zip
+foreach ($file in $setup,$payload) {
+    if ($file.PSIsContainer -or !$file.FullName.StartsWith("$temp\", [StringComparison]::OrdinalIgnoreCase) -or
+        ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($file.Directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected regular release inputs in the runner temporary directory'
+    }
+}
+$info = $setup.VersionInfo
+if ($setup.Name -cne "Rovewire-$ReleaseVersion-windows-amd64-setup.exe" -or
+    @(Get-ChildItem -LiteralPath $setup.DirectoryName -Force).Count -ne 1 -or
+    $info.ProductName.TrimEnd() -cne 'Rovewire' -or $info.ProductVersion.TrimEnd() -cne $ReleaseVersion -or
+    $info.FileVersion.TrimEnd() -cne $ReleaseVersion -or $info.OriginalFilename -eq 'Rovewire.exe') {
+    throw 'Expected only the production installer for the paired release'
+}
+
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$program = Join-Path $local 'Programs\Rovewire'
+$maintenance = Join-Path $local 'Rovewire.Setup'
+$data = Join-Path $local 'Rovewire'
+$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory','DoNotVerify')) 'Rovewire.lnk'
+$start = Join-Path ([Environment]::GetFolderPath('Programs','DoNotVerify')) 'Rovewire.lnk'
+$subkey = 'Microsoft\Windows\CurrentVersion\Uninstall\Rovewire.Desktop_is1'
+$key = "HKCU:\Software\$subkey"
+$locations = @(
+    $key, "HKLM:\Software\$subkey", "HKCU:\Software\WOW6432Node\$subkey", "HKLM:\Software\WOW6432Node\$subkey",
+    $program, $start, $desktop,
+    (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory','DoNotVerify')) 'Rovewire.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('CommonPrograms','DoNotVerify')) 'Rovewire.lnk')
+)
+foreach ($path in $locations + @($data,$maintenance)) {
+    if (Test-Path -LiteralPath $path) { throw "Refusing to use an existing Rovewire location $path" }
+}
+if (Get-Process -Name Rovewire -ErrorAction SilentlyContinue) { throw 'Rovewire is already running' }
+
+# Use the exact published EXE without overriding its default folder or tasks.
+$digest = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
+Invoke-InstallerCheck -Exe $setup.FullName -Log "$temp\rovewire-release-install.log"
+$entry = Get-ItemProperty -LiteralPath $key
+$uninstaller = Join-Path $maintenance 'unins000.exe'
+if ($entry.UninstallString.Trim('"') -ne $uninstaller -or ![IO.File]::Exists($uninstaller) -or
+    ((Get-Item -LiteralPath $uninstaller).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Invalid production uninstaller registration'
+}
+$config = Join-Path $data 'config'
+$marker = Join-Path $config 'release-check.txt'
+$token = [guid]::NewGuid().ToString('N')
+try {
+    if ($entry.DisplayName -cne 'Rovewire' -or $entry.DisplayVersion -cne $ReleaseVersion -or
+        $entry.InstallLocation.TrimEnd('\') -ne $program) {
+        throw 'Wrong installed application, version or default install location'
+    }
+    $files = @(Get-VerifiedPayloadFiles -Program $program -Zip $payload.FullName -Exact)
+    foreach ($link in $desktop,$start) { Test-InstallerShortcut -Path $link -Program $program }
+    if ((Test-Path -LiteralPath $data) -or (Get-Process -Name Rovewire -ErrorAction SilentlyContinue)) {
+        throw 'Silent setup unexpectedly launched the application or created user data'
+    }
+    Write-Host "PASS - production installer, default location, registration, shortcuts and $($files.Count) payload files"
+
+    # A real settings subdirectory exercises the silent uninstall keep policy.
+    New-Item -ItemType Directory -Path $config | Out-Null
+    [IO.File]::WriteAllText($marker, $token)
+} finally {
+    Invoke-InstallerCheck -Exe $uninstaller -Log "$temp\rovewire-release-uninstall.log"
+}
+
+foreach ($path in $locations) {
+    if (Test-Path -LiteralPath $path) { throw "Uninstall left behind $path" }
+}
+if ((Test-Path -LiteralPath $maintenance) -and @(Get-ChildItem -LiteralPath $maintenance -Force).Count) {
+    throw 'Uninstall left behind maintenance files'
+}
+if ([IO.File]::ReadAllText($marker) -cne $token) { throw 'Silent uninstall lost or changed user data' }
+# Remove only the fixture we created. Nonrecursive deletion fails on unexpected contents.
+[IO.File]::Delete($marker)
+[IO.Directory]::Delete($config)
+[IO.Directory]::Delete($data)
+if ((Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash -cne $digest) {
+    throw 'Production installer changed during verification'
+}
+Write-Host 'PASS - silent uninstall kept user data and removed the application, shortcuts and registration'
