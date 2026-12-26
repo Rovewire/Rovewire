@@ -79,7 +79,11 @@ and its attachments.
 `message-recovery.js` tracks uncertain sends and host commands by their
 original request IDs. An identical prompt in history does not establish
 delivery. Keep pending commands separate from prompt echoes. Restrict
-recovery to reads and preserve newer drafts and attachments.
+recovery to reads and preserve newer drafts and attachments. For refused
+messages that would overwrite a newer draft, or sends with no conclusive
+result, retain up to three read-only originals per binding in memory.
+They survive the next send, never enter its payload and disappear on
+removal, eviction, reload or loss of the original authority.
 
 The reply area keeps question controls mounted across streaming updates.
 `interaction-options.js` includes a custom answer alongside selected IDs
@@ -130,8 +134,11 @@ over the conversation. When no provider is available the panel closes.
    Use a stable resource key and reserve `null` for a picker. From
    `create(scope, { open, invalidate })` return a view with an `element`,
    `select(resource, state)` and `destroy()`. Call `open(resource)` to reuse
-   or create a tab. Call `invalidate()` on loss of access. Keep mutable view
-   state in memory and clear it on destruction.
+   or create a tab. Call `invalidate()` on loss of access. To offer a fresh
+   read after discarding all resources, pass a user-facing explanation to
+   `invalidate(message)`. This leaves a retry action in the empty picker
+   while the provider is still available. Keep mutable view state in
+   memory and clear it on destruction.
 3. Implement `suspend()` for pending work. Abort reads while covered or
    disconnected and resume only on a current selection. Optional `back()`,
    `gesturePage()` and `focusSearch()` integrate a nested view with navigation.
@@ -154,8 +161,11 @@ The browser supplies no absolute path. This route has no Agent operation.
 
 Recheck the client, binding, installation and directory identity during
 reads and before releasing results. Directory pages contain at most 100
-entries. Listing and search have traversal and time budgets. Preserve
-partial-result notices. Files above 2 MiB return a size notice. Text is
+entries. Treat `next` as opaque. If a change to the directory invalidates
+the prefix already listed, `stale_cursor` restarts that directory at the
+first page. Listing and search have traversal and time budgets. Preserve
+partial-result notices and limit timeout feedback to the affected read.
+Files above 2 MiB return a size notice. Text is
 limited to a 128 KiB UTF-8 prefix. Only complete, bounded Markdown can use
 the formatted view. Treat HTML and SVG as text and constrain image decoding
 to supported static raster formats. Sensitive-name and content filters
