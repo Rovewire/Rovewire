@@ -202,7 +202,7 @@ test('older title requests lose to a later turn, selection or grant', async () =
     { sessionId: 'other' }, { boundKey: 'other' }, { mode: 'read' }]) {
     const next = response('不匹配');
     Object.assign(next.sessions[0], change);
-    transport.getCatalog = async () => next;
+    transport.getCatalog = async ({ host }) => host ? next : response('第二轮');
     await pages.refreshTitle();
     assert.equal(displayed(), '第二轮');
   }
@@ -224,6 +224,78 @@ test('a fast first turn during a post-bind refresh still reconciles the native n
   delayed.resolve(response('新会话'));
   await reading;
   assert.equal(displayed(), '已生成的标题');
+});
+
+test('a stale cursor rebuild cannot undo an intervening native rename on an older service', async () => {
+  const { more, pages, response, transport, displayed, store } = boundPage('初始名字');
+  const held = pending();
+  const started = pending();
+  transport.getCatalog = ({ page, limit }) => {
+    if (page) throw Error('stale_cursor');
+    if (limit === 50) return response('已手动改名');
+    started.resolve();
+    return held.result;
+  };
+  const reading = more();
+  await started.result;
+  await pages.refreshTitle();
+  assert.equal(displayed(), '已手动改名');
+  assert.equal(store.sessions.get('bound').title, '初始名字');
+  const stale = response('初始名字');
+  stale.hosts.pi.hasMore = false;
+  held.resolve(stale);
+  await reading;
+  assert.equal(displayed(), '已手动改名');
+  assert.equal(store.catalog.sessions[0].title, displayed());
+});
+
+test('a title read drops withdrawn grants even when the status stream is late', async () => {
+  for (const code of ['revoked', 'scope_changed', 'grant_denied']) {
+    const { pages, transport, store } = boundPage('不应再显示');
+    let calls = 0;
+    transport.getCatalog = ({ host }) => {
+      calls++;
+      if (host) throw Error(code);
+      assert.equal(store.catalog, null);
+      throw Error('host_unavailable');
+    };
+    await pages.refreshTitle();
+    assert.equal(calls, 2);
+    assert.equal(store.catalog, null);
+    assert.equal(store.catalogError, true);
+  }
+});
+
+test('an obsolete title denial cannot clear the new selection or its directory', async () => {
+  const { pages, transport, store } = boundPage();
+  const catalog = store.catalog;
+  const held = pending();
+  transport.getCatalog = async () => { await held.result; throw Error('grant_denied'); };
+  const reading = pages.refreshTitle();
+  store.activeKey = 'other';
+  held.resolve();
+  await reading;
+  assert.equal(store.catalog, catalog);
+});
+
+test('persistence while already idle retries a still temporary name without polling', async () => {
+  const { store, transport, observe, response, displayed } = boundPage();
+  const row = store.catalog.sessions[0];
+  row.ephemeral = true;
+  transport.getCatalog = () => store.catalog;
+  await observe({ running: false, persisted: false });
+  transport.getCatalog = () => response('稍后生成');
+  await observe({ persisted: true });
+  assert.equal(displayed(), '稍后生成');
+  assert.equal(store.catalog.sessions[0].ephemeral, undefined);
+});
+
+test('preset changes can update a title, but a replacement session cannot inherit it', async () => {
+  const { observe, displayed, store } = boundPage('原标题');
+  await observe({ permissions: { current: 'read' }, title: '新标题', viewId: 'new-history-window' });
+  assert.equal(displayed(), '新标题');
+  await observe({ title: '另一个会话', bindingId: 'other' });
+  assert.equal(store.catalog.sessions[0].title, '新标题');
 });
 
 test('the header reuses the selected row but rechecks its binding and position after changes', () => {

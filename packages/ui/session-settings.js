@@ -1,9 +1,7 @@
-import { retainsAccess, sameScope } from './session-refresh.js';
+import { retainsAccess, sameScope, sameTarget } from './session-refresh.js';
 import { featureEnabled } from './session-stream.js';
 import { gatewayReady, modelPickerState, nextTurnSettings, sameModel } from './state.js';
 
-const identity = ['key', 'host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'nativeHandle', 'mode'];
-const sameTarget = (a, b) => Boolean(a && b && identity.every(k => a[k] === b[k]));
 const stable = (a, b) => sameTarget(a, b) && sameScope(a, b) && a.head === b.head && a.scopeEffect === b.scopeEffect;
 const operation = (session, name) => session.capabilities?.operations?.[name];
 const level = session => session.thinkingLevel ?? session.model?.thinking_level ?? session.model?.reasoning_effort;

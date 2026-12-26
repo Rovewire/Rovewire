@@ -46,6 +46,9 @@ export function onlyLiveText(previous, next) {
   return Boolean(previous && previous.rows === next.rows && controls(previous) === controls(next));
 }
 
+const identity = ['key', 'host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'nativeHandle', 'mode'];
+export const sameTarget = (a, b) => Boolean(a && b && identity.every(k => a[k] === b[k]));
+
 export function sameScope(previous, next) {
   return Boolean(previous && ['key', 'host', 'hostRef', 'workspaceId', 'sessionId', 'bindingId', 'viewId', 'epoch', 'mode']
     .every(key => previous[key] === next[key]) &&
