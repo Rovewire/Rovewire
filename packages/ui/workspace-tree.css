@@ -30,6 +30,7 @@
   gap: 5px;
   padding-inline-end: 5px;
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-full);
   transition: border-color var(--dur-tier1-in) var(--ease-tier1);
 }

@@ -37,6 +37,7 @@
   padding: 0 11px;
   color: var(--text-muted);
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-md);
 }
 .settings-search:focus-within { border-color: var(--accent-bright); }
@@ -273,6 +274,7 @@
 .setting-keys kbd {
   background: var(--surface-l1);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   font-family: var(--font-sans);
   font-size: calc(var(--ui-text) - 1px);
   min-width: 26px;
@@ -284,6 +286,7 @@
 .setting-select { position: relative; display: flex; }
 .setting-select select, .setting-color {
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   background: var(--surface-l1);
   border-radius: var(--radius-full);
   min-width: 0;
@@ -355,6 +358,7 @@
   width: 18px;
   height: 18px;
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-full);
 }
 .setting-swatch input {
@@ -391,6 +395,7 @@
   min-width: 0;
   background: var(--surface-l1);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   border-radius: var(--radius-md);
 }
 .theme-mode .theme-mode-option { padding-inline: 10px; }
@@ -427,6 +432,7 @@
   min-height: calc(60px + var(--density-step));
   gap: 8px;
   border: 1px solid var(--border-l2);
+  box-shadow: var(--rim-l2);
   border-radius: var(--radius-md);
   font-size: var(--ui-heading);
   font-weight: var(--weight-label);
@@ -436,7 +442,12 @@
 .theme-palette:hover .theme-sample { transform: translateY(-1px); border-color: var(--text-muted); }
 .theme-palette:active .theme-sample { transform: scale(0.98); }
 .theme-palette:has(:checked) { color: var(--accent-bright); font-weight: var(--weight-label); }
-.theme-palette:has(:checked) .theme-sample { border-color: var(--accent-bright); outline: 1px solid var(--accent-bright); }
+.theme-palette:has(:checked) .theme-sample {
+  border-color: var(--accent-bright);
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -1px;
+  box-shadow: none;
+}
 .theme-palette:has(:focus-visible) .theme-sample { outline: 2px solid var(--accent-bright); outline-offset: 3px; }
 .settings-group.setting-palette-colors h2 {
   display: flex;

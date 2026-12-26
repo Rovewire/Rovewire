@@ -17,6 +17,7 @@
   min-height: 0;
   background: var(--composer-fill);
   border: 1px solid var(--border-l1);
+  box-shadow: var(--rim-l1);
   border-radius: var(--composer-radius);
   overflow: hidden;
 }
@@ -152,6 +153,7 @@
   outline: none;
 }
 .answer-mark input[type="radio"] { border-radius: var(--radius-full); }
+.answer-mark input:not(:checked) { box-shadow: var(--rim-l2); }
 .answer-mark input:checked { background: var(--accent); border-color: var(--accent); }
 .answer-mark svg {
   color: var(--accent-ink);
@@ -240,7 +242,7 @@ label.answer-field { display: flex; align-items: baseline; gap: 20px; cursor: te
   border-radius: var(--radius-md);
   font-weight: var(--weight-label);
 }
-.answer-sheet .btn-secondary { background: transparent; border-color: transparent; }
+.answer-sheet .btn-secondary { background: transparent; border-color: transparent; box-shadow: none; }
 .answer-sheet .btn-secondary:hover:enabled { background: var(--surface-hover); border-color: transparent; }
 .answer-sheet .btn-secondary:focus-visible { border-color: var(--accent-bright); }
 .answer-submit { min-width: 86px; }
