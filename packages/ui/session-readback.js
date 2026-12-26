@@ -11,12 +11,12 @@ const present = value => typeof value === 'string' && value.trim().length > 0;
 const kinds = session => session.summary?.kinds ?? session.pendingKinds ?? [];
 const attempt = session => session.activeAttemptId ?? session.controls?.active_attempt_id;
 
-// Generation advances even for a text delta. Use it to fence a request in
-// flight, but let the same turn reuse an already verified set of questions.
+// A single turn can replace a request without changing the summary. Track the
+// committed head, while live text deltas advance generation without a reread.
 function marker(session) {
   const turn = session.controls?.turn_id;
   const summary = session.summary;
-  return JSON.stringify([turn, attempt(session), !turn && !attempt(session) && session.head,
+  return JSON.stringify([turn, attempt(session), session.head,
     summary?.revision, summary?.count, summary?.blocking, [...kinds(session)].sort()]);
 }
 

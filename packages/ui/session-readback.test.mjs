@@ -80,6 +80,47 @@ test('missing questions are a single binding-scoped read, reused through streame
   assert.equal(f.store.drafts.s, '下一轮草稿');
 });
 
+test('a replacement approval on the same turn retires the previous decision even with an identical summary', async () => {
+  const approval = (id, revision) => ({ ...item(id), revision, kind: 'approval', available_decisions: ['allow_once'] });
+  const f = fixture({ head: 'h1', summary: { count: 1, blocking: true, kinds: ['approval'] } });
+  const old = approval('one', 'r1');
+  const next = approval('two', 'r2');
+  f.provider.details = () => ({ pending: [old] });
+  f.view.update();
+  await settled();
+  assert.equal(canRespondInteraction(f.current(), old), true);
+
+  // Another client answered the first request. No empty summary was observed.
+  f.provider.details = () => ({ pending: [next] });
+  f.replace({ head: 'h2', pending: [] });
+  assert.equal(canRespondInteraction(f.current(), old), false);
+  await settled();
+  for (let after = 1; after <= 100; after++) f.replace({ live: { after }, pending: [] });
+  assert.deepEqual(f.current().pending, [next]);
+  assert.equal(canRespondInteraction(f.current(), next), true);
+  assert.deepEqual(f.reads.map(r => r.body.op), ['interaction.read', 'interaction.read']);
+  assert.deepEqual(f.writes, []);
+});
+
+test('a late read from an earlier head cannot overwrite a new revision of the same question', async () => {
+  const f = fixture({ head: 'h1' });
+  const earlier = Promise.withResolvers();
+  f.provider.details = () => earlier.promise;
+  f.view.update();
+  const next = { ...item(), revision: 'r2' };
+  f.provider.details = () => ({ pending: [next] });
+  f.replace({ head: 'h2', pending: [] });
+  await settled();
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.deepEqual(f.current().pending, [next]);
+  earlier.resolve({ pending: [item()] });
+  await settled();
+  assert.deepEqual(f.current().pending, [next]);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.timers.size, 0);
+  assert.deepEqual(f.writes, []);
+});
+
 test('a completed cached question cannot hide the next one with the same summary', async () => {
   const f = fixture();
   f.view.update();
