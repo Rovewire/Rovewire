@@ -446,3 +446,88 @@ test('device lists and settings abbreviate real identities but commands and tool
   assert.equal(find('#setting-pairing-peer .setting-note').getAttribute('title'), other.id);
   assert.doesNotMatch(find('#settings-pairing').textContent, /[a-f0-9]{64}/);
 });
+
+test('only a host can adjust grants, including clearing the last authorization without unpairing', async t => {
+  const host = { ...peer, role: 'host', workspaces: [workspaces[1]] };
+  const { find, render, button, calls } = setup(t, { peer }, async () => ({ local, peer: host, workspaces }));
+  assert.equal(button('调整授权'), undefined);
+  render({ peer: host });
+  button('调整授权').click();
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ action: 'inspect' }]);
+  const a = find('input[value="a"]');
+  const b = find('input[value="b"]');
+  assert.equal(a.checked, false);
+  assert.equal(b.checked, true);
+  const save = button('保存授权');
+  assert.equal(save.disabled, true);
+  a.checked = true;
+  a.dispatchEvent({ type: 'change' });
+  assert.equal(save.disabled, false);
+  render({ peer: { ...host, workspaces: [{ ...workspaces[1] }] } });
+  assert.equal(find('input[value="a"]'), a);
+  assert.equal(a.checked, true);
+  assert.equal(button('解除配对').disabled, true);
+  save.click();
+  save.click();
+  await Promise.resolve();
+  assert.deepEqual(calls.at(-1), { action: 'grants', workspaces: ['a', 'b'] });
+  assert.equal(find('.pairing-choices'), null);
+  assert.equal(button('解除配对').disabled, false);
+  host.workspaces = workspaces;
+  render({ peer: { ...host } });
+  button('调整授权').click();
+  await Promise.resolve();
+  for (const input of find('#pairing-grants').querySelectorAll('input')) {
+    input.checked = false;
+    input.dispatchEvent({ type: 'change' });
+  }
+  assert.match(find('.pairing-choices').textContent, /无法访问任何目录/);
+  button('保存授权').click();
+  assert.deepEqual(calls.at(-1), { action: 'grants', workspaces: [] });
+  await Promise.resolve();
+  render({ peer: { ...host, workspaces: [] } });
+  assert.equal(find('#setting-pairing-workspaces .setting-note').textContent, '暂无授权');
+  assert.equal(find('.pairing-status').textContent, '已连接');
+  assert.equal(calls.length, 4);
+});
+
+test('closing, replacing or externally changing a host grant selection invalidates stale save controls', async t => {
+  const host = { ...peer, role: 'host' };
+  const { find, button, render, calls } = setup(t, { peer: host }, async () => ({ local, peer: host, workspaces }));
+  for (const leave of [() => button('取消调整').click(),
+    () => render({ peer: { ...host, workspaces: [] } }),
+    () => render({ peer: { ...host, id: 'another-laptop' } }),
+    () => render({ peer })]) {
+    render({ peer: host });
+    button('调整授权').click();
+    await Promise.resolve();
+    const a = find('input[value="a"]');
+    a.checked = false;
+    a.dispatchEvent({ type: 'change' });
+    const save = button('保存授权');
+    assert.equal(save.disabled, false);
+    leave();
+    assert.equal(find('.pairing-choices'), null);
+    save.click();
+  }
+  assert.deepEqual(calls.map(c => c.action), ['inspect', 'inspect', 'inspect', 'inspect']);
+});
+
+test('a delayed or mismatched grant inspection cannot edit another device', async t => {
+  const host = { ...peer, role: 'host' };
+  const delayed = Promise.withResolvers();
+  const { find, button, render, calls } = setup(t, { peer: host }, () => delayed.promise);
+  const adjust = button('调整授权');
+  adjust.click();
+  adjust.click();
+  assert.deepEqual(calls, [{ action: 'inspect' }]);
+  render({ peer: { ...host, id: 'other' } });
+  delayed.resolve({ local, peer: host, workspaces });
+  await delayed.promise;
+  assert.equal(find('.pairing-choices'), null);
+  button('调整授权').click();
+  await Promise.resolve();
+  assert.equal(find('.pairing-choices'), null);
+  assert.match(find('[role="alert"]').textContent, /重新选择/);
+});

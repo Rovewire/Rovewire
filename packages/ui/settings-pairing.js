@@ -155,7 +155,7 @@ function pairingQR(rows) {
   }, svgEl('rect', { width, height: width, fill: 'white' }), svgEl('path', { d: path.join(''), fill: 'black' }));
 }
 
-function workspaceChoices() {
+function workspaceChoices(onChange) {
   const list = el('div');
   const hint = el('span', { class: 'setting-note' });
   const element = el('fieldset', { class: 'pairing-choices' },
@@ -165,8 +165,10 @@ function workspaceChoices() {
     return [...choices.keys()].filter(id => choices.get(id).input.checked);
   }
   function explain() {
-    setText(hint, selected().length ? '对方只能访问选中的工作区。' :
-      (choices.size ? '未选择工作区。' : '暂无可用工作区。') + '对方无法访问任何目录，配对后可调整授权。');
+    const ids = selected();
+    setText(hint, ids.length ? '对方只能访问选中的工作区。' :
+      (choices.size ? '未选择工作区。' : '暂无可用工作区。') + '对方无法访问任何目录。');
+    onChange?.(ids);
   }
   function update(workspaces, granted = []) {
     const ids = new Set(workspaces.map(row => row.id));
@@ -183,6 +185,11 @@ function workspaceChoices() {
     explain();
   }
   return { element, selected, update };
+}
+
+function sameGrants(workspaces, ids) {
+  const current = new Set(workspaces.map(({ id }) => id));
+  return current.size === ids.length && ids.every(id => current.has(id));
 }
 
 const descriptions = {
@@ -211,7 +218,6 @@ export function createPairingPage(callbacks) {
     id: 'pairing', title: '配对与连接', category: '工作台', icon: () => shieldIcon(18),
     description: '每台电脑只能配对一台设备。',
   });
-  page.keywords = '局域网 电脑 设备';
   const local = el('bdi', { class: 'pairing-local' });
   page.intro.append(local);
   const notice = el('p', { class: 'setting-feedback', role: 'alert' });
@@ -240,12 +246,16 @@ export function createPairingPage(callbacks) {
   const name = device.querySelector('.setting-name');
   const details = device.querySelector('.setting-note');
   device.querySelector('.setting-copy').append(status);
-  const grants = paired.row('workspaces', '已授权工作区', '', el('span')).querySelector('.setting-note');
+  const adjust = settingsButton('调整授权', () => editor ? closeEditor() : manage('inspect'));
+  const grants = paired.row('workspaces', '已授权工作区', '', adjust).querySelector('.setting-note');
+  const grantPanel = el('div', { id: 'pairing-grants' });
+  adjust.setAttribute('aria-controls', grantPanel.id);
+  paired.group.append(grantPanel);
   const unpair = settingsButton('解除配对', confirmUnpair, 'btn-secondary is-danger-text');
   unpair.setAttribute('aria-haspopup', 'dialog');
   const note = paired.row('relationship', '配对关系', '', unpair).querySelector('.setting-note');
 
-  let peer, localId, instance, blocked, modal, timer, pending, serviceError;
+  let peer, localId, instance, blocked, modal, timer, pending, serviceError, editor;
   let active = false;
   let flow, poll, inspecting;
 
@@ -423,7 +433,10 @@ export function createPairingPage(callbacks) {
       if (flow?.ticket === ticket) fail(error);
       return;
     } finally {
-      if (inspecting === ticket) inspecting = null;
+      if (inspecting === ticket) {
+        inspecting = null;
+        if (peer) updateManagement();
+      }
     }
     if (flow?.ticket !== ticket || document.hidden) return;
     if (result?.error) return fail(result.error);
@@ -457,20 +470,56 @@ export function createPairingPage(callbacks) {
     modal = prompt;
   }
 
-  async function manage(action) {
-    if (!active || document.hidden || blocked || pending || !peer) return;
-    const request = pending = { action };
+  function updateManagement() {
+    const busy = blocked || Boolean(pending);
+    toggle.disabled = unpair.disabled = busy || Boolean(editor);
+    adjust.disabled = busy || Boolean(inspecting);
+    adjust.hidden = peer?.role !== 'host';
+    adjust.setAttribute('aria-expanded', String(Boolean(editor)));
+    setText(adjust, editor ? '取消调整' : pending?.action === 'inspect' ? '正在读取…' : '调整授权');
+  }
+
+  function closeEditor() {
+    editor = null;
+    grantPanel.replaceChildren();
+    updateManagement();
+  }
+
+  function editGrants(result) {
+    if (result?.peer?.id !== peer.id || result.peer.role !== 'host' || result.local?.id !== localId ||
+        !Array.isArray(result.workspaces)) {
+      notice.textContent = message('workspace_unavailable');
+      return;
+    }
+    const granted = result.peer.workspaces;
+    const save = settingsButton('保存授权', () => {
+      if (editor !== picker || peer.role !== 'host') return;
+      void manage('grants', picker.selected());
+    }, 'btn-primary');
+    const picker = workspaceChoices(ids => { save.disabled = sameGrants(granted, ids); });
+    picker.update(result.workspaces, granted);
+    editor = picker;
+    grantPanel.replaceChildren(picker.element, el('div', { class: 'setting-actions' }, save));
+    reveal(grantPanel, 'translateY(4px)', true);
+  }
+
+  async function manage(action, workspaces) {
+    if (!active || document.hidden || blocked || pending || !peer || modal?.dialog.open) return;
+    if ((action === 'inspect' || action === 'grants') && peer.role !== 'host') return;
+    const request = pending = action === 'grants' ? { action, workspaces } : { action };
     notice.textContent = '';
-    toggle.disabled = unpair.disabled = true;
+    closeEditor();
     try {
       const result = await callbacks.onPairing(request);
-      if (pending === request && result?.error) notice.textContent = message(result.error);
+      if (pending !== request) return;
+      if (result?.error) notice.textContent = message(result.error);
+      else if (action === 'inspect') editGrants(result);
     } catch (error) {
       if (pending === request) notice.textContent = message(error);
     } finally {
       if (pending === request) {
         pending = null;
-        toggle.disabled = unpair.disabled = false;
+        updateManagement();
       }
     }
   }
@@ -489,7 +538,7 @@ export function createPairingPage(callbacks) {
     clearTimeout(timer);
     stop(cancel);
     pending = null;
-    toggle.disabled = unpair.disabled = blocked;
+    closeEditor();
     serviceError = null;
     notice.textContent = '';
   }
@@ -505,7 +554,8 @@ export function createPairingPage(callbacks) {
 
   page.sync = store => {
     const lan = store.status?.lan;
-    page.available = Boolean(lan?.local && callbacks.onPairing);
+    page.available = Boolean(lan?.local && typeof callbacks.onPairing === 'function');
+    page.keywords = lan?.peer?.role === 'host' ? '局域网 电脑 设备 调整授权' : '局域网 电脑 设备';
     paired.group.hidden = !lan?.peer;
     setup.group.hidden = Boolean(lan?.peer);
   };
@@ -513,7 +563,11 @@ export function createPairingPage(callbacks) {
     const { lan } = store.status;
     const offline = !store.sseConnected || store.status.ready === false || callbacks.connectionView?.sessionReady === false;
     if (localId !== lan.local.id || instance !== store.status.instance || peer?.id !== lan.peer?.id ||
-        blocked !== offline) reset(!lan.peer);
+        peer?.role !== lan.peer?.role || blocked !== offline) reset(!lan.peer);
+    if (editor && !sameGrants(lan.peer.workspaces, peer.workspaces.map(row => row.id))) {
+      closeEditor();
+      notice.textContent = '授权已变更，请重新打开「调整授权」。';
+    }
     active = true;
     localId = lan.local.id;
     setText(local, '本机 · ' + lan.local.name + ' · ' + identity(lan.local));
@@ -533,7 +587,7 @@ export function createPairingPage(callbacks) {
     setText(grants, peer.workspaces.map(workspace => workspace.name).join('、') || '暂无授权');
     setText(note, descriptions[peer.state] || descriptions.disconnected);
     setText(toggle, canDisconnect() ? '断开' : peer.state === 'paused' ? '连接' : '重试');
-    toggle.disabled = unpair.disabled = blocked || Boolean(pending);
+    updateManagement();
     updateStatus();
   };
   page.hide = () => {
