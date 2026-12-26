@@ -10,6 +10,7 @@ export const SIDEBAR_GROUPS = [
 ];
 
 const groupingKey = 'rw_sidebar_grouping_v1';
+export const sidebarPositionKey = 'rw_sidebar_position_v1';
 const validGrouping = value => SIDEBAR_GROUPS.some(group => group.value === value);
 let grouping;
 
@@ -19,6 +20,14 @@ export function getSidebarGrouping() {
     grouping = validGrouping(saved) ? saved : 'workspace';
   }
   return grouping;
+}
+
+// A layout hint only. Never persist catalog cursors, session identities,
+// workspace names or grants to recover the previous viewport.
+export function sidebarCatalogDepth() {
+  const saved = loadStorageJson(sidebarPositionKey, null);
+  const position = saved?.[getSidebarGrouping()];
+  return Number.isFinite(position) && position > 0 && Number.isSafeInteger(saved.depth) ? saved.depth : 0;
 }
 
 export function setSidebarGrouping(value) {

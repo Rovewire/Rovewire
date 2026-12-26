@@ -52,6 +52,34 @@ function fixture() {
   return { recovery, store, transport, calls, timers, row, bound, session, page, status };
 }
 
+test('initial catalog recovery uses one bounded read and never multiplies a saved depth across agents', async t => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let layout;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => key === 'rw_sidebar_position_v1' ? JSON.stringify(layout) : null,
+  } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else delete globalThis.localStorage;
+  });
+  for (const [depth, workspace, multi, expected] of [
+    [150, 118.25, false, 150], [650, 524, false, 256], [150, 118.25, true, undefined],
+    [150, 0, false, undefined], ['150', 118, false, undefined], [undefined, 140, false, undefined],
+  ]) {
+    layout = { workspace, depth };
+    const { recovery, store, transport, status, page, row } = fixture();
+    if (multi) status.agents.other = { hostRef: 'second-host' };
+    store.activeKey = null;
+    store.messageCopies.set('old', [{ text: 'previous service' }]);
+    const requests = [];
+    transport.getCatalog = async options => { requests.push(options); return page([row]); };
+    await recovery.open();
+    assert.deepEqual(requests, [expected ? { limit: expected } : undefined]);
+    assert.equal(store.messageCopies.size, 0);
+    assert.equal(store.bindingReady, true);
+  }
+});
+
 test('a lost or empty bind response recovers only the matching catalog session and unsent text', async () => {
   for (const result of ['unknown', 'empty', 'network']) {
     const { recovery, store, transport, calls, timers } = fixture();

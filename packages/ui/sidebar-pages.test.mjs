@@ -219,6 +219,90 @@ test('a host page failure stays local and the unchanged token can be retried', a
   assert.equal(store.catalogPages.size, 0);
 });
 
+function pagedViewport(t, total = 600) {
+  const { root } = useFakeDom(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const saved = [];
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => key === 'rw_sidebar_position_v1' ? JSON.stringify({ workspace: 118.25 }) : null,
+    setItem(key, value) { if (key === 'rw_sidebar_position_v1') saved.push(JSON.parse(value)); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  let hide;
+  window.addEventListener = (name, fn) => { if (name === 'pagehide') hide = fn; };
+  const { store, more, calls } = fixture(['pi'], total);
+  const sidebar = createSidebarView(root, {});
+  const scroll = root.querySelector('.sidebar-scroll');
+  const list = root.querySelector('.sidebar-list');
+  const pager = scroll.querySelector('.sidebar-more-wrap');
+  scroll.clientHeight = 320;
+  // One workspace heading plus the visible sessions, followed by a pager.
+  // A layout read after removing the last pager also clamps the old offset.
+  let top = 0;
+  const clamp = value => Math.max(0, Math.min(value, list.offsetHeight + 32 * pager.children.length - scroll.clientHeight));
+  Object.defineProperty(list.style, 'height', {
+    set() { list.offsetHeight = 32 * (store.catalog.sessions.length + 1); },
+  });
+  Object.defineProperty(scroll, 'scrollTop', {
+    get() { top = clamp(top); return top; },
+    set(value) { top = clamp(value); },
+  });
+  sidebar.render(store);
+  scroll.dispatchEvent({ type: 'scroll' });
+  t.mock.timers.tick(200);
+  return { saved, scroll, hide, store, calls, render: () => sidebar.render(store),
+    next: async () => { await more(); sidebar.render(store); } };
+}
+
+test('a clamped first page keeps its pending scroll through pagination and upgrades a legacy position', async t => {
+  const { saved, scroll, hide, next, calls } = pagedViewport(t);
+  assert.equal(scroll.scrollTop, 42 * 32);
+  hide();
+  assert.deepEqual(saved, []);
+  await next();
+  assert.equal(scroll.scrollTop, 92 * 32);
+  hide();
+  assert.deepEqual(saved, []);
+  await next();
+  assert.equal(scroll.scrollTop, 118.25 * 32);
+  hide();
+  assert.deepEqual(saved, [{ workspace: 118.25, depth: 150 }]);
+  assert.deepEqual(calls.map(c => c.page), ['pi/50', 'pi/100']);
+});
+
+test('removing the last page button cannot cancel a pending restore before the new rows mount', async t => {
+  const { scroll, next } = pagedViewport(t, 140);
+  await next();
+  await next();
+  assert.equal(scroll.querySelector('.sidebar-more-btn'), null);
+  assert.equal(scroll.scrollTop, 118.25 * 32);
+});
+
+test('manual scrolling while the first page is clamped cancels any later jump', async t => {
+  const { saved, scroll, next } = pagedViewport(t);
+  scroll.scrollTop = 10.5 * 32;
+  scroll.dispatchEvent({ type: 'scroll' });
+  t.mock.timers.tick(200);
+  assert.deepEqual(saved, [{ workspace: 10.5 }]);
+  await next();
+  await next();
+  assert.equal(scroll.scrollTop, 10.5 * 32);
+});
+
+test('choosing a visible session supersedes a deferred position even without a scroll event', async t => {
+  const { store, scroll, next, render } = pagedViewport(t);
+  store.activeKey = 'chosen';
+  store.sessions.set('chosen', { ...store.catalog.sessions[46], key: 'chosen' });
+  render();
+  await next();
+  await next();
+  assert.equal(scroll.scrollTop, 42 * 32);
+});
+
 test('a search selection outside the virtual window is shown once without stealing focus or pulling later scrolls back', t => {
   const { root, doc } = useFakeDom(t);
   const { store, page } = fixture();

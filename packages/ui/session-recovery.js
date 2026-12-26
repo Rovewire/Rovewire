@@ -1,5 +1,6 @@
 import { catalogSession, gatewayReady, waitingForAgent } from './state.js';
 import { retainsAccess } from './session-refresh.js';
+import { sidebarCatalogDepth } from './sidebar-model.js';
 
 const RECOVERY_PAGES = 8;
 const RECOVERY_TIMEOUT_MS = 5000;
@@ -310,6 +311,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
         store.changesCache.clear();
         store.commandCache.clear();
         store.outgoing.clear();
+        store.messageCopies.clear();
         store.answeredInteractions.clear();
         store.notice = null;
       }
@@ -325,7 +327,11 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
       }
       if (!gatewayReady(status)) return wait();
       const authorized = () => current() && revision === accessRevision;
-      let catalog = await transport.getCatalog();
+      // One fresh read can restore a deeper viewport for a single host. Do
+      // not multiply a previous page size across every connected Agent.
+      const depth = Object.keys(status.agents ?? status.hosts ?? {}).length === 1 ? sidebarCatalogDepth() : 0;
+      const options = depth > 50 ? { limit: Math.min(256, depth) } : undefined;
+      let catalog = await transport.getCatalog(options);
       if (!authorized()) return;
       if (store.notice === failure) store.notice = null;
       applyCatalog(catalog);
@@ -409,7 +415,7 @@ export function createSessionRecovery({ store, transport, applyCatalog, activate
           }
           if (!authorized()) return;
           if (!session?.key) {
-            catalog = await transport.getCatalog();
+            catalog = await transport.getCatalog(options);
             if (!authorized()) return;
             applyCatalog(catalog);
             paged = undefined;

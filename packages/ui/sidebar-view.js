@@ -2,7 +2,7 @@ import { createQuickSettings } from './settings-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, getSidebarGrouping,
-  loadSidebarFolds, saveSidebarFolds, sessionRowKey, setSidebarGrouping,
+  loadSidebarFolds, saveSidebarFolds, sessionRowKey, setSidebarGrouping, sidebarPositionKey,
 } from './sidebar-model.js';
 import { createSidebarList } from './sidebar-list.js';
 import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
@@ -38,8 +38,6 @@ import {
   workbenchHint,
 } from './state.js';
 
-const scrollKey = 'rw_sidebar_position_v1';
-
 export function createSidebarView(rootEl, callbacks) {
   const project = createSidebarProjection();
   let searchProject = createSidebarProjection();
@@ -51,9 +49,10 @@ export function createSidebarView(rootEl, callbacks) {
   let visibleGroups;
   let searchGroups;
   let pageVersion, searchPageVersion;
-  let scrollScope;
+  let scrollScope, catalogDepth, pendingScroll;
   const positions = new Map();
-  const saved = loadStorageJson(scrollKey, {});
+  const saved = loadStorageJson(sidebarPositionKey, {});
+  let savedDepth = saved?.depth;
   for (const { value } of SIDEBAR_GROUPS) {
     if (Number.isFinite(saved?.[value]) && saved[value] >= 0) positions.set(value, saved[value]);
   }
@@ -69,18 +68,28 @@ export function createSidebarView(rootEl, callbacks) {
   listScrollEl.append(notices, list.root, pagination);
 
   let saveTimer;
+  // A short first page clamps scrollTop and fires a real scroll event.
+  // Preserve the requested position only while the reader stays there.
+  function waitingForPage() {
+    if (pendingScroll && Math.abs(listScrollEl.scrollTop - pendingScroll.top) > 1) pendingScroll = null;
+    return pendingScroll;
+  }
   function saveScroll() {
     clearTimeout(saveTimer);
-    if (!scrollScope || !listScrollEl.clientHeight) return;
+    if (!scrollScope || !listScrollEl.clientHeight || waitingForPage()) return;
     const position = list.position;
-    if (positions.get(scrollScope) === position) return;
+    const depth = position && catalogDepth > 50 ? Math.min(256, catalogDepth) : undefined;
+    if (positions.get(scrollScope) === position && savedDepth === depth) return;
     positions.set(scrollScope, position);
     if (!SIDEBAR_GROUPS.some(({ value }) => value === scrollScope)) return;
-    saveStorageJson(scrollKey, Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])));
+    savedDepth = depth;
+    saveStorageJson(sidebarPositionKey, { depth,
+      ...Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])) });
   }
   // Discrete wheel steps and scrollTop changes may each fire scrollend.
   // Flush immediately on scope change and pagehide, once per burst otherwise.
   listScrollEl.addEventListener('scroll', () => {
+    if (waitingForPage()) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveScroll, 180);
   }, { passive: true });
@@ -861,6 +870,7 @@ export function createSidebarView(rootEl, callbacks) {
       const active = restoringSession && store.sessions.get(store.activeKey);
       const resumed = active && sessionIdentity(active) === restoringSession;
       locateSelection = Boolean(store.activeKey && !restored && !resumed);
+      if (locateSelection) pendingScroll = null;
     }
     if (store.bindingReady) restoringSession = null;
     if (!locateSelection || !rows.length) return;
@@ -886,9 +896,17 @@ export function createSidebarView(rootEl, callbacks) {
         [host, info?.state, info?.hasMore, info?.next, store.catalogPages?.get(host)])]);
     const scope = store.catalog && groups.length && (store.hostFilter || store.statusFilter !== 'all'
       ? JSON.stringify([mode, store.hostFilter, store.statusFilter]) : mode);
-    if (scope !== scrollScope) saveScroll();
+    if (scope !== scrollScope) {
+      saveScroll();
+      pendingScroll = null;
+    }
     const scroll = scope && scope !== scrollScope ? positions.get(scope) || 0 : null;
     scrollScope = scope;
+    const count = store.catalog?.sessions?.length ?? 0;
+    catalogDepth = hosts.size === 1 ? count : 0;
+    // Removing the last page button can itself clamp the old list. Check
+    // for manual movement before changing any of the scroll box's contents.
+    const restore = scroll ?? (pendingScroll && count > pendingScroll.count ? waitingForPage()?.position : null);
     const outcome = store.sessions.get(store.activeKey)?.rows?.at(-1);
     const version = JSON.stringify([
       store.sseConnected, gatewayReady(store.status), workbenchHint(store.status), canCreate(), store.bindingReady, store.catalogError,
@@ -917,7 +935,12 @@ export function createSidebarView(rootEl, callbacks) {
     const changed = rows !== list.rows || listVersion !== version;
     visibleGroups = groups;
     listVersion = version;
-    list.update(rows, version, scroll);
+    list.update(rows, version, restore);
+    if (restore > 0) {
+      const more = Object.entries(store.catalog.hosts ?? {}).some(([host, info]) =>
+        (!store.hostFilter || store.hostFilter === host) && info?.hasMore && info.next);
+      pendingScroll = more && list.position + 0.05 < restore ? { position: restore, top: listScrollEl.scrollTop, count } : null;
+    }
     const minute = Math.floor(Date.now() / 60000);
     if (minute !== lastMinute) {
       lastMinute = minute;
