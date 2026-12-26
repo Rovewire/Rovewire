@@ -1,6 +1,6 @@
 #![cfg(feature = "node-core")]
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -13,8 +13,9 @@ use rovewire_gateway::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -31,11 +32,6 @@ fn client_config(key: SecretKey, server: EndpointId) -> GatewayConfig {
     }
 }
 
-fn free_address() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap()
-}
-
 fn fake_adapter_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fake-pi-adapter"))
 }
@@ -47,11 +43,10 @@ fn prepare_dir(dir: &TempDir) {
     std::fs::write(dir.path().join("token"), "a".repeat(64)).unwrap();
 }
 
-fn spawn_fake(dir: &TempDir, scenario: &str) -> (Child, SocketAddr) {
-    let address = free_address();
+async fn spawn_fake(dir: &TempDir, scenario: &str) -> (Child, SocketAddr) {
     let mut command = Command::new(fake_adapter_executable());
     command
-        .env("ROVEWIRE_FAKE_PI_ADAPTER_ADDRESS", address.to_string())
+        .env("ROVEWIRE_FAKE_PI_ADAPTER_ADDRESS", "127.0.0.1:0")
         .env(
             "ROVEWIRE_FAKE_PI_ADAPTER_TOKEN_FILE",
             dir.path().join("token"),
@@ -63,29 +58,17 @@ fn spawn_fake(dir: &TempDir, scenario: &str) -> (Child, SocketAddr) {
             dir.path().join("fake-state"),
         )
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    let child = command.spawn().unwrap();
-    (child, address)
-}
-
-async fn wait_reachable(address: SocketAddr, duration: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + duration;
-    while tokio::time::Instant::now() < deadline {
-        if matches!(
-            timeout(
-                Duration::from_millis(200),
-                tokio::net::TcpStream::connect(address)
-            )
-            .await,
-            Ok(Ok(_))
-        ) {
-            return true;
-        }
-        sleep(Duration::from_millis(25)).await;
-    }
-    false
+    let mut child = command.spawn().expect("start fake Pi adapter");
+    let mut ready = child.stdout.take().expect("fake Pi readiness pipe");
+    let port = timeout(Duration::from_secs(5), ready.read_u16())
+        .await
+        .expect("fake Pi adapter did not bind within five seconds")
+        .expect("fake Pi adapter exited without reporting its port");
+    assert_ne!(port, 0);
+    (child, SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
 fn path(dir: &TempDir, name: &str) -> String {
@@ -232,8 +215,7 @@ async fn r3_pi_checks_all_media_before_materializing_or_starting_a_turn() {
 
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
-    let (adapter, address) = spawn_fake(&dir, "media");
-    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let (adapter, address) = spawn_fake(&dir, "media").await;
     let key = SecretKey::generate();
     let owner = key.public().to_string();
     let (server, client, peer, _remote) =
@@ -324,8 +306,7 @@ async fn a_stalled_pi_open_neither_blocks_discovery_nor_overrides_revocation() {
         .await
         .unwrap();
     let scenario = format!("hold-open:{}", gate.local_addr().unwrap().port());
-    let (adapter, address) = spawn_fake(&dir, &scenario);
-    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let (adapter, address) = spawn_fake(&dir, &scenario).await;
     let key = SecretKey::generate();
     let (server, client, peer, _remote) =
         start_r3_pair(&dir, address, &key, &SecretKey::generate()).await;
@@ -374,8 +355,7 @@ async fn a_stalled_pi_open_neither_blocks_discovery_nor_overrides_revocation() {
 async fn r3_pi_bind_resolves_each_handle_once_and_replays_without_opening_again() {
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
-    let (adapter, address) = spawn_fake(&dir, "host");
-    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let (adapter, address) = spawn_fake(&dir, "host").await;
     let key = SecretKey::generate();
     let (server, client, peer, _remote) =
         start_r3_pair(&dir, address, &key, &SecretKey::generate()).await;
@@ -426,8 +406,7 @@ async fn r3_pi_bind_rejects_a_changed_session_before_publishing_a_binding() {
     ] {
         let dir = TempDir::new().unwrap();
         prepare_dir(&dir);
-        let (adapter, address) = spawn_fake(&dir, scenario);
-        assert!(wait_reachable(address, Duration::from_secs(5)).await);
+        let (adapter, address) = spawn_fake(&dir, scenario).await;
         let (server, client, peer, _remote) = start_r3_pair(
             &dir,
             address,
@@ -466,8 +445,7 @@ async fn interrupted_start(attached: bool) {
 
     let dir = TempDir::new().unwrap();
     prepare_dir(&dir);
-    let (adapter, address) = spawn_fake(&dir, "host");
-    assert!(wait_reachable(address, Duration::from_secs(5)).await);
+    let (adapter, address) = spawn_fake(&dir, "host").await;
     let key = SecretKey::generate();
     let peer_id = key.public();
     let peer_name = peer_id.to_string();
