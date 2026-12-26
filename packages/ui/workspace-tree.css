@@ -28,12 +28,22 @@
   min-width: 0;
   min-height: max(32px, var(--tree-track));
   gap: 5px;
-  padding: 2px 5px 2px 11px;
+  padding-inline-end: 5px;
   border: 1px solid var(--border-l2);
   border-radius: var(--radius-full);
   transition: border-color var(--dur-tier1-in) var(--ease-tier1);
 }
 .workspace-tree-filter:focus-within { border-color: var(--accent-bright); }
+.workspace-tree-filter label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  align-items: center;
+  gap: 5px;
+  padding-inline-start: 11px;
+  cursor: text;
+}
 .workspace-tree-filter input {
   width: 100%;
   min-width: 0;
@@ -136,7 +146,7 @@
 .workspace-tree-row:active:not([aria-disabled]) { background: var(--accent-soft); }
 @container workspace-tree (max-width: 230px) {
   .workspace-tree-toolbar { padding-inline: 6px 4px; gap: 2px; }
-  .workspace-tree-filter { padding-inline-start: 8px; }
+  .workspace-tree-filter label { padding-inline-start: 8px; }
   .workspace-tree-row { --tree-indent: 10px; gap: 4px; }
   .workspace-tree-scroll { --tree-gutter: 4px; }
 }

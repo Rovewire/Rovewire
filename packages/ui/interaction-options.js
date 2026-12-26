@@ -74,11 +74,13 @@ export function optionGroup({ options = [], label, multiple = false, custom = fa
         if (input.checked) field.focus();
       });
       other = input;
-      const row = el('div', { class: 'answer-option answer-other' }, mark, field);
+      const toggle = el('label', { class: 'answer-toggle' }, mark);
+      const row = el('div', { class: 'answer-option answer-other' }, toggle, field);
       // The whole writing lane is an editor, including the space around
       // the placeholder. Never make tapping the checkbox a prerequisite.
       row.addEventListener('click', event => {
-        if (event.target === input) return;
+        // Let the label forward a single native click, including its padding.
+        if (toggle.contains(event.target)) return;
         if (document.activeElement !== field) field.focus();
         if (!input.checked) {
           input.checked = true;
@@ -116,7 +118,7 @@ const binaryChoices = [{ id: 'true', label: '是' }, { id: 'false', label: '否'
 function formField(field, change) {
   const { label, type, required } = field;
   const choices = type === 'boolean' ? binaryChoices : field.choices;
-  const group = el('div', { class: 'answer-field' });
+  const group = el(choices ? 'div' : 'label', { class: 'answer-field' });
   const heading = el('span', { class: 'answer-field-label' }, label,
     !required && el('span', { class: 'answer-hint', text: '选填' }));
   if (choices) {
@@ -151,7 +153,7 @@ function formField(field, change) {
     placeholder: bounds.join('，') || (type === 'integer' ? '输入整数' : type === 'number' ? '输入数字' : '输入内容'),
     oninput: change,
   });
-  group.append(el('label', {}, heading, input));
+  group.append(heading, input);
   return { element: group, read() {
     if (input.validity?.valid === false) return null;
     if (input.value === '') return required ? null : undefined;

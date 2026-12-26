@@ -362,6 +362,14 @@ test('the visible supplementary editor selects itself and never discards other c
   post.click();
   assert.deepEqual(answers[0][2], { answers: [{ id: 'parts', selected_ids: ['a', 'b'], custom: editor.value }] });
   choose(other, false);
+  // A click on the label padding is followed by the native checkbox click.
+  // Neither should be mistaken for a click on the text editing lane.
+  const toggle = extra.querySelector('label');
+  assert.equal(toggle.contains(other), true);
+  extra.dispatchEvent({ type: 'click', target: toggle });
+  assert.equal(other.checked, false);
+  extra.dispatchEvent({ type: 'click', target: other });
+  assert.equal(other.checked, false);
   post.click();
   assert.deepEqual(answers[1][2], { answers: [{ id: 'parts', selected_ids: ['a', 'b'] }] });
 });

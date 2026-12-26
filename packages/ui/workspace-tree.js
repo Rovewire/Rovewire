@@ -92,7 +92,7 @@ export function createWorkspaceTree({ read, onOpen }) {
   const status = el('span', { class: 'sr-only', role: 'status' });
   const element = el('div', { class: 'workspace-tree' },
     el('div', { class: 'workspace-tree-toolbar' },
-      el('div', { class: 'workspace-tree-filter' }, searchIcon(16), input, clear), reload), tree, status);
+      el('div', { class: 'workspace-tree-filter' }, el('label', {}, searchIcon(16), input), clear), reload), tree, status);
 
   let root, search, selected, rows = [], cursor = 0, saved;
   let disposed = false, composing = false, delay, frame, range, paused;
