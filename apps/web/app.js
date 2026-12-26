@@ -14,6 +14,7 @@ import { createSessionRecovery, parseSessionLink, sessionPath } from '../../pack
 import { attachmentAccept, checkAttachments, createMediaReader, preflightFiles } from '../../packages/ui/attachments.js';
 import { applyTheme, bindGlobalRipple, setThemePreference, reveal } from '../../packages/ui/dom.js';
 import {
+  watchCatalogSelection,
   addedWorkspaceKey, canListSessionModels, createStore, firstDraftKey, firstMessageTarget, gatewayReady, getHostEntries,
   hasUserEcho, hostLabel, launchTarget, modelPickerState,
   reconcileCancelNotice, resolveWorkspaceGroupKey, sameModel, workspaceChoices,
@@ -524,6 +525,7 @@ async function selectSession(host, action, request, tab) {
   if (!store.sseConnected || !gatewayReady(store.status) || !store.catalog) return;
   recovery.select();
   const gen = ++store.selectionGen;
+  const selection = action === '打开' && watchCatalogSelection(store);
   store.selectingSession = true;
   store.settingsOpen = false;
   store.diagnosticsOpen = false;
@@ -541,6 +543,7 @@ async function selectSession(host, action, request, tab) {
     const { session } = await request(signal);
     if (gen !== store.selectionGen) return;
     if (!session?.key) throw new Error('会话不可用');
+    if (selection) selection.restoreDraft(session);
     store.selectingSession = false;
     store.notice = null;
     activateSession(session, 'conversation', true);
@@ -549,6 +552,10 @@ async function selectSession(host, action, request, tab) {
     return session;
   } catch (err) {
     if (gen !== store.selectionGen) return;
+    if (selection && err.staleSnapshotKey) {
+      await selection.recheck(err.staleSnapshotKey, fetchCatalog);
+      if (gen !== store.selectionGen) return;
+    }
     store.selectingSession = false;
     const timedOut=signal?.aborted || err.code==='timeout';
     const unknown=err.code==='outcome_unknown';
