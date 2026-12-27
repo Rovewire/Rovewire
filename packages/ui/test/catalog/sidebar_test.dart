@@ -1,0 +1,564 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/src/catalog/catalog.dart';
+import 'package:rovewire_ui/src/core/json.dart';
+import 'package:rovewire_ui/src/design/components.dart';
+
+import 'fixtures.dart';
+
+class Harness {
+  CatalogData data = CatalogData.fromJson(status, catalog());
+  String? selected = 'route';
+  final events = <(String, Json)>[];
+  final created = <(String, String)>[];
+  final selections = <Json>[];
+  Json preferences = {};
+
+  Future<void> show(
+    WidgetTester tester, {
+    bool desktop = false,
+    bool compact = false,
+    bool dark = false,
+    bool contrast = false,
+    double scale = 1,
+    double width = 268,
+    double height = 760,
+  }) async {
+    final size = compact
+        ? Size(390, height == 760 ? 844 : height)
+        : Size(1200, height);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: size,
+            textScaler: TextScaler.linear(scale),
+            disableAnimations: true,
+          ),
+          child: RwTheme(
+            tokens: RwTokens(
+              dark: dark,
+              reducedMotion: true,
+              highContrast: contrast,
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                width: compact ? 390 : width,
+                child: CatalogSidebar(
+                  data: data,
+                  selectedKey: selected,
+                  onSelect: selections.add,
+                  onCreate: (host, id) => created.add((host, id)),
+                  onAction: (action, payload) => events.add((action, payload)),
+                  desktop: desktop,
+                  initialPreferences: preferences,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> press(WidgetTester tester, Finder finder) async {
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('preferences loaded after mount restore view and grouping', (
+    tester,
+  ) async {
+    final h = Harness();
+    await h.show(tester);
+    h.preferences = {'view': 'recent', 'grouping': 'workspace-agent'};
+    await h.show(tester);
+    expect(find.text('本机 / 航线规划'), findsNWidgets(3));
+    await press(tester, find.text('工作区'));
+    expect(find.text('Codex'), findsOneWidget);
+  });
+
+  testWidgets('late saved preferences do not undo local interaction', (
+    tester,
+  ) async {
+    final h = Harness();
+    await h.show(tester);
+    await press(tester, find.text('最近会话'));
+    h.preferences = {'view': 'workspace', 'grouping': 'workspace-agent'};
+    await h.show(tester);
+    expect(find.text('本机 / 航线规划'), findsNWidgets(3));
+    await press(tester, find.text('工作区'));
+    expect(find.text('Codex'), findsNothing);
+  });
+  testWidgets(
+    'independent title-bar search, keyboard cancellation and refresh without selection',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester, desktop: true);
+      final live = ValueNotifier(h.data);
+      addTearDown(live.dispose);
+      final result = showCatalogSearch(
+        tester.element(find.byType(CatalogSidebar)),
+        data: h.data,
+        live: live,
+        onSelect: h.selections.add,
+        onAction: (a, p) => h.events.add((a, p)),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '新纪录');
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的会话'), findsOneWidget);
+      live.value = CatalogData.fromJson(
+        status,
+        catalog(rows: [session('new', title: '新纪录')]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已加载的会话中匹配 1 个会话'), findsOneWidget);
+      await press(tester, find.text('清空'));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      await result;
+      expect(h.selections, isEmpty);
+      expect(h.created, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'keyboard tree navigation mounts distant rows and activates the focused binding',
+    (tester) async {
+      final h = Harness()..selected = null;
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(
+          directories: [directory()],
+          rows: List.generate(150, (i) => session('key-$i', title: '记录 $i')),
+        ),
+      );
+      await h.show(tester);
+      final action = tester.widget<RwAction>(
+        find.ancestor(of: find.text('航线规划'), matching: find.byType(RwAction)),
+      );
+      action.focusNode!.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('记录 0'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.pumpAndSettle();
+      expect(find.text('记录 149').hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(h.selections.single['boundKey'], 'key-149');
+    },
+  );
+
+  testWidgets(
+    'a short first page retains the requested position until the next page arrives',
+    (tester) async {
+      final h = Harness()..selected = null;
+      h.preferences = {
+        'positions': {'workspace': 62.5},
+        'depth': 120,
+      };
+      final rows = List.generate(120, (i) => session('s$i', title: '项目 $i'));
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(rows: rows.take(25).toList(), more: true),
+      );
+      await h.show(tester);
+      expect(find.text('加载更多 Pi 会话').hitTestable(), findsOneWidget);
+      h.data = CatalogData.fromJson(status, catalog(rows: rows));
+      await h.show(tester);
+      expect(tester.getCenter(find.text('项目 61')).dy, closeTo(138, 1));
+      expect(tester.getCenter(find.text('项目 62')).dy, closeTo(174, 1));
+    },
+  );
+
+  testWidgets(
+    'read-only external conversations, draft and unfinished task signals are distinct',
+    (tester) async {
+      final h = Harness();
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(
+          rows: [
+            {
+              ...session('readonly'),
+              'occupancy': 'external_locked',
+              'mode': 'read',
+            },
+            session('task'),
+            session('draft'),
+          ],
+        ),
+        draftKeys: {'draft'},
+        unfinishedKeys: {'task'},
+        unreadKeys: {'task'},
+      );
+      await h.show(tester);
+      expect(find.text('外部运行中'), findsOneWidget);
+      expect(find.byIcon(LucideIcons.pencilLine), findsOneWidget);
+      expect(find.byIcon(LucideIcons.listTodo), findsOneWidget);
+      await press(tester, find.text('readonly'));
+      expect(h.selections.single['mode'], 'read');
+      await press(tester, find.text('航线规划'));
+      expect(find.bySemanticsLabel(RegExp('未完成任务')), findsWidgets);
+    },
+  );
+  testWidgets(
+    'pagination forwards only the current opaque page and disables during refresh',
+    (tester) async {
+      final h = Harness();
+      h.data = CatalogData.fromJson(status, catalog(more: true));
+      await h.show(tester);
+      await press(tester, find.text('加载更多 Pi 会话'));
+      expect(h.events.single.$1, 'loadMore');
+      expect(h.events.single.$2, {'host': 'pi', 'page': 'cursor/π+01'});
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(more: true),
+        pageStates: {'pi': 'loading'},
+      );
+      await h.show(tester);
+      await press(tester, find.text('正在加载 Pi 会话…'));
+      expect(h.events, hasLength(1));
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(more: true),
+        pageStates: {'pi': 'error'},
+      );
+      await h.show(tester);
+      await press(tester, find.text('加载失败，重试 Pi'));
+      expect(h.events, hasLength(2));
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(more: true),
+        refreshing: true,
+      );
+      await h.show(tester);
+      await press(tester, find.text('加载更多 Pi 会话'));
+      expect(h.events, hasLength(2));
+      h.data = CatalogData.fromJson(status, {
+        ...catalog(),
+        'hosts': {
+          'pi': {'state': 'error'},
+        },
+      });
+      await h.show(tester);
+      await press(tester, find.text('重试加载 Pi 会话'));
+      expect(h.events.last.$1, 'refresh');
+    },
+  );
+
+  testWidgets(
+    'open search receives appended pages, handles composition, clears on revocation',
+    (tester) async {
+      final h = Harness();
+      h.data = CatalogData.fromJson(status, catalog(more: true));
+      await h.show(tester);
+      await press(tester, find.text('搜索'));
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'ling',
+          composing: TextRange(start: 0, end: 4),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('全部工作区 · 已加载 4 个会话'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(h.selections, isEmpty);
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '另一页');
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的会话'), findsOneWidget);
+      await press(tester, find.text('加载更多 Pi 会话').last);
+      expect(h.events.single.$1, 'loadMore');
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(rows: [session('another', title: '另一页新记录')]),
+      );
+      await h.show(tester);
+      expect(find.text('已加载的会话中匹配 1 个会话'), findsOneWidget);
+      h.data = CatalogData.fromJson({
+        ...status,
+        'agents': <String, dynamic>{},
+      }, catalog());
+      await h.show(tester);
+      expect(find.text('另一页新记录'), findsNothing);
+      expect(find.text('没有匹配的会话'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(h.selections, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'independent creation dialog invalidates removed directory without redirecting writes',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester, desktop: true);
+      final live = ValueNotifier(h.data);
+      addTearDown(live.dispose);
+      final opened = showCatalogCreate(
+        tester.element(find.byType(CatalogSidebar)),
+        data: h.data,
+        onCreate: (host, id) => h.created.add((host, id)),
+        onAction: (a, p) => h.events.add((a, p)),
+        live: live,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Codex'), findsOneWidget);
+      live.value = CatalogData.fromJson(
+        status,
+        catalog(
+          rows: [],
+          directories: [directory(id: 'other', path: '/new')],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('请选择工作区'), findsOneWidget);
+      expect(find.text('Codex'), findsNothing);
+      await press(tester, find.text('请选择工作区'));
+      await press(tester, find.text('添加工作区'));
+      await opened;
+      expect(h.created, isEmpty);
+      expect(h.events.single.$1, 'addWorkspace');
+    },
+  );
+
+  testWidgets(
+    'large lists stay lazy and keep the same row across activity, tabs and selection',
+    (tester) async {
+      final h = Harness()..selected = null;
+      final rows = List.generate(
+        2000,
+        (i) => session('s$i', title: '会话 $i', time: 3000 - i),
+      );
+      h.data = CatalogData.fromJson(status, catalog(rows: rows));
+      await h.show(tester);
+      expect(find.byType(AgentBadge).evaluate().length, lessThan(40));
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      controller.jumpTo(36 * 1101 + 4);
+      await tester.pumpAndSettle();
+      final before = tester.getTopLeft(find.text('会话 1100'));
+      expect(tester.getCenter(find.text('会话 1100')).dy, closeTo(152, 1));
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(rows: [session('urgent', pending: 2), ...rows]),
+      );
+      await h.show(tester);
+      expect(
+        (tester.getTopLeft(find.text('会话 1100')) - before).distance,
+        lessThan(.01),
+      );
+      await press(tester, find.text('最近会话'));
+      expect(find.text('会话 0'), findsOneWidget);
+      await press(tester, find.text('工作区'));
+      expect(
+        (tester.getTopLeft(find.text('会话 1100')) - before).distance,
+        lessThan(.01),
+      );
+      h.selected = 's1850';
+      await h.show(tester);
+      expect(find.text('会话 1850').hitTestable(), findsOneWidget);
+      expect(find.byType(AgentBadge).evaluate().length, lessThan(40));
+    },
+  );
+
+  testWidgets(
+    'load, first use, service error, empty, disconnected and recovered states',
+    (tester) async {
+      final h = Harness()..selected = null;
+      h.data = CatalogData.fromJson(status, {}, loading: true);
+      await h.show(tester, compact: true);
+      expect(find.text('正在加载会话目录…'), findsOneWidget);
+      h.data = CatalogData.fromJson({
+        ...status,
+        'agents': <String, dynamic>{},
+      }, {});
+      await h.show(tester, compact: true);
+      await press(tester, find.text('连接 Agent'));
+      expect(h.events.last.$1, 'connections');
+      h.data = CatalogData.fromJson({
+        ...status,
+        'gateway': {'state': 'error'},
+      }, {});
+      await h.show(tester, compact: true);
+      await press(tester, find.text('查看诊断'));
+      expect(h.events.last.$1, 'diagnostics');
+      h.data = CatalogData.fromJson(status, catalog(rows: [], directories: []));
+      await h.show(tester, compact: true);
+      expect(find.text('选择工作目录后，会话会显示在这里。'), findsOneWidget);
+      await press(tester, find.text('新建会话'));
+      await press(tester, find.text('添加工作区'));
+      expect(h.events.last.$1, 'addWorkspace');
+      h.data = CatalogData.fromJson(status, catalog(), connected: false);
+      await h.show(tester, compact: true);
+      expect(find.text('正在重连'), findsOneWidget);
+      await press(tester, find.text('阅读地图'));
+      expect(h.selections, isEmpty);
+      await press(tester, find.text('重试'));
+      expect(h.events.last.$1, 'refresh');
+      h.data = CatalogData.fromJson(status, catalog());
+      await h.show(tester, compact: true);
+      await press(tester, find.text('阅读地图'));
+      expect(h.selections.single['boundKey'], 'maps');
+    },
+  );
+  testWidgets(
+    'Web dimensions, task priority, folding, selection and recent order',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester);
+      expect(tester.getSize(find.byType(CatalogSidebar)), const Size(268, 760));
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(156, 1));
+      expect(tester.getCenter(find.text('恢复上次阅读的位置')).dy, closeTo(264, 1));
+      expect(tester.getTopLeft(find.text('恢复上次阅读的位置')).dx, 55);
+      expect(tester.getSize(find.byType(AgentBadge).first).width, 16);
+      await press(tester, find.text('航线规划'));
+      expect(find.text('检查本地航线文件'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('待处理')), findsWidgets);
+      expect(h.events.last.$1, 'sidebarPreferences');
+      expect(h.events.last.$2.toString(), isNot(contains('航线规划')));
+      await press(tester, find.text('最近会话'));
+      expect(tester.getSize(find.byType(AgentBadge).first).width, 34);
+      expect(find.text('本机 / 航线规划'), findsNWidgets(3));
+      expect(
+        tester.getCenter(find.text('检查本地航线文件')).dy,
+        greaterThan(tester.getCenter(find.text('恢复上次阅读的位置')).dy),
+      );
+      await press(tester, find.text('阅读地图'));
+      expect(h.selections.single['boundKey'], 'maps');
+      await press(tester, find.text('工作区'));
+      expect(find.text('检查本地航线文件'), findsNothing);
+      h.selected = 'approval';
+      await h.show(tester);
+      expect(find.text('检查本地航线文件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'keyboard search ignores status filter and keeps it on selection',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester);
+      await press(tester, find.byTooltip('待处理 1'));
+      expect(find.text('恢复上次阅读的位置'), findsNothing);
+      await press(tester, find.text('搜索'));
+      await tester.enterText(find.byType(TextField), '阅读');
+      await tester.pumpAndSettle();
+      expect(find.text('已加载的会话中匹配 2 个会话'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(h.selections.single['boundKey'], 'maps');
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('待处理 1'), findsOneWidget);
+      await press(tester, find.text('待处理 1'));
+      expect(find.text('阅读地图'), findsOneWidget);
+    },
+  );
+
+  testWidgets('menus dispatch host actions and do not mix workspace IDs', (
+    tester,
+  ) async {
+    final h = Harness();
+    await h.show(tester);
+    await press(tester, find.text('新建会话'));
+    await press(tester, find.text('Codex'));
+    expect(h.created, [('codex', 'routes')]);
+    await press(tester, find.text('新建会话'));
+    await press(tester, find.text('航线规划').last);
+    await tester.enterText(find.byType(TextField), '离线');
+    await tester.pumpAndSettle();
+    await press(tester, find.text('离线地图').last);
+    await press(tester, find.text('Codex'));
+    expect(h.created, hasLength(1));
+    await press(tester, find.text('Pi'));
+    expect(h.created.last, ('pi', 'maps'));
+    await press(tester, find.byTooltip('筛选与分组'));
+    await press(tester, find.text('工作区 → Agent → 会话'));
+    expect(h.events.last.$2['grouping'], 'workspace-agent');
+    await press(tester, find.byTooltip('快捷设置'));
+    await press(tester, find.text('深色'));
+    expect(h.events.last.$1, 'theme');
+    expect(h.events.last.$2, {'mode': 'dark'});
+    await tester.longPress(find.text('阅读地图'));
+    await tester.pumpAndSettle();
+    await press(tester, find.text('文件收发箱'));
+    expect(h.events.last.$1, 'files');
+    expect(h.events.last.$2['boundKey'], 'maps');
+    expect(h.selections, isEmpty);
+  });
+
+  testWidgets(
+    'desktop removes duplicate Web controls, filters stay reachable',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester, desktop: true);
+      expect(find.text('Rovewire'), findsNothing);
+      expect(find.text('搜索'), findsNothing);
+      expect(find.byTooltip('收起侧栏'), findsNothing);
+      await press(tester, find.byTooltip('筛选与分组'));
+      await press(tester, find.text('Codex'));
+      expect(find.text('检查本地航线文件'), findsNothing);
+      expect(find.text('恢复上次阅读的位置'), findsOneWidget);
+      await press(tester, find.text('Codex'));
+      expect(find.text('检查本地航线文件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '390px, enlarged text, theme switching, high contrast and unknown Agent',
+    (tester) async {
+      final h = Harness();
+      await h.show(tester, compact: true, dark: true);
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(170.5, 1));
+      expect(tester.getCenter(find.text('检查本地航线文件')).dy, closeTo(213.5, 1));
+      expect(tester.getTopLeft(find.text('检查本地航线文件')).dx, 60);
+      expect(find.byTooltip('收起侧栏'), findsNothing);
+      h.data = CatalogData.fromJson(
+        {
+          ...status,
+          'agents': {
+            'pi': {'hostRef': 'ref-pi', 'label': '自定义安装 2', 'connected': true},
+          },
+        },
+        catalog(
+          rows: [
+            session('long', title: '超长标题' * 60, pending: 16, running: true),
+          ],
+        ),
+      );
+      await h.show(tester, compact: true, contrast: true, scale: 1.5);
+      expect(
+        tester.widget<AgentBadge>(find.byType(AgentBadge)).label,
+        '自定义安装 2',
+      );
+      await press(tester, find.text('最近会话'));
+      await press(tester, find.text('搜索'));
+      await tester.enterText(find.byType(TextField), '自定义');
+      await tester.pumpAndSettle();
+      expect(find.text('已加载的会话中匹配 1 个会话'), findsOneWidget);
+      await press(tester, find.byTooltip('关闭搜索'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
