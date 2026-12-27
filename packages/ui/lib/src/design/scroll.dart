@@ -1,8 +1,38 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/widgets.dart';
 
+import 'material.dart' show ScrollbarThemeData;
 import 'tokens.dart';
+
+/// Every surface shares a fading, overlay-only thumb. The hover and drag
+/// widths change the painted thumb, never the content's constraints.
+ScrollbarThemeData rwScrollbarTheme(RwTokens tokens) {
+  final high = tokens.highContrast;
+  return ScrollbarThemeData(
+    trackVisibility: const WidgetStatePropertyAll(false),
+    thumbVisibility: const WidgetStatePropertyAll(false),
+    crossAxisMargin: 2,
+    mainAxisMargin: 3,
+    minThumbLength: 26,
+    radius: const Radius.circular(8),
+    thickness: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.dragged)) return 6;
+      if (states.contains(WidgetState.hovered)) return 5;
+      return high ? 4 : 3;
+    }),
+    thumbColor: WidgetStateProperty.resolveWith((states) {
+      final alpha = states.contains(WidgetState.dragged)
+          ? .68
+          : states.contains(WidgetState.hovered)
+          ? .46
+          : .24;
+      return tokens.text.withValues(alpha: high ? math.max(.62, alpha) : alpha);
+    }),
+  );
+}
 
 /// Handle wheel input after Flutter has selected the nested scrollable, axis
 /// and direction. Touch drags, page keys and programmatic jumps stay native.

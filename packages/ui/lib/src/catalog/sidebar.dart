@@ -467,11 +467,11 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       },
       child: Scrollbar(
         controller: _scroll,
-        thumbVisibility: false,
-        thickness: 5,
-        radius: const Radius.circular(8),
         child: CustomScrollView(
           controller: _scroll,
+          scrollBehavior: ScrollConfiguration.of(
+            context,
+          ).copyWith(scrollbars: false),
           primary: false,
           slivers: [
             SliverPadding(

@@ -122,6 +122,7 @@ ThemeData _material(RwTokens t) {
     colorScheme: colorScheme,
     canvasColor: t.l0,
     scaffoldBackgroundColor: t.l0,
+    scrollbarTheme: rwScrollbarTheme(t),
     dividerColor: t.border,
     disabledColor: t.muted,
     hoverColor: t.hover,

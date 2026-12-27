@@ -792,25 +792,22 @@ class _ConversationState extends State<ConversationTimeline> {
       },
       child: NotificationListener<ScrollNotification>(
         onNotification: _scroll,
-        child: ScrollConfiguration(
-          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: RawScrollbar(
+        child: Scrollbar(
+          controller: widget.controller,
+          child: CustomScrollView(
+            scrollBehavior: ScrollConfiguration.of(
+              context,
+            ).copyWith(scrollbars: false),
+            key: ValueKey(_revision),
             controller: widget.controller,
-            thickness: 5,
-            thumbColor: t.muted.withValues(alpha: .55),
-            radius: const Radius.circular(8),
-            child: CustomScrollView(
-              key: ValueKey(_revision),
-              controller: widget.controller,
-              primary: false,
-              center: ValueKey((false, _seam)),
-              anchor: _fromEnd ? 1 : 0,
-              scrollCacheExtent: const ScrollCacheExtent.pixels(220),
-              slivers: [
-                _sliver(true, gutter, narrow, short),
-                _sliver(false, gutter, narrow, short),
-              ],
-            ),
+            primary: false,
+            center: ValueKey((false, _seam)),
+            anchor: _fromEnd ? 1 : 0,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+            slivers: [
+              _sliver(true, gutter, narrow, short),
+              _sliver(false, gutter, narrow, short),
+            ],
           ),
         ),
       ),
