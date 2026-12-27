@@ -61,10 +61,14 @@ class SidePanel extends StatefulWidget {
     required this.child,
     this.enter = false,
     this.compact = false,
+    this.layout,
     this.onHidden,
     this.vertical = false,
   });
 
+  /// Use this when adjacent surfaces must share the exact same clock, including
+  /// reversals and reduced motion. The child subtree stays out of the tick.
+  final Widget Function(double progress, Widget panel)? layout;
   final bool shown, enter, compact;
   final bool vertical;
   final VoidCallback? onHidden;
@@ -141,26 +145,26 @@ class _SidePanelState extends State<SidePanel>
   }
 
   @override
-  Widget build(BuildContext context) => ClipRect(
-    clipBehavior: widget.vertical ? Clip.none : Clip.hardEdge,
-    child: AnimatedBuilder(
-      animation: _position,
-      child: IgnorePointer(
-        ignoring: !widget.shown,
-        child: ExcludeFocus(
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _position,
+    child: IgnorePointer(
+      ignoring: !widget.shown,
+      child: ExcludeFocus(
+        excluding: !widget.shown,
+        child: ExcludeSemantics(
           excluding: !widget.shown,
-          child: ExcludeSemantics(
-            excluding: !widget.shown,
-            child: TickerMode(
-              enabled: widget.shown,
-              child: RepaintBoundary(child: widget.child),
-            ),
+          child: TickerMode(
+            enabled: widget.shown,
+            child: RepaintBoundary(child: widget.child),
           ),
         ),
       ),
-      builder: (_, child) {
-        final remaining = 1 - _position.value;
-        return Offstage(
+    ),
+    builder: (_, child) {
+      final remaining = 1 - _position.value;
+      final panel = ClipRect(
+        clipBehavior: widget.vertical ? Clip.none : Clip.hardEdge,
+        child: Offstage(
           offstage: !widget.shown && _position.value == 0,
           child: Transform.translate(
             offset: widget.vertical
@@ -168,8 +172,9 @@ class _SidePanelState extends State<SidePanel>
                 : Offset((widget.enter ? 12 : -12) * remaining, 0),
             child: Opacity(opacity: _position.value, child: child),
           ),
-        );
-      },
-    ),
+        ),
+      );
+      return widget.layout?.call(_position.value, panel) ?? panel;
+    },
   );
 }

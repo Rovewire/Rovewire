@@ -236,17 +236,20 @@ class _Header extends StatelessWidget {
                 ),
                 SizedBox(width: gap),
               ],
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: t.hover,
-                  shape: BoxShape.circle,
-                ),
-                child: RwIconButton(
-                  icon: LucideIcons.panelRight,
-                  tooltip: '收起工作栏',
-                  onPressed: panel.onClose,
-                  size: 19,
-                  color: t.text,
+              TapRegion(
+                groupId: panel.summaryGroup,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: t.hover,
+                    shape: BoxShape.circle,
+                  ),
+                  child: RwIconButton(
+                    icon: LucideIcons.panelRight,
+                    tooltip: '收起工作栏',
+                    onPressed: panel.onClose,
+                    size: 19,
+                    color: t.text,
+                  ),
                 ),
               ),
             ],

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import '../composer/composer.dart';
 import '../core/background.dart';
@@ -283,7 +284,7 @@ class SessionPaneState extends State<SessionPane> {
     setState(() {
       // Closing a transient card over the file tree must not change the
       // preference for the docked rail that preceded it.
-      if (_tab == null) {
+      if (_tab == null || _closingTool) {
         _summary = open;
       } else {
         _floatingSummary = open;
@@ -337,7 +338,9 @@ class SessionPaneState extends State<SessionPane> {
   void openTool(WorkspaceTab next) {
     if (!_active) return;
     setState(() {
-      if (_tab == null) _floatingSummary = _renderSummary && !_closingSummary;
+      if (_tab == null || _closingTool) {
+        _floatingSummary = _renderSummary && !_closingSummary;
+      }
       _tab = next;
       _closingTool = false;
       _expand = false;
@@ -451,11 +454,12 @@ class SessionPaneState extends State<SessionPane> {
       final copies = s.outgoing;
       return _surface = LayoutBuilder(
         builder: (ctx, box) {
-          final open = _tab != null;
-          final full = open && (_expand || box.maxWidth < 832);
-          final cover = full && !_closingTool;
+          final hasTool = _tab != null;
+          final open = hasTool && !_closingTool;
+          final full = hasTool && (_expand || box.maxWidth < 832);
+          final cover = full && open;
           _toolCoversComposer = cover;
-          final toolWidth = !open
+          final toolWidth = !hasTool
               ? 0.0
               : full
               ? box.maxWidth
@@ -463,27 +467,27 @@ class SessionPaneState extends State<SessionPane> {
                   box.maxWidth - 480,
                   (box.maxWidth * .56).roundToDouble().clamp(548.0, 1120.0),
                 );
-          final canDock = !widget.compact && !open && box.maxWidth >= 540 + 244;
+          final fitsRail = !widget.compact && box.maxWidth >= 540 + 244;
+          final canDock = fitsRail && !open;
           final viewport = MediaQuery.sizeOf(ctx);
-          final rail = canDock
+          final rail = fitsRail
               ? math.min(
                   box.maxWidth - 540,
                   (viewport.width * .186).roundToDouble().clamp(260.0, 340.0),
                 )
               : 0.0;
-          final summary = open
-              ? !full && _floatingSummary
-              : _summary ??
-                    (canDock &&
-                        WorkspaceData.suggestsSummary(session, _tasks.value));
-          if (full) _closingSummary = false;
-          _renderSummary = !full && (summary || _closingSummary);
-          final reserve = open && !full && !_closingTool
-              ? toolWidth
-              : summary
-              ? rail
-              : 0.0;
-          final model = open || _renderSummary
+          final normal =
+              _summary ??
+              (fitsRail &&
+                  WorkspaceData.suggestsSummary(session, _tasks.value));
+          final summary = open ? !full && _floatingSummary : normal;
+          if (cover) _closingSummary = false;
+          final leaveCard =
+              _closingTool && _floatingSummary && !normal && !full;
+          _renderSummary = !cover && (summary || _closingSummary || leaveCard);
+          final exchange =
+              hasTool && !full && fitsRail && normal && _floatingSummary;
+          final model = hasTool || _renderSummary
               ? WorkspaceData.fromSnapshot(
                   v,
                   space,
@@ -506,7 +510,7 @@ class SessionPaneState extends State<SessionPane> {
                 compact: widget.compact,
                 onBack: widget.onBack,
                 backFocus: widget.backFocus,
-                panelOpen: open && !_closingTool,
+                panelOpen: open,
                 summaryDocked: summary && canDock,
                 summaryOpen: summary,
                 summaryFocus: _summaryButton,
@@ -671,93 +675,126 @@ class SessionPaneState extends State<SessionPane> {
             box.maxHeight * .28,
             viewport.height <= 420 ? 44.0 : 56.0,
           );
-          final inset = full ? 0.0 : toolWidth;
-          final cardWidth = (box.maxWidth - inset - 20).clamp(0.0, 336.0);
+          final activity = !_renderSummary
+              ? null
+              : workspaceDrawerContexts(
+                  data: model!,
+                  onAction: _action,
+                  onLocate: locate,
+                  onMedia: _preview,
+                  onDenied: d.refresh,
+                ).activity;
+          final chat = ExcludeSemantics(
+            excluding: cover,
+            child: ExcludeFocus(
+              excluding: cover,
+              child: TickerMode(enabled: !cover, child: conversation),
+            ),
+          );
           return CallbackShortcuts(
             bindings: {
               if (summary)
                 const SingleActivator(LogicalKeyboardKey.escape): dismiss,
             },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Positioned.fill(
-                  right: reserve,
-                  child: ExcludeSemantics(
-                    excluding: cover,
-                    child: ExcludeFocus(
-                      excluding: cover,
-                      child: TickerMode(enabled: !cover, child: conversation),
-                    ),
-                  ),
-                ),
-                if (open)
-                  Positioned(
-                    key: const ValueKey('workspace-panel'),
-                    right: 0,
-                    width: toolWidth,
-                    top: 0,
-                    bottom: 0,
-                    child: SidePanel(
-                      shown: !_closingTool,
-                      onHidden: _workspaceHidden,
-                      enter: true,
-                      child: WorkspacePanel(
-                        data: model!,
-                        initialTab: _tab!,
-                        expanded: full,
-                        onAction: _action,
-                        onClose: _closeWorkspace,
-                        onExpand: box.maxWidth >= 832
-                            ? () => setState(() {
-                                _expand = !_expand;
-                                _floatingSummary = false;
-                              })
-                            : null,
-                        onCopy: runtime.platform.writeClipboard,
-                        onRetry: d.refresh,
-                        onMedia: _preview,
-                        onLocate: locate,
-                      ),
-                    ),
-                  ),
-                if (_renderSummary)
-                  Positioned(
-                    key: const ValueKey('session-summary'),
-                    right: canDock ? 0 : inset + 10,
-                    width: canDock ? rail : cardWidth,
-                    top: canDock ? 0 : cardTop,
-                    bottom: canDock ? 0 : null,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: canDock
-                            ? box.maxHeight
-                            : math.max(0, box.maxHeight - cardTop - 22),
-                      ),
-                      child: SidePanel(
-                        shown: summary,
-                        enter: true,
-                        vertical: !canDock,
-                        onHidden: _summaryHidden,
-                        child: SessionSummary(
-                          docked: canDock,
-                          group: _summaryButton,
-                          focus: _summaryFocus,
-                          onClose: dismiss,
-                          onOpenPanel: openFiles,
-                          onDismiss: _closeSummary,
-                          child: workspaceDrawerContexts(
-                            data: model!,
-                            onAction: _action,
-                            onLocate: locate,
-                            onMedia: _preview,
-                            onDenied: d.refresh,
-                          ).activity,
+            child: SidePanel(
+              shown: open,
+              enter: true,
+              onHidden: _workspaceHidden,
+              layout: (progress, panel) {
+                final docked = canDock && !leaveCard;
+                final fraction = exchange ? 1 - progress : (docked ? 1.0 : 0.0);
+                final reserve = exchange
+                    ? rail + (toolWidth - rail) * progress
+                    : open && !full
+                    ? toolWidth
+                    : summary && canDock
+                    ? rail
+                    : 0.0;
+                final inset =
+                    hasTool && !full && (open || exchange || leaveCard)
+                    ? toolWidth
+                    : 0.0;
+                final width = (box.maxWidth - inset - 20).clamp(0.0, 336.0);
+                final top = cardTop * (1 - fraction);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Positioned.fill(right: reserve, child: chat),
+                    if (hasTool)
+                      Positioned(
+                        key: const ValueKey('workspace-panel'),
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: exchange ? toolWidth * progress : toolWidth,
+                        child: ClipRect(
+                          child: OverflowBox(
+                            alignment: Alignment.centerRight,
+                            minWidth: toolWidth,
+                            maxWidth: toolWidth,
+                            child: ColoredBox(
+                              color: exchange
+                                  ? ctx.rw.l0
+                                  : const Color(0x00000000),
+                              child: panel,
+                            ),
+                          ),
                         ),
                       ),
+                    if (activity != null)
+                      Positioned(
+                        key: const ValueKey('session-summary'),
+                        right: (inset + 10) * (1 - fraction),
+                        width: width + (rail - width) * fraction,
+                        top: top,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: math.max(
+                              0,
+                              box.maxHeight - top - 22 * (1 - fraction),
+                            ),
+                          ),
+                          child: SidePanel(
+                            shown: summary,
+                            enter: true,
+                            vertical: !docked,
+                            onHidden: _summaryHidden,
+                            child: SessionSummary(
+                              docked: docked,
+                              dockFraction: fraction,
+                              group: _summaryButton,
+                              focus: _summaryFocus,
+                              onClose: dismiss,
+                              onOpenPanel: openFiles,
+                              onDismiss: _closeSummary,
+                              child: activity,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+              child: !hasTool
+                  ? const SizedBox.shrink()
+                  : WorkspacePanel(
+                      data: model!,
+                      summaryGroup: _summaryButton,
+                      initialTab: _tab!,
+                      expanded: full,
+                      onAction: _action,
+                      onClose: _closeWorkspace,
+                      onExpand: box.maxWidth >= 832
+                          ? () => setState(() {
+                              _expand = !_expand;
+                              _floatingSummary = false;
+                            })
+                          : null,
+                      onCopy: runtime.platform.writeClipboard,
+                      onRetry: d.refresh,
+                      onMedia: _preview,
+                      onLocate: locate,
                     ),
-                  ),
-              ],
             ),
           );
         },

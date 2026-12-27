@@ -388,6 +388,111 @@ void main() {
   );
 
   testWidgets(
+    'summary moves continuously between dock and card without collapsing the conversation',
+    (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      await f.start(width: 1160);
+      await f.tap(f.row(_a));
+      final dock = t.getRect(_rail);
+      final timeline = t.element(_timeline);
+      final original = t.element(_rail);
+      final wide = t.getSize(_timeline).width;
+      await t.tap(find.descendant(of: _rail, matching: find.byTooltip('工作面板')));
+      await t.pump();
+      expect(t.getRect(_rail).right, closeTo(dock.right, 1));
+      await t.pump(const Duration(milliseconds: 86));
+      final opening = t.getRect(_rail);
+      await t.pumpAndSettle();
+      final card = t.getRect(_rail);
+      final narrow = t.getSize(_timeline).width;
+      expect(card.right, lessThan(dock.right));
+      expect(opening.right, inExclusiveRange(card.right, dock.right));
+      expect(opening.top, inExclusiveRange(dock.top, card.top));
+      expect(opening.height, inExclusiveRange(card.height, dock.height));
+      expect(_inside(find.byType(WorkspacePanel), '上下文'), findsOneWidget);
+      final press = await t.startGesture(t.getCenter(find.byTooltip('收起工作栏')));
+      await t.pump(const Duration(milliseconds: 315));
+      expect(t.getRect(_rail), card);
+      await press.up();
+      await t.pump();
+      var last = card.right, previous = narrow;
+      for (var i = 0; i < 6; i++) {
+        await t.pump(const Duration(milliseconds: 32));
+        expect(t.element(_rail), same(original));
+        final current = t.getRect(_rail);
+        expect(current.right, greaterThan(last));
+        expect(current.right, lessThan(dock.right));
+        last = current.right;
+        final width = t.getSize(_timeline).width;
+        expect(width, inInclusiveRange(previous, wide));
+        previous = width;
+        expect(t.element(_timeline), same(timeline));
+        expect(
+          t.element(_rail).findAncestorWidgetOfExactType<Opacity>()!.opacity,
+          1,
+        );
+      }
+      await t.pumpAndSettle();
+      expect(t.getRect(_rail), dock);
+      expect(find.byType(WorkspacePanel), findsNothing);
+      expect(t.getSize(_timeline).width, wide);
+      await f.finish();
+    },
+  );
+
+  testWidgets(
+    'reversing a workspace transition retains summary, draft and scroll, reduced motion settles at once',
+    (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      await f.start(width: 1260);
+      await f.tap(f.row(_a));
+      await t.enterText(_input, '未发送的测绘记录');
+      await t.pumpAndSettle();
+      final scroll = find
+          .descendant(of: _rail, matching: find.byType(Scrollable))
+          .first;
+      final original = t.state<ScrollableState>(scroll);
+      final dock = t.getRect(_rail);
+      final header = t.widget<SessionHeader>(find.byType(SessionHeader));
+      header.onFiles();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 98));
+      final going = t.getRect(_rail);
+      expect(going.right, lessThan(dock.right));
+      await t.tap(find.byTooltip('收起工作栏'));
+      await t.pump();
+      expect(t.getRect(_rail).right, closeTo(going.right, .1));
+      await t.pump(const Duration(milliseconds: 54));
+      final back = t.getRect(_rail);
+      expect(back.right, inExclusiveRange(going.right, dock.right));
+      t.widget<SessionHeader>(find.byType(SessionHeader)).onFiles();
+      await t.pump();
+      expect(t.getRect(_rail).right, closeTo(back.right, .1));
+      await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(scroll), same(original));
+      final card = t.getRect(_rail);
+      expect(card.right, lessThan(going.right));
+      await f.runtime.preferences.update({
+        'appearance': {'reduced': true},
+      });
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('收起工作栏'));
+      await t.pump();
+      expect(t.getRect(_rail), dock);
+      await t.pump();
+      expect(find.byType(WorkspacePanel), findsNothing);
+      await t.tap(find.descendant(of: _rail, matching: find.byTooltip('工作面板')));
+      await t.pump();
+      expect(t.getRect(_rail), card);
+      expect(t.state<ScrollableState>(scroll), same(original));
+      expect(t.widget<EditableText>(_input).controller.text, '未发送的测绘记录');
+      await f.finish();
+    },
+  );
+
+  testWidgets(
     'a docked summary floats alongside the file tree and returns to the rail',
     (t) async {
       final f = _Flow(t);
