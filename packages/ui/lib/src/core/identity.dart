@@ -143,7 +143,9 @@ class SessionTarget {
 }
 
 class SessionSnapshot {
-  SessionSnapshot(this.value) : target = SessionTarget(value) {
+  SessionSnapshot(this.value)
+    : target = SessionTarget(value),
+      _content = Object() {
     if (!target.valid ||
         target.key.isEmpty ||
         target.sessionId.isEmpty ||
@@ -156,8 +158,19 @@ class SessionSnapshot {
       throw const ClientFailure('invalid_response');
     }
   }
+  // A generation is an ordering watermark. Advancing it does not, by
+  // itself, change any visible field or grant. Preserve the independent
+  // content identity without retaining a chain of previous snapshots.
+  SessionSnapshot._advance(SessionSnapshot old, int generation)
+    : value = {...old.value, 'generation': generation},
+      target = old.target,
+      _content = old._content;
+
   final Json value;
   final SessionTarget target;
+  final Object _content;
+  bool sameContent(SessionSnapshot? other) =>
+      identical(_content, other?._content);
   String get key => target.key;
   int get generation => integer(value['generation']);
   String get title => string(value['title'], '新会话');
@@ -195,9 +208,14 @@ class SessionSnapshot {
           data['next'] == value['next'] &&
           _sameJson(value['rows'], data['rows'])) {
         final latest = {...data, 'rows': value['rows']};
-        // The first read after subscribing is mandatory. It must not cause
-        // another frame if the entire snapshot has already been presented.
-        if (_sameJson(value, latest)) return this;
+        final number = latest['generation'];
+        if (number is int && number != generation) {
+          if (_sameJson(value, {...latest, 'generation': generation})) {
+            return SessionSnapshot._advance(this, number);
+          }
+        } else if (_sameJson(value, latest)) {
+          return this;
+        }
         return SessionSnapshot(latest);
       }
       return SessionSnapshot(data);

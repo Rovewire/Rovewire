@@ -117,6 +117,7 @@ class SessionController extends ChangeNotifier {
         if (scope != null) 'scope': recordKey('scope', scope!),
       };
     _reset();
+    _recent.clear();
     subscriptions.reset();
     _notify();
   }
@@ -229,6 +230,26 @@ class SessionController extends ChangeNotifier {
     return _selection;
   }
 
+  // A previously confirmed local binding can register its stream while
+  // the authoritative first read is in flight. No snapshot, editor or
+  // permission is borrowed from the previous visit.
+  bool _canResume(SessionTarget target) {
+    final known = _recent[target.key];
+    return known != null &&
+        !target.remote &&
+        target.handle.isNotEmpty &&
+        known.bindingInstance.isNotEmpty &&
+        known.bindingInstance == directory.instance &&
+        known.sessionId == target.sessionId &&
+        known.readOnly == target.readOnly &&
+        known.matches(target.pointer);
+  }
+
+  Future<void> _watch(int version, SessionTarget target) => subscriptions.show(
+    target.key,
+    current: () => _valid(version) && directory.allowed(target),
+  );
+
   Future<void> open(
     Json row, {
     bool restore = false,
@@ -254,9 +275,17 @@ class SessionController extends ChangeNotifier {
     try {
       final readOnly =
           target.readOnly || !directory.allowed(target, write: true);
-      Json result;
+      late final Json result;
       if (target.key.isNotEmpty && target.sessionId.isNotEmpty) {
-        result = await api.read(target.key, 'snapshot');
+        final read = api.read(target.key, 'snapshot');
+        if (!restore && expected == null && _canResume(target)) {
+          await Future.wait<void>([
+            read.then<void>((value) => result = value),
+            _watch(version, target),
+          ], eagerError: true);
+        } else {
+          result = await read;
+        }
       } else {
         if (target.handle.isEmpty ||
             restore &&
@@ -313,7 +342,7 @@ class SessionController extends ChangeNotifier {
         source == null && spaces.single['canCreate'] != true ||
         !SessionTarget(spaces.single).trustedBy(directory.status) ||
         source != null &&
-            (source != current ||
+            (!source.sameContent(current) ||
                 source.target.readOnly ||
                 !source.supports('session.fork_latest') ||
                 !online))
@@ -376,11 +405,11 @@ class SessionController extends ChangeNotifier {
     await Future.wait<void>([
       editors.open(local).then<void>((value) => record = value),
       journal.load(local),
-    ]);
+      if (!subscriptions.owns(next.key)) _watch(version, next.target),
+    ], eagerError: true);
     if (!_valid(version)) return;
-    await subscriptions.show(next.key);
-    if (!_valid(version)) return;
-    if (!directory.allowed(next.target) ||
+    if (!subscriptions.owns(next.key) ||
+        !directory.allowed(next.target) ||
         local != next.target.localKey(directory.status)) {
       throw const ClientFailure('grant_denied');
     }
@@ -416,8 +445,9 @@ class SessionController extends ChangeNotifier {
     if (old == null || !online) return;
     final next = old.refresh(fresh);
     if (identical(next, old)) return;
-    if (!next.sameView(old.value) || !next.writable) attachments.clear();
     current = next;
+    if (next.sameContent(old)) return;
+    if (!next.sameView(old.value) || !next.writable) attachments.clear();
     _notify();
   }
 

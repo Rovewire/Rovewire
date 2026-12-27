@@ -59,11 +59,15 @@ class SubscriptionQueue {
   Future<void> _barrier = Future.value();
   int _revision = 0;
   bool owns(String key) => _desired == key && _active == key;
-  Future<void> show(String? key) {
+  Future<void> show(String? key, {bool Function()? current}) {
     _desired = key;
     final version = _revision;
     final next = _barrier.then((_) async {
-      if (version != _revision || _active == _desired) return;
+      if (version != _revision ||
+          key != _desired ||
+          _active == _desired ||
+          current?.call() == false)
+        return;
       final target = _desired;
       await toggle(target ?? _active!, target != null);
       if (version == _revision) _active = target;

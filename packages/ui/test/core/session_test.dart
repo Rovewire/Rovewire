@@ -127,6 +127,80 @@ void main() {
     },
   );
   testWidgets(
+    'return to a verified local binding overlaps reads without publishing early',
+    (t) async {
+      await desk.run(t);
+      desk.edit('草稿 A');
+      await s.open(hub.rows[1]);
+      await t.pump();
+      final first = Completer<Json>();
+      final watch = Completer<Json>();
+      var reads = 0, watches = 0;
+      hub.handle = (r) {
+        if (r.key == 'binding-a' && r.action == 'snapshot') {
+          reads++;
+          if (reads == 1) return first.future;
+        }
+        if (r.endpoint == Endpoint.subscribe && r.body['visible'] == true) {
+          watches++;
+          return watch.future;
+        }
+        return null;
+      };
+      final opening = s.open(hub.rows.first);
+      await t.pump();
+      expect(reads, 1);
+      expect(
+        watches,
+        1,
+        reason: 'a validated return must not wait for the read',
+      );
+      expect(s.current, isNull);
+      expect(s.editor, isNull);
+      first.complete({'session': hub.snapshots['binding-a']});
+      await t.pump();
+      expect(s.writable, isFalse);
+      expect(s.current, isNull);
+      expect(reads, 1, reason: 'the verification read follows subscription');
+      hub.snapshots['binding-a'] = {
+        ...hub.snapshots['binding-a']!,
+        'title': '订阅间隙的更新',
+      };
+      watch.complete({'status': 'ok'});
+      await opening;
+      await t.pump();
+      expect(reads, 2);
+      expect(watches, 1);
+      expect(s.current!.title, '订阅间隙的更新');
+      expect(s.editor!.text, '草稿 A');
+    },
+  );
+  testWidgets(
+    'a failed return read withdraws its subscription and never exposes a draft',
+    (t) async {
+      await desk.run(t);
+      desk.edit('草稿 A');
+      await s.open(hub.rows[1]);
+      await t.pump();
+      final read = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-a' ? read.future : null;
+      final opening = s.open(hub.rows.first);
+      await t.pump();
+      expect(s.subscriptions.owns('binding-a'), isTrue);
+      expect(s.online, isFalse);
+      read.completeError(const ClientFailure('grant_denied'));
+      await opening;
+      await t.pump();
+      expect(s.current, isNull);
+      expect(s.editor, isNull);
+      expect(s.subscriptions.owns('binding-a'), isFalse);
+      expect(hub.requests.last.body, {
+        'binding_id': 'binding-a',
+        'visible': false,
+      });
+    },
+  );
+  testWidgets(
     'an older read cannot overwrite a newer selection or register its stream',
     (t) async {
       await desk.run(t);
@@ -354,6 +428,42 @@ void main() {
       await t.pump();
       await t.pump();
       expect(hub.count('snapshot'), greaterThan(first + 2));
+    },
+  );
+  testWidgets(
+    'a newer generation alone rejects stale results without a visible update',
+    (t) async {
+      await desk.run(t);
+      final original = s.current!;
+      final generation = original.generation;
+      var updates = 0;
+      s.addListener(() => updates++);
+      Future<void> receive(int number, [Json extra = const {}]) async {
+        hub.snapshots[original.key] = {
+          ...object(jsonDecode(jsonEncode(original.value))),
+          'generation': number,
+          ...extra,
+        };
+        await s.sync();
+      }
+
+      await receive(generation + 4);
+      expect(s.current!.generation, generation + 4);
+      expect(s.current!.value['generation'], generation + 4);
+      expect(original.generation, generation);
+      expect(s.current!.value['rows'], same(original.value['rows']));
+      expect(updates, 0);
+      await receive(generation + 3, {'title': '旧读取迟到'});
+      expect(s.current!.title, original.title);
+      expect(updates, 0);
+      await receive(generation + 4, {'occupancy': 'external_locked'});
+      expect(s.writable, isFalse);
+      expect(updates, 1, reason: 'equal generation may carry a live update');
+      await receive(generation + 5, {'occupancy': 'external_locked'});
+      expect(updates, 1);
+      await receive(generation + 6, {'title': '最新标题'});
+      expect(s.current!.title, '最新标题');
+      expect(updates, 2);
     },
   );
   test(

@@ -290,7 +290,7 @@ class SessionPaneState extends State<SessionPane> {
           ? selected.displayTitle
           : session.title;
       final label = agent?.label ?? session.target.host;
-      if (_projected != session || _projectedTasks != _tasks.value) {
+      if (!session.sameContent(_projected) || _projectedTasks != _tasks.value) {
         _timeline = TimelineData.fromSnapshot(
           v,
           instance: d.instance,
