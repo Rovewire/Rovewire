@@ -30,6 +30,7 @@ class Harness {
   bool reducedMotion = true, systemReduced = false;
   double scale = 1;
   int recovery = 0;
+  String agentLabel = 'Codex';
   Size size = const Size(1200, 760);
   Json? appearance;
   Future<Json> Function(String, Json)? handler;
@@ -89,7 +90,7 @@ class Harness {
                         onOpenAttachment: opened.add,
                         attachments: files,
                         onRemoveAttachment: files.removeAt,
-                        agentLabel: 'Pi',
+                        agentLabel: agentLabel,
                       ),
                     ],
                   ),

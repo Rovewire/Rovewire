@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/src/core/json.dart';
-import 'package:rovewire_ui/src/settings/appearance_data.dart';
+import 'package:rovewire_ui/src/design/appearance_data.dart';
 import 'package:rovewire_ui/src/settings/connections_data.dart';
 import 'package:rovewire_ui/src/settings/pairing_data.dart';
 import 'package:rovewire_ui/src/settings/diagnostic_data.dart';

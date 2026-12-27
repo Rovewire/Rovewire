@@ -418,6 +418,7 @@ class ComposerEditorState extends State<ComposerEditor> {
           key: ValueKey((directory, data.settings.revision)),
           directory: directory,
           settings: data.settings,
+          agent: owner.agentLabel,
           read: owner.onAction,
           close: close,
           apply: (changes) {

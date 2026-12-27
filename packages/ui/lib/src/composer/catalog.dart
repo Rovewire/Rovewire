@@ -18,28 +18,6 @@ String effortLabel(String value) =>
     }[value] ??
     value;
 
-String _permissionLabel(String host, String id, String label) {
-  if (label.isNotEmpty &&
-      label != id &&
-      !(host == 'dsh' && id == 'custom' && label == 'Custom')) {
-    return label;
-  }
-  return const {
-        'codex:read-only': '只读',
-        'codex:readOnly': '只读',
-        'codex:workspaceWrite': '工作区可写',
-        'codex:workspace-write': '工作区可写',
-        'codex:dangerFullAccess': '完全访问',
-        'codex:danger-full-access': '完全访问',
-        'dsh:custom': '自定义',
-        'claude-code:manual': '手动审批',
-        'claude-code:acceptEdits': '自动接受编辑',
-        'antigravity:request-review': '请求审核',
-        'antigravity:always-proceed': '始终允许',
-      }['$host:$id'] ??
-      (id.isEmpty ? '由 Agent 管理' : id);
-}
-
 typedef ModelRef = ({String provider, String id});
 
 ModelRef _model(Json item) => (
@@ -77,7 +55,6 @@ class SessionSettings {
           : '';
     }
 
-    host = string(session['host']);
     final current = object(session['model']);
     final policy = object(session['permissions']);
     final execution = object(session['executionMode']);
@@ -105,7 +82,7 @@ class SessionSettings {
       final item = objects(
         policy['items'],
       ).where((row) => row['id'] == id).firstOrNull;
-      return _permissionLabel(host, id, string(item?['label']));
+      return _label(item ?? const {}, id.isEmpty ? '由 Agent 管理' : id);
     }
 
     permissionName = presetName(preset);
@@ -160,8 +137,7 @@ class SessionSettings {
   }
 
   final bool editable;
-  late final String host,
-      modelName,
+  late final String modelName,
       effort,
       mode,
       modeName,
@@ -234,22 +210,15 @@ class SettingOption {
     );
   }
 
-  factory SettingOption.fromPreset(Json item, String host) {
+  factory SettingOption.fromPreset(Json item) {
     final id = string(item['id']);
-    final description = string(item['description']);
     return SettingOption(
       id,
-      _permissionLabel(host, id, string(item['label'])),
-      item['selectable'] == true,
-      description: switch ((host, description)) {
-        ('codex', 'on-request') => '需要时请求批准',
-        (
-          'dsh',
-          'Current sandbox and approval settings do not match a preset.',
-        ) =>
-          '当前的沙盒与审批设置不属于已有的权限预设。',
-        _ => description,
-      },
+      _label(item, id),
+      item['selectable'] == true &&
+          item['disabled'] != true &&
+          item['available'] != false,
+      description: string(item['description']),
     );
   }
 }
@@ -296,9 +265,7 @@ class CatalogPage {
         changed =
             settings.preset.isNotEmpty && settings.preset != value['current'];
         live = value['live'] == true;
-        items = objects(
-          value['items'],
-        ).map((item) => SettingOption.fromPreset(item, settings.host)).toList();
+        items = objects(value['items']).map(SettingOption.fromPreset).toList();
       case Directory.modes:
         final current = object(result['current']);
         changed =

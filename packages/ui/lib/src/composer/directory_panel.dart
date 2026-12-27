@@ -9,12 +9,14 @@ class DirectoryPanel extends StatefulWidget {
   const DirectoryPanel({
     super.key,
     required this.directory,
+    required this.agent,
     required this.settings,
     required this.read,
     required this.apply,
     required this.close,
   });
   final Directory directory;
+  final String agent;
   final SessionSettings settings;
   final Future<Json> Function(String, Json) read;
   final void Function(List<SettingChange>) apply;
@@ -26,6 +28,9 @@ class DirectoryPanel extends StatefulWidget {
 class _DirectoryPanelState extends State<DirectoryPanel> {
   final options = <SettingOption>[];
   final cursors = <String>{};
+  final identities = <ModelRef>{};
+  final names = <String>{};
+  final ambiguousNames = <String>{};
   SessionSettings get settings => widget.settings;
   Directory get directory => widget.directory;
   bool loading = false,
@@ -79,9 +84,8 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         return;
       }
       for (final option in page.items) {
-        if (option.id.trim().isEmpty ||
-            options.any((entry) => entry.model == option.model))
-          continue;
+        if (option.id.trim().isEmpty || !identities.add(option.model)) continue;
+        if (!names.add(option.name)) ambiguousNames.add(option.name);
         options.add(option);
       }
       if (directory == Directory.reasoning) detail = options.firstOrNull;
@@ -223,7 +227,10 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
     return PanelRow(
       item.name,
       minHeight: permission ? null : 40,
-      description: item.description,
+      description: [
+        if (ambiguousNames.contains(item.name) && item.id != item.name) item.id,
+        if (item.description.isNotEmpty) item.description,
+      ].join(' · '),
       suffix: suffix,
       selected: permission ? item.id == current : detail == item,
       onPressed: !enabled
@@ -276,15 +283,7 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
     if (directory == Directory.reasoning && detail != null)
       return _levels(detail!);
     final permission = directory == Directory.permissions;
-    final host =
-        const {
-          'pi': 'Pi',
-          'codex': 'Codex',
-          'claude-code': 'Claude Code',
-          'antigravity': 'Antigravity',
-          'dsh': 'DSH',
-        }[settings.host] ??
-        'Agent';
+    final host = widget.agent.isEmpty ? 'Agent' : widget.agent;
     return [
       if (directory == Directory.modes) ...[
         Row(
@@ -310,7 +309,14 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         PanelLabel('当前 · ${settings.modeName}'),
         const SizedBox(height: 6),
       ] else
-        PanelLabel(model ? '$host · 模型' : '$host · ${settings.permissionName}'),
+        PanelLabel(
+          model
+              ? '$host · 模型'
+              : [
+                  '$host · ${settings.permissionName}',
+                  if (options.isNotEmpty) '${options.length} 项',
+                ].join(' · '),
+        ),
       if (model &&
           settings.canSetModel &&
           settings.modelScope == 'session_and_host_default' &&
@@ -321,10 +327,7 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
       if (stale)
         const PanelLabel('可用选项已变化，请关闭并重新查看。', warn: true)
       else if (permission && (!live || !settings.canSetPermission))
-        const PanelLabel('当前只能查看权限。', warn: true)
-      else if (permission &&
-          const {'claude-code', 'antigravity'}.contains(settings.host))
-        const PanelLabel('切换仅影响此会话，从下一回合生效。'),
+        const PanelLabel('当前只能查看权限。', warn: true),
       if (model && !settings.editable) const PanelLabel('回合结束后可切换。'),
       for (final (index, option) in options.indexed) ...[
         if (index > 0) const SizedBox(height: 2),

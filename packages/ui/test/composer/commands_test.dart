@@ -12,7 +12,9 @@ void main() {
   testWidgets(
     'native commands read every page once, filter locally and wrap to a distant row',
     (t) async {
-      final h = Harness(t)..size = const Size(390, 611);
+      final h = Harness(t)
+        ..agentLabel = 'Pi'
+        ..size = const Size(390, 611);
       h.handler = (op, body) async {
         if (op != 'candidates') return accepted;
         final offset = int.parse(string(body['page'], '0'));

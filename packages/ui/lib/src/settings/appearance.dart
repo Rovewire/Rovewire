@@ -3,8 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 
 import '../core/json.dart';
+import '../design/color_mode.dart';
 import '../design/components.dart';
-import 'appearance_data.dart';
+import '../design/appearance_data.dart';
 import 'controls.dart';
 import 'pages.dart';
 import 'settings_data.dart';
@@ -418,91 +419,6 @@ class _AppearancePaneState extends State<AppearancePane> {
           Section(group.key, group.value.map(_row).toList()),
     ],
   );
-}
-
-class ColorModeControl extends StatelessWidget {
-  const ColorModeControl({
-    super.key,
-    required this.mode,
-    required this.onChanged,
-  });
-  final String mode;
-  final ValueChanged<String>? onChanged;
-  @override
-  Widget build(BuildContext context) {
-    final t = context.rw;
-    return Semantics(
-      label: '颜色模式',
-      child: Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: t.l1,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: t.border),
-        ),
-        child: LayoutBuilder(
-          builder: (context, b) {
-            final full = b.maxWidth < 380;
-            Widget option(String id, String label) => RwAction(
-              selected: id == mode,
-              ripple: false,
-              background: id == mode ? t.active : Colors.transparent,
-              onPressed: onChanged == null
-                  ? null
-                  : () {
-                      if (id != mode) onChanged!(id);
-                    },
-              child: Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: full ? 3 : 10,
-                  vertical: 5,
-                ),
-                constraints: BoxConstraints(minHeight: full ? 35 : 32),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (b.maxWidth > 215) ...[
-                      Icon(switch (id) {
-                        'system' => LucideIcons.monitor,
-                        'light' => LucideIcons.sun,
-                        _ => LucideIcons.moon,
-                      }, size: 15),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: t.uiSize - 1,
-                          fontWeight: id == mode
-                              ? FontWeight.w500
-                              : FontWeight.w400,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final e in colorModes.entries)
-                  if (full)
-                    Expanded(
-                      flex: e.key == 'system' ? 4 : 3,
-                      child: option(e.key, e.value),
-                    )
-                  else
-                    option(e.key, e.value),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
 }
 
 class _ThemeText extends StatefulWidget {

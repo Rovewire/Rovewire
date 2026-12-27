@@ -1,5 +1,5 @@
 import '../core/json.dart';
-import 'appearance_data.dart';
+import '../design/appearance_data.dart';
 import 'connections_data.dart';
 import 'diagnostic_data.dart';
 import 'pairing_data.dart';

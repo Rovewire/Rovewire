@@ -4,6 +4,7 @@ import 'package:flutter/services.dart'
     show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 
 import '../core/json.dart';
+import '../design/color_mode.dart';
 import '../design/components.dart';
 import '../design/overlay.dart' show showRwOverlay, RwOverlaySurface;
 import 'catalog_data.dart';

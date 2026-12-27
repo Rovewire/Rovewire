@@ -384,52 +384,13 @@ extension _Menus on _CatalogSidebarState {
       anchor,
       '快捷设置',
       (current) => [
-        Row(
-          children: [
-            for (final (mode, label, icon) in const [
-              ('system', '跟随系统', LucideIcons.monitor),
-              ('light', '浅色', LucideIcons.sun),
-              ('dark', '深色', LucideIcons.moon),
-            ])
-              Expanded(
-                flex: mode == 'system' ? 14 : 10,
-                child: Builder(
-                  builder: (context) {
-                    final t = context.rw;
-                    final selected = mode == current.themeMode;
-                    return Tooltip(
-                      message: label,
-                      child: RwAction(
-                        foreground: selected ? t.text : t.secondary,
-                        selected: selected,
-                        background: selected ? t.active : Colors.transparent,
-                        ripple: false,
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          _action('theme', {'mode': mode});
-                        },
-                        child: Container(
-                          alignment: Alignment.center,
-                          constraints: BoxConstraints(minHeight: t.menuRow),
-                          child: Wrap(
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            alignment: WrapAlignment.center,
-                            spacing: 4,
-                            children: [
-                              Icon(icon, size: 14),
-                              Text(
-                                label,
-                                style: TextStyle(fontSize: t.captionSize + 1),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-          ],
+        ColorModeControl(
+          quick: true,
+          mode: current.themeMode,
+          onChanged: (mode) {
+            Navigator.of(context).pop();
+            _action('theme', {'mode': mode});
+          },
         ),
         const _Rule(),
         _Option(
