@@ -1,3 +1,8 @@
 /Rovewire.lnk
 /.local-agents/
 /target/
+**/.dart_tool/
+**/.flutter-plugins-dependencies
+/apps/web/build/
+/apps/desktop/shared/build/
+/apps/desktop/windows/flutter/ephemeral/

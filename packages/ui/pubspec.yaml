@@ -1,0 +1,27 @@
+name: rovewire_ui
+description: Shared Rovewire workspace, conversation and client contracts.
+publish_to: none
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.44.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  crypto: 3.0.7
+  lucide_icons_flutter: 4.0.5
+  markdown: 7.3.0
+  path_drawing: 1.0.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  assets:
+    - fonts/OFL.txt
+    - licenses/lobe-icons.txt
+  fonts:
+    - family: RovewireSans
+      fonts:
+        - asset: fonts/NotoSansSC.ttf
+          weight: 400

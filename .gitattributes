@@ -1,0 +1,2 @@
+# Keep upstream font license bytes intact for the published digest.
+packages/ui/fonts/OFL.txt -text whitespace=-blank-at-eol

@@ -1,0 +1,395 @@
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/src/core/channel.dart';
+import 'package:rovewire_ui/src/core/directory.dart';
+import 'package:rovewire_ui/src/core/drafts.dart';
+import 'package:rovewire_ui/src/core/identity.dart';
+import 'package:rovewire_ui/src/core/json.dart';
+import 'package:rovewire_ui/src/core/pending.dart';
+import 'package:rovewire_ui/src/core/session.dart';
+import 'package:rovewire_ui/src/core/storage.dart';
+import '../support/hub.dart';
+
+class Desk {
+  Desk(this.hub, this.store) {
+    records = LocalRecords(store);
+    directory = DirectoryController(ClientApi(hub));
+    session = SessionController(
+      directory,
+      EditorRecords(records),
+      WriteJournal(records),
+    );
+  }
+  final Hub hub;
+  final MemoryStore store;
+  late final LocalRecords records;
+  late final DirectoryController directory;
+  late final SessionController session;
+  void dispose() {
+    session.dispose();
+    session.editors.dispose();
+    directory.dispose();
+    records.dispose();
+  }
+
+  Future<void> run(WidgetTester t, {bool open = true}) async {
+    await directory.connect();
+    await t.pump();
+    expect(directory.online, true);
+    if (open) await session.open(hub.rows.first);
+    await t.pump();
+    expect(session.online, true);
+  }
+
+  void edit(String text) =>
+      session.editors.edit(session.editor!, text, text.length);
+  Future<Json> send() => session.action('submit', {
+    'mode': 'start',
+    'text': session.editor!.text,
+    'files': [],
+  }, version: session.selection);
+}
+
+Matcher fails(String code) =>
+    throwsA(isA<ClientFailure>().having((e) => e.code, 'code', code));
+void main() {
+  late Hub hub;
+  late Desk desk;
+  late SessionController s;
+  late MemoryStore store;
+  setUp(() {
+    hub = Hub();
+    store = MemoryStore();
+    desk = Desk(hub, store);
+    s = desk.session;
+  });
+  tearDown(() => desk.dispose());
+  testWidgets(
+    'local edits survive switch, restart and clear without transport writes',
+    (t) async {
+      await desk.run(t);
+      const message = '输入法🙂\n保留末尾空格  ';
+      desk.edit(message);
+      s.editors.remember(s.editor!, 241.5, false);
+      await s.open(hub.rows[1]);
+      expect(s.editor!.text, isEmpty);
+      desk.edit('第二个窗口');
+      await s.open(hub.rows.first);
+      expect(s.editor!.text, message);
+      await s.editors.flush();
+      await desk.records.flush();
+      desk.dispose();
+      desk = Desk(hub, store);
+      s = desk.session;
+      await desk.run(t, open: false);
+      expect(s.editor!.text, message);
+      expect(s.editor!.cursor, message.length);
+      expect(s.editor!.offset, 241.5);
+      expect(s.editor!.follow, false);
+      desk.edit('');
+      await s.editors.flush();
+      final newRecord = await EditorRecords(s.records).open(s.scope!);
+      expect(newRecord.text, isEmpty);
+      expect(hub.count('submit'), 0);
+      expect(hub.requests.where((r) => r.endpoint == Endpoint.bind), isEmpty);
+    },
+  );
+  testWidgets(
+    'an older read cannot overwrite a newer selection or register its stream',
+    (t) async {
+      await desk.run(t);
+      final read = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-b' ? read.future : null;
+      final pending = s.open(hub.rows[1]);
+      await s.open(hub.rows.first);
+      desk.edit('仍在第一轮');
+      read.complete({'session': hub.snapshots['binding-b']});
+      await pending;
+      expect(s.current!.key, 'binding-a');
+      expect(s.editor!.text, '仍在第一轮');
+      expect(
+        hub.requests.where(
+          (r) =>
+              r.endpoint == Endpoint.subscribe &&
+              r.body['binding_id'] == 'binding-b',
+        ),
+        isEmpty,
+      );
+      s.leave();
+      await t.pump();
+      expect(hub.requests.last.body, {
+        'binding_id': 'binding-a',
+        'visible': false,
+      });
+    },
+  );
+  testWidgets(
+    'a disconnected host loses read and edit immediately; reconnect rechecks the catalog',
+    (t) async {
+      await desk.run(t);
+      desk.edit('未发送');
+      final agent = object(object(hub.status['agents'])['pi']);
+      agent['connected'] = false;
+      hub.emit('status.changed', hub.status);
+      await t.pump();
+      expect(s.current, isNull);
+      expect(s.editor, isNull);
+      expect(hub.count('submit'), 0);
+      agent['connected'] = true;
+      await desk.directory.connect();
+      await t.pump();
+      expect(s.editor!.text, '未发送');
+    },
+  );
+  testWidgets(
+    'read-only, occupied, stale form, foreign attachment and wrong queue are fenced locally',
+    (t) async {
+      hub.rows.first['mode'] = 'read';
+      final item = hub.snapshots['binding-a']!;
+      item['mode'] = 'read';
+      await desk.run(t);
+      desk.edit('待发送');
+      await expectLater(desk.send(), fails('grant_denied'));
+      hub.rows.first['mode'] = 'continue';
+      item['mode'] = 'continue';
+      item['occupancy'] = 'external_locked';
+      await s.open(hub.rows.first, restore: true);
+      await expectLater(desk.send(), fails('grant_denied'));
+      item['occupancy'] = 'detached_idle';
+      await s.sync();
+      await expectLater(
+        s.action(
+          'respond',
+          object(hub.fixture['answer']),
+          version: s.selection,
+        ),
+        fails('stale_revision'),
+      );
+      await expectLater(
+        s.action('submit', {
+          ...object(hub.fixture['send']),
+          'files': ['foreign'],
+        }, version: s.selection),
+        fails('invalid_request'),
+      );
+      item['queue'] = [
+        {'queue_id': 'q'},
+      ];
+      item['queueRevision'] = '3';
+      await s.sync();
+      await expectLater(desk.send(), fails('stale_revision'));
+      expect(hub.count('submit') + hub.count('respond'), 0);
+      expect(s.editor!.text, '待发送');
+    },
+  );
+  testWidgets(
+    'lost acknowledgement outlives restart, only the original identifier is checked',
+    (t) async {
+      await desk.run(t);
+      desk.edit('不要重复发送');
+      hub.handle = (r) {
+        if (r.action == 'submit')
+          throw const ClientFailure('outcome_unknown', unknown: true);
+        if (r.action == 'lookup')
+          return {
+            'lookup': {'found': false},
+            'snapshot': hub.snapshots[r.key],
+          };
+        return null;
+      };
+      await expectLater(desk.send(), fails('outcome_unknown'));
+      final id = hub.requests
+          .singleWhere((r) => r.action == 'submit')
+          .body['requestId'];
+      expect(s.pending, true);
+      await expectLater(desk.send(), fails('outcome_unknown'));
+      expect(
+        store.data.entries
+            .singleWhere((v) => v.key.startsWith('pending-'))
+            .value,
+        isNot(contains('不要重复发送')),
+      );
+      await desk.records.flush();
+      desk.dispose();
+      desk = Desk(hub, store);
+      s = desk.session;
+      await desk.run(t, open: false);
+      expect(s.pending, true);
+      expect(s.editor!.text, '不要重复发送');
+      hub.handle = (r) => r.action == 'lookup'
+          ? {
+              'snapshot': hub.snapshots[r.key],
+              'lookup': {
+                'found': true,
+                'outcome': {
+                  ...object(hub.fixture['receipt']),
+                  'receipt_id': id,
+                },
+              },
+            }
+          : null;
+      await s.reconcileWrite();
+      expect(s.pending, false);
+      expect(s.editor!.text, isEmpty);
+      expect(hub.count('submit'), 1);
+      expect(
+        hub.requests
+            .where((r) => r.action == 'lookup')
+            .every((r) => r.body['requestId'] == id),
+        true,
+      );
+    },
+  );
+  testWidgets(
+    'aborted round and contradictory receipts preserve text; new edits survive late acknowledgement',
+    (t) async {
+      await desk.run(t);
+      desk.edit('第一条');
+      final ack = Completer<Json>();
+      hub.handle = (r) => r.action == 'submit' ? ack.future : null;
+      final sending = desk.send();
+      await t.pump();
+      expect(s.busy, true);
+      desk.edit('新的输入');
+      final req = hub.requests.lastWhere((r) => r.action == 'submit');
+      ack.complete(hub.accepted(req));
+      await sending;
+      expect(s.editor!.text, '新的输入');
+      hub.handle = (r) => r.action == 'submit'
+          ? {...hub.accepted(r), 'requestId': 'wrong'}
+          : null;
+      await expectLater(desk.send(), fails('outcome_unknown'));
+      expect(s.pending, true);
+      expect(s.editor!.text, '新的输入');
+    },
+  );
+  testWidgets(
+    'disk failure before dispatch blocks writes; a definitive failure releases the lock',
+    (t) async {
+      await desk.run(t);
+      desk.edit('可恢复的内容');
+      store.fail = true;
+      await expectLater(desk.send(), fails('storage'));
+      expect(hub.count('submit'), 0);
+      expect(desk.records.warning.value, isNotNull);
+      store.fail = false;
+      hub.handle = (r) {
+        if (r.action == 'submit') throw const ClientFailure('stale_revision');
+        return null;
+      };
+      await expectLater(desk.send(), fails('stale_revision'));
+      expect(s.busy, false);
+      expect(s.editor!.text, '可恢复的内容');
+      hub.handle = null;
+      await desk.send();
+      expect(s.editor!.text, isEmpty);
+      expect(hub.count('submit'), 2);
+    },
+  );
+  testWidgets(
+    'a busy stream has one in-flight read plus one trailing read; a hidden view does no painting',
+    (t) async {
+      await desk.run(t);
+      final first = hub.count('snapshot');
+      void burst() {
+        for (int i = 0; i < 200; i++) {
+          hub.emit('changed', {
+            'binding_id': i.isEven ? 'binding-a' : 'binding-b',
+          });
+        }
+      }
+
+      final held = Completer<Json>();
+      hub.handle = (r) => r.action == 'snapshot' ? held.future : null;
+      burst();
+      await t.pump();
+      await t.pump();
+      burst();
+      await t.pump();
+      await t.pump();
+      expect(hub.count('snapshot'), first + 1);
+      hub.handle = null;
+      held.complete({'session': hub.snapshots['binding-a']});
+      await t.pump();
+      await t.pump();
+      expect(hub.count('snapshot'), first + 2);
+      s.visibility(false);
+      burst();
+      await t.pump();
+      await t.pump();
+      expect(hub.count('snapshot'), first + 2);
+      s.visibility(true);
+      await t.pump();
+      await t.pump();
+      expect(hub.count('snapshot'), greaterThan(first + 2));
+    },
+  );
+  test(
+    'history keeps large decimal cursors and discards old scope rows on view change',
+    () {
+      final base = SessionSnapshot({
+        ...hub.snapshots['binding-a']!,
+        'hasMore': true,
+        'cut': '9007199254740995',
+        'next': '9007199254740994',
+        'rows': [
+          {'cursor': '9007199254740994'},
+        ],
+      });
+      Json page(String cursor) => {
+        'cut': base.value['cut'],
+        'hasMore': false,
+        'rows': [
+          {'cursor': cursor},
+        ],
+      };
+      expect(
+        () => base.prepend(page('9007199254740994')),
+        fails('stale_cursor'),
+      );
+      final expanded = base.prepend(page('9007199254740993'));
+      expect(objects(expanded.refresh(base.value).value['rows']), hasLength(2));
+      expect(
+        objects(
+          expanded.refresh({...base.value, 'viewId': 'moved'}).value['rows'],
+        ),
+        hasLength(1),
+      );
+      expect(
+        () => expanded.refresh({...base.value, 'hostRef': 'changed'}),
+        fails('changed'),
+      );
+    },
+  );
+  test(
+    'wrong identifiers, contradictory feedback and two-channel errors cannot finalize a write',
+    () {
+      final receipt = object(hub.fixture['receipt']);
+      final id = string(receipt['receipt_id']);
+      expect(
+        classifyReceipt(id, {'found': true, 'receipt': receipt}),
+        Outcome.accepted,
+      );
+      expect(
+        classifyReceipt(id, {
+          'found': true,
+          'outcome': receipt,
+          'receipt': {...receipt, 'effect': 'unknown'},
+        }),
+        Outcome.unresolved,
+      );
+      expect(
+        classifyReceipt('foreign', {'found': true, 'receipt': receipt}),
+        Outcome.unresolved,
+      );
+      expect(
+        classifyReceipt(id, {
+          'found': true,
+          'outcome': receipt,
+          'error': {'effect': 'none'},
+        }),
+        Outcome.unresolved,
+      );
+    },
+  );
+}
