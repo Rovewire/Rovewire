@@ -12,6 +12,7 @@ import '../design/components.dart';
 import 'actions.dart';
 import 'candidates.dart';
 import 'catalog.dart';
+import 'command_menu.dart';
 import 'composer.dart';
 import 'composer_data.dart' show sendLabel;
 import 'directory_panel.dart';
@@ -36,8 +37,6 @@ class ComposerEditor extends StatefulWidget {
     required this.onAttach,
     required this.onStop,
     required this.send,
-    required this.runLocal,
-    required this.local,
     required this.apply,
   });
   final ConversationComposer owner;
@@ -48,8 +47,6 @@ class ComposerEditor extends StatefulWidget {
   final VoidCallback onAttach;
   final VoidCallback? onStop;
   final void Function(bool modified, Candidate? command) send;
-  final void Function(String id) runLocal;
-  final Map<String, String> local;
   final void Function(List<SettingChange>) apply;
 
   @override
@@ -64,7 +61,9 @@ class ComposerEditorState extends State<ComposerEditor> {
       _command == null ? owner.controller : _arguments;
   PopupKind? menu;
   Candidate? _selectedCommand;
-  String? get _command => _selectedCommand?.id;
+  String? get _command => _selectedCommand?.commandName;
+  Object? _commandScope;
+  Future<List<Candidate>>? _commands;
   bool _mirroring = false;
   Completion? _trigger;
   List<Candidate> items = const [];
@@ -97,12 +96,11 @@ class ComposerEditorState extends State<ComposerEditor> {
       owner.focusNode.addListener(_focus);
       _reset();
     }
-    if (!widget.ready || old.data.inputScope != owner.data.inputScope) _reset();
-    if (_selectedCommand?.contextAction == true
-        ? !owner.data.canCompact
-        : !owner.data.hasCommand) {
-      _selectedCommand = null;
-    }
+    final changed =
+        old.data.binding != owner.data.binding ||
+        old.data.inputScope != owner.data.inputScope;
+    if (!widget.ready || changed) _reset();
+    if (changed || !owner.data.hasCommand) _selectedCommand = null;
   }
 
   @override
@@ -151,7 +149,11 @@ class ComposerEditorState extends State<ComposerEditor> {
     setState(() {});
   }
 
-  void _reset() {
+  void _reset({bool keepCommands = false}) {
+    if (!keepCommands) {
+      _commandScope = null;
+      _commands = null;
+    }
     _dismissed = false;
     menu = null;
     _trigger = null;
@@ -177,15 +179,16 @@ class ComposerEditorState extends State<ComposerEditor> {
             commandArgument(_command!, owner.controller.text) !=
                 _arguments.text))
       _selectedCommand = null;
-    setState(_reset);
     final value = editor.value;
-    if (!widget.ready ||
-        !owner.focusNode.hasFocus ||
-        composing(value) ||
-        _command != null ||
-        !value.selection.isCollapsed)
-      return;
-    final trigger = Completion.match(value.text, value.selection.extentOffset);
+    final trigger =
+        widget.ready &&
+            owner.focusNode.hasFocus &&
+            !composing(value) &&
+            _command == null &&
+            value.selection.isCollapsed
+        ? Completion.match(value.text, value.selection.extentOffset)
+        : null;
+    setState(() => _reset(keepCommands: trigger?.command == true));
     if (trigger == null) return;
     final kinds = owner.data.candidateKinds;
     if (!trigger.command &&
@@ -196,13 +199,28 @@ class ComposerEditorState extends State<ComposerEditor> {
     _searching = true;
     menu = PopupKind.candidates;
     _note = '正在查找…';
-    lookupCandidates(
-      trigger,
-      kinds,
-      widget.local,
-      owner.onAction,
-      canCompact: owner.data.canCompact,
-    ).then((result) {
+    Future<CandidateResult> fetch() async {
+      if (!trigger.command)
+        return lookupReferences(trigger, kinds, owner.onAction);
+      if (!owner.data.hasCommand) {
+        return (items: const <Candidate>[], note: '当前 Agent 未提供斜杠命令目录。');
+      }
+      // Keep a single in-flight read through rapid typing. Dismissal,
+      // rebinding, permission changes or a new slash invalidate this scope.
+      final token = _commandScope ??= Object();
+      try {
+        final directory = await (_commands ??= loadCommands(
+          owner.onAction,
+          current: () => mounted && _commandScope == token,
+        ));
+        return filterCommands(directory, trigger.query);
+      } catch (_) {
+        if (mounted && _commandScope == token) _commands = null;
+        return (items: const <Candidate>[], note: '命令目录暂时不可用，请重新输入 /。');
+      }
+    }
+
+    fetch().then((result) {
       if (!mounted ||
           _trigger != trigger ||
           editor.value != value ||
@@ -227,10 +245,6 @@ class ComposerEditorState extends State<ComposerEditor> {
         editor.selection.extentOffset != trigger.end)
       return;
     close();
-    if (item.kind == CandidateKind.local) {
-      widget.runLocal(item.id);
-      return;
-    }
     final result = trigger.insert(item);
     if (item.kind == CandidateKind.command) {
       _arguments.value = const TextEditingValue(
@@ -337,28 +351,39 @@ class ComposerEditorState extends State<ComposerEditor> {
       case null:
         return null;
       case PopupKind.candidates:
-        return Semantics(
-          container: true,
-          label: '候选菜单',
-          liveRegion: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_note.isNotEmpty) PanelLabel(_note),
-              for (final (i, item) in items.indexed) ...[
-                if (i == 0 || items[i - 1].kind != item.kind)
-                  PanelLabel(item.kind.title),
-                PanelRow(
-                  item.label,
-                  key: i == _selected ? _activeRow : null,
-                  selected: i == _selected,
-                  suffix: item.description,
-                  mono: true,
-                  onPressed: () => _pick(item),
-                ),
+        if (_trigger?.command == true && items.isNotEmpty) {
+          return CommandMenu(
+            key: ValueKey(_trigger!.query),
+            agent: owner.agentLabel,
+            items: items,
+            selected: _selected,
+            onPick: _pick,
+          );
+        }
+        return RwScrollView(
+          child: Semantics(
+            container: true,
+            label: '候选菜单',
+            liveRegion: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_note.isNotEmpty) PanelLabel(_note),
+                for (final (i, item) in items.indexed) ...[
+                  if (i == 0 || items[i - 1].kind != item.kind)
+                    PanelLabel(item.kind.title),
+                  PanelRow(
+                    item.label,
+                    key: i == _selected ? _activeRow : null,
+                    selected: i == _selected,
+                    suffix: item.description,
+                    mono: true,
+                    onPressed: () => _pick(item),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         );
       case PopupKind.send:

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import '../catalog/catalog.dart';
 import '../composer/composer.dart';
 import '../core/background.dart';
 import '../core/channel.dart';
@@ -140,7 +139,6 @@ class SessionPane extends StatefulWidget {
     required this.onDiagnostics,
     required this.settingsData,
     required this.openLink,
-    required this.onCreate,
     required this.onError,
     required this.visible,
   });
@@ -150,7 +148,6 @@ class SessionPane extends StatefulWidget {
   final VoidCallback? onBack;
   final FocusNode? backFocus;
   final VoidCallback onSettings;
-  final CatalogCreate onCreate;
   final ValueChanged<String> onDiagnostics;
   final SettingsData Function() settingsData;
   final Future<void> Function(Uri) openLink;
@@ -383,32 +380,6 @@ class SessionPaneState extends State<SessionPane> {
       selection: TextSelection.collapsed(offset: combined.length),
     );
     _focus.requestFocus();
-  }
-
-  void _runLocal(String command) {
-    if (!_active) return;
-    if (command == 'diag') {
-      if (_inspection == null) {
-        _inspect('overview');
-      } else {
-        _returnToChat();
-      }
-      return;
-    }
-    if (!command.startsWith('new-')) return;
-    final data = runtime.catalog.value;
-    final agent = data.agents[command.substring(4)];
-    final active = s.current!.target;
-    final directory = data.sessions
-        .where((row) => row.key == active.key && active.sameSpace(row.row))
-        .firstOrNull
-        ?.directory;
-    final workspace = agent == null ? null : directory?.target(agent);
-    if (!data.canCreate || agent == null || workspace == null) {
-      widget.onError(const ClientFailure('workspace_unavailable'));
-      return;
-    }
-    widget.onCreate(agent.host, workspace);
   }
 
   Future<void> _link(String value) async {
@@ -692,13 +663,7 @@ class SessionPaneState extends State<SessionPane> {
                 busy: s.busy || runtime.files.uploading,
                 recoveryRevision: s.recoveryRevision,
                 onRefresh: s.sync,
-                localCommands: {
-                  for (final host in catalog.agents.values)
-                    'new-${host.host}': '新建 ${host.label} 对话',
-                  'clear-draft': '清空当前草稿',
-                  'diag': '打开或关闭连接与诊断',
-                },
-                onLocalCommand: _runLocal,
+                agentLabel: label,
               ),
             ],
           );

@@ -47,10 +47,6 @@ class _ComposerDockState extends State<ComposerDock> {
   bool get _canWrite => _ready && data.writable;
   bool get _hasDraft => owner.controller.text.isNotEmpty || files.isNotEmpty;
   List<String> get _ids => files.map((file) => file.id).toList();
-  Map<String, String> get _local => {
-    if (owner.onLocalCommand != null) ...owner.localCommands,
-    'clear-draft': '清空当前草稿',
-  };
 
   @override
   void initState() {
@@ -224,13 +220,6 @@ class _ComposerDockState extends State<ComposerDock> {
     }
   }
 
-  void _runLocal(String id) {
-    if (!_ready || data.readOnly || !_local.containsKey(id)) return;
-    if (files.isNotEmpty) return _notify('命令不能带附件，请先移除附件。');
-    owner.controller.clear();
-    if (id != 'clear-draft') owner.onLocalCommand?.call(id);
-  }
-
   Future<void> _submit(
     bool modified,
     Candidate? claimed, {
@@ -249,50 +238,42 @@ class _ComposerDockState extends State<ComposerDock> {
     late ComposerResult? result;
     if (trimmed.startsWith('/')) {
       if (ids.isNotEmpty) return _notify('命令不能带附件，请先移除附件。');
-      final command = parseCommand(raw);
-      if (command == null) return _notify('请选择可用命令。');
-      if (claimed == null && _local.containsKey(command.id))
-        return _runLocal(command.id);
-      final compact = command.id == 'compact' && data.canCompact;
-      var native = claimed?.id == command.id && !claimed!.contextAction;
-      if (!data.hasCommand && !compact) return _notify('当前会话无法执行命令，草稿已保留。');
-      if (data.hasCommand && claimed?.id != command.id) {
-        // A pasted command must match the actual catalog. Its text can never
-        // fall through to ordinary message submission.
+      if (!data.hasCommand) return _notify('当前 Agent 未提供可用的斜杠命令，草稿已保留。');
+      final binding = data.binding;
+      bool current() =>
+          mounted &&
+          owner.connected &&
+          data.hasCommand &&
+          binding == data.binding &&
+          scope == data.inputScope &&
+          edit == _edits &&
+          files.isEmpty;
+      Candidate? command = claimed;
+      if (command == null) {
+        // Pasted input must resolve against the same bound native catalog.
         setState(() => _writing = true);
         try {
-          final response = await owner.onAction('candidates', {
-            'kind': 'command',
-            'query': '',
-          });
-          if (!mounted ||
-              scope != data.inputScope ||
-              edit != _edits ||
-              files.isNotEmpty)
-            return;
-          native = readCandidates(
-            CandidateKind.command,
-            response,
-          ).any((option) => option.id == command.id);
+          final directory = await loadCommands(
+            owner.onAction,
+            current: current,
+          );
+          if (!current()) return;
+          command = resolveCommand(trimmed, directory);
         } catch (_) {
-          return _notify('暂时无法加载命令，草稿已保留。');
+          if (current()) _notify('暂时无法读取命令目录，草稿已保留。');
+          return;
         } finally {
           if (mounted) setState(() => _writing = false);
         }
       }
-      if (native && data.hasCommand) {
-        result = await _write('command', {
-          'commandId': command.id,
-          'arguments': command.arguments,
-        });
-      } else if (compact && !native) {
-        result = await _write('compact', {
-          'confirm': true,
-          if (command.arguments.isNotEmpty) 'instructions': command.arguments,
-        });
-      } else {
-        return _notify('当前会话不支持 /${command.id}，未发送。');
+      if (command == null || resolveCommand(trimmed, [command]) == null) {
+        return _notify('当前 Agent 未提供此命令，草稿已保留。');
       }
+      if (!_canWrite || !current()) return;
+      result = await _write('command', {
+        'commandId': command.id,
+        'arguments': trimmed.substring(command.label.length).trim(),
+      });
     } else {
       if (data.running && files.isNotEmpty)
         return _notify('追加消息只支持文本，请等待本轮结束或移除附件。');
@@ -632,8 +613,6 @@ class _ComposerDockState extends State<ComposerDock> {
                 onAttach: _attach,
                 onStop: _cancelAction(),
                 send: _submit,
-                runLocal: _runLocal,
-                local: _local,
                 apply: _select,
               );
         dock = Column(

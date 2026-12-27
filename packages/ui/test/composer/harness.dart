@@ -24,7 +24,6 @@ class Harness {
   final focus = FocusNode();
   final calls = <Call>[];
   final files = <Json>[];
-  final locals = <String>[];
   final opened = <int>[];
   Json raw;
   bool busy = false, connected = true, dark = false;
@@ -90,8 +89,7 @@ class Harness {
                         onOpenAttachment: opened.add,
                         attachments: files,
                         onRemoveAttachment: files.removeAt,
-                        localCommands: const {'diag': '打开或关闭连接与诊断'},
-                        onLocalCommand: locals.add,
+                        agentLabel: 'Pi',
                       ),
                     ],
                   ),

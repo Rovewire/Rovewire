@@ -730,11 +730,18 @@ export class SessionHub {
     return this.write(e, 'interaction.respond', {interaction_id:interactionId, revision, answer,
       ...(e.claim && {claim_id:e.claim})}, requestId, {interaction_revision:revision});
   }
-  async inputCandidates(key, {kind, query}) {
+  async inputCandidates(key, {kind, query, page}) {
     const e = this.requireSession(key);
-    const f = requireState(e).capabilities.operations['input.candidates'];
-    if (!f.enabled || !f.kinds.includes(kind)) return {supported:false, candidates:[]};
-    return {supported:true, candidates:(await this.call('input.candidates', e.target, {kind, query})).items};
+    const available = () => {
+      const f = requireState(e).capabilities.operations['input.candidates'];
+      return f?.enabled && f.kinds.includes(kind);
+    };
+    if (!available()) return {supported:false, candidates:[]};
+    const result = await this.call('input.candidates', e.target, {kind, query, ...(page && {page})});
+    if (this.sessions.get(key) !== e || !available()) fail('stale_binding');
+    if (result.has_more && (!result.next || result.next === page)) fail('stale_cursor');
+    return {supported:true, candidates:result.items,
+      ...(result.has_more && {hasMore:true, next:result.next})};
   }
   invokeCommand(key, {commandId, arguments:args = '', requestId}) {
     const e = this.requireSession(key);

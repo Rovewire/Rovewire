@@ -380,7 +380,7 @@ void main() {
 
   for (final source in ['native', 'capability', 'both', 'neither']) {
     testWidgets(
-      '/compact has one route and never becomes a chat message ($source)',
+      'only an advertised /compact is a command and never becomes chat ($source)',
       (tester) async {
         final native = source == 'native' || source == 'both';
         final capability = source == 'capability' || source == 'both';
@@ -403,11 +403,8 @@ void main() {
             : accepted;
         await h.render();
         await h.type('/comp');
-        expect(
-          find.text('/compact'),
-          native || capability ? findsOneWidget : findsNothing,
-        );
-        if (native || capability) {
+        expect(find.text('/compact'), native ? findsOneWidget : findsNothing);
+        if (native) {
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           await tester.pumpAndSettle();
           expect(h.writes, isEmpty);
@@ -415,20 +412,18 @@ void main() {
           await h.type('保留任务计划');
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
           await tester.pumpAndSettle();
-          expect(h.writes.single.op, native ? 'command' : 'compact');
-          expect(
-            h.writes.single.body,
-            native
-                ? {'commandId': 'compact', 'arguments': '保留任务计划'}
-                : {'confirm': true, 'instructions': '保留任务计划'},
-          );
+          expect(h.writes.single.op, 'command');
+          expect(h.writes.single.body, {
+            'commandId': 'compact',
+            'arguments': '保留任务计划',
+          });
           expect(h.controller.text, isEmpty);
         }
         await h.type('/compact 保留变更');
         await h.tap(h.send);
-        if (native || capability) {
+        if (native) {
           expect(h.writes.length, 2);
-          expect(h.writes.last.op, native ? 'command' : 'compact');
+          expect(h.writes.last.op, 'command');
         } else {
           expect(h.writes, isEmpty);
           expect(h.controller.text, '/compact 保留变更');
@@ -467,9 +462,10 @@ void main() {
       expect(h.writes.length, 1);
       expect(h.controller.text, '/unsupported extra');
       await h.type('/diag');
-      await h.click('打开或关闭连接与诊断');
-      expect(h.locals, ['diag']);
-      expect(h.controller.text, isEmpty);
+      expect(find.text('工作台命令'), findsNothing);
+      await h.tap(h.send);
+      expect(h.writes, hasLength(1));
+      expect(h.controller.text, '/diag');
     },
   );
 

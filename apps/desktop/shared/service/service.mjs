@@ -627,7 +627,8 @@ const web = http.createServer(async (req, res) => {
       if (req.method === 'GET' && ['snapshot','history','candidates'].includes(op)) {
         const param = name=>url.searchParams.get(name) || '';
         const query = op === 'history' ? {before:param('before'),through:param('through')} :
-          op === 'candidates' ? {kind:param('kind') || 'file',query:param('query')} : {};
+          op === 'candidates' ? {kind:param('kind') || 'file',query:param('query'),
+            ...(param('page') && {page:param('page')})} : {};
         const result = remote ? await lan.request(op,sessionKey,query,client)
           : await sessionRead(hub,sessionKey,op,query,client);
         return sendJson(res,200,result);

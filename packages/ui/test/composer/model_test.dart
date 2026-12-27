@@ -210,10 +210,9 @@ void main() {
         )!.insert(const Candidate(CandidateKind.session, 'route', '', '')).text,
         'route ',
       );
-      final result = await lookupCandidates(
+      final result = await lookupReferences(
         trigger,
         {CandidateKind.file, CandidateKind.session},
-        {},
         (op, payload) async {
           if (payload['kind'] == 'session') throw StateError('unavailable');
           return {

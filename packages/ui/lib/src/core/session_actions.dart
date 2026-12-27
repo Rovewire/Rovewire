@@ -158,6 +158,7 @@ extension SessionActions on SessionController {
           ? await api.read(s.key, op, {
               'kind': string(payload['kind']),
               'query': string(payload['query']),
+              if (payload['page'] is String) 'page': string(payload['page']),
             })
           : await api.action(s.key, op, payload);
       if (!_valid(version) || !online || !s.sameView(current!.value))

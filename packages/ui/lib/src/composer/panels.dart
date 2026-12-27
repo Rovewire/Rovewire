@@ -126,7 +126,7 @@ class _ComposerAnchorState extends State<ComposerAnchor> {
               openLeft: openLeft,
               child: content,
             )
-          : _PopupSurface(child: content);
+          : _PopupSurface(ownsScroll: candidates, child: content);
       return Stack(
         children: [
           Positioned(
@@ -245,8 +245,9 @@ List<BoxShadow> _shadow(BuildContext context) => [
 ];
 
 class _PopupSurface extends StatelessWidget {
-  const _PopupSurface({required this.child});
+  const _PopupSurface({required this.child, this.ownsScroll = false});
   final Widget child;
+  final bool ownsScroll;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -256,7 +257,9 @@ class _PopupSurface extends StatelessWidget {
       borderRadius: BorderRadius.circular(RwTokens.medium),
       boxShadow: _shadow(context),
     ),
-    child: RwScrollView(padding: const EdgeInsets.all(6), child: child),
+    child: ownsScroll
+        ? Padding(padding: const EdgeInsets.all(6), child: child)
+        : RwScrollView(padding: const EdgeInsets.all(6), child: child),
   );
 }
 

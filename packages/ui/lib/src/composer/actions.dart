@@ -39,10 +39,3 @@ String commandArgument(String command, String text) {
   final prefix = '/$command ';
   return text.startsWith(prefix) ? text.substring(prefix.length) : '';
 }
-
-typedef CommandCall = ({String id, String arguments});
-CommandCall? parseCommand(String text) {
-  final match = RegExp(r'^/([^\s]+)(?:\s+([\s\S]*))?$').firstMatch(text.trim());
-  if (match == null) return null;
-  return (id: match[1]!, arguments: match[2]?.trim() ?? '');
-}

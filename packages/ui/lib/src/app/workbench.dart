@@ -444,7 +444,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           onDiagnostics: _inspect,
           settingsData: _data,
           openLink: _external,
-          onCreate: _create,
           onError: _report,
           visible:
               !holding &&

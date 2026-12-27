@@ -55,7 +55,6 @@ class ComposerData {
     locked = session['occupancy'] == 'external_locked';
     writable = !readOnly && !locked && session['offline'] != true;
     running = session['running'] == true;
-    canCompact = writable && !running && enabled('context.compact');
     host = string(session['host']);
     attempt = string(
       session['activeAttemptId'],
@@ -182,7 +181,7 @@ class ComposerData {
               '@ 引用文件'
             else if (candidateKinds.contains(CandidateKind.session))
               '@ 引用会话',
-            if (hasCommand || canCompact) '/ 查看命令',
+            if (hasCommand) '/ 查看命令',
           ].join('，');
 
     settings = SessionSettings(
@@ -252,7 +251,6 @@ class ComposerData {
       sendMode,
       modifiedMode,
       candidateKinds.map((v) => v.name).toList(),
-      canCompact,
     ]);
   }
 
@@ -267,7 +265,6 @@ class ComposerData {
       writable,
       locked,
       running,
-      canCompact,
       offersCancel,
       canCancel,
       canRelease,

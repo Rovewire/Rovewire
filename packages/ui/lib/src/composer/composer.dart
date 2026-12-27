@@ -23,8 +23,7 @@ class ConversationComposer extends StatefulWidget {
     this.connected = true,
     this.onOpenAttachment,
     this.onRefresh,
-    this.onLocalCommand,
-    this.localCommands = const {},
+    this.agentLabel = '',
     this.recoveryRevision = 0,
   });
 
@@ -42,10 +41,7 @@ class ConversationComposer extends StatefulWidget {
   final bool busy;
   final bool connected;
 
-  /// Only commands explicitly offered by the workbench can cross this boundary.
-  /// Keys omit the slash. The draft-only clear command is built in.
-  final Map<String, String> localCommands;
-  final void Function(String command)? onLocalCommand;
+  final String agentLabel;
 
   /// Advance after the owner has reconciled an uncertain write for this binding.
   final int recoveryRevision;
