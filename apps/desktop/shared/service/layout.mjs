@@ -1,11 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { isAbsolute, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 
 // One layout per process. Only the development entry supplies a source layout.
 export const layout = {};
-export const uiModule = name => import(pathToFileURL(join(layout.uiPackageDir, name + '.js')));
 
 export function atomicJson(file, value) {
   const temp = file + '.' + randomUUID() + '.tmp';

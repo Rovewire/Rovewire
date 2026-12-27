@@ -2,12 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {layout} from './layout.mjs';
 import {sessionAction, sessionRead} from './session-api.mjs';
 
-layout.uiPackageDir = resolve(import.meta.dirname, '../../../../packages/ui');
-const {SessionHub} = await import('./session-hub.mjs');
-const replay = JSON.parse(readFileSync(resolve(layout.uiPackageDir, 'test/fixtures/r3.json'), 'utf8'));
+import {SessionHub} from './session-hub.mjs';
+const replay = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../../packages/ui/test/fixtures/r3.json'), 'utf8'));
 const {session, send, receipt, answer} = replay;
 
 function project(call, mode = session.mode) {

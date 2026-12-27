@@ -17,8 +17,7 @@ function scratch(prefix) {
 }
 const root=scratch('rw-connections-');
 mkdirSync(join(root,'config'));
-Object.assign(layout,{root,settingsFile:join(root,'config/settings.json'),
-  uiPackageDir:join(import.meta.dirname,'../../../../packages/ui')});
+Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
 const {SessionHub}=await import('./session-hub.mjs');
 const {settings}=await import('./workspaces.mjs');

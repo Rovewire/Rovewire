@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
-import { layout } from './layout.mjs';
 import { sessionRead, sessionAction } from './session-api.mjs';
-layout.uiPackageDir = resolve(import.meta.dirname, '../../../../packages/ui');
-const { SessionHub } = await import('./session-hub.mjs');
+import { SessionHub } from './session-hub.mjs';
 
 function connected(call) {
   const hub = new SessionHub({call});

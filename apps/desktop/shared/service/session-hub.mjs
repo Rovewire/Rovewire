@@ -1,10 +1,9 @@
-import { uiModule } from './layout.mjs';
+import { mergeLive } from './stream-state.mjs';
+import { attachmentPolicy } from './transfer-policy.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readHistoryWindow } from './history-window.mjs';
 import { navigationTitle, sessionActivity } from './session-activity.mjs';
-const { mergeLive } = await uiModule('session-stream');
-const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 // Raw opens expose the binding immediately. Workbench actions need the state
@@ -245,18 +244,29 @@ export class SessionHub {
   }
 
   localStatus() {
+    // Process ownership, private launch data and raw verification responses
+    // never enter the status, event stream or device inventory.
+    const {instance, ready, gateway, connections, model, lan} = this.state;
     const hosts = {};
+    const targets = this.getTargets?.() ?? {};
     for (const [host, hostRef] of Object.entries(this.refs)) {
       const manifest = this.manifests.get(hostRef);
-      const row = this.state[host];
-      hosts[host] = {host, hostRef, label: this.labels[host]?.label ?? host,
-        nativeUrl: this.labels[host]?.nativeUrl, workspaceId: this.getTargets()[host],
-        version: manifest?.native_version, status: row.status, connected: row.status === 'connected' && !!manifest,
-        credentials: row.credentials, proof: row.proof};
+      const row = this.state[host] ?? {};
+      const proof = row.proof?.verified === true ? {verified:true}
+        : row.proof?.error ? {error:'verification_failed'} : undefined;
+      hosts[host] = {host, hostRef, label:this.labels[host]?.label ?? host,
+        workspaceId:targets[host], version:manifest?.native_version,
+        status:row.status, connected:row.status === 'connected' && !!manifest,
+        credentials:typeof row.credentials === 'boolean' ? row.credentials : null, proof};
     }
-    return {...this.state, agents:hosts, hosts, environment:'本机 · ' + process.platform,
-      failures:this.failures ?? [], method:'host_exchange', revision:3,
-      capability:'host_session_v1_r3'};
+    return {
+      instance, ready:ready === true, model:typeof model === 'string' ? model : undefined,
+      gateway:gateway && {state:gateway.state,protocol_revision:gateway.protocol_revision,error:gateway.error},
+      connections, lan:lan?.error ? {error:lan.error} : undefined,
+      agents:hosts, hosts, environment:'本机 · ' + process.platform,
+      failures:(this.failures ?? []).map(({host_ref,code})=>({host_ref,code})),
+      method:'host_exchange', revision:3, capability:'host_session_v1_r3',
+    };
   }
 
   #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false, revision = ++this.#titleRevision) {

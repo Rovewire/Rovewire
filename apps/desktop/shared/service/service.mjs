@@ -38,7 +38,6 @@ const refs = Object.fromEntries(names.map(h => [h,labels[h].ref]));
 let validRequest;
 let transport, targets, closing, verifying, restoringHosts;
 const code = (err) => (typeof err?.code === 'string' && /^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
-const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 function log(...args) {
   const line = [new Date().toISOString(), ...args].join(' ');
   if (development) console.log(line);
@@ -505,7 +504,7 @@ const web = http.createServer(async (req, res) => {
       : errCode === 'gateway_unavailable' ? 503
       : 422;
     return sendJson(res, httpStatus, {
-      status:'error', code:errCode, effect:err.effect, message:message(err),
+      status:'error', code:errCode, effect:err.effect, message:errCode,
       ...(errCode === 'outcome_unknown' && {
         requestId:err.requestId,
         ...(err.stage === 'refresh' && {stage:'refresh', refreshCode:code(err.cause), confirmed:err.confirmed}),
