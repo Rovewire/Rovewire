@@ -459,7 +459,7 @@ class SettingsPrompt {
                 clipBehavior: Clip.antiAlias,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
-                  child: SingleChildScrollView(
+                  child: RwScrollView(
                     padding: const EdgeInsets.all(22),
                     child: DefaultTextStyle(
                       style: settingsText(context),

@@ -278,8 +278,7 @@ class ComposerBar extends StatelessWidget {
           (extent + gap + 1);
       return minimum <= width
           ? content
-          : SingleChildScrollView(
-              primary: false,
+          : RwScrollView(
               reverse: true,
               scrollDirection: Axis.horizontal,
               child: SizedBox(width: minimum, child: content),

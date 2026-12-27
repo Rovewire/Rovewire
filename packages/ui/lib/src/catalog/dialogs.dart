@@ -51,29 +51,32 @@ class _QueryField extends StatelessWidget {
                   }
                   return KeyEventResult.ignored;
                 },
-                child: TextField(
-                  autofillHints: null,
-                  autofocus: true,
-                  focusNode: focus,
-                  controller: controller,
-                  style: DefaultTextStyle.of(context).style.copyWith(
-                    fontSize: math.max(16, t.uiSize),
-                    height: 1.35,
+                child: RwScrollArea(
+                  builder: (wheel) => TextField(
+                    scrollController: wheel,
+                    autofillHints: null,
+                    autofocus: true,
+                    focusNode: focus,
+                    controller: controller,
+                    style: DefaultTextStyle.of(context).style.copyWith(
+                      fontSize: math.max(16, t.uiSize),
+                      height: 1.35,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: hint,
+                      hintStyle: TextStyle(color: t.muted),
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      filled: false,
+                    ),
+                    textInputAction: TextInputAction.search,
+                    cursorColor: t.accentBright,
+                    // Keep the composing range intact until onSubmitted checks it.
+                    onEditingComplete: () {},
+                    onSubmitted: (_) {
+                      if (!composing()) onSubmit();
+                    },
                   ),
-                  decoration: InputDecoration(
-                    hintText: hint,
-                    hintStyle: TextStyle(color: t.muted),
-                    isCollapsed: true,
-                    border: InputBorder.none,
-                    filled: false,
-                  ),
-                  textInputAction: TextInputAction.search,
-                  cursorColor: t.accentBright,
-                  // Keep the composing range intact until onSubmitted checks it.
-                  onEditingComplete: () {},
-                  onSubmitted: (_) {
-                    if (!composing()) onSubmit();
-                  },
                 ),
               ),
             ),
@@ -117,7 +120,7 @@ class _Search extends StatefulWidget {
 class _SearchState extends State<_Search> {
   final _input = TextEditingController();
   final _focus = FocusNode();
-  final _scroll = ScrollController();
+  final _scroll = RwScrollController();
   late CatalogProjection _results;
   String _query = '';
   int _index = -1;
@@ -345,7 +348,7 @@ class _Create extends StatefulWidget {
 class _CreateState extends State<_Create> {
   final _input = TextEditingController();
   final _focus = FocusNode();
-  final _scroll = ScrollController();
+  final _scroll = RwScrollController();
   bool _picking = false;
   String? _chosen;
   String _query = '';
@@ -609,8 +612,7 @@ class _CreateState extends State<_Create> {
           ),
         ),
         Flexible(
-          child: SingleChildScrollView(
-            primary: false,
+          child: RwScrollView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,

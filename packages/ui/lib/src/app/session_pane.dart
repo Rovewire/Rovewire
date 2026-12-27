@@ -163,7 +163,7 @@ class SessionPane extends StatefulWidget {
 class SessionPaneState extends State<SessionPane> {
   WorkbenchRuntime get runtime => widget.runtime;
   SessionController get s => runtime.sessions;
-  final _scroll = ScrollController(keepScrollOffset: false);
+  final _scroll = RwScrollController(keepScrollOffset: false);
   final _reader = TimelineController();
   final _composerKey = GlobalKey<ConversationComposerState>();
   final _focus = FocusNode();

@@ -57,14 +57,12 @@ class _Source extends StatelessWidget {
       TextSpan(children: _spans(t), style: style),
       softWrap: wrap,
     );
-    return SingleChildScrollView(
-      primary: false,
+    return RwScrollView(
       key: PageStorageKey(wrap ? 'wrap' : 'source'),
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
       child: wrap
           ? source
-          : SingleChildScrollView(
-              primary: false,
+          : RwScrollView(
               scrollDirection: Axis.horizontal,
               key: const PageStorageKey('horizontal'),
               child: Row(
@@ -183,8 +181,7 @@ class _Markdown extends StatelessWidget {
           ),
         );
       case 'table':
-        content = SingleChildScrollView(
-          primary: false,
+        content = RwScrollView(
           scrollDirection: Axis.horizontal,
           child: Table(
             border: TableBorder.all(color: t.border),
@@ -243,8 +240,7 @@ class _Markdown extends StatelessWidget {
                       _CopyCode(text: b.source!, copy: onCopy!),
                   ],
                 ),
-              SingleChildScrollView(
-                primary: false,
+              RwScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Text(
                   b.text,
@@ -279,20 +275,24 @@ class _Markdown extends StatelessWidget {
         final pad =
             math.max(0.0, (c.maxWidth - t.readingWidth) / 2) +
             (panelWidth * .035).clamp(16.0, 34.0);
-        return ListView.builder(
+        return RwScrollArea(
           key: const PageStorageKey('markdown'),
-          primary: false,
-          padding: EdgeInsets.fromLTRB(pad, 18, pad, 42),
-          itemCount: document.blocks.length,
-          itemBuilder: (_, i) {
-            final block = document.blocks[i];
-            return Padding(
-              padding: EdgeInsets.only(
-                top: block.gap(i > 0 ? document.blocks[i - 1] : null),
-              ),
-              child: _block(t, block),
-            );
-          },
+          builder: (wheel) => ListView.builder(
+            controller: wheel,
+
+            primary: false,
+            padding: EdgeInsets.fromLTRB(pad, 18, pad, 42),
+            itemCount: document.blocks.length,
+            itemBuilder: (_, i) {
+              final block = document.blocks[i];
+              return Padding(
+                padding: EdgeInsets.only(
+                  top: block.gap(i > 0 ? document.blocks[i - 1] : null),
+                ),
+                child: _block(t, block),
+              );
+            },
+          ),
         );
       },
     );

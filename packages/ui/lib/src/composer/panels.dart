@@ -221,10 +221,7 @@ class _ComposerAnchorState extends State<ComposerAnchor> {
                         : const EdgeInsets.fromLTRB(16, 14, 16, 16),
                     child: _MenuFocus(
                       close: widget.close,
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: content,
-                      ),
+                      child: RwScrollView(child: content),
                     ),
                   ),
                 ),
@@ -259,11 +256,7 @@ class _PopupSurface extends StatelessWidget {
       borderRadius: BorderRadius.circular(RwTokens.medium),
       boxShadow: _shadow(context),
     ),
-    child: SingleChildScrollView(
-      primary: false,
-      padding: const EdgeInsets.all(6),
-      child: child,
-    ),
+    child: RwScrollView(padding: const EdgeInsets.all(6), child: child),
   );
 }
 
@@ -714,32 +707,35 @@ Widget composerField(
   );
   return Semantics(
     label: label,
-    child: TextField(
-      controller: controller,
-      // Drafts and interaction answers must stay out of browser autofill forms.
-      autofillHints: null,
-      focusNode: focusNode,
-      readOnly: readOnly,
-      onTap: onTap,
-      keyboardType: maxLines == 1
-          ? TextInputType.text
-          : TextInputType.multiline,
-      minLines: 1,
-      maxLines: maxLines,
-      cursorColor: t.accentBright,
-      cursorWidth: 1.5,
-      style: style,
-      strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
-      decoration: InputDecoration(
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        isCollapsed: true,
-        filled: false,
-        contentPadding: EdgeInsets.zero,
-        hintText: hint,
-        hintStyle: style.copyWith(color: t.muted),
-        hintMaxLines: 1,
+    child: RwScrollArea(
+      builder: (wheel) => TextField(
+        scrollController: wheel,
+        controller: controller,
+        // Drafts and interaction answers must stay out of browser autofill forms.
+        autofillHints: null,
+        focusNode: focusNode,
+        readOnly: readOnly,
+        onTap: onTap,
+        keyboardType: maxLines == 1
+            ? TextInputType.text
+            : TextInputType.multiline,
+        minLines: 1,
+        maxLines: maxLines,
+        cursorColor: t.accentBright,
+        cursorWidth: 1.5,
+        style: style,
+        strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
+        decoration: InputDecoration(
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          isCollapsed: true,
+          filled: false,
+          contentPadding: EdgeInsets.zero,
+          hintText: hint,
+          hintStyle: style.copyWith(color: t.muted),
+          hintMaxLines: 1,
+        ),
       ),
     ),
   );

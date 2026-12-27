@@ -94,7 +94,7 @@ class _StartPageState extends State<StartPage> {
           t.readingWidth,
           math.max(0.0, box.maxWidth - 2 * inset),
         );
-        return SingleChildScrollView(
+        return RwScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: box.maxHeight),
             child: Center(
@@ -391,31 +391,34 @@ class _NewEditorState extends State<_NewEditor> {
                     ? KeyEventResult.handled
                     : KeyEventResult.ignored;
               },
-              child: TextField(
-                autofillHints: null,
-                key: const ValueKey('new-message'),
-                controller: _controller,
-                focusNode: _focus,
-                enabled: _draft != null,
-                minLines: 2,
-                maxLines: 6,
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
-                style: TextStyle(
-                  fontSize: t.bodySize,
-                  height: 1.55,
-                  color: t.text,
-                ),
-                decoration: InputDecoration.collapsed(
-                  hintText: _failed
-                      ? '暂时无法读取本机草稿'
-                      : widget.target.workspaceId.isEmpty
-                      ? '输入消息，发送时选择工作目录'
-                      : '输入消息，Enter 发送，Shift + Enter 换行',
-                  hintStyle: TextStyle(
-                    color: t.secondary,
+              child: RwScrollArea(
+                builder: (wheel) => TextField(
+                  scrollController: wheel,
+                  autofillHints: null,
+                  key: const ValueKey('new-message'),
+                  controller: _controller,
+                  focusNode: _focus,
+                  enabled: _draft != null,
+                  minLines: 2,
+                  maxLines: 6,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: TextStyle(
                     fontSize: t.bodySize,
                     height: 1.55,
+                    color: t.text,
+                  ),
+                  decoration: InputDecoration.collapsed(
+                    hintText: _failed
+                        ? '暂时无法读取本机草稿'
+                        : widget.target.workspaceId.isEmpty
+                        ? '输入消息，发送时选择工作目录'
+                        : '输入消息，Enter 发送，Shift + Enter 换行',
+                    hintStyle: TextStyle(
+                      color: t.secondary,
+                      fontSize: t.bodySize,
+                      height: 1.55,
+                    ),
                   ),
                 ),
               ),

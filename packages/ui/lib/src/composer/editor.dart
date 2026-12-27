@@ -473,8 +473,7 @@ class ComposerEditorState extends State<ComposerEditor> {
       );
     }
 
-    return SingleChildScrollView(
-      primary: false,
+    return RwScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [

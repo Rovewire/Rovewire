@@ -101,7 +101,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   late CatalogPreferences _prefs;
   bool _changedLocally = false;
   late final _live = ValueNotifier(widget.data);
-  final _scroll = ScrollController(keepScrollOffset: false);
+  final _scroll = RwScrollController(keepScrollOffset: false);
   final _prefix = GlobalKey();
   final _focus = <String, FocusNode>{};
   CatalogFilter _filter = CatalogFilter.all;
@@ -940,10 +940,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
               children: [
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: box.maxHeight * .55),
-                  child: SingleChildScrollView(
-                    primary: false,
-                    child: _header(compact),
-                  ),
+                  child: RwScrollView(child: _header(compact)),
                 ),
                 Expanded(child: _changingList(compact)),
                 _footer(compact),

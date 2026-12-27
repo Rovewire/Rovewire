@@ -278,32 +278,35 @@ extension _Navigation on _ConversationState {
                   child: Icon(LucideIcons.search, size: 15, color: t.muted),
                 ),
               Expanded(
-                child: TextField(
-                  autofillHints: null,
-                  controller: _query,
-                  focusNode: _findFocus,
-                  style: TextStyle(
-                    fontSize: t.uiSize,
-                    color: t.text,
-                    height: 1.4,
-                  ),
-                  cursorColor: t.accent,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    border: InputBorder.none,
-                    hintText: '在对话中查找',
-                    hintStyle: TextStyle(color: t.muted),
-                    contentPadding: const EdgeInsets.symmetric(
-                      vertical: 7,
-                      horizontal: 5,
+                child: RwScrollArea(
+                  builder: (wheel) => TextField(
+                    scrollController: wheel,
+                    autofillHints: null,
+                    controller: _query,
+                    focusNode: _findFocus,
+                    style: TextStyle(
+                      fontSize: t.uiSize,
+                      color: t.text,
+                      height: 1.4,
                     ),
+                    cursorColor: t.accent,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      hintText: '在对话中查找',
+                      hintStyle: TextStyle(color: t.muted),
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: 7,
+                        horizontal: 5,
+                      ),
+                    ),
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) {
+                      update(() => _indexSearch(reset: true));
+                      _showMatch();
+                    },
+                    onEditingComplete: () => _next(false),
                   ),
-                  textInputAction: TextInputAction.search,
-                  onChanged: (_) {
-                    update(() => _indexSearch(reset: true));
-                    _showMatch();
-                  },
-                  onEditingComplete: () => _next(false),
                 ),
               ),
               if (_query.text.isNotEmpty)
@@ -497,7 +500,7 @@ class _TurnRail extends StatefulWidget {
 }
 
 class _TurnRailState extends State<_TurnRail> {
-  final scroll = ScrollController(keepScrollOffset: false);
+  final scroll = RwScrollController(keepScrollOffset: false);
   int? focused;
   @override
   void initState() {

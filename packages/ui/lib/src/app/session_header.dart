@@ -120,13 +120,16 @@ class SessionHeader extends StatelessWidget {
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(10),
-                    child: TextFormField(
-                      autofillHints: null,
-                      initialValue: text,
-                      autofocus: true,
-                      onChanged: (value) => update(() => text = value),
-                      decoration: const InputDecoration.collapsed(
-                        hintText: '会话名称',
+                    child: RwScrollArea(
+                      builder: (wheel) => TextFormField(
+                        scrollController: wheel,
+                        autofillHints: null,
+                        initialValue: text,
+                        autofocus: true,
+                        onChanged: (value) => update(() => text = value),
+                        decoration: const InputDecoration.collapsed(
+                          hintText: '会话名称',
+                        ),
                       ),
                     ),
                   ),

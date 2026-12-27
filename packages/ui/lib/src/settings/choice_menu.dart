@@ -126,8 +126,7 @@ class _ChoiceMenuState extends State<ChoiceMenu>
                         borderRadius: BorderRadius.circular(12),
                         side: BorderSide(color: t.border2),
                       ),
-                      child: SingleChildScrollView(
-                        primary: false,
+                      child: RwScrollView(
                         padding: const EdgeInsets.all(5),
                         child: IntrinsicWidth(
                           child: widget.options(_dismiss, _selected),

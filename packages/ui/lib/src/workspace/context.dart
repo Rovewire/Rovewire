@@ -112,10 +112,13 @@ class _ContextBodyState extends State<_ContextBody> {
     if (w.shrinkWrap)
       return Column(mainAxisSize: MainAxisSize.min, children: children);
     if (children.isEmpty) return const _Notice('暂无文件');
-    return ListView(
-      primary: false,
-      padding: const EdgeInsets.all(12),
-      children: children,
+    return RwScrollArea(
+      builder: (wheel) => ListView(
+        controller: wheel,
+        primary: false,
+        padding: const EdgeInsets.all(12),
+        children: children,
+      ),
     );
   }
 }

@@ -93,7 +93,7 @@ class _Notice extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.rw;
     return Center(
-      child: SingleChildScrollView(
+      child: RwScrollView(
         padding: const EdgeInsets.all(16),
         child: Semantics(
           liveRegion: true,

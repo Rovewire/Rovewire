@@ -325,7 +325,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
         if (s.timing.isNotEmpty)
           _block([
             _heading('流式时序记录'),
-            SingleChildScrollView(
+            RwScrollView(
               scrollDirection: Axis.horizontal,
               child: Table(
                 defaultColumnWidth: const IntrinsicColumnWidth(),
@@ -631,9 +631,8 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
         Expanded(
           child: PageStorage(
             bucket: _pages,
-            child: SingleChildScrollView(
+            child: RwScrollView(
               key: PageStorageKey((tab, data.current?.key)),
-              primary: false,
               padding: EdgeInsets.fromLTRB(inset, 0, inset, 28),
               child: files || activity ? body : SelectionArea(child: body),
             ),

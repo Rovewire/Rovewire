@@ -532,14 +532,17 @@ class _ThemeTextState extends State<_ThemeText> {
           ),
           padding: const EdgeInsets.all(8),
           child: widget.value == null
-              ? TextField(
-                  autofillHints: null,
-                  controller: input,
-                  maxLines: 6,
-                  autofocus: true,
-                  style: settingsText(context),
-                  decoration: const InputDecoration.collapsed(
-                    hintText: '主题 JSON',
+              ? RwScrollArea(
+                  builder: (wheel) => TextField(
+                    scrollController: wheel,
+                    autofillHints: null,
+                    controller: input,
+                    maxLines: 6,
+                    autofocus: true,
+                    style: settingsText(context),
+                    decoration: const InputDecoration.collapsed(
+                      hintText: '主题 JSON',
+                    ),
                   ),
                 )
               : SelectableText(
@@ -688,25 +691,28 @@ class _ColorFieldState extends State<_ColorField> {
               },
               child: Semantics(
                 label: '${widget.label}色值',
-                child: TextField(
-                  autofillHints: null,
-                  controller: _input,
-                  focusNode: _focus,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  onSubmitted: (_) => _commit(),
-                  onChanged: (_) => widget.onEdit(),
-                  cursorColor: t.accentBright,
-                  style: TextStyle(
-                    fontFamily: t.mono,
-                    fontSize: size,
-                    height: 1.5,
-                    color: t.text,
-                  ),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.symmetric(vertical: 6),
+                child: RwScrollArea(
+                  builder: (wheel) => TextField(
+                    scrollController: wheel,
+                    autofillHints: null,
+                    controller: _input,
+                    focusNode: _focus,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onSubmitted: (_) => _commit(),
+                    onChanged: (_) => widget.onEdit(),
+                    cursorColor: t.accentBright,
+                    style: TextStyle(
+                      fontFamily: t.mono,
+                      fontSize: size,
+                      height: 1.5,
+                      color: t.text,
+                    ),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(vertical: 6),
+                    ),
                   ),
                 ),
               ),

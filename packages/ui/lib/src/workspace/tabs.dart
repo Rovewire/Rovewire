@@ -211,9 +211,8 @@ class _Header extends StatelessWidget {
                   children: [
                     if (tabs.isNotEmpty) ...[
                       Flexible(
-                        child: SingleChildScrollView(
+                        child: RwScrollView(
                           scrollDirection: Axis.horizontal,
-                          primary: false,
                           child: Row(
                             children: [
                               for (final tab in tabs)
@@ -394,8 +393,7 @@ class _TabMenuState extends State<_TabMenu>
                       ),
                     ],
                   ),
-                  child: SingleChildScrollView(
-                    primary: false,
+                  child: RwScrollView(
                     padding: const EdgeInsets.all(5),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,

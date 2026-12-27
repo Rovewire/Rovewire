@@ -37,7 +37,7 @@ class _InteractionSheetState extends State<InteractionSheet> {
   InteractionRequest get item => widget.request;
   InteractionDraft get draft => widget.draft;
   final composing = <AnswerValue>{};
-  final scroll = ScrollController();
+  final scroll = RwScrollController();
 
   @override
   void dispose() {

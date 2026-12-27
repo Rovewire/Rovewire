@@ -296,8 +296,7 @@ extension _Menus on _CatalogSidebarState {
       live: _live,
       anchor: anchor,
       above: above,
-      builder: (context, current) => SingleChildScrollView(
-        primary: false,
+      builder: (context, current) => RwScrollView(
         padding: EdgeInsets.symmetric(horizontal: 6, vertical: above ? 7 : 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -43,54 +43,58 @@ class _HistoryState extends State<_History> {
       _selected == null ? 0 : pointers.indexOf(_selected!),
     );
     final pointer = pointers[index];
-    return ListView(
-      primary: false,
-      padding: const EdgeInsets.all(12),
-      children: [
-        if (pointers.length > 1)
-          Row(
-            children: [
-              RwIconButton(
-                icon: LucideIcons.chevronLeft,
-                tooltip: '更早的变更',
-                onPressed: index == pointers.length - 1
-                    ? null
-                    : () => setState(() => _selected = pointers[index + 1]),
-              ),
-              Expanded(
-                child: Text(
-                  index == 0
-                      ? '最近文件变更'
-                      : '第 ${pointers.length - index} / ${pointers.length} 组变更',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: t.uiSize, color: t.secondary),
+    return RwScrollArea(
+      builder: (wheel) => ListView(
+        controller: wheel,
+        primary: false,
+        padding: const EdgeInsets.all(12),
+        children: [
+          if (pointers.length > 1)
+            Row(
+              children: [
+                RwIconButton(
+                  icon: LucideIcons.chevronLeft,
+                  tooltip: '更早的变更',
+                  onPressed: index == pointers.length - 1
+                      ? null
+                      : () => setState(() => _selected = pointers[index + 1]),
                 ),
-              ),
-              RwIconButton(
-                icon: LucideIcons.chevronRight,
-                tooltip: '更新的变更',
-                onPressed: index == 0
-                    ? null
-                    : () => setState(
-                        () =>
-                            _selected = index == 1 ? null : pointers[index - 1],
-                      ),
-              ),
-            ],
+                Expanded(
+                  child: Text(
+                    index == 0
+                        ? '最近文件变更'
+                        : '第 ${pointers.length - index} / ${pointers.length} 组变更',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: t.uiSize, color: t.secondary),
+                  ),
+                ),
+                RwIconButton(
+                  icon: LucideIcons.chevronRight,
+                  tooltip: '更新的变更',
+                  onPressed: index == 0
+                      ? null
+                      : () => setState(
+                          () => _selected = index == 1
+                              ? null
+                              : pointers[index - 1],
+                        ),
+                ),
+              ],
+            ),
+          _ChangeSection(
+            key: ValueKey(pointer),
+            pointer: pointer,
+            canDiff: w.data.canDiff,
+            onAction: w.onAction,
+            onLocate: w.onLocate,
+            onDenied: () {
+              if (!mounted) return;
+              setState(() => _denied = true);
+              w.onDenied?.call();
+            },
           ),
-        _ChangeSection(
-          key: ValueKey(pointer),
-          pointer: pointer,
-          canDiff: w.data.canDiff,
-          onAction: w.onAction,
-          onLocate: w.onLocate,
-          onDenied: () {
-            if (!mounted) return;
-            setState(() => _denied = true);
-            w.onDenied?.call();
-          },
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -418,28 +422,33 @@ class _DiffView extends StatelessWidget {
           ),
           constraints: const BoxConstraints(maxHeight: 344),
           child: SelectionArea(
-            child: ListView.builder(
-              primary: false,
-              shrinkWrap: true,
-              itemCount: lines.length,
-              itemBuilder: (_, i) {
-                final line = lines[i];
-                final color = line.startsWith('@@')
-                    ? t.accentBright
-                    : line.startsWith('+') && !line.startsWith('+++ ')
-                    ? t.good
-                    : line.startsWith('-') && !line.startsWith('--- ')
-                    ? t.danger
-                    : null;
-                return Container(
-                  color: color?.withValues(alpha: t.highContrast ? 0.16 : 0.10),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Text(
-                    line,
-                    style: style.copyWith(color: color ?? t.text),
-                  ),
-                );
-              },
+            child: RwScrollArea(
+              builder: (wheel) => ListView.builder(
+                controller: wheel,
+                primary: false,
+                shrinkWrap: true,
+                itemCount: lines.length,
+                itemBuilder: (_, i) {
+                  final line = lines[i];
+                  final color = line.startsWith('@@')
+                      ? t.accentBright
+                      : line.startsWith('+') && !line.startsWith('+++ ')
+                      ? t.good
+                      : line.startsWith('-') && !line.startsWith('--- ')
+                      ? t.danger
+                      : null;
+                  return Container(
+                    color: color?.withValues(
+                      alpha: t.highContrast ? 0.16 : 0.10,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      line,
+                      style: style.copyWith(color: color ?? t.text),
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         ),

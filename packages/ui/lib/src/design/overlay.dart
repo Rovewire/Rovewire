@@ -74,7 +74,7 @@ Future<T?> showSheet<T>(
                           Flexible(
                             child: Padding(
                               padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                              child: SingleChildScrollView(child: builder(ctx)),
+                              child: RwScrollView(child: builder(ctx)),
                             ),
                           ),
                         ],
@@ -232,53 +232,59 @@ class AnchorMenu extends StatelessWidget {
                       child: Material(
                         type: MaterialType.transparency,
                         child: FocusTraversalGroup(
-                          child: ListView.builder(
-                            shrinkWrap: true,
-                            padding: const EdgeInsets.all(6),
-                            itemCount: entries.length,
-                            itemBuilder: (ctx, i) {
-                              final item = entries[i];
-                              return RwAction(
-                                autofocus: i == firstEnabled,
-                                ripple: false,
-                                scale: false,
-                                selected: item.selected,
-                                onPressed: item.action == null
-                                    ? null
-                                    : () => Navigator.pop(ctx, i),
-                                child: Container(
-                                  alignment: Alignment.centerLeft,
-                                  constraints: BoxConstraints(
-                                    minHeight: t.menuRow + 2,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 5,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      if (item.leading != null) ...[
-                                        item.leading!,
-                                        const SizedBox(width: 10),
-                                      ],
-                                      Expanded(
-                                        child: Text(
-                                          item.label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: t.uiSize,
-                                            height: 1.4,
+                          child: RwScrollArea(
+                            builder: (wheel) => ListView.builder(
+                              controller: wheel,
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.all(6),
+                              itemCount: entries.length,
+                              itemBuilder: (ctx, i) {
+                                final item = entries[i];
+                                return RwAction(
+                                  autofocus: i == firstEnabled,
+                                  ripple: false,
+                                  scale: false,
+                                  selected: item.selected,
+                                  onPressed: item.action == null
+                                      ? null
+                                      : () => Navigator.pop(ctx, i),
+                                  child: Container(
+                                    alignment: Alignment.centerLeft,
+                                    constraints: BoxConstraints(
+                                      minHeight: t.menuRow + 2,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 5,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        if (item.leading != null) ...[
+                                          item.leading!,
+                                          const SizedBox(width: 10),
+                                        ],
+                                        Expanded(
+                                          child: Text(
+                                            item.label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: t.uiSize,
+                                              height: 1.4,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      if (item.selected)
-                                        const Icon(LucideIcons.check, size: 14),
-                                    ],
+                                        if (item.selected)
+                                          const Icon(
+                                            LucideIcons.check,
+                                            size: 14,
+                                          ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            },
+                                );
+                              },
+                            ),
                           ),
                         ),
                       ),

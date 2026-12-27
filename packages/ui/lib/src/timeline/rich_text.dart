@@ -182,9 +182,8 @@ class _RichBlock extends StatelessWidget {
             size * (cols >= 5 ? 6.5 : 5) + 22,
           );
           final rows = b.rows;
-          return SingleChildScrollView(
+          return RwScrollView(
             scrollDirection: Axis.horizontal,
-            primary: false,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -276,9 +275,8 @@ class _RichBlock extends StatelessWidget {
                 ),
               ),
             ),
-          SingleChildScrollView(
+          RwScrollView(
             scrollDirection: Axis.horizontal,
-            primary: false,
             padding: EdgeInsets.fromLTRB(
               13,
               b.first ? 11 : 0,

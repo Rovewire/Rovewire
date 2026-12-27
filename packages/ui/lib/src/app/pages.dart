@@ -279,12 +279,15 @@ extension _Pages on _WorkbenchState {
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(10),
-                    child: TextField(
-                      autofillHints: null,
-                      autofocus: true,
-                      onChanged: (value) => update(() => path = value.trim()),
-                      decoration: const InputDecoration.collapsed(
-                        hintText: '工作目录',
+                    child: RwScrollArea(
+                      builder: (wheel) => TextField(
+                        scrollController: wheel,
+                        autofillHints: null,
+                        autofocus: true,
+                        onChanged: (value) => update(() => path = value.trim()),
+                        decoration: const InputDecoration.collapsed(
+                          hintText: '工作目录',
+                        ),
                       ),
                     ),
                   ),

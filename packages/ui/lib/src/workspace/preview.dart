@@ -489,10 +489,9 @@ class _PathViewportState extends State<_PathViewport> {
         child: Stack(
           alignment: Alignment.centerLeft,
           children: [
-            SingleChildScrollView(
+            RwScrollView(
               scrollDirection: Axis.horizontal,
               reverse: true,
-              primary: false,
               child: widget.child,
             ),
             if (_clipped)

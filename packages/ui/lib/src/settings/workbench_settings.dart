@@ -54,7 +54,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   final _menuFocus = <String, FocusNode>{};
   final _rowKeys = <String, GlobalKey>{};
   final _scroll = PageStorageBucket();
-  final _results = ScrollController();
+  final _results = RwScrollController();
   final _heading = FocusNode(skipTraversal: true);
   FocusNode get _input => widget.searchFocusNode ?? _focus;
   SettingsData get data => widget.data;
@@ -283,59 +283,62 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                   short ? 9 : 16,
                 ),
                 height: math.max(_compact ? 42 : 36, t.menuRow + 2),
-                child: TextField(
-                  autofillHints: null,
-                  controller: _search,
-                  focusNode: _input,
-                  onChanged: (_) => filter(),
-                  onSubmitted: (_) {
-                    if (_query.isNotEmpty && hits.isNotEmpty)
-                      _activate(hits.first);
-                  },
-                  textInputAction: TextInputAction.search,
-                  autocorrect: false,
-                  maxLength: 120,
-                  cursorColor: t.accentBright,
-                  style: settingsText(
-                    context,
-                    size: _compact ? math.max(16, t.uiSize) : t.uiSize,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: '搜索设置',
-                    hintStyle: TextStyle(color: t.muted),
-                    counterText: '',
-                    filled: true,
-                    fillColor: t.l1,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 6),
-                    enabledBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: t.border2),
-                      borderRadius: BorderRadius.circular(12),
+                child: RwScrollArea(
+                  builder: (wheel) => TextField(
+                    scrollController: wheel,
+                    autofillHints: null,
+                    controller: _search,
+                    focusNode: _input,
+                    onChanged: (_) => filter(),
+                    onSubmitted: (_) {
+                      if (_query.isNotEmpty && hits.isNotEmpty)
+                        _activate(hits.first);
+                    },
+                    textInputAction: TextInputAction.search,
+                    autocorrect: false,
+                    maxLength: 120,
+                    cursorColor: t.accentBright,
+                    style: settingsText(
+                      context,
+                      size: _compact ? math.max(16, t.uiSize) : t.uiSize,
                     ),
-                    focusedBorder: OutlineInputBorder(
-                      borderSide: BorderSide(color: t.accentBright),
-                      borderRadius: BorderRadius.circular(12),
+                    decoration: InputDecoration(
+                      hintText: '搜索设置',
+                      hintStyle: TextStyle(color: t.muted),
+                      counterText: '',
+                      filled: true,
+                      fillColor: t.l1,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                      enabledBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: t.border2),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: t.accentBright),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      prefixIconConstraints: BoxConstraints(
+                        minWidth: 34,
+                        minHeight: _compact ? 42 : 36,
+                      ),
+                      prefixIcon: Icon(
+                        LucideIcons.search,
+                        size: 16,
+                        color: t.muted,
+                      ),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : RwIconButton(
+                              icon: LucideIcons.x,
+                              tooltip: '清空搜索',
+                              onPressed: () {
+                                _search.clear();
+                                filter();
+                                _input.requestFocus();
+                              },
+                            ),
                     ),
-                    prefixIconConstraints: BoxConstraints(
-                      minWidth: 34,
-                      minHeight: _compact ? 42 : 36,
-                    ),
-                    prefixIcon: Icon(
-                      LucideIcons.search,
-                      size: 16,
-                      color: t.muted,
-                    ),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : RwIconButton(
-                            icon: LucideIcons.x,
-                            tooltip: '清空搜索',
-                            onPressed: () {
-                              _search.clear();
-                              filter();
-                              _input.requestFocus();
-                            },
-                          ),
                   ),
                 ),
               ),
@@ -344,6 +347,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                   label: _query.isEmpty ? '设置导航' : '${hits.length} 项结果',
                   liveRegion: _query.isNotEmpty,
                   child: SingleChildScrollView(
+                    primary: false,
                     controller: _results,
                     padding: const EdgeInsets.only(right: 15, bottom: 20),
                     child: Column(
@@ -596,9 +600,8 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                   margin,
                   (b.maxWidth * .05).clamp(20, 52).toDouble(),
                 );
-                return SingleChildScrollView(
+                return RwScrollView(
                   key: PageStorageKey(info.id),
-                  primary: false,
                   padding: EdgeInsets.fromLTRB(
                     pad,
                     _compact ? 10 : (height * .04).clamp(26, 52),

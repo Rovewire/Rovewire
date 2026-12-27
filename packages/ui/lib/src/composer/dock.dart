@@ -642,8 +642,7 @@ class _ComposerDockState extends State<ComposerDock> {
           children: [
             if (cards.isNotEmpty)
               Flexible(
-                child: SingleChildScrollView(
-                  primary: false,
+                child: RwScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -660,11 +659,7 @@ class _ComposerDockState extends State<ComposerDock> {
             if (height < 170 || height < 115 + 2 * lineHeight)
               Flexible(
                 flex: 3,
-                child: SingleChildScrollView(
-                  primary: false,
-                  reverse: true,
-                  child: editor,
-                ),
+                child: RwScrollView(reverse: true, child: editor),
               )
             else
               editor,

@@ -71,30 +71,33 @@ class _CodePromptState extends State<CodePrompt> {
         const SizedBox(height: 12),
         Semantics(
           label: '配对码',
-          child: TextField(
-            controller: _input,
-            autofocus: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            autofillHints: null,
-            textAlign: TextAlign.center,
-            textDirection: TextDirection.ltr,
-            inputFormatters: [_CodeFormatter()],
-            onSubmitted: (_) => _submit(),
-            onChanged: (_) => setState(() {}),
-            cursorColor: t.accentBright,
-            style: TextStyle(fontFamily: t.mono, fontSize: 16, color: t.text),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: t.l1,
-              hintText: '••••-••••-••••-••••',
-              hintStyle: TextStyle(color: t.muted),
-              isDense: true,
-              enabledBorder: border,
-              focusedBorder: border.copyWith(
-                borderSide: BorderSide(
-                  color: invalid ? t.danger : t.accentBright,
+          child: RwScrollArea(
+            builder: (wheel) => TextField(
+              scrollController: wheel,
+              controller: _input,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autofillHints: null,
+              textAlign: TextAlign.center,
+              textDirection: TextDirection.ltr,
+              inputFormatters: [_CodeFormatter()],
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) => setState(() {}),
+              cursorColor: t.accentBright,
+              style: TextStyle(fontFamily: t.mono, fontSize: 16, color: t.text),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: t.l1,
+                hintText: '••••-••••-••••-••••',
+                hintStyle: TextStyle(color: t.muted),
+                isDense: true,
+                enabledBorder: border,
+                focusedBorder: border.copyWith(
+                  borderSide: BorderSide(
+                    color: invalid ? t.danger : t.accentBright,
+                  ),
                 ),
               ),
             ),

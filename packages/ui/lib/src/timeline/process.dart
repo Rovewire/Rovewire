@@ -435,18 +435,17 @@ class _Log extends StatelessWidget {
     final content = ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 260),
       child: large
-          ? ListView.builder(
-              primary: false,
-              shrinkWrap: true,
-              padding: padding,
-              itemCount: (lines.length + 15) ~/ 16,
-              itemBuilder: (context, i) => chunk(i),
+          ? RwScrollArea(
+              builder: (wheel) => ListView.builder(
+                controller: wheel,
+                primary: false,
+                shrinkWrap: true,
+                padding: padding,
+                itemCount: (lines.length + 15) ~/ 16,
+                itemBuilder: (context, i) => chunk(i),
+              ),
             )
-          : SingleChildScrollView(
-              primary: false,
-              padding: padding,
-              child: chunk(0),
-            ),
+          : RwScrollView(padding: padding, child: chunk(0)),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

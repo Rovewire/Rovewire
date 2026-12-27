@@ -104,8 +104,7 @@ class SessionSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.rw;
     const radius = BorderRadius.all(Radius.circular(16));
-    final body = SingleChildScrollView(
-      primary: false,
+    final body = RwScrollView(
       padding: EdgeInsets.fromLTRB(12, docked ? 4 : 10, 12, 14),
       child: child,
     );

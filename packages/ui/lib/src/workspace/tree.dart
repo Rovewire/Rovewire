@@ -23,7 +23,7 @@ class _Tree extends StatefulWidget {
 class _TreeState extends State<_Tree> {
   final _search = TextEditingController();
   final _input = FocusNode(), _focus = FocusNode();
-  final _scroll = ScrollController(keepScrollOffset: false);
+  final _scroll = RwScrollController(keepScrollOffset: false);
   late final TreeModel _tree;
   Timer? _debounce;
   int _cursor = 0, _savedCursor = 0;
@@ -276,26 +276,29 @@ class _TreeState extends State<_Tree> {
                   Expanded(
                     child: Semantics(
                       label: '筛选文件',
-                      child: TextField(
-                        autofillHints: null,
-                        controller: _search,
-                        focusNode: _input,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        textInputAction: TextInputAction.search,
-                        onEditingComplete: () {},
-                        onSubmitted: (_) => _submit(first: true),
-                        cursorColor: t.accentBright,
-                        style: TextStyle(
-                          color: t.text,
-                          fontSize: t.uiSize,
-                          height: 1.45,
-                        ),
-                        decoration: InputDecoration.collapsed(
-                          hintText: '筛选文件…',
-                          hintStyle: TextStyle(
-                            color: t.muted,
+                      child: RwScrollArea(
+                        builder: (wheel) => TextField(
+                          scrollController: wheel,
+                          autofillHints: null,
+                          controller: _search,
+                          focusNode: _input,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textInputAction: TextInputAction.search,
+                          onEditingComplete: () {},
+                          onSubmitted: (_) => _submit(first: true),
+                          cursorColor: t.accentBright,
+                          style: TextStyle(
+                            color: t.text,
                             fontSize: t.uiSize,
+                            height: 1.45,
+                          ),
+                          decoration: InputDecoration.collapsed(
+                            hintText: '筛选文件…',
+                            hintStyle: TextStyle(
+                              color: t.muted,
+                              fontSize: t.uiSize,
+                            ),
                           ),
                         ),
                       ),
