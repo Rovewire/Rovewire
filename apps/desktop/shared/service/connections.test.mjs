@@ -313,11 +313,11 @@ function managedFixture(t,agents=additional,hub) {
       return {adapter:join(dir,'adapters',params.agent_id,'launch.mjs'),
         adapter_version:params.asset?.version??builtinVersion};
     }},
-    async command(request){
+    async command(request,signal){
       const {op,agent_id:id,launch}=request;
       commands.push([id,op]);
       const slot=slots.get(id);
-      const response=await fixture.onCommand?.(request);
+      const response=await fixture.onCommand?.(request,signal);
       if (response) return response;
       if (op==='host.status') return slot??{state:'stopped'};
       if (op==='host.register') {
@@ -2209,4 +2209,52 @@ test('online receipt repair requests the exact tag and commits only after regist
   assert.deepEqual(manager.read('update-zcode'),{current:receipt,previous:null});
   assert.deepEqual(manager.updates.selectedAsset('zcode'),asset);
   assert.equal(manager.read('connections').zcode.adapter_version,asset.version);
+});
+
+test('a cold registration stays fenced until cancellation releases it and retry succeeds',async t=>{
+  const f=managedFixture(t,['dsh','codex']);
+  await f.manager.scan();
+  const started=Promise.withResolvers(), cancelled=Promise.withResolvers(), released=Promise.withResolvers();
+  f.onCommand=async({op,agent_id:id},signal)=>{
+    if (op!=='host.register' || id!=='dsh') return;
+    signal.addEventListener('abort',()=>cancelled.resolve(),{once:true});
+    started.resolve();
+    await released.promise;
+    throw Object.assign(Error(),{code:'timeout'});
+  };
+  const act=action=>f.act(action,'dsh-1');
+  const attempt=assert.rejects(act('connect'),{code:'cancelled'});
+  const row=()=>f.manager.snapshot().installations.find(r=>r.id==='dsh-1');
+  await started.promise;
+  assert.equal(row().phase,'start');
+  await act('cancel');
+  await cancelled.promise;
+  assert.equal(row().phase,'cancelling');
+  await assert.rejects(act('connect'),{code:'session_busy'});
+  await f.act('connect','codex-1');
+  released.resolve();
+  await attempt;
+  assert.equal(row().phase,undefined);
+  assert.equal(row().error,undefined);
+  assert.equal(f.manager.jobs.size,0);
+  assert.equal(f.manager.live.has('dsh'),false);
+  assert.equal(f.manager.live.has('codex'),true);
+  f.onCommand=undefined;
+  await act('connect');
+  assert.equal(row().connected,true);
+  assert.equal(f.manager.read('connections').dsh.installation_id,'dsh-1');
+});
+
+test('cancelling as ready arrives releases the matching generation instead of publishing it',async t=>{
+  const f=managedFixture(t,['dsh']);
+  await f.manager.scan();
+  f.onCommand=async({op})=>{
+    if(op==='host.register') await f.act('cancel','dsh-1');
+  };
+  await assert.rejects(f.act('connect','dsh-1'),{code:'cancelled'});
+  assert.equal(f.slots.size,0);
+  assert.equal(f.manager.live.size,0);
+  assert.equal(f.manager.errors.size,0);
+  assert.equal(f.manager.read('connections').dsh,undefined);
+  assert.equal(f.commands.filter(([,op])=>op==='host.unregister').length,1);
 });

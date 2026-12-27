@@ -238,6 +238,17 @@ export class SessionHub {
     this.#refreshHosts.delete(hostRef);
   }
 
+  exitImpact(connected = false) {
+    let activeTasks = 0, pending = 0;
+    for (const e of this.sessions.values()) {
+      if (e.mode === 'read' || e.state?.occupancy === 'external_active') continue;
+      if (e.running || e.writes || e.state?.controls?.active_attempt_id) activeTasks++;
+      pending += e.pending?.length ?? 0;
+      pending += e.state?.queue?.items?.length ?? 0;
+    }
+    return {activeTasks, pending, onlineDevices:connected ? 1 : 0};
+  }
+
   statusPayload() {
     const local = this.localStatus();
     return this.combineStatus?.(local) ?? local;
@@ -636,6 +647,12 @@ export class SessionHub {
   }
 
   async write(e, op, body, id, match = {}) {
+    e.writes = (e.writes ?? 0) + 1;
+    try { return await this.#commit(e, op, body, id, match); }
+    finally { e.writes--; }
+  }
+
+  async #commit(e, op, body, id, match) {
     const {head, profile_epoch:epoch} = requireState(e);
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();

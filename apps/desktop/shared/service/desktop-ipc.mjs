@@ -225,11 +225,21 @@ export async function openOwner(gateway, config, cwd, env, lost, spawnChild = sp
       }
     } catch { disconnected(); }
   });
-  async function exchange(command) {
+  async function exchange(command, signal) {
     if (closed) throw failure('gateway_unavailable');
+    if (signal?.aborted) throw failure('cancelled');
     const id = command ? ++serial : 0;
     const waiter = Promise.withResolvers();
     pending.set(id, waiter);
+    const abortStart = command?.op === 'host.register' && signal ? () => {
+      // Wait for the original reply. A concurrent ready must return its
+      // generation so the manager can release exactly that installation.
+      if (pending.has(id) && !closed) {
+        void exchange({op:'host.cancel_start', agent_id:command.agent_id,
+          registration_id:id}).catch(()=>{});
+      }
+    } : null;
+    if (abortStart) signal.addEventListener('abort',abortStart,{once:true});
     // The owner's own startup timeout expires first, leaving this pipe usable
     // for status and rollback. Never tear down other agents on a slow request.
     const deadline = setTimeout(() => {
@@ -249,6 +259,7 @@ export async function openOwner(gateway, config, cwd, env, lost, spawnChild = sp
       }
       return await waiter.promise;
     } finally {
+      if (abortStart) signal.removeEventListener('abort',abortStart);
       pending.delete(id);
       clearTimeout(deadline);
     }

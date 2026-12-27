@@ -308,7 +308,7 @@ export class ManagedConnections {
           connected:active?.installation_id===r.installation_id && active.state==='connected',
           counts:this.counts.get(r.installation_id),
           error:this.errors.get(r.installation_id),
-          ...(job?.id===r.installation_id && {phase:job.phase,percent:job.percent})};
+          ...(job?.id===r.installation_id && {phase:job.controller?.signal.aborted?'cancelling':job.phase,percent:job.percent})};
       }),
     };
   }
@@ -373,7 +373,11 @@ export class ManagedConnections {
     const job=this.jobs.get(row.agent_id);
     if (action==='cancel' || action==='confirm') {
       if (!job?.controller || job.id!==id) throw problem('stale_generation');
-      if (action==='cancel') job.controller.abort();
+      if (action==='cancel' && !job.controller.signal.aborted) {
+        if (job.phase==='commit') throw problem('stale_generation');
+        job.controller.abort();
+        this.changed();
+      }
       job.decision?.resolve(action==='confirm');
       return;
     }
@@ -670,7 +674,7 @@ export class ManagedConnections {
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
     if (job) job.touched=true;
-    const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
+    const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch},signal);
     const waiting=agent_id==='codex' && status.state==='waiting_for_desktop_exit';
     if ((!waiting && (status.state!=='connected' || status.grants_revision!==0)) ||
         status.installation_id!==installation_id ||
@@ -868,6 +872,9 @@ export class ManagedConnections {
         await this.updates.runLimited(()=>this.inventory(agent)).catch(()=>this.counts.delete(id));
     } catch(error) {
       const {registered}=job;
+      // Cancelling before commit is not a failed installation. A rollback
+      // failure below still takes precedence over a user cancellation.
+      if (!committed && signal.aborted) error=problem('cancelled');
       if (job.touched&&!committed) {
         let slot;
         try {

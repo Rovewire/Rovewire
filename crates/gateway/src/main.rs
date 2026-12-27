@@ -793,7 +793,8 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut input = tokio::io::stdin();
     let mut output = tokio::io::stdout();
-    let mut replies = JoinSet::<Value>::new();
+    let mut replies = JoinSet::<(Option<u64>, Value)>::new();
+    let mut starts = std::collections::HashMap::<u64, (&str, Option<oneshot::Sender<()>>)>::new();
     loop {
         // Keep the partial read alive when another agent finishes first.
         let read = async {
@@ -818,7 +819,8 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
                     None => return,
                 },
                 reply = replies.join_next(), if !replies.is_empty() => {
-                    let Some(Ok(reply)) = reply else { return };
+                    let Some(Ok((ticket, reply))) = reply else { return };
+                    if let Some(key) = ticket { starts.remove(&key); }
                     let bytes = reply.to_string();
                     if output.write_u32(bytes.len() as u32).await.is_err()
                         || output.write_all(bytes.as_bytes()).await.is_err()
@@ -828,20 +830,54 @@ async fn owner_commands(hosts: &[(&str, AgentControl)]) {
         };
         let control = hosts
             .iter()
-            .find(|(agent, _)| request["agent_id"] == *agent)
-            .map(|(_, host)| host.clone());
+            .find(|(agent, _)| request["agent_id"] == *agent);
         let id = request
             .as_object_mut()
             .and_then(|obj| obj.remove("control_id"));
+        let mut ticket = None;
+        let mut cancel = None;
+        let mut immediate = None;
+        if let Some((agent, _)) = control {
+            if request["op"] == "host.cancel_start" {
+                // A cancel must not queue behind the registration's agent lock.
+                // Only the owner can reference an exact in-flight request.
+                let target = request["registration_id"].as_u64();
+                let sent = target
+                    .and_then(|key| starts.get_mut(&key))
+                    .filter(|(name, _)| name == agent)
+                    .and_then(|(_, signal)| signal.take())
+                    .is_some_and(|signal| signal.send(()).is_ok());
+                immediate = Some(json!({"cancelling":sent}));
+            } else if request["op"] == "host.register"
+                && let Some(key) = id.as_ref().and_then(Value::as_u64)
+            {
+                use std::collections::hash_map::Entry;
+                if let Entry::Vacant(entry) = starts.entry(key) {
+                    let (tx, rx) = oneshot::channel();
+                    entry.insert((*agent, Some(tx)));
+                    ticket = Some(key);
+                    cancel = Some(rx);
+                } else {
+                    immediate = Some(json!({"error":"invalid_request"}));
+                }
+            }
+        }
+        let channel = control.map(|(_, host)| host.clone());
         replies.spawn(async move {
-            let mut reply = match control {
-                Some(host) => host.lock().await.command(request).await,
-                None => json!({"error":"invalid_request"}),
+            let mut reply = match (immediate, channel) {
+                (Some(result), _) => result,
+                (None, Some(host)) => {
+                    host.lock()
+                        .await
+                        .command_with_start_cancel(request, cancel)
+                        .await
+                }
+                _ => json!({"error":"invalid_request"}),
             };
             if let Some(id) = id {
                 reply["control_id"] = id;
             }
-            reply
+            (ticket, reply)
         });
     }
 }

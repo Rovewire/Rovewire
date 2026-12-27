@@ -243,10 +243,10 @@ async function start(prepared) {
   }
   if (desktop?.invoke) {
     manager=new ManagedConnections({dir:root,desktop,identity,hub,
-      command:async input=>{
+      command:async (input,signal)=>{
         promotion??=promote().catch(e=>{gatewayError(e); throw e;});
         await promotion;
-        return owner.command(input);
+        return owner.command(input,signal);
       },
       changed:publishConnections,
     });
@@ -425,7 +425,8 @@ const web = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && pathname === '/status') {
     if (siteAsset) res.setHeader('X-Rovewire-Session', sessionToken);
-    return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: true });
+    return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: !!siteAsset,
+      ...(desktop && {exitImpact:hub.exitImpact(lan?.pairing.connected===true)}) });
   }
 
   if (req.method === 'GET' && pathname === '/api/events') {
@@ -462,6 +463,10 @@ const web = http.createServer(async (req, res) => {
       const input = await readJsonBody(req);
       if (!lan) throw lanError('invalid_identity');
       if (!hub.clients.get(id)?.res || typeof input?.action !== 'string') throw lanError('grant_denied');
+      if (desktop && input.action === 'windowHidden') {
+        lan.pairing.cancel(id);
+        return sendJson(res,200,{status:'ok'});
+      }
       return sendJson(res,200,await lan.pairing.action(input,id));
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
@@ -699,7 +704,7 @@ function serviceState() {
     service:closing ? 'stopping' : 'ready',
     ready:state.ready,
     gateway:state.gateway.state,
-    activeTasks:[...hub.sessions.values()].filter(entry => entry.running).length,
+    activeTasks:hub.exitImpact().activeTasks,
     pairedOnline:lan?.pairing.connected === true,
     ...(state.gateway.error && {error:state.gateway.error}),
   };

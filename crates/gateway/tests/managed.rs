@@ -125,19 +125,28 @@ impl Harness {
         })
     }
 
-    async fn command(&mut self, request: Value) -> Value {
+    async fn send(&mut self, request: Value) {
         let bytes = serde_json::to_vec(&request).unwrap();
         let pipe = self.owner.stdin.as_mut().unwrap();
         pipe.write_u32(bytes.len() as u32).await.unwrap();
         pipe.write_all(&bytes).await.unwrap();
         pipe.flush().await.unwrap();
+    }
+
+    async fn command(&mut self, request: Value) -> Value {
+        self.send(request).await;
         owner_frame(&mut self.owner).await
     }
 
     async fn register(&mut self, agent: &str, scenario: &str, grants: Value) -> Value {
+        self.command(self.registration(agent, scenario, grants))
+            .await
+    }
+
+    fn registration(&self, agent: &str, scenario: &str, grants: Value) -> Value {
         let dir = self.root.path();
         let exe = Path::new(env!("CARGO_BIN_EXE_fake-pi-adapter"));
-        let request = json!({
+        json!({
             "op":"host.register", "agent_id":agent, "node":exe,
             "adapter":dir.join("managed-fixture"),
             "launch":{
@@ -146,8 +155,7 @@ impl Harness {
                 "state_dir":dir.join("state"),"token_file":dir.join("state/access"),
                 "listen":{"host":"127.0.0.1","port":0},"workspaces":grants
             }
-        });
-        self.command(request).await
+        })
     }
 
     async fn exchange(
@@ -222,6 +230,57 @@ fn update(agent: &str, slot: &Value, workspaces: Value) -> Value {
     request["grants_revision"] = json!(slot["grants_revision"].as_u64().unwrap() + 1);
     request["workspaces"] = workspaces;
     request
+}
+
+#[tokio::test]
+async fn owner_cancels_only_the_pending_generation_then_accepts_a_retry() {
+    let mut h = Harness::start().await;
+    let ready = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut request = h.registration("dsh", "hold-start", json!([]));
+    request["control_id"] = json!(31);
+    request["launch"]["listen"]["port"] = json!(ready.local_addr().unwrap().port());
+    h.send(request).await;
+    let (mut probe, _) = timeout(Duration::from_secs(15), ready.accept())
+        .await
+        .expect("adapter must receive its launch before cancellation")
+        .unwrap();
+
+    let cancel = |agent: &str, id: u64, ticket: u64| {
+        json!({
+            "op":"host.cancel_start","control_id":id,
+            "registration_id":ticket,"agent_id":agent
+        })
+    };
+    assert_eq!(
+        h.command(cancel("codex", 32, 31)).await["cancelling"],
+        false
+    );
+    assert_eq!(h.command(cancel("dsh", 33, 30)).await["cancelling"], false);
+    h.send(cancel("dsh", 34, 31)).await;
+    let mut replies = timeout(Duration::from_secs(8), async {
+        [
+            owner_frame(&mut h.owner).await,
+            owner_frame(&mut h.owner).await,
+        ]
+    })
+    .await
+    .expect("the initial 120 second handshake must be interrupted");
+    replies.sort_by_key(|r| r["control_id"].as_u64().unwrap());
+    assert_eq!(replies[0], json!({"control_id":31,"error":"cancelled"}));
+    assert_eq!(replies[1], json!({"control_id":34,"cancelling":true}));
+    let mut done = Vec::new();
+    timeout(Duration::from_secs(4), probe.read_to_end(&mut done))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done, b"released");
+    let status = json!({"op":"host.status","agent_id":"dsh"});
+    assert_eq!(h.command(status.clone()).await["state"], "stopped");
+    let slot = h.register("dsh", "retry", json!([])).await;
+    assert_eq!(slot["state"], "connected", "{slot}");
+    assert_eq!(h.command(cancel("dsh", 35, 31)).await["cancelling"], false);
+    assert_eq!(h.command(status).await["host_ref"], slot["host_ref"]);
+    h.close().await;
 }
 
 #[tokio::test]

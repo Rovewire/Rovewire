@@ -162,17 +162,21 @@ impl Slot {
                 return Err(code);
             }
         };
-        if ack != json!({
-            "op":"host.update_grants", "generation":self.launch["generation"],
-            "host_ref":self.key(), "grants_revision":self.revision + 1,
-        }) {
+        if ack
+            != json!({
+                "op":"host.update_grants", "generation":self.launch["generation"],
+                "host_ref":self.key(), "grants_revision":self.revision + 1,
+            })
+        {
             self.withdraw(state, "recovery_required").await?;
             return Err("stale_revision");
         }
         // The adapter has advanced even if the subsequent probe fails. Keep
         // that revision for reconciliation, but never advertise a stale route.
-        self.roots
-            .extend(next.iter().map(|g| (g.workspace_id.clone(), g.path.clone())));
+        self.roots.extend(
+            next.iter()
+                .map(|g| (g.workspace_id.clone(), g.path.clone())),
+        );
         self.grants = next;
         self.revision += 1;
         if let Err(code) = self.commit(state).await {
@@ -471,11 +475,29 @@ impl HostControl {
         }
     }
     pub async fn command(&mut self, request: Value) -> Value {
-        self.apply(request)
+        self.command_with_start_cancel(request, None).await
+    }
+
+    /// Cancel only while waiting for a new process to announce readiness.
+    /// Once ready, the owner needs the generation fence to roll back safely.
+    pub async fn command_with_start_cancel(
+        &mut self,
+        request: Value,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Value {
+        self.apply(request, cancel)
             .await
             .unwrap_or_else(|error| json!({"error":error}))
     }
-    async fn apply(&mut self, x: Value) -> Result<Value> {
+
+    async fn apply(
+        &mut self,
+        x: Value,
+        mut cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Result<Value> {
+        if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
+            return Err("cancelled");
+        }
         let state = &self.handle.0;
         state.r3.as_ref().ok_or("gateway_unavailable")?;
         let op = x["op"].as_str().ok_or("invalid_request")?;
@@ -648,7 +670,20 @@ impl HostControl {
                 .env_remove("NODE_PATH"),
         )
         .map_err(|_| "spawn_failed")?;
-        let ready = rpc(&mut child, &launch).await?;
+        let ready = if let Some(mut cancelled) = cancel {
+            tokio::select! {
+                biased;
+                Ok(()) = &mut cancelled => {
+                    // No ready reply, grants or published slot. Close only
+                    // this uncommitted process and its owned descendants.
+                    child.shutdown(false, Instant::now() + Duration::from_secs(2)).await;
+                    return Err("cancelled");
+                }
+                reply = rpc(&mut child, &launch) => reply?,
+            }
+        } else {
+            rpc(&mut child, &launch).await?
+        };
         let handle = self.handle.clone();
         let waiting = agent == "codex" && ready["waiting"] == "desktop_exit";
         let status = json!({"state":"waiting_for_desktop_exit","blockers":["external_locked"],

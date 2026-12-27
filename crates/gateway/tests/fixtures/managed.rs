@@ -37,6 +37,16 @@ pub(super) fn serve() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let scenario = launch["installation_id"].as_str().unwrap();
+    if scenario == "hold-start" {
+        let addr = (
+            "127.0.0.1",
+            launch["listen"]["port"].as_u64().unwrap() as u16,
+        );
+        let mut signal = std::net::TcpStream::connect(addr).unwrap();
+        assert!(read(&mut input).is_none());
+        signal.write_all(b"released").unwrap();
+        return;
+    }
     let profile = profile(launch["host_ref"].as_str().unwrap(), scenario == "legacy");
     let broken = Arc::new(AtomicBool::new(scenario == "wrong-reply"));
     let flag = broken.clone();
@@ -73,11 +83,14 @@ pub(super) fn serve() {
             send(&mut socket, json!({"status":"ok","body":body}));
         }
     });
-    send(&mut output, json!({
-        "ready":true, "version":"1.0", "port":port, "instance_id":instance,
-        "host_ref":launch["host_ref"], "generation":launch["generation"],
-        "installation_id":scenario
-    }));
+    send(
+        &mut output,
+        json!({
+            "ready":true, "version":"1.0", "port":port, "instance_id":instance,
+            "host_ref":launch["host_ref"], "generation":launch["generation"],
+            "installation_id":scenario
+        }),
+    );
     let mut defer_revoke = scenario == "defer-revoke";
     while let Some(x) = read(&mut input) {
         if x["op"] == "stop" {
@@ -156,9 +169,16 @@ fn profile(host: &str, legacy: bool) -> Value {
             ops[op]["scopes"] = json!(["session"]);
         }
         if op.starts_with("state.") {
-            ops[op]["kinds"] = json!(["session.permissions", "session.model", "session.interactions"]);
+            ops[op]["kinds"] = json!([
+                "session.permissions",
+                "session.model",
+                "session.interactions"
+            ]);
             if !legacy {
-                ops[op]["kinds"].as_array_mut().unwrap().push(json!("session.mode"));
+                ops[op]["kinds"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("session.mode"));
             }
         }
     }
@@ -226,9 +246,12 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }),
         "model.select" => {
             let scope = &profile["operations"]["model.select"]["scopes"][0];
-            assert_eq!(x["body"], json!({
-                "provider_id":"fake","model_id":"group/large","scope":scope
-            }));
+            assert_eq!(
+                x["body"],
+                json!({
+                    "provider_id":"fake","model_id":"group/large","scope":scope
+                })
+            );
             assert_eq!(x["if_match"]["entity_revision"], "r1");
             let current = &mut session["model"];
             current["model_id"] = x["body"]["model_id"].clone();
@@ -261,9 +284,12 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }
         "interaction.read" => json!({"pending":session["pending"]}),
         "interaction.respond" => {
-            assert_eq!(x["body"], json!({
-                "interaction_id":"prompt","revision":"i1","answer":{"decision":"allow_once"}
-            }));
+            assert_eq!(
+                x["body"],
+                json!({
+                    "interaction_id":"prompt","revision":"i1","answer":{"decision":"allow_once"}
+                })
+            );
             assert_eq!(count, 1);
             session["pending"] = json!([]);
             json!({"receipt":receipt})
@@ -285,7 +311,12 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }
         "message.submit" => {
             assert_eq!(x["resources"]["shot"]["media_type"], "image/png");
-            assert!(x["resources"]["shot"]["data"].as_str().unwrap().starts_with("iVBOR"));
+            assert!(
+                x["resources"]["shot"]["data"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("iVBOR")
+            );
             json!({"receipt":{"state":"accepted","effect":"admitted","receipt_id":x["request_id"],
                 "client_message_id":x["body"]["client_message_id"]}})
         }

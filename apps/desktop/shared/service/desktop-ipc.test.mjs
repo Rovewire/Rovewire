@@ -157,3 +157,38 @@ test('command errors, independent deadlines and late replies leave rollback avai
   assert.deepEqual(signals,[]);
   assert.equal(lost.mock.callCount(),0);
 });
+
+test('only the in-flight registration is cancelled and a late success still supplies its fence',async t=>{
+  const {ready,child,reply}=fixture(t);
+  const owner=await ready();
+  const calls=()=>child.stdin.write.mock.calls.map(c=>JSON.parse(c.arguments[0].subarray(4)));
+  const start={op:'host.register',agent_id:'dsh'};
+  const first=new AbortController();
+  const result=assert.rejects(owner.command(start,first.signal),{code:'cancelled'});
+  first.abort();
+  first.abort();
+  assert.deepEqual(calls(),[
+    {...start,control_id:1},
+    {op:'host.cancel_start',agent_id:'dsh',registration_id:1,control_id:2},
+  ]);
+  reply({control_id:2,cancelling:true});
+  reply({control_id:1,error:'cancelled'});
+  await result;
+  await assert.rejects(owner.command(start,first.signal),{code:'cancelled'});
+  const next=new AbortController();
+  const pending=owner.command(start,next.signal);
+  next.abort();
+  const status={state:'connected',host_ref:'dsh:managed-2',generation:2};
+  reply({control_id:3,...status});
+  assert.deepEqual(await pending,status);
+  reply({control_id:4,cancelling:false});
+  const last=new AbortController();
+  const ok=owner.command(start,last.signal);
+  reply({control_id:5,...status});
+  await ok;
+  last.abort();
+  assert.equal(calls().length,5);
+  const closed=owner.close();
+  child.emit('exit',0);
+  await closed;
+});
