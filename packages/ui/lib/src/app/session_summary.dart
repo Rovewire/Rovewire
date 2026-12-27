@@ -119,6 +119,7 @@ class SessionSummary extends StatelessWidget {
         focusNode: focus,
         child: Semantics(
           container: true,
+          explicitChildNodes: true,
           label: docked ? null : '摘要',
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -202,6 +203,7 @@ class SessionSummary extends StatelessWidget {
         children: [
           Expanded(
             child: Semantics(
+              container: true,
               header: true,
               child: Text(
                 '摘要',

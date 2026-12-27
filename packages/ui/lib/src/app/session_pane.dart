@@ -716,63 +716,69 @@ class SessionPaneState extends State<SessionPane> {
                     : 0.0;
                 final width = (box.maxWidth - inset - 20).clamp(0.0, 336.0);
                 final top = cardTop * (1 - fraction);
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Positioned.fill(right: reserve, child: chat),
-                    if (hasTool)
-                      Positioned(
-                        key: const ValueKey('workspace-panel'),
-                        right: 0,
-                        top: 0,
-                        bottom: 0,
-                        width: exchange ? toolWidth * progress : toolWidth,
-                        child: ClipRect(
-                          child: OverflowBox(
-                            alignment: Alignment.centerRight,
-                            minWidth: toolWidth,
-                            maxWidth: toolWidth,
-                            child: ColoredBox(
-                              color: exchange
-                                  ? ctx.rw.l0
-                                  : const Color(0x00000000),
-                              child: panel,
+                // Keep the pane's coordinate space stable when the first
+                // summary creates a sibling beside the conversation.
+                return Semantics(
+                  container: true,
+                  explicitChildNodes: true,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Positioned.fill(right: reserve, child: chat),
+                      if (hasTool)
+                        Positioned(
+                          key: const ValueKey('workspace-panel'),
+                          right: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: exchange ? toolWidth * progress : toolWidth,
+                          child: ClipRect(
+                            child: OverflowBox(
+                              alignment: Alignment.centerRight,
+                              minWidth: toolWidth,
+                              maxWidth: toolWidth,
+                              child: ColoredBox(
+                                color: exchange
+                                    ? ctx.rw.l0
+                                    : const Color(0x00000000),
+                                child: panel,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    if (activity != null)
-                      Positioned(
-                        key: const ValueKey('session-summary'),
-                        right: (inset + 10) * (1 - fraction),
-                        width: width + (rail - width) * fraction,
-                        top: top,
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight: math.max(
-                              0,
-                              box.maxHeight - top - 22 * (1 - fraction),
+                      if (activity != null)
+                        Positioned(
+                          key: const ValueKey('session-summary'),
+                          right: (inset + 10) * (1 - fraction),
+                          width: width + (rail - width) * fraction,
+                          top: top,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: math.max(
+                                0,
+                                box.maxHeight - top - 22 * (1 - fraction),
+                              ),
                             ),
-                          ),
-                          child: SidePanel(
-                            shown: summary,
-                            enter: true,
-                            vertical: !docked,
-                            onHidden: _summaryHidden,
-                            child: SessionSummary(
-                              docked: docked,
-                              dockFraction: fraction,
-                              group: _summaryButton,
-                              focus: _summaryFocus,
-                              onClose: dismiss,
-                              onOpenPanel: openFiles,
-                              onDismiss: _closeSummary,
-                              child: activity,
+                            child: SidePanel(
+                              shown: summary,
+                              enter: true,
+                              vertical: !docked,
+                              onHidden: _summaryHidden,
+                              child: SessionSummary(
+                                docked: docked,
+                                dockFraction: fraction,
+                                group: _summaryButton,
+                                focus: _summaryFocus,
+                                onClose: dismiss,
+                                onOpenPanel: openFiles,
+                                onDismiss: _closeSummary,
+                                child: activity,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 );
               },
               child: !hasTool
