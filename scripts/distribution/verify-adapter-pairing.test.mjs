@@ -171,10 +171,16 @@ test('DSH runtime follows the paired rule and rejects an unknown override before
   assert.equal(candidate.license_bytes, 157609);
   assert.equal(candidate.license_sha256, '0d3371e921ea91519c5fb046f169eb2fb3ac3a9cee53d06a7e87604425dc491b');
 
+  const extended = { ...engines.node_by_version, '0.4.0-rc.1': range };
+  engines.node_by_version = extended;
+  assert.deepEqual(pair(), candidate);
+  assert.deepEqual(JSON.parse(readFileSync(dsh, 'utf8')).platforms[0].identity.engines.node_by_version, extended);
+
   const pins = () => [lock, dsh, runtime].map(file => readFileSync(file, 'utf8'));
   const saved = pins();
   for (const value of [null, {}, { '*': '*' }, { '0.3.0-rc.5': range }, { '0.3.0-rc.4': range },
-    { '0.3.0-rc.4': range, '0.3.0-rc.5': '>=24' }, { ...engines.node_by_version, '0.4.0-alpha.2': range }]) {
+    { '0.3.0-rc.4': range, '0.3.0-rc.5': '>=24' }, { '0.4.0-rc.1': range },
+    { ...extended, '0.4.0-rc.1': '>=24' }, { ...extended, '0.4.0-alpha.2': range }]) {
     engines.node_by_version = value;
     assert.throws(pair, /Unreviewed DSH engine override/);
     assert.deepEqual(pins(), saved);
