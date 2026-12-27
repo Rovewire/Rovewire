@@ -124,14 +124,12 @@ extension _Navigation on _WorkbenchState {
 
   Future<void> _open(Json row, {String? after}) async {
     final n = ++_action;
-    // The outgoing editor is removed before the next snapshot arrives.
-    // Keep search and history shortcuts available throughout that gap.
-    _modify(() {
-      _page = null;
-      _diagnostics = null;
-      _list = false;
-      _notice = null;
-    });
+    if (_page != null || _diagnostics != null || _notice != null)
+      _modify(() {
+        _page = null;
+        _diagnostics = null;
+        _notice = null;
+      });
     final work = s.open(row);
     _keyTarget.requestFocus();
     await work;
@@ -140,11 +138,14 @@ extension _Navigation on _WorkbenchState {
         !s.online ||
         !SessionTarget(row).matches(s.current!.value))
       return;
-    _modify(() => _visit(_Visit(target: s.activeTarget)));
+    // Reopening the active row on a phone does not create a new binding.
+    if (_list) _modify(() => _list = false);
+    _visit(_Visit(target: s.activeTarget));
     if (after == 'activity' || after == 'files') _inspect(after!);
   }
 
   Future<void> _create(String host, String workspace) async {
+    if (s.selecting) return;
     ++_action;
     _modify(() {
       _page = null;
@@ -350,7 +351,7 @@ extension _Navigation on _WorkbenchState {
     sidebarOpen: visible,
     back: _past.isEmpty || _moving ? null : () => _travel(false),
     forward: _future.isEmpty || _moving ? null : () => _travel(true),
-    find: s.online && _page == null && _diagnostics == null
+    find: _lastSelection != 0 && _page == null && _diagnostics == null
         ? () => _pane.currentState?.search()
         : null,
   );

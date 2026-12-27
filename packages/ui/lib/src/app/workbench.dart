@@ -48,6 +48,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _collapse = FocusNode(debugLabel: 'Collapse sidebar');
   WeakReference<FocusNode>? _detailsOrigin;
   final _sidebar = GlobalKey();
+  final _opening = ValueNotifier(false);
   bool _narrow = false,
       _list = true,
       _hidden = false,
@@ -116,12 +117,21 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   }
 
   void _selectionChanged() {
+    _opening.value = s.selecting;
+    if (s.current == null && !s.selecting && _lastSelection != 0) {
+      setState(() => _lastSelection = 0);
+      return;
+    }
     if (s.selection == _lastSelection || s.current == null) return;
+    final updateCommands =
+        _lastSelection == 0 || _past.isEmpty || _future.isNotEmpty;
     _lastSelection = s.selection;
     _pane = GlobalKey<SessionPaneState>();
     if (_page == null && !_moving) {
       _visit(_Visit(target: s.activeTarget));
-      _list = false;
+      if (updateCommands || _list) {
+        setState(() => _list = false);
+      }
     }
   }
 
@@ -133,6 +143,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     _expand.dispose();
     _collapse.dispose();
     s.removeListener(_selectionChanged);
+    _opening.dispose();
     super.dispose();
   }
 
@@ -161,9 +172,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: runtime.catalog,
-    builder: (context, _, child) => LayoutBuilder(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: directory,
+    builder: (context, child) => LayoutBuilder(
       builder: (ctx, box) {
         final t = context.rw;
         _narrow = box.maxWidth <= 780;
@@ -237,7 +248,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                       _diagnostics == null)
                                                     _backToList();
                                                 },
-                                            child: _content(visible),
+                                            child: ListenableBuilder(
+                                              listenable: Listenable.merge([
+                                                runtime.catalog,
+                                                _opening,
+                                              ]),
+                                              builder: (_, _) =>
+                                                  _content(visible),
+                                            ),
                                           ),
                                         ),
                                       Positioned(
@@ -249,26 +267,32 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                         child: SidePanel(
                                           shown: visible,
                                           compact: _narrow,
-                                          child: CatalogSidebar(
-                                            key: _sidebar,
-                                            data: catalog,
-                                            selectedKey: s.selected.value,
-                                            initialPreferences: _sidebarLayout,
-                                            grouping:
-                                                prefs.value['grouping']
-                                                    is String
-                                                ? string(
-                                                    prefs.value['grouping'],
-                                                  )
-                                                : null,
-                                            desktop: desktop,
-                                            canCollapse: !_narrow,
-                                            collapseFocus: _collapse,
-                                            onSelect: _open,
-                                            onAction: _catalogAction,
-                                            onCreate: _create,
-                                            onSearch: _search,
-                                            onNew: _new,
+                                          child: ValueListenableBuilder(
+                                            valueListenable: runtime.catalog,
+                                            builder: (_, data, _) =>
+                                                CatalogSidebar(
+                                                  key: _sidebar,
+                                                  data: data,
+                                                  selectedKey: data.activeKey,
+                                                  initialPreferences:
+                                                      _sidebarLayout,
+                                                  grouping:
+                                                      prefs.value['grouping']
+                                                          is String
+                                                      ? string(
+                                                          prefs
+                                                              .value['grouping'],
+                                                        )
+                                                      : null,
+                                                  desktop: desktop,
+                                                  canCollapse: !_narrow,
+                                                  collapseFocus: _collapse,
+                                                  onSelect: _open,
+                                                  onAction: _catalogAction,
+                                                  onCreate: _create,
+                                                  onSearch: _search,
+                                                  onNew: _new,
+                                                ),
                                           ),
                                         ),
                                       ),
@@ -381,21 +405,31 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   Widget _content(bool sidebar) {
     final active = s.current;
     final showSidebar = (!sidebar && !desktop) || _narrow;
-    if (active != null && s.online) {
-      return SessionPane(
-        key: _pane,
-        runtime: runtime,
-        selection: s.selection,
-        onBack: showSidebar ? _backToList : null,
-        backFocus: _expand,
-        compact: _narrow,
-        onSettings: _openSettings,
-        onDiagnostics: _inspect,
-        settingsData: _data,
-        openLink: _external,
-        onCreate: _create,
-        onError: _report,
-        visible: _page == null && _diagnostics == null && !_guided && _focused,
+    final holding = s.selecting && _pane.currentState?.canHold == true;
+    if (holding || active != null && s.online) {
+      return SessionSurface(
+        holding: holding,
+        revision: _lastSelection,
+        child: SessionPane(
+          key: _pane,
+          runtime: runtime,
+          selection: _lastSelection,
+          onBack: showSidebar ? _backToList : null,
+          backFocus: _expand,
+          compact: _narrow,
+          onSettings: _openSettings,
+          onDiagnostics: _inspect,
+          settingsData: _data,
+          openLink: _external,
+          onCreate: _create,
+          onError: _report,
+          visible:
+              !holding &&
+              _page == null &&
+              _diagnostics == null &&
+              !_guided &&
+              _focused,
+        ),
       );
     }
     return Column(

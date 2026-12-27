@@ -66,6 +66,10 @@ class WorkbenchRuntime {
     );
     if (_signature != next) {
       _signature = next;
+      // A click is not a committed selection. Keep the old row selected
+      // until the new binding is verified. Directory changes still rebuild
+      // the catalog immediately, including loss of a share or installation.
+      if (sessions.selecting && catalog.value.activeRow != null) return;
       _update();
     }
   }

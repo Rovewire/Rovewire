@@ -20,6 +20,113 @@ import 'side_panel.dart';
 part 'session_header.dart';
 part 'outgoing.dart';
 
+/// The old header and transcript are one inert surface until the incoming
+/// binding is ready. Never copy a frame, a file or a draft to the new pane.
+class SessionSurface extends StatelessWidget {
+  const SessionSurface({
+    super.key,
+    required this.holding,
+    required this.revision,
+    required this.child,
+  });
+  final bool holding;
+  final int revision;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.rw;
+    final reduced = t.reducedMotion || MediaQuery.disableAnimationsOf(context);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ClipRect(
+          child: TweenAnimationBuilder<double>(
+            key: ValueKey(revision),
+            tween: Tween(
+              begin: reduced ? 0 : 1,
+              end: holding && !reduced ? -.65 : 0,
+            ),
+            duration: reduced
+                ? Duration.zero
+                : holding
+                ? t.fast
+                : t.panel,
+            curve: RwTokens.quickCurve,
+            builder: (context, amount, child) => Transform.translate(
+              offset: Offset(10 * amount, 0),
+              child: Opacity(opacity: 1 - .4 * amount.abs(), child: child),
+            ),
+            child: AbsorbPointer(
+              absorbing: holding,
+              child: ExcludeSemantics(
+                excluding: holding,
+                child: ExcludeFocus(
+                  excluding: holding,
+                  child: TickerMode(
+                    enabled: !holding,
+                    child: RepaintBoundary(child: child),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (holding)
+          const Positioned(top: 55, left: 0, right: 0, child: _SwitchHint()),
+      ],
+    );
+  }
+}
+
+class _SwitchHint extends StatefulWidget {
+  const _SwitchHint();
+  @override
+  State<_SwitchHint> createState() => _SwitchHintState();
+}
+
+class _SwitchHintState extends State<_SwitchHint> {
+  Timer? _delay;
+  bool _visible = false;
+  @override
+  void initState() {
+    super.initState();
+    _delay = Timer(
+      const Duration(milliseconds: 180),
+      () => setState(() => _visible = true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_visible) return const SizedBox.shrink();
+    final t = context.rw;
+    return Center(
+      child: Semantics(
+        liveRegion: true,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: t.l3,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: t.border),
+          ),
+          child: Text(
+            '正在切换会话…',
+            style: TextStyle(fontSize: t.captionSize, color: t.secondary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SessionPane extends StatefulWidget {
   const SessionPane({
     super.key,
@@ -62,6 +169,19 @@ class SessionPaneState extends State<SessionPane> {
   late final TextEditingController _input;
   BackgroundTasks get _tasks => runtime.tasks;
   SessionSnapshot? _projected;
+  Widget? _surface;
+  bool get canHold {
+    final target = _projected?.target;
+    final directory = runtime.directory;
+    return mounted &&
+        s.selecting &&
+        target != null &&
+        _surface != null &&
+        directory.allowed(target) &&
+        target.localKey(directory.status) == _draft.scope &&
+        directory.rowFor(target)?['boundKey'] == target.key;
+  }
+
   TimelineData? _timeline;
   Json? _projectedTasks;
   late ComposerData _composer;
@@ -138,6 +258,7 @@ class SessionPaneState extends State<SessionPane> {
   }
 
   void search() {
+    if (!_active) return;
     closeTool();
     _returnToChat();
     _reader.openSearch();
@@ -277,7 +398,7 @@ class SessionPaneState extends State<SessionPane> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([s, _tasks, runtime.files]),
     builder: (context, _) {
-      if (!_active) return const SizedBox.shrink();
+      if (!_active) return canHold ? _surface! : const SizedBox.shrink();
       final session = s.current!, v = session.value, d = runtime.directory;
       final space = d.spaceFor(session.target) ?? const <String, dynamic>{};
       final catalog = runtime.catalog.value;
@@ -306,7 +427,7 @@ class SessionPaneState extends State<SessionPane> {
       final access = space['canBrowseFiles'] == true;
       final binding = _composer.binding;
       final copies = s.outgoing;
-      return LayoutBuilder(
+      return _surface = LayoutBuilder(
         builder: (ctx, box) {
           final open = _tab != null;
           final full = open && (_expand || box.maxWidth < 832);

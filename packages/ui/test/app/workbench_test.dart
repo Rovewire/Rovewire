@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
+import 'package:rovewire_ui/src/app/session_pane.dart' show SessionHeader;
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/composer/composer.dart';
 import 'package:rovewire_ui/src/design/material.dart' show Tooltip;
@@ -20,6 +21,7 @@ void main() {
     void Function(Hub)? prepare,
     MemoryStore? prior,
     ClientPlatform platform = const ClientPlatform(),
+    DesktopBar? desktopBar,
   }) async {
     hub = Hub();
     prepare?.call(hub);
@@ -32,7 +34,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
     addTearDown(t.view.reset);
-    await t.pumpWidget(RovewireApp(runtime: runtime));
+    await t.pumpWidget(RovewireApp(runtime: runtime, desktopBar: desktopBar));
     await t.pumpAndSettle();
     expect(runtime.directory.online, true);
   }
@@ -61,6 +63,79 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('a switch commits the new title and body in a single frame', (
+    t,
+  ) async {
+    var barBuilds = 0;
+    await run(
+      t,
+      desktopBar: (_, __) {
+        barBuilds++;
+        return const SizedBox(height: 36);
+      },
+    );
+    await open(t);
+    final before = barBuilds;
+    final timeline = t.element(find.byType(ConversationTimeline));
+    final edit = t.widget<EditableText>(input());
+    await t.enterText(input(), '来自 A');
+    await t.pumpAndSettle();
+    final delayed = Completer<Json>();
+    hub.handle = (r) => r.key == 'binding-b' ? delayed.future : null;
+    await t.tap(find.text('独立的会话').first);
+    await t.pump();
+    expect(runtime.sessions.current, isNull);
+    expect(runtime.sessions.editor, isNull);
+    expect(runtime.sessions.writable, isFalse);
+    expect(find.text('正在打开会话…'), findsNothing);
+    expect(t.element(find.byType(ConversationTimeline)), same(timeline));
+    expect(
+      t.widget<SessionHeader>(find.byType(SessionHeader)).title,
+      '在工作区中恢复草稿',
+    );
+    expect(edit.focusNode.canRequestFocus, isFalse);
+    expect(find.byTooltip('发送').hitTestable(), findsNothing);
+    expect(barBuilds, before);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text('正在切换会话…'), findsOneWidget);
+    expect(t.element(find.byType(ConversationTimeline)), same(timeline));
+    delayed.complete({'session': hub.snapshots['binding-b']});
+    await t.pumpAndSettle();
+    expect(runtime.sessions.current?.key, 'binding-b');
+    expect(t.widget<SessionHeader>(find.byType(SessionHeader)).title, '独立的会话');
+    expect(t.element(find.byType(ConversationTimeline)), isNot(same(timeline)));
+    expect(t.widget<EditableText>(input()).controller.text, isEmpty);
+    expect(find.text('正在切换会话…'), findsNothing);
+    expect(barBuilds, before);
+    await end(t);
+  });
+
+  testWidgets(
+    'a grant loss removes the old surface before a delayed read returns',
+    (t) async {
+      await run(t);
+      await open(t);
+      await t.enterText(input(), '撤销后的草稿');
+      final delayed = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-b' ? delayed.future : null;
+      await t.tap(find.text('独立的会话').first);
+      await t.pump();
+      expect(find.byType(SessionHeader), findsOneWidget);
+      object(object(hub.status['agents'])['pi'])['connected'] = false;
+      hub.emit('status.changed', hub.status);
+      await t.pump();
+      await t.pump();
+      expect(find.byType(SessionHeader), findsNothing);
+      expect(find.byType(ConversationComposer), findsNothing);
+      delayed.complete({'session': hub.snapshots['binding-b']});
+      await t.pumpAndSettle();
+      expect(runtime.sessions.current, isNull);
+      expect(find.text('撤销后的草稿'), findsNothing);
+      expect(hub.count('submit'), 0);
+      await end(t);
+    },
+  );
+
   for (final useSearch in [false, true]) {
     testWidgets('a slow selection can be superseded, search = $useSearch', (
       t,
@@ -75,12 +150,23 @@ void main() {
       expect(runtime.sessions.selecting, isTrue);
       if (useSearch) {
         await chord(t, LogicalKeyboardKey.keyK);
-        expect(find.byType(EditableText), findsOneWidget);
-        await t.enterText(find.byType(EditableText).last, '在工作区中恢复草稿');
+        final focused = find.byWidgetPredicate(
+          (w) => w is EditableText && w.focusNode.hasFocus,
+        );
+        expect(focused, findsOneWidget);
+        expect(
+          t.widget<EditableText>(input()).focusNode.canRequestFocus,
+          isFalse,
+        );
+        await t.enterText(focused, '在工作区中恢复草稿');
         await t.pumpAndSettle();
         await t.sendKeyEvent(LogicalKeyboardKey.enter);
       } else {
-        await t.tap(find.text('在工作区中恢复草稿').first);
+        final row = find.descendant(
+          of: find.byType(CatalogSidebar),
+          matching: find.text('在工作区中恢复草稿'),
+        );
+        await t.tap(row.hitTestable());
       }
       await t.pumpAndSettle();
       expect(runtime.sessions.current?.key, 'binding-a');

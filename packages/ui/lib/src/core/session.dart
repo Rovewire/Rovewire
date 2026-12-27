@@ -17,6 +17,14 @@ part 'session_actions.dart';
 class SessionController extends ChangeNotifier {
   SessionController(this.directory, this.editors, this.journal) {
     directory.retainsAccess = (fresh) {
+      // During a hand-off the previous header and history can still be on
+      // screen. Revoking either grant must clear the surface immediately.
+      final departing = _departing;
+      if (departing != null &&
+          (!departing.trustedBy(fresh) ||
+              departing.localKey(fresh) !=
+                  departing.localKey(directory.status)))
+        return false;
       final target = current?.target ?? _opening;
       return target == null ||
           target.trustedBy(fresh) &&
@@ -47,7 +55,7 @@ class SessionController extends ChangeNotifier {
   ClientApi get api => directory.api;
   LocalRecords get records => editors.records;
   SessionSnapshot? current;
-  SessionTarget? _opening;
+  SessionTarget? _opening, _departing;
   SessionTarget? activeTarget;
   final _recent = <String, SessionTarget>{};
   String localKeyFor(Json row) {
@@ -124,7 +132,7 @@ class SessionController extends ChangeNotifier {
 
   void _reset() {
     _selection++;
-    activeTarget = _opening = null;
+    activeTarget = _opening = _departing = null;
     selecting = loadingOlder = false;
     selected.value = null;
     current = null;
@@ -214,6 +222,7 @@ class SessionController extends ChangeNotifier {
 
   int _begin(SessionTarget target) {
     _selection++;
+    _departing = current?.target ?? _departing;
     _opening = target;
     activeTarget = null;
     current = null;
@@ -383,7 +392,7 @@ class SessionController extends ChangeNotifier {
   void _openError(int revision, Object error) {
     if (!_valid(revision)) return;
     final stale = _opening;
-    _opening = null;
+    _opening = _departing = null;
     if (error is ClientFailure &&
         error.code == 'stale_binding' &&
         stale != null) {
@@ -414,7 +423,7 @@ class SessionController extends ChangeNotifier {
       throw const ClientFailure('grant_denied');
     }
     editor = record;
-    _opening = null;
+    _opening = _departing = null;
     activeTarget = SessionTarget({
       ...next.target.pointer,
       'bindingInstance': directory.instance,
