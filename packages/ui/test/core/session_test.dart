@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/src/core/channel.dart';
 import 'package:rovewire_ui/src/core/directory.dart';
@@ -325,6 +326,62 @@ void main() {
     },
   );
   test(
+    'live-only snapshots reuse history but refresh grants and nested edits',
+    () {
+      final initial = SessionSnapshot({
+        ...hub.snapshots['binding-a']!,
+        'cut': '78',
+        'next': '66',
+        'rows': [
+          {
+            'cursor': '66',
+            'text': '原始记录',
+            'files': [
+              {'name': '报告.md', 'thumbnail': null},
+            ],
+          },
+        ],
+      });
+      Json copy() => object(jsonDecode(jsonEncode(initial.value)));
+      final data = copy()
+        ..['generation'] = initial.generation + 1
+        ..['capabilities'] = {
+          'operations': {
+            'resource.read': {'enabled': false},
+          },
+        }
+        ..['occupancy'] = 'external_locked'
+        ..['live'] = {'text': '新进度'};
+      final live = initial.refresh(data);
+      expect(live.value['rows'], same(initial.value['rows']));
+      expect(live.writable, isFalse);
+      expect(live.supports('resource.read'), isFalse);
+      expect(live.value['live'], {'text': '新进度'});
+      expect(live.generation, initial.generation + 1);
+      expect(data['rows'], isNot(same(initial.value['rows'])));
+
+      for (final replacement in [
+        {'name': '报告.md', 'other': null},
+        {'name': '更新.md', 'thumbnail': null},
+        {
+          'name': '报告.md',
+          'thumbnail': {'width': 16},
+        },
+      ]) {
+        final edited = copy();
+        objects(edited['rows']).single['files'] = [replacement];
+        final changed = initial.refresh(edited);
+        expect(changed.value['rows'], same(edited['rows']));
+      }
+      for (final key in ['epoch', 'viewId', 'cut', 'next']) {
+        final moved = copy()..[key] = '79';
+        expect(initial.refresh(moved).value['rows'], same(moved['rows']));
+      }
+      final malformed = copy()..['rows'] = null;
+      expect(() => initial.refresh(malformed), fails('invalid_response'));
+    },
+  );
+  test(
     'history keeps large decimal cursors and discards old scope rows on view change',
     () {
       final base = SessionSnapshot({
@@ -349,6 +406,18 @@ void main() {
       );
       final expanded = base.prepend(page('9007199254740993'));
       expect(objects(expanded.refresh(base.value).value['rows']), hasLength(2));
+      final repeated = expanded.refresh(
+        object(jsonDecode(jsonEncode(base.value))),
+      );
+      expect(repeated.value['rows'], same(expanded.value['rows']));
+      final edited = expanded.refresh({
+        ...base.value,
+        'rows': [
+          {'cursor': '9007199254740994', 'text': '校正过的记录'},
+        ],
+      });
+      expect(objects(edited.value['rows']).last['text'], '校正过的记录');
+      expect(objects(edited.value['rows']).first['cursor'], '9007199254740993');
       expect(
         objects(
           expanded.refresh({...base.value, 'viewId': 'moved'}).value['rows'],

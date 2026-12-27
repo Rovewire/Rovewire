@@ -1,0 +1,511 @@
+part of 'model.dart';
+
+class _History {
+  _History(
+    this.items,
+    Object? raw,
+    this.running,
+    this.tools,
+    this.commands,
+    this.latest,
+    this.persisted,
+    this.thoughts,
+    this.partial,
+  ) : source = raw is List ? WeakReference(raw) : null,
+      length = raw is List ? raw.length : 0;
+  final List<TimelineItem> items;
+  final WeakReference<List>? source;
+  final int length;
+  final bool running, partial;
+  final List<TimelineStep> commands;
+  final String tools;
+  final Set<String> persisted, thoughts;
+  late final List<TimelineTurn> turns = _turns(items);
+  final ({String id, int length}) latest;
+}
+
+({String id, int length}) _stepActivity(TimelineStep step) => (
+  id: '${step.id}/${step.cursor}',
+  length: step.detail.length + step.output.length,
+);
+
+({String id, int length}) _activity(TimelineItem? item) {
+  if (item is TimelineGroup) return _stepActivity(item.steps.last);
+  if (item == null) return (id: '', length: 0);
+  return (
+    id: '${item.id}/${item.cursor}',
+    length: item is TimelineMessage ? item.text.length : 0,
+  );
+}
+
+// Compare the displayed projection, including argument visibility. Rebuilt
+// snapshot maps often carry identical commands alongside each text delta.
+List<TimelineStep> _commands(List<Json> commands) => commands.isEmpty
+    ? const []
+    : [
+        for (final (i, command) in commands.indexed)
+          _event(
+            command,
+            'cmd:${string(command['requestId'], '$i')}',
+            command: true,
+          ),
+      ];
+
+bool _sameCommands(List<TimelineStep> a, List<TimelineStep> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final x = a[i], y = b[i];
+    if (x.id != y.id ||
+        x.cursor != y.cursor ||
+        x.status != y.status ||
+        x.name != y.name ||
+        x.detail != y.detail)
+      return false;
+  }
+  return true;
+}
+
+typedef _ToolIndex = ({
+  Map<String, Json> byId,
+  List<Json> anonymous,
+  String signature,
+});
+
+/// Live updates supply progress only. Never use a live payload to fill in
+/// arguments, restricted output or a missing terminal result.
+_ToolIndex _indexTools(List<Json> tools) {
+  final byId = <String, Json>{}, anonymous = <Json>[];
+  for (final tool in tools) {
+    final id = _first([tool['callId'], tool['call_id']]);
+    final meta = <String, dynamic>{
+      'callId': id,
+      'name': string(tool['name']),
+      'phase': string(tool['phase']),
+      'status': _first([
+        tool['status'],
+      ], _terminal(tool) ? 'unknown' : 'running'),
+      'durationMs': tool['durationMs'] ?? tool['duration_ms'],
+    };
+    if (id.isEmpty) {
+      anonymous.add(meta);
+    } else if (!_terminal(byId[id] ?? const {})) {
+      byId[id] = meta;
+    }
+  }
+  return (byId: byId, anonymous: anonymous, signature: jsonEncode(byId));
+}
+
+Json _mergeTool(Json prior, Json row) {
+  final result = _terminal(prior) && !_terminal(row) ? prior : row;
+  final input =
+      row['arguments'] == null &&
+          row['argumentsState'] != 'restricted' &&
+          row['restricted'] != true
+      ? prior
+      : row;
+  return {
+    ...result,
+    'name': prior['name'] == 'tool'
+        ? row['name'] ?? prior['name']
+        : prior['name'] ?? row['name'],
+    'arguments': input['arguments'],
+    'argumentsState':
+        input['argumentsState'] ??
+        (input['restricted'] == true ? 'restricted' : null),
+    if (row['availability'] == 'restricted' || row['restricted'] == true) ...{
+      'availability': 'restricted',
+      'restricted': true,
+    },
+  };
+}
+
+const _remedy = {
+  'authentication': '当前账号未通过验证。请重新登录或更新凭据后再试。',
+  'provider_ineligible': '当前账号或所在地区暂不支持这项服务。',
+  'authentication_required': '请在本机 Agent 中登录后重试。',
+  'provider_denied': '提供商拒绝访问，请检查账号权限或切换模型。',
+  'provider_timeout': '提供商响应超时，请重试或切换模型。',
+  'provider_unavailable': '模型提供商暂时不可用，请检查服务配置或切换模型。',
+  'model_unavailable': '当前模型不可用，请切换到可用模型。',
+  'context_length_exceeded': '上下文超出模型限制，请压缩对话或切换到支持更长上下文的模型。',
+  'rate_limited': '提供商限制了请求频率，请稍后重试或切换模型。',
+};
+
+TimelineNotice? _outcome(Json row, Json previous) {
+  final id = string(row['turnId']),
+      cursor = string(row['cursor']),
+      state = string(row['status']);
+  final last = BigInt.tryParse(string(previous['cursor']));
+  final matches =
+      id.isNotEmpty &&
+      previous['kind'] == 'gap' &&
+      previous['failureTurnId'] == id &&
+      previous['attemptId'] == row['attemptId'] &&
+      last != null &&
+      (last + BigInt.one).toString() == cursor;
+  final code = matches ? string(previous['code']) : '';
+  final text = switch (state) {
+    'failed' => _remedy[code] ?? '本轮执行失败。',
+    'interrupted' => '本轮已中断。',
+    'unknown' => '本轮结果未确认。',
+    _ => '',
+  };
+  return text.isEmpty
+      ? null
+      : TimelineNotice(
+          'outcome:$id',
+          cursor,
+          text,
+          status: state,
+          switchModel:
+              state == 'failed' &&
+              _remedy.containsKey(code) &&
+              code != 'authentication' &&
+              code != 'provider_ineligible',
+        );
+}
+
+String _seq(Json row) {
+  final seq = object(row['value'])['seq'] ?? row['cursor'];
+  return seq is int || seq is String ? '$seq' : '';
+}
+
+_History _project(
+  List<Json> rows,
+  Object? raw,
+  bool running,
+  _ToolIndex tools,
+  List<TimelineStep> commands,
+  bool changes,
+  bool mediaAllowed,
+) {
+  final calls = <String, Json>{}, linked = <String>{}, emitted = <String>{};
+  final latest = <String, int>{}, revisions = <(String, String), int>{};
+  final updated = <String, List<String>>{};
+  // A cursor can identify several records, even a message and its tools.
+  // Deduplicate by entity, preserving the service's order for siblings.
+  for (final (index, row) in rows.indexed) {
+    final kind = string(row['kind']);
+    if (kind == 'tool') {
+      final id = string(row['callId']);
+      if (id.isNotEmpty)
+        calls.update(
+          id,
+          (prior) => _mergeTool(prior, row),
+          ifAbsent: () => row,
+        );
+    } else if (kind == 'assistant' || kind == 'user') {
+      final id = string(row['messageId']);
+      if (id.isNotEmpty) {
+        final key = (kind, id), previous = revisions[(kind, id)];
+        if (previous != null) {
+          final before =
+              BigInt.tryParse(string(rows[previous]['revision'])) ?? BigInt.one;
+          final after = BigInt.tryParse(string(row['revision'])) ?? BigInt.one;
+          if (after < before) continue;
+        }
+        revisions[key] = index;
+      }
+      if (kind == 'assistant') {
+        linked.addAll(strings(row['toolCalls']));
+        for (final b in objects(row['blocks'])) {
+          if (b['kind'] == 'tool') linked.add(string(b['callId']));
+        }
+      }
+    } else if (kind == 'turn') {
+      latest['turn:${row['turnId']}'] = index;
+    } else if (kind == 'event' && row['eventKey'] == 'workspace.changes') {
+      final seq = _seq(row);
+      latest['changes:$seq'] = index;
+      (updated[seq] ??= []).add(string(row['cursor']));
+    }
+  }
+
+  final items = <TimelineItem>[], thoughts = <String>{};
+  final steps = <TimelineStep>[];
+  final ordinals = <String, int>{};
+  String unique(String id) {
+    final n = ordinals.update(id, (v) => v + 1, ifAbsent: () => 0);
+    return n == 0 ? id : '$id/$n';
+  }
+
+  void flush({bool settled = false}) {
+    if (steps.isEmpty) return;
+    items.add(TimelineGroup(steps, settled || !running));
+    steps.clear();
+  }
+
+  void call(String id) {
+    if (id.isEmpty || !emitted.add(id)) return;
+    final row = calls[id], progress = tools.byId[id];
+    if (row != null || progress != null) {
+      steps.add(
+        _tool(row ?? {'callId': id}, 'id:$id', progress, live: row == null),
+      );
+    }
+  }
+
+  void think(String id, String cursor, String text, Object? state) {
+    final step = _thought(id, cursor, text, state);
+    if (step == null) return;
+    if (step.detail.isNotEmpty) thoughts.add(step.detail);
+    steps.add(step);
+  }
+
+  void reply(String id, String cursor, String text, List<TimelineMedia> media) {
+    if (text.trim().isEmpty && media.isEmpty) return;
+    flush(settled: true);
+    items.add(TimelineMessage('assistant:$id', cursor, text, media: media));
+  }
+
+  for (final (i, row) in rows.indexed) {
+    final cursor = string(row['cursor']), kind = string(row['kind']);
+    final id = string(row['messageId']);
+    final fallback = cursor.isEmpty ? 'index:$i' : 'cursor:$cursor';
+    if (kind == 'tool') {
+      final callId = string(row['callId']);
+      if (callId.isEmpty) {
+        steps.add(_tool(row, unique(fallback), null));
+      } else if (!linked.contains(callId)) {
+        call(callId);
+      }
+    } else if (kind == 'event') {
+      if (row['eventKey'] == 'workspace.changes') {
+        final seq = _seq(row);
+        if (!changes ||
+            seq.isEmpty ||
+            latest['changes:$seq'] != i ||
+            !_readable(row) ||
+            !_readable(object(row['value'])))
+          continue;
+        flush(settled: true);
+        final value = object(row['value']);
+        items.add(
+          TimelineChange(
+            seq,
+            cursor,
+            List.unmodifiable(updated[seq]!..removeLast()),
+            jsonEncode([cursor, value['change_id'], value['revision']]),
+          ),
+        );
+      } else {
+        steps.add(_event(row, unique('event:$fallback')));
+      }
+    } else if (kind == 'turn' && latest['turn:${row['turnId']}'] == i) {
+      final outcome = _outcome(row, i > 0 ? rows[i - 1] : const {});
+      if (outcome != null) {
+        flush();
+        items.add(outcome);
+      }
+    } else if (kind == 'assistant' || kind == 'user') {
+      if (id.isNotEmpty && revisions[(kind, id)] != i) continue;
+      final key = id.isEmpty
+          ? unique('$kind:$fallback')
+          : 'id:${Uri.encodeComponent(id)}';
+      final blocks = objects(row['blocks']);
+      bool inline(Json b) =>
+          const {'image', 'video', 'audio', 'file'}.contains(b['kind']);
+      var media = <TimelineMedia>[
+        if (kind == 'user' || !blocks.any(inline))
+          for (final m in objects(row['media']))
+            TimelineMedia._from(m, mediaAllowed),
+      ];
+      if (kind == 'user') {
+        flush(settled: true);
+        thoughts.clear();
+        items.add(
+          TimelineMessage(
+            'user:$key',
+            cursor,
+            string(row['text']),
+            user: true,
+            media: media,
+          ),
+        );
+        continue;
+      }
+      if (blocks.isEmpty) {
+        think(key, cursor, string(row['reasoning']), row['reasoningState']);
+        reply(key, cursor, string(row['text']), media);
+      } else {
+        for (int j = 0; j < blocks.length; j++) {
+          final b = blocks[j], part = '$key/$j';
+          if (b['kind'] == 'tool') {
+            call(string(b['callId']));
+          } else if (inline(b)) {
+            reply(part, cursor, '', [TimelineMedia._from(b, mediaAllowed)]);
+          } else if (b['kind'] == 'reasoning') {
+            think(
+              part,
+              cursor,
+              string(b['text']),
+              _readable(b) ? row['reasoningState'] : 'restricted',
+            );
+          } else if (b['kind'] == 'text') {
+            // A fence or a significant space can straddle adjacent blocks.
+            final text = StringBuffer();
+            do {
+              text.write(
+                _readable(blocks[j]) ? string(blocks[j]['text']) : '[内容受限]',
+              );
+              if (j + 1 >= blocks.length || blocks[j + 1]['kind'] != 'text')
+                break;
+              j++;
+            } while (true);
+            reply(part, cursor, text.toString(), media);
+            media = const [];
+          }
+        }
+        if (media.isNotEmpty) reply('$key/media', cursor, '', media);
+      }
+      for (final id in strings(row['toolCalls'])) {
+        call(id);
+      }
+    }
+  }
+  final lastActivity = steps.isNotEmpty
+      ? _stepActivity(steps.last)
+      : _activity(items.lastOrNull);
+  steps.addAll(commands);
+  flush();
+  final last = rows.lastOrNull;
+  return _History(
+    List.unmodifiable(items),
+    raw,
+    running,
+    tools.signature,
+    commands,
+    lastActivity,
+    emitted,
+    thoughts,
+    running && last?['kind'] == 'gap' && last?['code'] == 'window_limit',
+  );
+}
+
+List<TimelineItem> _live(
+  Json session,
+  _History history,
+  _ToolIndex tools,
+  Json? tasks,
+  bool Function(String) enabled,
+) {
+  final live = <TimelineItem>[],
+      text = StringBuffer(),
+      thoughts = <String>{},
+      placeholders = <Json>[];
+  var partial = history.partial;
+  for (final draft in objects(session['drafts'])) {
+    if (!_readable(draft)) continue;
+    partial = partial || draft['truncated'] == true;
+    final value = string(draft['text']);
+    switch (draft['kind']) {
+      case 'text':
+      case 'agent':
+        text.write(value);
+      case 'thinking':
+      case 'reasoning':
+        final part = value.trim();
+        if (part.isNotEmpty &&
+            !_hiddenThought.contains(part) &&
+            !history.thoughts.contains(part)) {
+          thoughts.add(part);
+        }
+      case 'tool':
+      case 'tool_call':
+        placeholders.add(draft);
+    }
+  }
+  final progress = tools.byId.isEmpty && tools.anonymous.isEmpty
+      ? _indexTools(placeholders)
+      : tools;
+  final think = _thought(
+    'live',
+    '',
+    thoughts.join('\n'),
+    'available',
+    live: true,
+  );
+  if (think != null) live.add(TimelineGroup([think], false));
+  for (final (i, tool)
+      in progress.byId.values.followedBy(progress.anonymous).indexed) {
+    final id = string(tool['callId']);
+    if (history.persisted.contains(id)) continue;
+    live.add(
+      TimelineGroup([
+        _tool(tool, id.isEmpty ? 'live:$i' : 'id:$id', null, live: true),
+      ], false),
+    );
+  }
+  if (text.isNotEmpty) {
+    final body = text.toString(), last = history.items.lastOrNull;
+    if (last is! TimelineMessage || last.user || last.text != body) {
+      live.add(TimelineMessage('live:reply', '', body, streaming: true));
+    }
+  } else if (live.isEmpty && history.running && !partial) {
+    live.add(const TimelineNotice('live:waiting', '', '等待回复…'));
+  }
+  if (partial)
+    live.add(const TimelineNotice('live:partial', '', '当前仅显示部分实时输出。'));
+  if (tasks != null &&
+      session['key'] != null &&
+      tasks['key'] == session['key']) {
+    for (final agents in [true, false]) {
+      if (!enabled(agents ? 'agent.list' : 'job.list')) continue;
+      final values = objects(tasks[agents ? 'agents' : 'jobs']);
+      for (final (index, item) in values.take(128).indexed) {
+        final state = string(item['state']);
+        final label = agents
+            ? _first([item['label']], '子代理 ${index + 1}')
+            : string(item['kind']);
+        if (label.isEmpty ||
+            !(agents
+                    ? const {'accepted', 'resident', 'inactive'}
+                    : const {
+                        'running',
+                        'stopping',
+                        'completed',
+                        'killed',
+                        'failed',
+                      })
+                .contains(state))
+          continue;
+        live.add(
+          TimelineTask(
+            'task:$agents:$index',
+            label,
+            state,
+            string(item['progress']),
+            agents,
+          ),
+        );
+      }
+      if (values.length > 128 ||
+          tasks[agents ? 'partialAgents' : 'partialJobs'] == true) {
+        live.add(
+          TimelineNotice(
+            'partial:$agents',
+            '',
+            agents ? '仅显示部分子代理。' : '仅显示部分后台任务。',
+          ),
+        );
+      }
+    }
+  }
+  for (final (i, entry) in objects(session['queue']).indexed) {
+    if (entry['placement'] != 'next_step') continue;
+    final id = _first([entry['queue_id'], entry['id']]);
+    final content = objects(
+      entry['content'],
+    ).where((p) => p['type'] == 'text').map((p) => string(p['text'])).join(' ');
+    live.add(
+      TimelineMessage(
+        'queue:${id.isEmpty ? i : id}',
+        '',
+        _first([content, entry['text']], '引导消息'),
+        user: true,
+        queueId: id,
+      ),
+    );
+  }
+  return live;
+}

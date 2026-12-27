@@ -10,6 +10,7 @@ class SessionTarget {
       workspaceId = string(row['workspaceId']),
       key = string(row['key'], string(row['boundKey'])),
       sessionId = string(row['sessionId']),
+      bindingInstance = string(row['bindingInstance']),
       handle = string(row['nativeHandle']),
       deviceId = string(row['deviceId']),
       agentId = string(row['agentId']),
@@ -20,6 +21,7 @@ class SessionTarget {
       workspaceId,
       key,
       sessionId,
+      bindingInstance,
       handle,
       deviceId,
       agentId,
@@ -38,6 +40,7 @@ class SessionTarget {
     'mode': readOnly ? 'read' : 'continue',
     if (key.isNotEmpty) 'boundKey': key,
     if (sessionId.isNotEmpty) 'sessionId': sessionId,
+    if (bindingInstance.isNotEmpty) 'bindingInstance': bindingInstance,
     if (handle.isNotEmpty) 'nativeHandle': handle,
     if (deviceId.isNotEmpty) 'deviceId': deviceId,
     if (agentId.isNotEmpty) 'agentId': agentId,
@@ -59,6 +62,19 @@ class SessionTarget {
           : v['sessionId'] == sessionId &&
                 string(v['key'], string(v['boundKey'])) == key);
 
+  /// The catalog omits the history handle before a new session is persisted.
+  /// Only the issuing service instance can identify it by the bound pair.
+  bool matchesTemporaryRow(Json row, String instance) =>
+      bindingInstance.isNotEmpty &&
+      bindingInstance == instance &&
+      row['ephemeral'] == true &&
+      string(row['nativeHandle']).isEmpty &&
+      sameSpace(row) &&
+      key.isNotEmpty &&
+      sessionId.isNotEmpty &&
+      row['boundKey'] == key &&
+      row['sessionId'] == sessionId;
+
   bool sameBinding(Json v) =>
       sameSpace(v) &&
       key.isNotEmpty &&
@@ -76,7 +92,14 @@ class SessionTarget {
         agent['offline'] == true ||
         agent['connected'] != true)
       return false;
-    if (!remote) return true;
+    if (!remote) {
+      final connections = object(status['connections']);
+      if (!connections.containsKey('directories')) return true;
+      final grants = objects(
+        connections['directories'],
+      ).where((entry) => entry['id'] == workspaceId);
+      return grants.length == 1 && grants.single['offline'] != true;
+    }
     final peer = object(object(status['lan'])['peer']);
     if (peer['role'] != 'controller' ||
         peer['state'] != 'connected' ||
@@ -162,11 +185,25 @@ class SessionSnapshot {
     if (target.readOnly && next['mode'] != 'read')
       throw const ClientFailure('grant_denied');
     if (integer(next['generation'], -1) < generation) return this;
-    final snapshot = SessionSnapshot(next);
-    if (!sameView(next) ||
-        next['hasMore'] != true ||
-        value['expandedHistory'] != true)
-      return snapshot;
+    if (!sameView(next)) return SessionSnapshot(next);
+
+    // Streaming acknowledgements often carry a fresh copy of exactly the
+    // same history. Keep its identity for the timeline projection, but never
+    // reuse live fields or rely on a cursor alone to detect edited rows.
+    SessionSnapshot update(Json data) {
+      if (data['cut'] == value['cut'] &&
+          data['next'] == value['next'] &&
+          _sameJson(value['rows'], data['rows'])) {
+        return SessionSnapshot({...data, 'rows': value['rows']});
+      }
+      return SessionSnapshot(data);
+    }
+
+    if (next['hasMore'] != true ||
+        value['expandedHistory'] != true ||
+        next['rows'] is! List) {
+      return update(next);
+    }
     final floor = BigInt.tryParse(string(next['next']));
     final oldCut = BigInt.tryParse(string(value['cut']));
     final newCut = BigInt.tryParse(string(next['cut']));
@@ -175,13 +212,13 @@ class SessionSnapshot {
         newCut == null ||
         oldCut < floor ||
         oldCut > newCut)
-      return snapshot;
+      return SessionSnapshot(next);
     final prior = objects(value['rows']).where((v) {
       final cursor = BigInt.tryParse(string(v['cursor']));
       return cursor != null && cursor < floor;
     });
-    if (prior.isEmpty) return snapshot;
-    return SessionSnapshot({
+    if (prior.isEmpty) return update(next);
+    return update({
       ...next,
       'rows': [...prior, ...objects(next['rows'])],
       'next': value['next'],
@@ -213,4 +250,28 @@ class SessionSnapshot {
       'expandedHistory': true,
     });
   }
+}
+
+// Only compare JSON that came over the wire. If a value is unusually deep,
+// fall back to rebuilding the projection rather than recursing indefinitely.
+bool _sameJson(Object? a, Object? b, [int depth = 0]) {
+  if (identical(a, b)) return true;
+  if (depth >= 32) return false;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameJson(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (a is Json && b is Json) {
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      final item = a[key];
+      if (item == null && !b.containsKey(key)) return false;
+      if (!_sameJson(item, b[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return a == b && a.runtimeType == b.runtimeType;
 }

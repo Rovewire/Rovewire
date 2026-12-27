@@ -38,7 +38,7 @@ class Hub implements WorkbenchChannel {
     (catalog['sessions'] as List).add(second);
     snapshots['binding-a'] = object(fixture['session']);
     snapshots['binding-b'] = {
-      ...snapshots.values.first,
+      ...object(jsonDecode(jsonEncode(snapshots.values.first))),
       ...second,
       'key': 'binding-b',
       'bindingId': 'binding-b',

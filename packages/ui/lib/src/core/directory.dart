@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'channel.dart';
 import 'json.dart';
 import 'identity.dart';
+
+part 'paging.dart';
 
 enum ConnectionPhase {
   opening,
@@ -21,17 +24,19 @@ class DirectoryController extends ChangeNotifier {
   DirectoryController(this.api);
   final ClientApi api;
   StreamSubscription<ClientEvent>? _subscription;
+  Completer<void>? _refreshDone;
   Timer? _handshake, _retry;
   bool _disposed = false, _refreshing = false, _refreshAgain = false;
   int _link = 0, _revision = 0, _failures = 0;
   ConnectionPhase phase = ConnectionPhase.opening;
   Json status = const {}, catalog = const {};
   final pages = <String, String>{};
+  final _loaded = <String, _HostBatch>{};
   String? problem;
   VoidCallback? onInvalidated, onReconciled;
   bool Function(Json next)? retainsAccess;
   ValueChanged<String>? onChanged;
-  bool get online => phase == ConnectionPhase.ready;
+  bool get online => !_disposed && phase == ConnectionPhase.ready;
   bool get refreshing => _refreshing;
   String get instance => string(status['instance']);
   List<Json> get sessions => objects(catalog['sessions']);
@@ -41,12 +46,18 @@ class DirectoryController extends ChangeNotifier {
       : object(status['gateway'])['state'] == 'ready';
 
   bool _alive(int link) => !_disposed && _link == link;
-  void _invalidate() {
-    api.invalidate();
-    _revision++;
-    pages.clear();
+  void _finishRefresh() {
     _refreshing = false;
     _refreshAgain = false;
+    final done = _refreshDone;
+    _refreshDone = null;
+    done?.complete();
+  }
+
+  void _invalidate({bool firstHello = false}) {
+    api.invalidate();
+    _resetPages();
+    if (!firstHello) _finishRefresh();
     onInvalidated?.call();
   }
 
@@ -119,7 +130,7 @@ class DirectoryController extends ChangeNotifier {
           return _disconnect(link, const ClientFailure('incompatible'));
         }
         _handshake?.cancel();
-        _invalidate();
+        _invalidate(firstHello: phase == ConnectionPhase.opening);
         phase = ConnectionPhase.checking;
         notifyListeners();
         unawaited(refresh());
@@ -130,14 +141,19 @@ class DirectoryController extends ChangeNotifier {
         if (phase == ConnectionPhase.opening) return;
         // A changed grant immediately fences writes, including during a slow
         // catalog request. The refresh below reads the authoritative status.
-        if (event.type == 'status.changed' &&
-            event.data['instance'] != null &&
-            (event.data['instance'] != instance ||
-                retainsAccess?.call(event.data) == false)) {
+        final update = event.type == 'connections.changed'
+            ? <String, dynamic>{...status, 'connections': event.data}
+            : event.data;
+        if (update['instance'] != null &&
+            (update['instance'] != instance ||
+                retainsAccess?.call(update) == false)) {
           phase = ConnectionPhase.checking;
-          status = event.data;
+          status = update;
           catalog = const {};
           _invalidate();
+          notifyListeners();
+        } else if (update['instance'] != null && _prune(update)) {
+          status = update;
           notifyListeners();
         }
         unawaited(refresh());
@@ -148,21 +164,37 @@ class DirectoryController extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh() async {
-    if (_disposed) return;
-    if (phase == ConnectionPhase.offline ||
+  /// A request made during a read waits for the trailing status and catalog,
+  /// including publication to listeners. On failure or disconnection the
+  /// wait ends as well. Callers must recheck online state and their grant.
+  Future<void> refresh() {
+    if (_disposed) return Future.value();
+    if (_link == 0 ||
+        phase == ConnectionPhase.offline ||
         phase == ConnectionPhase.incompatible ||
         phase == ConnectionPhase.stopped) {
-      return connect();
+      unawaited(connect());
+      if (phase != ConnectionPhase.opening) return Future.value();
     }
-    if (phase == ConnectionPhase.opening) return;
+    final done = _refreshDone ??= Completer<void>();
+    if (phase == ConnectionPhase.opening) return done.future;
     if (_refreshing) {
       _refreshAgain = true;
-      return;
+    } else {
+      _refreshing = true;
+      unawaited(_runRefresh(done));
     }
-    _refreshing = true;
+    return done.future;
+  }
+
+  Future<void> _runRefresh(Completer<void> done) async {
+    // A refresh owns all pending page intents. Fence their replies before
+    // checking status and replay the requested depth with fresh cursors.
+    _revision++;
     final link = _link, epoch = api.epoch;
     bool current() => _alive(link) && epoch == api.epoch;
+    bool latest() => current() && !_refreshAgain;
+    var reconciled = false;
     try {
       do {
         _refreshAgain = false;
@@ -173,11 +205,14 @@ class DirectoryController extends ChangeNotifier {
                 retainsAccess?.call(fresh) == false)) {
           phase = ConnectionPhase.checking;
           catalog = const {};
+          _resetPages();
           onInvalidated?.call();
         }
         status = fresh;
+        _prune(fresh);
         if (!gatewayReady) {
           phase = ConnectionPhase.checking;
+          _resetPages();
           problem = object(status['gateway'])['state'] == 'error'
               ? '网关暂不可用，请查看连接诊断。'
               : null;
@@ -194,36 +229,50 @@ class DirectoryController extends ChangeNotifier {
         }
         if (!online) phase = ConnectionPhase.loading;
         notifyListeners();
-        final next = await api.catalog();
+        if (!latest()) continue;
+        await _reloadCatalog(latest);
         if (!current()) return;
         if (_refreshAgain) continue;
-        if (next['sessions'] is! List ||
-            next['workspaces'] is! List ||
-            next['hosts'] is! Map) {
-          throw const ClientFailure('invalid_response');
-        }
-        _revision++;
-        pages.clear();
-        catalog = next;
         _retry?.cancel();
         _failures = 0;
         problem = null;
         phase = ConnectionPhase.ready;
-        notifyListeners();
-        onReconciled?.call();
+        reconciled = true;
       } while (_refreshAgain && current());
     } catch (e) {
       if (current()) _disconnect(link, e);
     } finally {
-      if (current()) {
-        _refreshing = false;
+      if (_refreshDone == done) {
+        _finishRefresh();
         notifyListeners();
+        if (reconciled && current() && !refreshing) onReconciled?.call();
       }
     }
   }
 
-  Json? rowFor(SessionTarget target) =>
-      sessions.where(target.matches).firstOrNull;
+  Json? rowFor(SessionTarget target) => sessions
+      .where(
+        (v) => target.matches(v) || target.matchesTemporaryRow(v, instance),
+      )
+      .firstOrNull;
+
+  void forgetBinding(SessionTarget target) {
+    if (!online || target.key.isEmpty) return;
+    _loaded[target.host]?.forget(target);
+    catalog = {
+      ...catalog,
+      'sessions': [
+        for (final row in sessions)
+          if (!(target.sameSpace(row) &&
+              row['boundKey'] == target.key &&
+              row['sessionId'] == target.sessionId))
+            row,
+      ],
+    };
+    notifyListeners();
+    unawaited(refresh());
+  }
+
   Json? spaceFor(SessionTarget target) =>
       workspaces.where(target.sameSpace).firstOrNull;
 
@@ -241,57 +290,47 @@ class DirectoryController extends ChangeNotifier {
   }
 
   Future<void> more(String host, String page) async {
-    if (!online || pages[host] == 'loading' || page.isEmpty) return;
-    final previous = object(object(catalog['hosts'])[host]);
-    if (previous['hasMore'] != true || previous['next'] != page) return;
+    if (!online || refreshing || pages[host] == 'loading' || page.isEmpty)
+      return;
+    final previous = _loaded[host];
+    if (previous == null || previous.next != page) return;
+    if (!previous.validFor(status)) {
+      _dropHosts({host});
+      notifyListeners();
+      return refresh();
+    }
     final serial = _revision;
+    bool current() =>
+        !_disposed && serial == _revision && _loaded[host] == previous;
     pages[host] = 'loading';
     notifyListeners();
     try {
-      final data = await api.catalog(host: host, page: page);
-      if (_disposed || serial != _revision) return;
-      final next = object(object(data['hosts'])[host]);
-      if (next['state'] != 'ready' ||
-          next['hostRef'] != previous['hostRef'] ||
-          next['hasMore'] == true &&
-              (next['next'] == page || string(next['next']).isEmpty)) {
-        throw const ClientFailure('stale_cursor');
-      }
-      List<Json> merge(String field, String Function(SessionTarget) key) {
-        final result = <String, Json>{};
-        for (final row in objects(catalog[field])) {
-          result[key(SessionTarget(row))] = row;
-        }
-        for (final row in objects(data[field])) {
-          if (row['host'] != host || row['hostRef'] != previous['hostRef'])
-            continue;
-          result.putIfAbsent(key(SessionTarget(row)), () => row);
-        }
-        return result.values.toList();
-      }
-
-      String group(SessionTarget v) =>
-          identity([v.host, v.hostRef, v.workspaceId, v.deviceId, v.shareId]);
-      catalog = {
-        ...catalog,
-        'hosts': {...object(catalog['hosts']), host: next},
-        'sessions': merge(
-          'sessions',
-          (v) => identity([group(v), v.handle.isEmpty ? v.key : v.handle]),
-        ),
-        'workspaces': merge('workspaces', group),
-      };
+      if (!current()) return;
+      final batch = await _readHost(host, current);
+      if (!current()) return;
+      if (!batch.validFor(status)) throw const ClientFailure('scope_changed');
+      _loaded[host] = batch;
+      catalog = _replaceHosts(catalog, {host: batch});
       pages.remove(host);
-    } catch (_) {
-      if (serial == _revision) pages[host] = 'error';
-    } finally {
-      if (!_disposed && serial == _revision) notifyListeners();
+      notifyListeners();
+    } on ClientFailure catch (error) {
+      if (!current()) return;
+      if (_lostScope(error)) {
+        _dropHosts({host});
+        notifyListeners();
+        return refresh();
+      }
+      pages[host] = 'error';
+      notifyListeners();
     }
   }
 
   void disposeConnection() {
+    if (_disposed) return;
     _disposed = true;
     _link++;
+    _finishRefresh();
+    _resetPages();
     _handshake?.cancel();
     _retry?.cancel();
     api.invalidate();

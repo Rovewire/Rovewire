@@ -78,6 +78,13 @@ class ClientRequest {
   final String key, action;
   final Json body;
   final Map<String, String> query;
+  Duration get timeout => Duration(
+    seconds: switch (endpoint) {
+      Endpoint.upload => 60,
+      Endpoint.pickWorkspace => 300,
+      _ => 25,
+    },
+  );
   bool get isRead =>
       endpoint == Endpoint.status ||
       endpoint == Endpoint.catalog ||
@@ -155,9 +162,12 @@ class ClientFailure implements Exception {
     'unsupported_capability' || 'unsupported_semantics' => '当前会话不支持此操作。',
     'not_found' => '找不到对应的会话或文件。',
     'workspace_unavailable' => '工作目录不可用，请检查目录和授权。',
+    'workspace_unregistered' => '请在所选 Agent 中打开此目录后重试。',
+    'cancelled' => '已取消。',
     'backpressure' || 'session_busy' => '当前任务繁忙，请稍后重试。',
     'invalid_request' => '请检查输入后重试。',
     'storage' => '本机保存失败，请检查存储空间和权限。',
+    'attachment' => string(details['reason'], '当前会话不支持所选附件。'),
     'timeout' => '服务响应超时，请重试。',
     'invalid_response' => '服务返回的数据不完整，请重新连接。',
     'outcome_unknown' => '操作结果待核对，请勿重复提交。',
@@ -188,11 +198,7 @@ class ClientApi {
   Future<Json> call(ClientRequest request) async {
     final atStart = _epoch;
     try {
-      final result = await channel
-          .request(request)
-          .timeout(
-            Duration(seconds: request.endpoint == Endpoint.upload ? 60 : 25),
-          );
+      final result = await channel.request(request).timeout(request.timeout);
       if (atStart != _epoch)
         throw ClientFailure('changed', unknown: !request.isRead);
       if (result['status'] == 'error')

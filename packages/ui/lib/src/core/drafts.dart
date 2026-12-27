@@ -6,6 +6,37 @@ import 'json.dart';
 import 'storage.dart';
 import 'channel.dart';
 
+final _readingStamp = RegExp(r'^[0-9a-f]{64}$');
+
+/// Only a stable row, its viewport offset and two opaque position markers
+/// may accompany an unread flag. Never persist arbitrary caller fields.
+Json readingBookmark(Json value) {
+  final id = value['id'], offset = value['offset'];
+  final view = string(value['view']), tail = string(value['tail']);
+  if (value['v'] != 1 ||
+      value['follow'] != false ||
+      id is! String ||
+      id.isEmpty ||
+      id.length > 256 ||
+      id.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+      offset is! num ||
+      !offset.isFinite ||
+      offset.abs() > 100000 ||
+      value.containsKey('view') && !_readingStamp.hasMatch(view) ||
+      value.containsKey('tail') && !_readingStamp.hasMatch(tail)) {
+    return const {'v': 1, 'follow': true};
+  }
+  return {
+    'v': 1,
+    'follow': false,
+    'id': id,
+    'offset': offset.toDouble(),
+    if (value['unread'] == true) 'unread': true,
+    if (view.isNotEmpty) 'view': view,
+    if (tail.isNotEmpty) 'tail': tail,
+  };
+}
+
 /// Editing text lives outside the transcript. Only this record is written,
 /// never a transport response, file, approval form or session credential.
 class EditorRecord {
@@ -15,12 +46,26 @@ class EditorRecord {
       offset = stored['offset'] is num
           ? (stored['offset'] as num).toDouble()
           : 0,
+      anchor = string(stored['anchor']),
+      unread = stored['unread'] == true,
+      readingView = string(stored['readingView']),
+      readingTail = string(stored['readingTail']),
       follow = stored['follow'] != false;
   final String scope;
   String text;
   int cursor;
   double offset;
-  bool follow;
+  bool follow, unread;
+  String anchor, readingView, readingTail;
+  Json get bookmark => readingBookmark({
+    'v': 1,
+    'follow': follow,
+    'id': anchor,
+    'offset': offset,
+    'unread': unread,
+    if (readingView.isNotEmpty) 'view': readingView,
+    if (readingTail.isNotEmpty) 'tail': readingTail,
+  });
   int revision = 0;
   int savedRevision = 0;
   bool get dirty => savedRevision != revision;
@@ -29,6 +74,12 @@ class EditorRecord {
     'cursor': cursor,
     'follow': follow,
     'offset': offset,
+    if (!follow) ...{
+      'anchor': anchor,
+      if (unread) 'unread': true,
+      if (_readingStamp.hasMatch(readingView)) 'readingView': readingView,
+      if (_readingStamp.hasMatch(readingTail)) 'readingTail': readingTail,
+    },
   };
 }
 
@@ -81,13 +132,44 @@ class EditorRecords {
     _mark(record);
   }
 
-  void remember(EditorRecord record, double offset, bool follow) {
+  void rememberBookmark(EditorRecord record, Json position) {
+    final value = readingBookmark(position);
+    remember(
+      record,
+      (value['offset'] as double?) ?? 0,
+      value['follow'] != false,
+      anchor: string(value['id']),
+      unread: value['unread'] == true,
+      readingView: string(value['view']),
+      readingTail: string(value['tail']),
+    );
+  }
+
+  void remember(
+    EditorRecord record,
+    double offset,
+    bool follow, {
+    String anchor = '',
+    bool unread = false,
+    String readingView = '',
+    String readingTail = '',
+  }) {
     if (!offset.isFinite ||
         _disposed ||
-        (record.offset - offset).abs() < .5 && follow == record.follow)
+        anchor.length > 256 ||
+        (record.offset - offset).abs() < .5 &&
+            follow == record.follow &&
+            anchor == record.anchor &&
+            unread == record.unread &&
+            readingView == record.readingView &&
+            readingTail == record.readingTail)
       return;
     record.offset = offset;
+    record.anchor = anchor;
     record.follow = follow;
+    record.unread = unread;
+    record.readingView = readingView;
+    record.readingTail = readingTail;
     _mark(record);
   }
 

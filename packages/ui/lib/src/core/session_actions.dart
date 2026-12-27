@@ -1,34 +1,14 @@
 part of 'session.dart';
 
-const _selectors = {
-  'permissions': 'permission.select',
-  'reasoning': 'reasoning.select',
-  'models': 'model.select',
-  'modes': 'mode.select',
-};
-const _features = {
-  ..._selectors,
-  'submit': 'message.submit',
-  'cancel': 'attempt.cancel',
-  'respond': 'interaction.respond',
-  'queue': 'queue.update',
-  'command': 'command.invoke',
-  'release': 'session.release',
-  'resume': 'session.resume',
-  'rename': 'session.rename',
-  'archive': 'session.archive',
-  'compact': 'context.compact',
-};
-
 /// Validate the controls again *after* persisting the write intent. The active
 /// turn, queue and permission form may all change while the disk is busy.
-void _checkIntent(
+ReplyIdentity? _checkIntent(
   SessionSnapshot s,
   String op,
   Json payload,
   List<Json> files,
 ) {
-  final feature = _features[op];
+  final feature = writeOperations[op];
   if (feature == null || !s.supports(feature))
     throw const ClientFailure('unsupported_capability');
   final v = s.value, c = object(v['controls']);
@@ -102,19 +82,7 @@ void _checkIntent(
       if (payload['action'] == 'steer')
         require(s.running && attempt.isNotEmpty && c['can_steer'] == true);
     case 'respond':
-      require(
-        string(payload['interactionId']).isNotEmpty &&
-            string(payload['revision']).isNotEmpty &&
-            objects(v['pending'])
-                    .where(
-                      (form) =>
-                          form['interaction_id'] == payload['interactionId'] &&
-                          form['revision'] == payload['revision'] &&
-                          form['is_secret'] != true,
-                    )
-                    .length ==
-                1,
-      );
+      return replyIdentity(s, payload);
     case 'release':
       require(c['can_release'] == true);
     case 'resume':
@@ -125,12 +93,50 @@ void _checkIntent(
       require(
         !s.running &&
             payload['confirm'] == true &&
-            (!_selectors.containsKey(op) || payload['action'] == 'select'),
+            (!sessionSelectors.containsKey(op) ||
+                payload['action'] == 'select'),
       );
   }
+  return null;
+}
+
+class _ReceiptFailure extends ClientFailure {
+  const _ReceiptFailure(this.admitted)
+    : super(admitted ? 'failed_after_submit' : 'rejected');
+  final bool admitted;
+  @override
+  String get message =>
+      admitted ? '操作已受理，但执行失败。请核对后再决定下一步。' : '已确认操作未生效，可检查后重试。';
 }
 
 extension SessionActions on SessionController {
+  /// Local, non-interactive text for the current authorized conversation.
+  List<Json> get outgoing {
+    final s = current, key = scope;
+    if (!online ||
+        s == null ||
+        key == null ||
+        key != s.target.localKey(directory.status))
+      return const [];
+    return journal.copies.visible(key, directory.instance, s);
+  }
+
+  Future<void> _settle(
+    EditorRecord draft,
+    PendingWrite entry,
+    Outcome outcome,
+    SessionSnapshot snapshot,
+  ) async {
+    final key = draft.scope;
+    if (entry.operation == 'submit') {
+      await journal.copies.resolve(key, entry, outcome, snapshot);
+      if (outcome != Outcome.rejected) {
+        await editors.clearSent(draft, entry.draftTag);
+      }
+    }
+    await journal.finish(key, entry);
+  }
+
   Future<Json> action(String op, Json payload, {required int version}) async {
     final s = current, draft = editor;
     if (!_valid(version) || s == null || draft == null || !online)
@@ -146,7 +152,7 @@ extension SessionActions on SessionController {
     if (op == 'candidates' ||
         op == 'changes' ||
         op == 'workspace' ||
-        _selectors.containsKey(op) &&
+        sessionSelectors.containsKey(op) &&
             const {'catalog', 'list'}.contains(payload['action'])) {
       final reply = op == 'candidates'
           ? await api.read(s.key, op, {
@@ -164,7 +170,25 @@ extension SessionActions on SessionController {
         pending ? 'outcome_unknown' : 'session_busy',
         unknown: pending,
       );
-    if (op != 'pending') _checkIntent(s, op, payload, attachments);
+    final reply = op == 'pending'
+        ? null
+        : _checkIntent(s, op, payload, attachments);
+    if (op == 'respond') payload = freezeAnswer(payload);
+    if (op == 'submit')
+      payload = {...payload, 'files': strings(payload['files'])};
+    final text =
+        op == 'submit' && draft.text.trim() == string(payload['text']).trim()
+        ? draft.text
+        : '';
+    final instance = directory.instance;
+    final viewTag = op == 'submit' || op == 'respond'
+        ? writeView(channelKey, instance, s)
+        : '';
+    final fileKinds = [
+      if (op == 'submit')
+        for (final file in attachments)
+          file['kind'] == 'image' ? 'image' : 'file',
+    ];
     _busy.add(channelKey);
     _notify();
     var dispatched = false;
@@ -182,49 +206,72 @@ extension SessionActions on SessionController {
       }
       await editors.flush();
       if (!_valid(version) || !writable) throw const ClientFailure('changed');
-      final text =
-          op == 'submit' && draft.text.trim() == string(payload['text']).trim()
-          ? draft.text
-          : '';
       entry = await journal.begin(
         channelKey,
-        directory.instance,
+        instance,
         s.target,
         op,
         text,
+        viewTag: viewTag,
+        reply: reply,
+        files: op == 'submit' ? strings(payload['files']) : const [],
       );
+      if (op == 'submit' && payload['mode'] == 'start') {
+        await journal.copies.stage(
+          channelKey,
+          entry,
+          s,
+          text.isEmpty ? string(payload['text']) : text,
+          fileKinds,
+        );
+      }
       if (!_valid(version) ||
           !writable ||
+          instance != directory.instance ||
           !s.sameView(current!.value) ||
-          s.value['head'] != current!.value['head'] ||
+          reply?.background != true &&
+              s.value['head'] != current!.value['head'] ||
           op == 'submit' && text.isNotEmpty && draft.text != text) {
         throw const ClientFailure('changed');
       }
-      _checkIntent(current!, op, payload, attachments);
+      if (_checkIntent(current!, op, payload, attachments) != reply ||
+          !entry.matchesView(channelKey, current!)) {
+        throw const ClientFailure('stale_revision');
+      }
       dispatched = true;
       final result = await api.action(s.key, op, {
         ...payload,
         'requestId': entry.id,
       });
       final snapshot = object(result['snapshot']);
+      final outcome = classifyReceipt(entry.id, {
+        ...result,
+        'found': true,
+      }, entry: entry);
       if (!s.target.sameBinding(snapshot) ||
+          instance != directory.instance ||
+          result['status'] != 'ok' ||
           result['requestId'] != entry.id ||
-          classifyReceipt(entry.id, {
-                'found': true,
-                'result': result['result'],
-              }) !=
-              Outcome.accepted) {
+          object(result['result'])['receipt'] == null ||
+          outcome == Outcome.unresolved) {
         throw const ClientFailure('outcome_unknown', unknown: true);
       }
       try {
-        SessionSnapshot(snapshot);
-        await editors.clearSent(draft, entry.draftTag);
-        await journal.finish(channelKey, entry);
+        final confirmed = SessionSnapshot(snapshot);
+        if (!entry.matchesView(channelKey, confirmed) ||
+            _valid(version) &&
+                online &&
+                !entry.matchesView(channelKey, current!)) {
+          throw const ClientFailure('outcome_unknown', unknown: true);
+        }
+        await _settle(draft, entry, outcome, confirmed);
       } on ClientFailure {
         throw const ClientFailure('outcome_unknown', unknown: true);
       }
       if (_valid(version) && online) {
-        if (op == 'submit') attachments.clear();
+        if (op == 'submit' && outcome != Outcome.rejected) {
+          attachments.removeWhere(entry.sentAttachment);
+        }
         _replace(snapshot);
         if (const {
           'rename',
@@ -235,16 +282,42 @@ extension SessionActions on SessionController {
         }.contains(op))
           unawaited(directory.refresh());
       }
+      if (outcome == Outcome.failedAfterSubmit || outcome == Outcome.rejected) {
+        throw _ReceiptFailure(outcome == Outcome.failedAfterSubmit);
+      }
       return result;
     } on ClientFailure catch (e) {
-      if (entry != null && (!dispatched || !e.unknown))
-        await journal.finish(channelKey, entry);
+      // A service error may have lost the receipt's effect. Never interpret
+      // a bare "failed" or "expired" as proof the message was not sent.
+      final unknown =
+          e.unknown ||
+          dispatched &&
+              e.details['effect'] != 'none' &&
+              (const {
+                    'failed',
+                    'expired',
+                    'timeout',
+                    'http_error',
+                  }.contains(e.code) ||
+                  e.details['effect'] != null);
+      if (entry != null &&
+          journal[channelKey] == entry &&
+          (!dispatched || !unknown)) {
+        try {
+          await journal.copies.discardUnsent(channelKey, entry.id);
+        } finally {
+          await journal.finish(channelKey, entry);
+        }
+      }
       if (_valid(version)) {
         if (e.revoked) leave();
-        message = e.unknown
+        message = unknown
             ? const ClientFailure('outcome_unknown').message
             : e.message;
-        if (!e.unknown && !e.revoked) refresh.request();
+        if (!unknown && !e.revoked) refresh.request();
+      }
+      if (unknown && !e.unknown) {
+        throw const ClientFailure('outcome_unknown', unknown: true);
       }
       rethrow;
     } finally {
@@ -259,39 +332,48 @@ extension SessionActions on SessionController {
       return;
     final key = draft.scope;
     final entry = journal[key];
-    if (entry == null || !_checking.add(key)) return;
+    if (entry == null ||
+        !entry.same(directory.instance, s.target) ||
+        !entry.matchesView(key, s) ||
+        !_checking.add(key))
+      return;
     try {
       var outcome = entry.inHistory(s) ? Outcome.accepted : Outcome.unresolved;
-      if (outcome == Outcome.unresolved &&
-          s.supports('request.lookup') &&
-          entry.same(directory.instance, s.target)) {
+      if (outcome == Outcome.unresolved && s.supports('request.lookup')) {
         final value = await api.action(s.key, 'lookup', {
           'requestId': entry.id,
         });
         if (!_valid(version) ||
             !online ||
+            !entry.same(directory.instance, current!.target) ||
             !s.target.sameBinding(object(value['snapshot'])))
           return;
-        _replace(object(value['snapshot']));
+        final checked = SessionSnapshot(object(value['snapshot']));
+        _replace(checked.value);
+        if (!entry.matchesView(key, checked) ||
+            !entry.matchesView(key, current!)) {
+          return;
+        }
         outcome = entry.inHistory(current!)
             ? Outcome.accepted
-            : classifyReceipt(entry.id, object(value['lookup']));
+            : classifyReceipt(entry.id, object(value['lookup']), entry: entry);
       }
       if (outcome == Outcome.unresolved) {
         message = const ClientFailure('outcome_unknown').message;
         return;
       }
-      if (outcome == Outcome.accepted)
-        await editors.clearSent(draft, entry.draftTag);
-      await journal.finish(key, entry);
+      await _settle(draft, entry, outcome, current!);
       if (!_valid(version)) return;
-      if (outcome == Outcome.accepted) {
-        if (entry.operation == 'submit') attachments.clear();
-        recoveryRevision++;
-        message = '已核对，操作已被接收。';
-      } else {
-        message = '已确认操作未生效，可检查后重试。';
+      if (outcome != Outcome.rejected && entry.operation == 'submit') {
+        attachments.removeWhere(entry.sentAttachment);
       }
+      recoveryRevision++;
+      message = switch (outcome) {
+        Outcome.failedAfterSubmit => const _ReceiptFailure(true).message,
+        Outcome.rejected => const _ReceiptFailure(false).message,
+        Outcome.queued => '已核对，消息已排队。',
+        _ => '已核对，操作已被接收。',
+      };
     } on ClientFailure catch (e) {
       if (!_valid(version)) return;
       if (e.revoked) leave();
