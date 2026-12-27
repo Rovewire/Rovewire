@@ -108,6 +108,15 @@ void main() {
       await resize(t);
       await h.show(t, page: 'agents');
       expect(find.text('3 个工作区 · 4 个会话'), findsOneWidget);
+      expect(find.text('添加工作区'), findsNothing);
+      expect(
+        t.getCenter(find.text('同步工作区')).dy,
+        closeTo(t.getCenter(find.text('停用')).dy, 1),
+      );
+      expect(
+        t.getCenter(find.text('手动添加')).dy,
+        closeTo(t.getCenter(find.text('重新扫描')).dy, 1),
+      );
       await click(t, '停用');
       expect(find.text('确认停用'), findsOneWidget);
       h.view = {

@@ -20,6 +20,7 @@ class Harness {
     bool compact = false,
     bool dark = false,
     bool contrast = false,
+    bool motion = false,
     double scale = 1,
     double width = 268,
     double height = 760,
@@ -35,12 +36,12 @@ class Harness {
           data: MediaQueryData(
             size: size,
             textScaler: TextScaler.linear(scale),
-            disableAnimations: true,
+            disableAnimations: !motion,
           ),
           child: RwTheme(
             tokens: RwTokens(
               dark: dark,
-              reducedMotion: true,
+              reducedMotion: !motion,
               highContrast: contrast,
             ),
             child: Align(
@@ -72,6 +73,214 @@ Future<void> press(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'workspace shortcut is on the view strip with an adaptive label',
+    (t) async {
+      final h = Harness();
+      for (final width in [224.0, 264.0, 390.0, 480.0]) {
+        await h.show(t, width: width, compact: width == 390);
+        final shortcut = find.byTooltip('新建工作区');
+        expect(
+          t.getCenter(shortcut).dy,
+          closeTo(t.getCenter(find.text('工作区')).dy, 1),
+        );
+        expect(
+          t.getCenter(shortcut).dy,
+          closeTo(t.getCenter(find.text('最近会话')).dy, 1),
+        );
+        expect(
+          find.text('新建工作区'),
+          width >= 390 ? findsOneWidget : findsNothing,
+        );
+        await press(t, shortcut);
+        expect(h.events.last.$1, 'newWorkspace');
+        expect(t.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'large catalog fades in both directions with a single lazy list',
+    (t) async {
+      final h = Harness();
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(
+          rows: List.generate(
+            10000,
+            (i) => session('s$i', title: '载荷 $i', time: 10000 - i),
+          ),
+          directories: [directory()],
+        ),
+      );
+      await h.show(t, motion: true);
+      final list = find.byType(CustomScrollView);
+      final owner = t.element(list);
+      final x = t.getTopLeft(list).dx;
+      double alpha() => t
+          .widget<Opacity>(
+            find.ancestor(of: list, matching: find.byType(Opacity)).first,
+          )
+          .opacity;
+      for (final toRecent in [true, false]) {
+        await t.tap(find.text(toRecent ? '最近会话' : '工作区'));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 55));
+        final dx = t.getTopLeft(list).dx - x;
+        expect(dx.abs(), inExclusiveRange(0, 13));
+        expect(dx.isNegative, toRecent);
+        expect(alpha(), inExclusiveRange(0, 1));
+        await t.pump(const Duration(milliseconds: 45));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 50));
+        expect((t.getTopLeft(list).dx - x).isNegative, !toRecent);
+        expect(alpha(), inExclusiveRange(0, 1));
+        await t.pumpAndSettle();
+        expect(find.text('航线规划'), toRecent ? findsNothing : findsOneWidget);
+        expect(
+          find.byType(AgentBadge).evaluate().length,
+          inInclusiveRange(1, 48),
+        );
+        expect(t.element(list), same(owner));
+        expect(alpha(), 1);
+      }
+      await t.tap(find.text('最近会话'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 35));
+      await press(t, find.text('工作区'));
+      expect(find.text('航线规划'), findsOneWidget);
+      expect(alpha(), 1);
+    },
+  );
+
+  testWidgets(
+    'a peer name follows its directory and leaves the count at the edge',
+    (tester) async {
+      const host = 'lan-0123456789abcdef-pi';
+      const entry = {
+        'host': host,
+        'hostRef': 'station-pi',
+        'deviceId': 'station',
+        'agentId': 'pi',
+        'workspaceId': 'charts',
+        'shareId': 'approved',
+      };
+      final h = Harness();
+      for (final width in [224.0, 264.0, 390.0, 480.0]) {
+        for (final name in ['观测站', '观测站 · East Coast 海岸线测绘与航海定位专用工作站']) {
+          h.data = CatalogData.fromJson(
+            {
+              'ready': true,
+              'lan': {
+                'local': {'id': 'local'},
+                'peer': {
+                  'id': 'station',
+                  'name': name,
+                  'role': 'controller',
+                  'state': 'connected',
+                  'workspaces': [
+                    {'id': 'approved'},
+                  ],
+                },
+              },
+              'agents': {
+                host: {
+                  ...entry,
+                  'label': 'Pi',
+                  'connected': true,
+                  'shares': [
+                    {'workspaceId': 'charts', 'shareId': 'approved'},
+                  ],
+                },
+              },
+            },
+            {
+              'workspaces': [
+                {...entry, 'label': '离线图层', 'canRead': true},
+              ],
+              'sessions': [
+                for (final key in ['a', 'b'])
+                  {
+                    ...entry,
+                    'title': '核对 $key',
+                    'boundKey': key,
+                    'sessionId': key,
+                  },
+              ],
+            },
+          );
+          await h.show(
+            tester,
+            width: width,
+            compact: width == 390,
+            dark: width > 300,
+            scale: width == 224 ? 1.25 : 1,
+          );
+          final title = tester.getRect(find.text('离线图层'));
+          final device = tester.getRect(find.textContaining('· $name'));
+          final count = tester.getRect(find.text('2'));
+          expect(device.left - title.right, inInclusiveRange(3.0, 5.0));
+          expect(device.right, lessThan(count.left));
+          expect(count.right, closeTo(width - (width == 390 ? 17 : 18), .5));
+          expect(device.width, lessThanOrEqualTo(width * .42));
+          expect(find.byTooltip('离线图层 · $name'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
+  testWidgets('time, running dot and external lock share a trailing edge', (
+    tester,
+  ) async {
+    final h = Harness();
+    final now = DateTime.utc(2026, 12, 27, 10);
+    h.data = CatalogData.fromJson(
+      status,
+      catalog(
+        rows: [
+          session(
+            '计时',
+            time: now.subtract(const Duration(hours: 8)).millisecondsSinceEpoch,
+          ),
+          session('运行', running: true),
+          {...session('占用'), 'mode': 'read', 'occupancy': 'external_locked'},
+        ],
+        directories: [directory()],
+      ),
+      now: now,
+    );
+    for (final width in [264.0, 390.0, 480.0]) {
+      await h.show(
+        tester,
+        width: width,
+        compact: width == 390,
+        dark: width > 300,
+      );
+      final edge = tester.getRect(find.text('8h')).right;
+      expect(tester.getRect(find.text('外部运行中')).right, closeTo(edge, .1));
+      final dot = find.byWidgetPredicate(
+        (w) =>
+            w is Container &&
+            w.constraints?.maxWidth == 7 &&
+            w.constraints?.maxHeight == 7,
+      );
+      expect(tester.getRect(dot).right, closeTo(edge, .1));
+      expect(
+        tester.getCenter(dot).dy,
+        closeTo(tester.getCenter(find.text('运行')).dy, .5),
+      );
+      expect(find.text('搜索'), findsNothing);
+      final tool = find.byTooltip('搜索会话 (Ctrl / ⌘ K)');
+      expect(tester.getSize(tool).width, inInclusiveRange(34.0, 48.0));
+      expect(
+        find.descendant(of: tool, matching: find.byIcon(LucideIcons.search)),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('preferences loaded after mount restore view and grouping', (
     tester,
   ) async {
@@ -269,7 +478,7 @@ void main() {
       final h = Harness();
       h.data = CatalogData.fromJson(status, catalog(more: true));
       await h.show(tester);
-      await press(tester, find.text('搜索'));
+      await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
       tester.testTextInput.updateEditingValue(
         const TextEditingValue(
           text: 'ling',
@@ -460,7 +669,7 @@ void main() {
       await h.show(tester);
       await press(tester, find.byTooltip('待处理 1'));
       expect(find.text('恢复上次阅读的位置'), findsNothing);
-      await press(tester, find.text('搜索'));
+      await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
       await tester.enterText(find.byType(TextField), '阅读');
       await tester.pumpAndSettle();
       expect(find.text('已加载的会话中匹配 2 个会话'), findsOneWidget);
@@ -553,7 +762,7 @@ void main() {
         '自定义安装 2',
       );
       await press(tester, find.text('最近会话'));
-      await press(tester, find.text('搜索'));
+      await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
       await tester.enterText(find.byType(TextField), '自定义');
       await tester.pumpAndSettle();
       expect(find.text('已加载的会话中匹配 1 个会话'), findsOneWidget);

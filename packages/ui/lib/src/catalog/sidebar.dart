@@ -96,7 +96,8 @@ class CatalogSidebar extends StatefulWidget {
   State<CatalogSidebar> createState() => _CatalogSidebarState();
 }
 
-class _CatalogSidebarState extends State<CatalogSidebar> {
+class _CatalogSidebarState extends State<CatalogSidebar>
+    with SingleTickerProviderStateMixin {
   late CatalogPreferences _prefs;
   bool _changedLocally = false;
   late final _live = ValueNotifier(widget.data);
@@ -107,6 +108,10 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
   CatalogDevice _device = CatalogDevice.all;
   String _host = '';
   late CatalogProjection _view;
+  CatalogProjection? _alternate;
+  late final _listOpacity = AnimationController(vsync: this, value: 1);
+  bool? _nextRecent;
+  double _from = 0;
   double _extent = 0;
   double? _restore;
   String? _reveal;
@@ -179,6 +184,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
 
   @override
   void dispose() {
+    _listOpacity.dispose();
     _scroll.dispose();
     _live.dispose();
     super.dispose();
@@ -206,17 +212,21 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
     return false;
   }
 
-  void _project({bool preserve = false}) {
-    final next = CatalogProjection(
-      data,
-      grouping: _prefs.grouping,
-      recent: _prefs.recent,
-      folds: _prefs.folds,
-      host: _host,
-      device: _device,
-      filter: _filter,
-      revealKey: _reveal,
-    );
+  void _project({bool preserve = false, bool swap = false}) {
+    // Only a view toggle with identical data, filters and folds can reuse
+    // the previous order. No offstage viewport or second scroll owner.
+    final next =
+        (swap ? _alternate : null) ??
+        CatalogProjection(
+          data,
+          grouping: _prefs.grouping,
+          recent: _prefs.recent,
+          folds: _prefs.folds,
+          host: _host,
+          device: _device,
+          filter: _filter,
+          revealKey: _reveal,
+        );
     _prefs.folds.removeAll(next.revealed);
     if (preserve &&
         _restore == null &&
@@ -231,6 +241,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
         if (index != null) _restore = index + offset - first;
       }
     }
+    _alternate = swap ? _view : null;
     _view = next;
     _position();
   }
@@ -274,14 +285,18 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
     }
   }
 
-  void _change(VoidCallback apply, {bool layout = false}) {
+  void _change(VoidCallback apply, {bool layout = false, bool swap = false}) {
     final grouping = _prefs.grouping;
     _remember();
     setState(() {
+      if (!swap && _nextRecent != null) {
+        _listOpacity.value = 1;
+        _nextRecent = null;
+      }
       apply();
       _restore = _filtered ? 0 : _prefs.positions[_prefs.layout] ?? 0;
       if (layout) _reveal = null;
-      _project();
+      _project(swap: swap);
     });
     if (grouping != _prefs.grouping) {
       _action('sidebarGrouping', {'grouping': _prefs.grouping.id});
@@ -644,26 +659,23 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
             const SizedBox(height: 11),
           Row(
             children: [
-              Expanded(flex: 145, child: create),
+              Expanded(child: create),
               if (widget.desktop && !setup) ...[
                 const SizedBox(width: 8),
                 filter,
               ],
               if (!widget.desktop && !(setup && failed)) ...[
                 const SizedBox(width: 6),
-                Expanded(
-                  flex: 100,
-                  child: _Command(
-                    label: setup ? '刷新' : '搜索',
-                    tooltip: setup ? '刷新会话目录' : '搜索会话 (Ctrl / ⌘ K)',
-                    icon: setup ? LucideIcons.refreshCw : LucideIcons.search,
-                    height: height,
-                    onTap: setup
-                        ? data.refreshing
-                              ? null
-                              : () => _action('refresh')
-                        : _search,
-                  ),
+                RwIconButton(
+                  tooltip: setup ? '刷新会话目录' : '搜索会话 (Ctrl / ⌘ K)',
+                  icon: setup ? LucideIcons.refreshCw : LucideIcons.search,
+                  size: 18,
+                  extent: height,
+                  onPressed: setup
+                      ? data.refreshing
+                            ? null
+                            : () => _action('refresh')
+                      : _search,
                 ),
               ],
             ],
@@ -678,16 +690,79 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
     );
   }
 
+  void _switchView(bool recent) {
+    if ((_nextRecent ?? _prefs.recent) == recent) return;
+    final t = context.rw;
+    final instant = t.reducedMotion || MediaQuery.disableAnimationsOf(context);
+    if (recent == _prefs.recent) {
+      setState(() => _nextRecent = null);
+      _listOpacity.animateTo(
+        1,
+        duration: instant ? Duration.zero : t.fast,
+        curve: RwTokens.quickCurve,
+      );
+      return;
+    }
+    void commit() {
+      if (!mounted) return;
+      _change(
+        () {
+          _prefs.recent = recent;
+          _nextRecent = null;
+          _from = recent ? 12 : -12;
+        },
+        layout: true,
+        swap: true,
+      );
+      _listOpacity.animateTo(
+        1,
+        duration: instant ? Duration.zero : t.panel * .68,
+        curve: RwTokens.quickCurve,
+      );
+    }
+
+    if (instant) {
+      _listOpacity.value = 1;
+      commit();
+      return;
+    }
+    setState(() {
+      _nextRecent = recent;
+      _from = recent ? -8 : 8;
+    });
+    _listOpacity
+        .animateTo(0, duration: t.panel * .32, curve: Curves.easeIn)
+        .then<void>((_) {
+          if (mounted && _nextRecent == recent) commit();
+        });
+  }
+
+  Widget _changingList(bool compact) => ClipRect(
+    child: AnimatedBuilder(
+      animation: _listOpacity,
+      child: IgnorePointer(
+        ignoring: _nextRecent != null,
+        child: RepaintBoundary(child: _list(compact)),
+      ),
+      builder: (_, child) => Transform.translate(
+        offset: Offset(_from * (1 - _listOpacity.value), 0),
+        child: Opacity(opacity: _listOpacity.value, child: child),
+      ),
+    ),
+  );
+
   Widget _views() {
     final t = context.rw;
-    void switchView(bool recent) {
-      if (_prefs.recent != recent)
-        _change(() => _prefs.recent = recent, layout: true);
-    }
+    final recent = _nextRecent ?? _prefs.recent;
 
     return LayoutBuilder(
       builder: (context, box) {
-        final roomy = box.maxWidth > 286;
+        final available =
+            box.maxWidth *
+            14 /
+            MediaQuery.textScalerOf(context).scale(t.uiSize);
+        final roomy = available > (data.canAdd ? 390 : 286);
+        final labelled = available >= 312;
         return Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -699,10 +774,10 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
                 final key = event.logicalKey;
                 if (key == LogicalKeyboardKey.arrowLeft ||
                     key == LogicalKeyboardKey.home) {
-                  switchView(false);
+                  _switchView(false);
                 } else if (key == LogicalKeyboardKey.arrowRight ||
                     key == LogicalKeyboardKey.end) {
-                  switchView(true);
+                  _switchView(true);
                 } else {
                   return KeyEventResult.ignored;
                 }
@@ -714,18 +789,27 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
                   Flexible(
                     child: _Command(
                       label: '工作区',
-                      active: !_prefs.recent,
-                      onTap: () => switchView(false),
+                      active: !recent,
+                      onTap: () => _switchView(false),
                     ),
                   ),
                   const SizedBox(width: 3),
                   Flexible(
                     child: _Command(
                       label: '最近会话',
-                      active: _prefs.recent,
-                      onTap: () => switchView(true),
+                      active: recent,
+                      onTap: () => _switchView(true),
                     ),
                   ),
+                  if (data.canAdd) ...[
+                    const SizedBox(width: 3),
+                    _AddWorkspace(
+                      labelled: labelled,
+                      onPressed: data.canCreate
+                          ? () => _action('newWorkspace')
+                          : null,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -861,7 +945,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
                     child: _header(compact),
                   ),
                 ),
-                Expanded(child: _list(compact)),
+                Expanded(child: _changingList(compact)),
                 _footer(compact),
               ],
             ),

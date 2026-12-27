@@ -420,9 +420,11 @@ class _ConnectionPaneState extends State<ConnectionPane> {
     final run = can ? () => _lifecycle(action, row) : null;
     return Semantics(
       label: '${_labels[action]} · ${row.label}',
-      child: action == 'enable'
-          ? RwButton(label: '启用', onPressed: run)
-          : QuietButton(_labels[action]!, run),
+      child: switch (action) {
+        'enable' => RwButton(label: '启用', onPressed: run),
+        'disable' => QuietButton('停用', run, icon: LucideIcons.power),
+        _ => QuietButton(_labels[action]!, run),
+      },
     );
   }
 
@@ -499,14 +501,23 @@ class _ConnectionPaneState extends State<ConnectionPane> {
           outlined: true,
         ),
       if (!widget.updates) ...[
-        if (c.installations.any((r) => r.connected))
+        if (widget.welcome && c.installations.any((r) => r.connected))
           _button(
             '添加工作区',
             'workspace',
             disabled: !widget.data.canManageDirectories,
           ),
-        _button(scanning ? '扫描中…' : '重新扫描', 'scan', disabled: scanning),
-        _button('手动添加', 'add', disabled: scanning, outlined: true),
+        QuietButton(
+          '手动添加',
+          enabled && !scanning ? () => _act('add') : null,
+          icon: LucideIcons.plus,
+        ),
+        RwButton(
+          label: scanning ? '扫描中…' : '重新扫描',
+          primary: true,
+          icon: LucideIcons.refreshCw,
+          onPressed: enabled && !scanning ? () => _act('scan') : null,
+        ),
       ],
     ];
     return actions.isEmpty
@@ -660,33 +671,12 @@ class _ConnectionPaneState extends State<ConnectionPane> {
       else if (row.connected)
         Tooltip(
           message: '导入这些工作区，允许已连接的 Agent 读写。再次同步会保留已导入的目录。',
-          child: RwAction(
-            ripple: false,
-            onPressed: enabled && !busy && widget.data.canManageDirectories
+          child: QuietButton(
+            '同步工作区',
+            enabled && !busy && widget.data.canManageDirectories
                 ? () => _act('sync', agent: agent, id: id)
                 : null,
-            child: Padding(
-              padding: const EdgeInsets.all(5),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(LucideIcons.folder, size: 15),
-                      SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          '同步工作区',
-                          style: TextStyle(fontWeight: FontWeight.w500),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Detail(row.counts),
-                ],
-              ),
-            ),
+            icon: LucideIcons.folder,
           ),
         )
       else ...[
@@ -723,6 +713,7 @@ class _ConnectionPaneState extends State<ConnectionPane> {
       row.label,
       [
         if (row.path.isNotEmpty) Detail(row.path),
+        if (row.connected && row.counts.isNotEmpty) Detail(row.counts),
         if (status.isNotEmpty) Detail(status, live: true),
         if (row.connected &&
             a != null &&

@@ -267,6 +267,35 @@ extension _Navigation on _WorkbenchState {
     ),
   );
 
+  Future<void> _newWorkspace() async {
+    if (_pickingDirectory ||
+        !catalog.canAdd ||
+        !catalog.canCreate ||
+        s.selecting)
+      return;
+    if (!catalog.managed) return _mountDirectory(false);
+    if (!_data().canManageDirectories) return;
+    final instance = directory.instance;
+    _pickingDirectory = true;
+    try {
+      final result = await invoke(runtime.settingsAction, 'connections', {
+        'action': 'workspace',
+      });
+      if (mounted &&
+          directory.instance == instance &&
+          result['deferred'] == true) {
+        _modify(() => _notice = '工作区已保存，当前任务结束后会自动同步。');
+      }
+    } on ClientFailure catch (error) {
+      if (mounted &&
+          directory.instance == instance &&
+          error.code != 'cancelled')
+        _report(error);
+    } finally {
+      _pickingDirectory = false;
+    }
+  }
+
   void _catalogAction(String op, Json payload) {
     switch (op) {
       case 'toggleSidebar':
@@ -281,6 +310,8 @@ extension _Navigation on _WorkbenchState {
         _openSettings();
       case 'connections':
         _openSettings('agents');
+      case 'newWorkspace':
+        unawaited(_guard(_newWorkspace));
       case 'addWorkspace':
       case 'importHistory':
         if (directory.status['connections'] is Json) {

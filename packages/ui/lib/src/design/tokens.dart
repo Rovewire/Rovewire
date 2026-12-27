@@ -152,8 +152,8 @@ class RwTokens {
         : Duration(milliseconds: (n * speed).round());
     fast = ms(145);
     exit = ms(115);
-    panel = ms(230);
-    panelExit = ms(200);
+    panel = ms(285);
+    panelExit = ms(235);
     press = ms(80);
     release = ms(190);
     ripple = ms(340);

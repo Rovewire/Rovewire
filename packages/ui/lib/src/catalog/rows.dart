@@ -1,5 +1,40 @@
 part of 'sidebar.dart';
 
+class _AddWorkspace extends StatelessWidget {
+  const _AddWorkspace({required this.labelled, required this.onPressed});
+  final bool labelled;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.rw;
+    return Tooltip(
+      message: '新建工作区',
+      excludeFromSemantics: labelled,
+      child: RwAction(
+        foreground: t.secondary,
+        onPressed: onPressed,
+        ripple: false,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox.square(dimension: 18, child: Stack(children: [
+              const Align(alignment: Alignment.bottomLeft, child: Icon(LucideIcons.folder, size: 16)),
+              Positioned(top: 0, right: 0, child: ColoredBox(
+                color: t.l1, child: const Icon(LucideIcons.plus, size: 10),
+              )),
+            ])),
+            if (labelled) ...[
+              const SizedBox(width: 5),
+              Text('新建工作区', style: TextStyle(fontSize: t.captionSize)),
+            ],
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class _Command extends StatelessWidget {
   const _Command({
     required this.label,
@@ -208,6 +243,15 @@ class _TreeRowState extends State<_TreeRow> {
     final dir = group.directory;
     final name = group.name;
     final offline = agent != null && !agent.connected;
+    final title = Text(
+      name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: t.uiSize, fontWeight: FontWeight.w600),
+    );
+    final device = dir?.remote == true && !group.isAgent
+        ? dir!.deviceName
+        : null;
     return Semantics(
       expanded: group.sessions.isEmpty ? null : !closed,
       child: Tooltip(
@@ -236,25 +280,31 @@ class _TreeRowState extends State<_TreeRow> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: t.uiSize,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                child: device == null
+                    ? title
+                    : LayoutBuilder(
+                        builder: (_, constraints) => Row(
+                          children: [
+                            Flexible(child: title),
+                            const SizedBox(width: 4),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * .42,
+                              ),
+                              child: Text(
+                                '· $device',
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: t.muted,
+                                  fontSize: t.captionSize,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
               ),
-              if (dir?.remote == true && !group.isAgent)
-                Flexible(
-                  child: Text(
-                    ' · ${dir!.deviceName}',
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                    style: TextStyle(color: t.muted, fontSize: t.captionSize),
-                  ),
-                ),
               if (closed && (group.unfinished || group.unread)) ...[
                 const SizedBox(width: 5),
                 _Dot(
@@ -268,14 +318,21 @@ class _TreeRowState extends State<_TreeRow> {
                       : '未读',
                 ),
               ],
-              const SizedBox(width: 7),
-              if (widget.onCreate != null && (hot || group.sessions.isEmpty))
-                const SizedBox(width: 21)
-              else
-                Text(
-                  '${group.sessions.length}',
-                  style: TextStyle(fontSize: t.captionSize, color: t.muted),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 21),
+                child: Opacity(
+                  opacity:
+                      widget.onCreate != null && (hot || group.sessions.isEmpty)
+                      ? 0
+                      : 1,
+                  child: Text(
+                    '${group.sessions.length}',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: t.captionSize, color: t.muted),
+                  ),
                 ),
+              ),
             ],
           ),
         ),
@@ -346,7 +403,7 @@ class _TreeRowState extends State<_TreeRow> {
                         depth: entry.depth,
                         recent: widget.recent,
                         selected: widget.selected,
-                        hot: hot,
+                        hot: showButton,
                       )
                     : _group(entry.group!, hot),
               ),
@@ -478,13 +535,7 @@ class _SessionContent extends StatelessWidget {
                 : roomy
                 ? 24.0
                 : 19.0;
-            final right = search
-                ? 10.0
-                : recent
-                ? 11.0
-                : signals.isEmpty
-                ? 9.0
-                : 31.0;
+            final right = search ? 10.0 : 9.0;
             final maxSignal = box.maxWidth * .37;
             return Padding(
               padding: EdgeInsets.only(left: left, right: right),
@@ -565,11 +616,10 @@ class _SessionContent extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (signals.isNotEmpty) ...[
+                    if (signals.isNotEmpty || time.isNotEmpty || !search) ...[
                       const SizedBox(width: 8),
-                      _Signals(signals, maxSignal),
-                    ] else if (time.isNotEmpty || !search) ...[
-                      const SizedBox(width: 8),
+                      // The action takes over the same trailing slot. Keep both
+                      // the title width and the accessible status unchanged.
                       ConstrainedBox(
                         constraints: BoxConstraints(
                           minWidth: search ? 0 : math.min(22, maxSignal),
@@ -578,7 +628,13 @@ class _SessionContent extends StatelessWidget {
                         child: Align(
                           alignment: Alignment.centerRight,
                           widthFactor: 1,
-                          child: Opacity(opacity: hot ? 0 : 1, child: stamp),
+                          child: Opacity(
+                            opacity: hot ? 0 : 1,
+                            alwaysIncludeSemantics: true,
+                            child: signals.isEmpty
+                                ? stamp
+                                : _Signals(signals, maxSignal),
+                          ),
                         ),
                       ),
                     ],

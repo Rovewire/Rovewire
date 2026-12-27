@@ -37,7 +37,7 @@ class Installation {
     final workspaces = integer(counts['workspaces'], -1),
         sessions = integer(counts['sessions'], -1);
     return workspaces < 0 || sessions < 0
-        ? '暂时无法统计'
+        ? ''
         : '$workspaces 个工作区 · $sessions 个会话';
   }
 

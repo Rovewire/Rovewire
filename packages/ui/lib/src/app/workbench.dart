@@ -14,6 +14,7 @@ import '../core/storage.dart';
 import '../design/components.dart';
 import '../design/overlay.dart';
 import '../files/preview.dart';
+import '../settings/actions.dart' show invoke;
 import '../settings/settings.dart';
 import '../workspace/workspace.dart';
 import 'commands.dart';
