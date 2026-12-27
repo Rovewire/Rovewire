@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 const CATALOG: &str = "../shared/launcher/rules/catalog.json";
-// Windows sizes of assets/brand/kit/01-Swift-vector/app-icon-dark.png.
+// Windows sizes of assets/brand/kit/01-Swift-vector/app-icon-dark.svg.
 const ICON: &str = "src/native/Rovewire.ico";
 
 // A normal Cargo invocation outside a Developer Command Prompt may not
