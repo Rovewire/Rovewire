@@ -1,0 +1,287 @@
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:rovewire_ui/rovewire_ui.dart';
+import 'package:rovewire_ui/src/catalog/catalog.dart';
+import 'package:rovewire_ui/src/composer/composer.dart';
+import 'package:rovewire_ui/src/settings/settings.dart';
+import 'package:rovewire_ui/src/timeline/timeline.dart';
+import '../support/hub.dart';
+
+void main() {
+  late Hub hub;
+  late MemoryStore store;
+  late WorkbenchRuntime runtime;
+  Future<void> run(
+    WidgetTester t, {
+    Size size = const Size(1200, 760),
+    void Function(Hub)? prepare,
+    ClientPlatform platform = const ClientPlatform(),
+  }) async {
+    hub = Hub();
+    prepare?.call(hub);
+    store = MemoryStore();
+    runtime = WorkbenchRuntime(
+      channel: hub,
+      storage: store,
+      platform: platform,
+    );
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(RovewireApp(runtime: runtime));
+    await t.pumpAndSettle();
+    expect(runtime.directory.online, true);
+  }
+
+  Future<void> end(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  }
+
+  Future<void> open(WidgetTester t) async {
+    await t.tap(find.text('在工作区中恢复草稿').first);
+    await t.pumpAndSettle();
+    expect(runtime.sessions.current?.key, 'binding-a');
+    expect(find.byType(ConversationTimeline), findsOneWidget);
+  }
+
+  Finder input() => find.descendant(
+    of: find.byType(ConversationComposer),
+    matching: find.byType(EditableText),
+  );
+  Future<void> chord(WidgetTester t, LogicalKeyboardKey key) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(key);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+  }
+
+  for (final useSearch in [false, true]) {
+    testWidgets('a slow selection can be superseded, search = $useSearch', (
+      t,
+    ) async {
+      await run(t);
+      await open(t);
+      await t.enterText(input(), '来自 A');
+      final delayed = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-b' ? delayed.future : null;
+      await t.tap(find.text('独立的会话').first);
+      await t.pumpAndSettle();
+      expect(runtime.sessions.selecting, isTrue);
+      if (useSearch) {
+        await chord(t, LogicalKeyboardKey.keyK);
+        expect(find.byType(EditableText), findsOneWidget);
+        await t.enterText(find.byType(EditableText).last, '在工作区中恢复草稿');
+        await t.pumpAndSettle();
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      } else {
+        await t.tap(find.text('在工作区中恢复草稿').first);
+      }
+      await t.pumpAndSettle();
+      expect(runtime.sessions.current?.key, 'binding-a');
+      delayed.complete({'session': hub.snapshots['binding-b']});
+      await t.pumpAndSettle();
+      expect(runtime.sessions.subscriptions.owns('binding-a'), isTrue);
+      expect(t.widget<EditableText>(input()).controller.text, '来自 A');
+      await end(t);
+    });
+  }
+
+  testWidgets('navigate, type, switch and send through the R3 fixture', (
+    t,
+  ) async {
+    await run(t);
+    expect(find.byType(CatalogSidebar), findsOneWidget);
+    expect(find.byKey(const ValueKey('new-message')), findsOneWidget);
+    await open(t);
+    await t.enterText(input(), '把多行\n内容留在这里');
+    await t.pump();
+    await t.tap(find.text('独立的会话').first);
+    await t.pumpAndSettle();
+    expect(runtime.sessions.editor!.text, isEmpty);
+    await t.enterText(input(), '第二个会话');
+    await t.pump();
+    await open(t);
+    expect(t.widget<EditableText>(input()).controller.text, '把多行\n内容留在这里');
+    await t.tap(input());
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(hub.count('submit'), 1);
+    expect(
+      hub.requests.singleWhere((r) => r.action == 'submit').body['text'],
+      '把多行\n内容留在这里',
+    );
+    expect(runtime.sessions.editor!.text, isEmpty);
+    expect(find.text('已受理，等待回显'), findsOneWidget);
+    final id = hub.requests
+        .singleWhere((r) => r.action == 'submit')
+        .body['requestId'];
+    final snapshot = hub.snapshots['binding-a']!;
+    hub.snapshots['binding-a'] = {
+      ...snapshot,
+      'generation': integer(snapshot['generation']) + 1,
+      'rows': [
+        ...objects(snapshot['rows']),
+        {
+          'kind': 'user',
+          'clientMessageId': id,
+          'cursor': '66',
+          'text': '把多行\n内容留在这里',
+        },
+      ],
+    };
+    hub.emit('changed', {'binding_id': 'binding-a'});
+    await t.pumpAndSettle();
+    expect(find.text('已受理，等待回显'), findsNothing);
+    expect(hub.count('submit'), 1);
+    await end(t);
+  });
+
+  testWidgets(
+    'first message chooses a granted folder only after the operator confirms',
+    (t) async {
+      var status = 'cancel';
+      late Json original;
+      await run(
+        t,
+        prepare: (h) {
+          original = objects(h.catalog['workspaces']).single;
+          h.catalog['workspaces'] = <Json>[];
+          h.catalog['sessions'] = <Json>[];
+          h.status['connections'] = {'directories': <Json>[]};
+          h.handle = (r) {
+            if (r.endpoint == Endpoint.pickWorkspace) {
+              expect(r.key, 'pi');
+              if (status == 'cancel') throw const ClientFailure('cancelled');
+              if (status == 'missing') return {'workspaceId': 'other'};
+              h.status['connections'] = {
+                'directories': [
+                  {'id': 'workspace-a', 'path': '/work'},
+                ],
+              };
+              h.catalog['workspaces'] = [original];
+              return {'workspaceId': 'workspace-a'};
+            }
+            if (r.endpoint == Endpoint.create) {
+              expect(r.body['workspaceId'], 'workspace-a');
+              return {'session': h.snapshots['binding-a']};
+            }
+            return null;
+          };
+        },
+      );
+      final field = find.byKey(const ValueKey('new-message'));
+      expect(field, findsOneWidget);
+      await t.enterText(field, '先确认目录，再处理');
+      for (final action in ['cancel', 'missing', 'accept']) {
+        status = action;
+        await t.tap(field);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        if (action != 'accept') {
+          expect(
+            hub.requests.where((r) => r.endpoint == Endpoint.create),
+            isEmpty,
+          );
+          expect(hub.count('submit'), 0);
+          expect(find.text('先确认目录，再处理'), findsOneWidget);
+        }
+      }
+      expect(
+        hub.requests.where((r) => r.endpoint == Endpoint.pickWorkspace),
+        hasLength(3),
+      );
+      expect(
+        hub.requests.where((r) => r.endpoint == Endpoint.create),
+        hasLength(1),
+      );
+      expect(
+        hub.requests.singleWhere((r) => r.action == 'submit').body['text'],
+        '先确认目录，再处理',
+      );
+      await end(t);
+    },
+  );
+  testWidgets(
+    'layout changes, theme, text size and navigation retain the same local draft',
+    (t) async {
+      await run(t);
+      await open(t);
+      await t.enterText(input(), '保留会话草稿');
+      await t.pump();
+      await runtime.preferences.update({
+        'mode': 'dark',
+        'appearance': {'size': 20},
+      });
+      for (final width in [1000, 810, 800, 781, 780, 390, 1200]) {
+        t.view.physicalSize = Size(width.toDouble(), 844);
+        await t.pumpAndSettle();
+        expect(
+          find.byType(CatalogSidebar),
+          width > 780 ? findsOneWidget : findsNothing,
+        );
+        expect(t.widget<EditableText>(input()).controller.text, '保留会话草稿');
+        expect(t.takeException(), isNull);
+      }
+      await chord(t, LogicalKeyboardKey.comma);
+      expect(find.byType(WorkbenchSettings), findsOneWidget);
+      await chord(t, LogicalKeyboardKey.arrowLeft);
+      await runtime.preferences.update({'zoom': 1.5});
+      await t.pumpAndSettle();
+      expect(find.byType(WorkbenchSettings), findsOneWidget);
+      expect(runtime.sessions.editor!.text, '保留会话草稿');
+      expect(hub.count('submit'), 0);
+      await end(t);
+    },
+  );
+  testWidgets('narrow single-pane navigation, find and in-place revocation', (
+    t,
+  ) async {
+    await run(t, size: const Size(390, 844));
+    expect(find.byType(CatalogSidebar), findsOneWidget);
+    expect(find.byKey(const ValueKey('new-message')), findsNothing);
+    await open(t);
+    await t.enterText(input(), '撤权后不展示');
+    await t.pump();
+    await chord(t, LogicalKeyboardKey.keyK);
+    expect(find.byType(EditableText), findsAtLeastNWidgets(2));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    object(object(hub.status['agents'])['pi'])['connected'] = false;
+    hub.emit('status.changed', hub.status);
+    await t.pumpAndSettle();
+    expect(find.byType(ConversationComposer), findsNothing);
+    expect(find.text('撤权后不展示'), findsNothing);
+    expect(hub.count('submit'), 0);
+    await end(t);
+  });
+  testWidgets(
+    'IME confirmation and Shift-Enter never dispatch a partial turn',
+    (t) async {
+      await run(t);
+      await open(t);
+      await t.showKeyboard(input());
+      t.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'zhong',
+          composing: TextRange(start: 0, end: 5),
+          selection: TextSelection.collapsed(offset: 5),
+        ),
+      );
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(hub.count('submit'), 0);
+      await t.enterText(input(), '中文');
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pump();
+      expect(hub.count('submit'), 0);
+      await end(t);
+    },
+  );
+}

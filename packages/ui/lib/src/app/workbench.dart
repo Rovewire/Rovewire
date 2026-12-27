@@ -1,0 +1,448 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import '../catalog/catalog.dart';
+import '../core/channel.dart';
+import '../core/directory.dart';
+import '../core/drafts.dart';
+import '../core/identity.dart';
+import '../core/json.dart';
+import '../core/platform.dart';
+import '../core/session.dart';
+import '../core/storage.dart';
+import '../design/components.dart';
+import '../design/overlay.dart';
+import '../files/preview.dart';
+import '../settings/settings.dart';
+import '../workspace/workspace.dart';
+import 'commands.dart';
+import 'runtime.dart';
+import 'session_pane.dart';
+import 'side_panel.dart';
+import 'start.dart';
+
+part 'navigation.dart';
+part 'pages.dart';
+
+class Workbench extends StatefulWidget {
+  const Workbench({super.key, required this.runtime, this.desktopBar});
+  final WorkbenchRuntime runtime;
+  final DesktopBar? desktopBar;
+  @override
+  State<Workbench> createState() => _WorkbenchState();
+}
+
+class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
+  WorkbenchRuntime get runtime => widget.runtime;
+  SessionController get s => runtime.sessions;
+  DirectoryController get directory => runtime.directory;
+  ClientPreferences get prefs => runtime.preferences;
+  CatalogData get catalog => runtime.catalog.value;
+  bool get desktop => widget.desktopBar != null;
+  GlobalKey<SessionPaneState> _pane = GlobalKey<SessionPaneState>();
+  final _settings = GlobalKey<WorkbenchSettingsState>();
+  final _keyTarget = FocusNode(debugLabel: 'Workbench shortcuts');
+  WeakReference<FocusNode>? _detailsOrigin;
+  final _sidebar = GlobalKey();
+  bool _narrow = false,
+      _list = true,
+      _hidden = false,
+      _focused = true,
+      _moving = false;
+  String? _page, _diagnostics, _dismissed, _notice;
+  int _action = 0, _lastSelection = 0;
+  bool _monitorTasks = true;
+  bool _pickingDirectory = false;
+  double? _sidebarWidth;
+  final _past = <_Visit>[], _future = <_Visit>[];
+  _Visit _place = const _Visit();
+  StreamSubscription<List<PickedFile>>? _incoming;
+  bool get _guided =>
+      _dismissed != directory.instance &&
+      directory.online &&
+      object(directory.status['connections'])['showOnboarding'] == true;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    s.addListener(_selectionChanged);
+    _incoming = runtime.platform.incomingFiles?.listen(
+      _receive,
+      onError: _report,
+    );
+    unawaited(_preferences());
+  }
+
+  void _receive(List<PickedFile> items) {
+    if (!mounted ||
+        items.isEmpty ||
+        _guided ||
+        _page != null ||
+        _diagnostics != null ||
+        !_focused ||
+        (_narrow && _list) ||
+        ModalRoute.isCurrentOf(context) != true ||
+        !s.writable ||
+        !s.online ||
+        s.selecting ||
+        _pane.currentState?.canReceive != true)
+      return;
+    unawaited(
+      _guard(() async {
+        await runtime.files.pick(items);
+      }),
+    );
+  }
+
+  Future<void> _preferences() async {
+    try {
+      final data = await runtime.records.read('layout-v1');
+      if (!mounted || data.isEmpty) return;
+      setState(() {
+        _hidden = data['collapsed'] == true;
+        if (data['width'] is num)
+          _sidebarWidth = (data['width'] as num).toDouble().clamp(224, 480);
+      });
+    } on ClientFailure {
+      /* the record warning remains visible */
+    }
+  }
+
+  void _selectionChanged() {
+    if (s.selection == _lastSelection || s.current == null) return;
+    _lastSelection = s.selection;
+    _pane = GlobalKey<SessionPaneState>();
+    if (_page == null && !_moving) {
+      _visit(_Visit(target: s.activeTarget));
+      _list = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_incoming?.cancel());
+    _keyTarget.dispose();
+    s.removeListener(_selectionChanged);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final next = state == AppLifecycleState.resumed;
+    if (mounted && next != _focused) setState(() => _focused = next);
+  }
+
+  void _modify(VoidCallback action) {
+    if (mounted) setState(action);
+  }
+
+  void _report(Object error) {
+    _modify(
+      () => _notice = error is ClientFailure ? error.message : '操作未完成，请重试。',
+    );
+  }
+
+  Future<void> _guard(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error) {
+      _report(error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: runtime.catalog,
+    builder: (context, _, child) => LayoutBuilder(
+      builder: (ctx, box) {
+        final t = context.rw;
+        _narrow = box.maxWidth <= 780;
+        final visible = _narrow ? _list : !_hidden;
+        final standard =
+            (88 + box.maxWidth * .15).round().clamp(264, 336) +
+            math.max(0.0, t.bodySize - 15) * 10;
+        final width = _narrow
+            ? box.maxWidth
+            : (_sidebarWidth ?? standard.toDouble())
+                  .clamp(224.0, math.min(480, box.maxWidth - 480))
+                  .toDouble();
+        final actions = _commands(visible);
+        final hasDetails = _page != null || _diagnostics != null;
+        final startList = _narrow && _list;
+        final covered = hasDetails || _guided;
+        final monitorTasks =
+            _focused &&
+            !_guided &&
+            ((_page == null && !startList && _diagnostics == null) ||
+                _diagnostics == 'activity' ||
+                _diagnostics == 'files');
+        if (_monitorTasks != monitorTasks) {
+          _monitorTasks = monitorTasks;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _monitorTasks == monitorTasks) {
+              runtime.tasks.visibility(monitorTasks);
+            }
+          });
+        }
+        return CallbackShortcuts(
+          bindings: _keys(actions),
+          child: Focus(
+            focusNode: _keyTarget,
+            autofocus: true,
+            child: Scaffold(
+              backgroundColor: t.l0,
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    if (widget.desktopBar != null)
+                      widget.desktopBar!(context, actions),
+                    _noticeArea(),
+                    Expanded(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Offstage(
+                            offstage: _page != null,
+                            child: ExcludeSemantics(
+                              excluding: covered,
+                              child: ExcludeFocus(
+                                excluding: covered,
+                                child: TickerMode(
+                                  enabled: !covered,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      if (!startList)
+                                        Positioned.fill(
+                                          left: visible ? width : 0,
+                                          child: PopScope(
+                                            canPop:
+                                                !_narrow ||
+                                                _page != null ||
+                                                _diagnostics != null,
+                                            onPopInvokedWithResult:
+                                                (didPop, _) {
+                                                  if (!didPop &&
+                                                      _page == null &&
+                                                      _diagnostics == null)
+                                                    _backToList();
+                                                },
+                                            child: _content(visible),
+                                          ),
+                                        ),
+                                      Positioned(
+                                        key: const ValueKey('sidebar-slot'),
+                                        top: 0,
+                                        bottom: 0,
+                                        left: 0,
+                                        width: width,
+                                        child: SidePanel(
+                                          shown: visible,
+                                          compact: _narrow,
+                                          child: CatalogSidebar(
+                                            key: _sidebar,
+                                            data: catalog,
+                                            selectedKey: s.selected.value,
+                                            initialPreferences: object(
+                                              prefs.value['sidebar'],
+                                            ),
+                                            grouping:
+                                                prefs.value['grouping']
+                                                    is String
+                                                ? string(
+                                                    prefs.value['grouping'],
+                                                  )
+                                                : null,
+                                            desktop: desktop,
+                                            canCollapse: !_narrow,
+                                            onSelect: _open,
+                                            onAction: _catalogAction,
+                                            onCreate: _create,
+                                            onSearch: _search,
+                                            onNew: _new,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (visible && !_narrow && !hasDetails)
+                            Positioned(
+                              left: width - 3,
+                              width: 6,
+                              top: 0,
+                              bottom: 0,
+                              child: _Divider(
+                                onResize: (delta) => _modify(
+                                  () => _sidebarWidth = (width + delta)
+                                      .clamp(
+                                        224,
+                                        math.min(480, box.maxWidth - 480),
+                                      )
+                                      .toDouble(),
+                                ),
+                                onSave: _saveLayout,
+                                onReset: () {
+                                  _modify(() => _sidebarWidth = null);
+                                  _saveLayout();
+                                },
+                              ),
+                            ),
+                          if (_page != null)
+                            ExcludeFocus(
+                              excluding: _diagnostics != null,
+                              child: ExcludeSemantics(
+                                excluding: _diagnostics != null,
+                                child: _settingsPage(width),
+                              ),
+                            ),
+                          if (!hasDetails && _guided) _onboarding(),
+                          if (_diagnostics != null) _diagnosticPanel(),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _noticeArea() => ListenableBuilder(
+    listenable: Listenable.merge([s, runtime.records.warning]),
+    builder: (ctx, _) {
+      final reconnecting =
+          !directory.online &&
+          directory.instance.isNotEmpty &&
+          (directory.phase == ConnectionPhase.offline ||
+              directory.phase == ConnectionPhase.opening);
+      final problem = reconnecting
+          ? '正在重连'
+          : (runtime.records.warning.value ?? _notice ?? s.message);
+      if (problem == null || s.pending && problem == s.message)
+        return const SizedBox.shrink();
+      final t = ctx.rw;
+      return ColoredBox(
+        color: t.accentSoft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          child: Row(
+            children: [
+              Icon(LucideIcons.info, color: t.accentBright, size: 15),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    problem,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: t.uiSize, color: t.text),
+                  ),
+                ),
+              ),
+              if (!reconnecting)
+                RwIconButton(
+                  icon: LucideIcons.x,
+                  tooltip: '关闭提示',
+                  extent: 28,
+                  onPressed: () {
+                    if (runtime.records.warning.value != null) {
+                      runtime.records.warning.value = null;
+                    } else if (_notice != null) {
+                      setState(() => _notice = null);
+                    } else {
+                      s.clearMessage();
+                    }
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _content(bool sidebar) {
+    final active = s.current;
+    final showSidebar = (!sidebar && !desktop) || _narrow;
+    if (active != null && s.online) {
+      return SessionPane(
+        key: _pane,
+        runtime: runtime,
+        selection: s.selection,
+        onBack: showSidebar ? _backToList : null,
+        compact: _narrow,
+        onSettings: _openSettings,
+        onDiagnostics: _inspect,
+        settingsData: _data,
+        openLink: _external,
+        onCreate: _create,
+        onError: _report,
+        visible: _page == null && _diagnostics == null && !_guided && _focused,
+      );
+    }
+    return Column(
+      children: [
+        if (showSidebar)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              child: RwIconButton(
+                icon: _narrow ? LucideIcons.chevronLeft : LucideIcons.panelLeft,
+                tooltip: _narrow ? '返回会话列表' : '展开侧栏',
+                onPressed: _backToList,
+              ),
+            ),
+          ),
+        Expanded(
+          child: s.selecting
+              ? Center(
+                  child: Text(
+                    '正在打开会话…',
+                    style: TextStyle(color: context.rw.secondary),
+                  ),
+                )
+              : StartPage(
+                  runtime: runtime,
+                  data: catalog,
+                  onBegin: _begin,
+                  onSettings: () => _openSettings(
+                    catalog.needsAgent ? 'agents' : 'workspaces',
+                  ),
+                  onDiagnostics: () => _inspect('overview'),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Divider extends StatelessWidget {
+  const _Divider({
+    required this.onResize,
+    required this.onSave,
+    required this.onReset,
+  });
+  final ValueChanged<double> onResize;
+  final VoidCallback onSave, onReset;
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.resizeColumn,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onDoubleTap: onReset,
+      onHorizontalDragUpdate: (d) => onResize(d.delta.dx),
+      onHorizontalDragEnd: (_) => onSave(),
+    ),
+  );
+}

@@ -39,6 +39,11 @@ class _QueryField extends StatelessWidget {
                       composing())
                     return KeyEventResult.ignored;
                   final key = event.logicalKey;
+                  if (key == LogicalKeyboardKey.enter ||
+                      key == LogicalKeyboardKey.numpadEnter) {
+                    if (event is KeyDownEvent) onSubmit();
+                    return KeyEventResult.handled;
+                  }
                   if (key == LogicalKeyboardKey.arrowDown ||
                       key == LogicalKeyboardKey.arrowUp) {
                     onMove(key == LogicalKeyboardKey.arrowDown ? 1 : -1);

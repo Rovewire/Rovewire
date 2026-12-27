@@ -1,0 +1,539 @@
+import 'dart:async';
+import 'dart:math' as math;
+import '../catalog/catalog.dart';
+import '../composer/composer.dart';
+import '../core/background.dart';
+import '../core/channel.dart';
+import '../core/drafts.dart';
+import '../core/identity.dart';
+import '../core/json.dart';
+import '../core/session.dart';
+import '../design/components.dart';
+import '../design/overlay.dart';
+import '../files/preview.dart';
+import '../settings/settings.dart';
+import '../timeline/timeline.dart';
+import '../workspace/workspace.dart';
+import 'runtime.dart';
+import 'side_panel.dart';
+
+part 'session_header.dart';
+part 'outgoing.dart';
+
+class SessionPane extends StatefulWidget {
+  const SessionPane({
+    super.key,
+    required this.runtime,
+    required this.selection,
+    required this.compact,
+    this.onBack,
+    required this.onSettings,
+    required this.onDiagnostics,
+    required this.settingsData,
+    required this.openLink,
+    required this.onCreate,
+    required this.onError,
+    required this.visible,
+  });
+  final WorkbenchRuntime runtime;
+  final int selection;
+  final bool compact, visible;
+  final VoidCallback? onBack;
+  final VoidCallback onSettings;
+  final CatalogCreate onCreate;
+  final ValueChanged<String> onDiagnostics;
+  final SettingsData Function() settingsData;
+  final Future<void> Function(Uri) openLink;
+  final ValueChanged<Object> onError;
+  @override
+  State<SessionPane> createState() => SessionPaneState();
+}
+
+class SessionPaneState extends State<SessionPane> {
+  WorkbenchRuntime get runtime => widget.runtime;
+  SessionController get s => runtime.sessions;
+  final _scroll = ScrollController(keepScrollOffset: false);
+  final _reader = TimelineController();
+  final _composerKey = GlobalKey<ConversationComposerState>();
+  final _focus = FocusNode();
+  late final EditorRecord _draft;
+  late final TextEditingController _input;
+  BackgroundTasks get _tasks => runtime.tasks;
+  SessionSnapshot? _projected;
+  TimelineData? _timeline;
+  Json? _projectedTasks;
+  late ComposerData _composer;
+  WorkspaceTab? _tab;
+  String? _inspection;
+  bool _toolCoversComposer = false;
+  bool get canReceive => _active && widget.visible && !_toolCoversComposer;
+  bool _expand = false, _restoring = false;
+  bool get _active => mounted && widget.selection == s.selection && s.online;
+  @override
+  void initState() {
+    super.initState();
+    _draft = s.editor!;
+    _input = TextEditingController.fromValue(
+      TextEditingValue(
+        text: _draft.text,
+        selection: TextSelection.collapsed(
+          offset: _draft.cursor < 0
+              ? _draft.text.length
+              : _draft.cursor.clamp(0, _draft.text.length),
+        ),
+      ),
+    );
+    _reader.restoreBookmark(_draft.bookmark);
+    _input.addListener(_edit);
+    s.addListener(_readBack);
+  }
+
+  void _edit() {
+    if (!_active || _restoring) return;
+    s.editors.edit(_draft, _input.text, _input.selection.extentOffset);
+  }
+
+  void _readBack() {
+    if (!_active) {
+      // Drop the platform editing value while the connection is still
+      // attached. The saved editor belongs to the previous binding.
+      if (_focus.hasFocus) {
+        _input.clear();
+        _focus.unfocus();
+      }
+      return;
+    }
+    if (_draft.text == _input.text || !_input.value.composing.isCollapsed)
+      return;
+    final text = _draft.text;
+    // Readbacks can arrive while controller listeners are being notified.
+    scheduleMicrotask(() {
+      if (!_active ||
+          text != _draft.text ||
+          _input.text == text ||
+          !_input.value.composing.isCollapsed)
+        return;
+      _restoring = true;
+      _input.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      _restoring = false;
+    });
+  }
+
+  void _savePosition(Json value) => s.editors.rememberBookmark(_draft, value);
+
+  @override
+  void dispose() {
+    s.removeListener(_readBack);
+    _savePosition(_reader.readBookmark());
+    _reader.dispose();
+    _scroll.dispose();
+    _input.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void search() {
+    closeTool();
+    _returnToChat();
+    _reader.openSearch();
+  }
+
+  void _returnToChat() {
+    if (_inspection != null) setState(() => _inspection = null);
+  }
+
+  void _inspect(String tab) {
+    if (tab == 'session' || tab == 'overview') {
+      setState(() => _inspection = tab);
+    } else {
+      widget.onDiagnostics(tab);
+    }
+  }
+
+  bool closeTool() {
+    if (_tab == null) {
+      final open = _inspection != null;
+      _returnToChat();
+      return open;
+    }
+    setState(() {
+      _tab = null;
+      _expand = false;
+    });
+    return true;
+  }
+
+  void openTool(WorkspaceTab next) {
+    if (!_active) return;
+    setState(() {
+      _tab = next;
+      _expand = false;
+    });
+  }
+
+  void locate(WorkspaceLocation point) {
+    if (!_active) return;
+    closeTool();
+    _returnToChat();
+    if (point.destination == 'interaction' || point.destination == 'queue') {
+      _focus.requestFocus();
+      return;
+    }
+    if (point.destination.isNotEmpty) {
+      _inspect(point.destination);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_active) return;
+      if (point.seq.isNotEmpty) {
+        _reader.locateEvent(seq: point.seq, fileIndex: point.fileIndex);
+      } else if (!_reader.locateMessage(cursor: point.cursor)) {
+        _reader.locateEvent(cursor: point.cursor);
+      }
+    });
+  }
+
+  void _quote(String text) {
+    if (!_active || text.trim().isEmpty) return;
+    final quote = text.split('\n').map((line) => '> $line').join('\n');
+    final combined = [
+      if (_input.text.isNotEmpty) _input.text,
+      quote,
+      '',
+    ].join('\n');
+    _input.value = TextEditingValue(
+      text: combined,
+      selection: TextSelection.collapsed(offset: combined.length),
+    );
+    _focus.requestFocus();
+  }
+
+  void _runLocal(String command) {
+    if (!_active) return;
+    if (command == 'diag') {
+      if (_inspection == null) {
+        _inspect('overview');
+      } else {
+        _returnToChat();
+      }
+      return;
+    }
+    if (!command.startsWith('new-')) return;
+    final data = runtime.catalog.value;
+    final agent = data.agents[command.substring(4)];
+    final active = s.current!.target;
+    final directory = data.sessions
+        .where((row) => row.key == active.key && active.sameSpace(row.row))
+        .firstOrNull
+        ?.directory;
+    final workspace = agent == null ? null : directory?.target(agent);
+    if (!data.canCreate || agent == null || workspace == null) {
+      widget.onError(const ClientFailure('workspace_unavailable'));
+      return;
+    }
+    widget.onCreate(agent.host, workspace);
+  }
+
+  Future<void> _link(String value) async {
+    final url = Uri.tryParse(value);
+    if (url == null ||
+        !const {'http', 'https'}.contains(url.scheme) ||
+        url.host.isEmpty ||
+        url.userInfo.isNotEmpty)
+      return;
+    if (!_active) return;
+    try {
+      await widget.openLink(url);
+    } catch (e) {
+      if (_active) widget.onError(e);
+    }
+  }
+
+  Future<Json> _action(String op, Json payload) =>
+      s.action(op, payload, version: widget.selection);
+  void _preview(Json item) {
+    if (!_active) return;
+    unawaited(showFile(context, runtime.files, item, widget.selection));
+  }
+
+  Future<void> _removeSteer(String id) async {
+    try {
+      await _action('queue', {
+        'action': 'remove',
+        'itemId': id,
+        'queueRevision': s.current?.value['queueRevision'],
+      });
+    } on ClientFailure {
+      /* reported by the session */
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([s, _tasks, runtime.files]),
+    builder: (context, _) {
+      if (!_active) return const SizedBox.shrink();
+      final session = s.current!, v = session.value, d = runtime.directory;
+      final space = d.spaceFor(session.target) ?? const <String, dynamic>{};
+      final catalog = runtime.catalog.value;
+      final agent = catalog.agents[session.target.host];
+      final selected = catalog.activeRow;
+      final title =
+          selected != null &&
+              selected.key == session.key &&
+              selected.title == session.title
+          ? selected.displayTitle
+          : session.title;
+      final label = agent?.label ?? session.target.host;
+      if (_projected != session || _projectedTasks != _tasks.value) {
+        _timeline = TimelineData.fromSnapshot(
+          v,
+          instance: d.instance,
+          bindingReady: s.online,
+          agentLabel: label,
+          previous: _timeline,
+          backgroundTasks: _tasks.value,
+        );
+        _composer = ComposerData.fromSnapshot(v);
+        _projected = session;
+        _projectedTasks = _tasks.value;
+      }
+      final access = space['canBrowseFiles'] == true;
+      final binding = _composer.binding;
+      final copies = s.outgoing;
+      return LayoutBuilder(
+        builder: (ctx, box) {
+          final open = _tab != null;
+          final full = open && (_expand || box.maxWidth < 832);
+          _toolCoversComposer = full;
+          final toolWidth = full
+              ? box.maxWidth
+              : math.min(
+                  640.0,
+                  math.min(
+                    box.maxWidth - 480,
+                    math.max(352.0, (box.maxWidth * .49).roundToDouble()),
+                  ),
+                );
+          final conversation = Column(
+            children: [
+              SessionHeader(
+                title: title,
+                agent: label,
+                host: agent?.remote == true ? agent!.deviceName : '本机',
+                directory: string(space['label'], string(space['name'], '工作区')),
+                compact: widget.compact,
+                onBack: widget.onBack,
+                panelOpen: open,
+                status: s.cancelling
+                    ? '正在停止'
+                    : _composer.pendingCount > 0
+                    ? '待处理'
+                    : session.running
+                    ? '运行中'
+                    : '',
+                onTasks: () => _inspect('activity'),
+                onFiles: () => openTool(
+                  access ? WorkspaceTab.files : WorkspaceTab.context,
+                ),
+                onInspect: _inspect,
+                onSettings: widget.onSettings,
+                onSearch: search,
+                session: session,
+                onAction: _action,
+                onError: widget.onError,
+              ),
+              if (_inspection != null)
+                _InspectionTabs(
+                  tab: _inspection!,
+                  onChange: (value) => setState(() => _inspection = value),
+                ),
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Offstage(
+                      offstage: _inspection != null,
+                      child: ExcludeFocus(
+                        excluding: _inspection != null,
+                        child: TickerMode(
+                          enabled: _inspection == null,
+                          child: RepaintBoundary(
+                            child: ConversationTimeline(
+                              data: _timeline!,
+                              outgoing: copies.isEmpty
+                                  ? null
+                                  : _Outgoing(
+                                      copies: copies,
+                                      onCopy:
+                                          runtime.platform.writeClipboard ==
+                                              null
+                                          ? null
+                                          : (value) async {
+                                              if (!_active) return;
+                                              try {
+                                                await runtime
+                                                    .platform
+                                                    .writeClipboard!(value);
+                                              } catch (e) {
+                                                if (_active) widget.onError(e);
+                                              }
+                                            },
+                                    ),
+                              controller: _scroll,
+                              timelineController: _reader,
+                              onBookmarkChanged: _savePosition,
+                              onOlder: s.older,
+                              loadingOlder: s.loadingOlder,
+                              onChanges: (action, body) => _action('changes', {
+                                'action': action,
+                                ...body,
+                              }),
+                              onMedia: _preview,
+                              onLink: _link,
+                              onCopy: runtime.platform.writeClipboard,
+                              onQuote: _quote,
+                              onSwitchModel:
+                                  _composer.canSwitchModel &&
+                                      s.writable &&
+                                      !s.busy
+                                  ? () => _composerKey.currentState
+                                        ?.openModelPicker(
+                                          expectedBinding: binding,
+                                        )
+                                  : null,
+                              onRemoveSteer: s.writable && !s.busy
+                                  ? _removeSteer
+                                  : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_inspection != null)
+                      DiagnosticsDrawer(
+                        embedded: true,
+                        data: widget.settingsData(),
+                        initialTab: _inspection!,
+                        onClose: _returnToChat,
+                        onRetry: d.refresh,
+                        onOpenLink: runtime.platform.openLink == null
+                            ? null
+                            : widget.openLink,
+                      ),
+                  ],
+                ),
+              ),
+              if (s.pending)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: ctx.rw.readingWidth),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '操作结果待核对，请勿重复提交。',
+                            style: TextStyle(
+                              color: ctx.rw.warn,
+                              fontSize: ctx.rw.uiSize,
+                            ),
+                          ),
+                        ),
+                        RwButton(
+                          label: '核对结果',
+                          compact: true,
+                          onPressed: s.reconcileWrite,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ConversationComposer(
+                key: _composerKey,
+                data: _composer,
+                controller: _input,
+                focusNode: _focus,
+                onAction: _action,
+                onAttach: () => runtime.files.pick(),
+                attachments: List.unmodifiable(s.attachments),
+                onRemoveAttachment: s.removeAttachment,
+                onOpenAttachment: (index) {
+                  if (index < s.attachments.length)
+                    _preview(s.attachments[index]);
+                },
+                connected:
+                    s.online &&
+                    (session.target.readOnly ||
+                        d.allowed(session.target, write: true)),
+                busy: s.busy || runtime.files.uploading,
+                recoveryRevision: s.recoveryRevision,
+                onRefresh: s.sync,
+                localCommands: {
+                  for (final host in catalog.agents.values)
+                    'new-${host.host}': '新建 ${host.label} 对话',
+                  'clear-draft': '清空当前草稿',
+                  'diag': '打开或关闭连接与诊断',
+                },
+                onLocalCommand: _runLocal,
+              ),
+            ],
+          );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                right: open && !full ? toolWidth : 0,
+                child: Offstage(
+                  offstage: full,
+                  child: ExcludeFocus(
+                    excluding: full,
+                    child: TickerMode(enabled: !full, child: conversation),
+                  ),
+                ),
+              ),
+              if (open)
+                Positioned(
+                  right: 0,
+                  width: toolWidth,
+                  top: 0,
+                  bottom: 0,
+                  child: SidePanel(
+                    shown: true,
+                    enter: true,
+                    child: WorkspacePanel(
+                      data: WorkspaceData.fromSnapshot(
+                        v,
+                        space,
+                        status: d.status,
+                        online: s.online,
+                        backgroundTasks: _tasks.value,
+                        inbox: runtime.files.inbox,
+                      ),
+                      initialTab: _tab!,
+                      expanded: full,
+                      onAction: _action,
+                      onClose: closeTool,
+                      onExpand: box.maxWidth >= 832
+                          ? () => setState(() => _expand = !_expand)
+                          : null,
+                      onCopy: runtime.platform.writeClipboard,
+                      onRetry: d.refresh,
+                      onMedia: _preview,
+                      onLocate: locate,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}

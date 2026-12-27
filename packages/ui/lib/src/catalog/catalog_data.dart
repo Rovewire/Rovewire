@@ -409,6 +409,9 @@ class CatalogData {
       names[(dir.remote, dir.name.toLowerCase())] = dir;
     }
     sessions = List.unmodifiable(rows);
+    activeRow = activeKey == null
+        ? null
+        : rows.where((item) => item.key == activeKey).firstOrNull;
     pages = List.unmodifiable(
       agents.values.where((a) => a.hasPage && !invalidPages.contains(a.host)),
     );
@@ -421,6 +424,7 @@ class CatalogData {
   late final String peerId, peerName;
   late final Map<String, CatalogAgent> agents;
   late final List<CatalogSession> sessions;
+  late final CatalogSession? activeRow;
   late final List<CatalogDirectory> directories;
   late final List<CatalogAgent> pages;
 

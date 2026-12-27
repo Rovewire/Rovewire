@@ -338,7 +338,22 @@ class _RichBlock extends StatelessWidget {
             children: [
               SizedBox(
                 width: math.max(20.0, b.marker.length * size * .62),
-                child: Text(b.marker, style: style),
+                child: b.marker == '•'
+                    ? SizedBox(
+                        height: size * style.height!,
+                        child: Align(
+                          alignment: const Alignment(-.6, 0),
+                          child: Container(
+                            width: size / 3,
+                            height: size / 3,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: style.color,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(b.marker, style: style),
               ),
               Expanded(child: _body(b.text, t, style)),
             ],

@@ -189,7 +189,7 @@ extension SessionActions on SessionController {
         for (final file in attachments)
           file['kind'] == 'image' ? 'image' : 'file',
     ];
-    _busy.add(channelKey);
+    _busy[channelKey] = op;
     _notify();
     var dispatched = false;
     PendingWrite? entry;
@@ -328,7 +328,7 @@ extension SessionActions on SessionController {
 
   Future<void> reconcileWrite() async {
     final s = current, draft = editor, version = _selection;
-    if (s == null || draft == null || !online || _busy.contains(draft.scope))
+    if (s == null || draft == null || !online || _busy.containsKey(draft.scope))
       return;
     final key = draft.scope;
     final entry = journal[key];

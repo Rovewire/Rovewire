@@ -67,13 +67,14 @@ class SessionController extends ChangeNotifier {
   String? message;
   Json? _restore;
   int _selection = 0, recoveryRevision = 0;
-  final _busy = <String>{};
+  final _busy = <String, String>{};
   final _checking = <String>{};
   final selected = ValueNotifier<String?>(null);
   final attachments = <Json>[];
   String? get scope => editor?.scope;
   bool get pending => scope != null && journal[scope!] != null;
-  bool get busy => _busy.contains(scope) || pending;
+  bool get busy => _busy.containsKey(scope) || pending;
+  bool get cancelling => _busy[scope] == 'cancel';
   bool get online =>
       current != null &&
       !selecting &&
@@ -371,8 +372,11 @@ class SessionController extends ChangeNotifier {
     if (!directory.allowed(next.target))
       throw const ClientFailure('grant_denied');
     final local = next.target.localKey(directory.status);
-    final record = await editors.open(local);
-    await journal.load(local);
+    late final EditorRecord record;
+    await Future.wait<void>([
+      editors.open(local).then<void>((value) => record = value),
+      journal.load(local),
+    ]);
     if (!_valid(version)) return;
     await subscriptions.show(next.key);
     if (!_valid(version)) return;
@@ -401,8 +405,9 @@ class SessionController extends ChangeNotifier {
           })
           .catchError((Object _) {}),
     );
-    // Re-read after registration to close the gap between snapshot and stream.
-    refresh.request();
+    // Close the gap between the first snapshot and stream registration.
+    // Start the read before the next paint. Live hints remain frame-limited.
+    refresh.request(immediate: true);
     if (pending) unawaited(reconcileWrite());
   }
 
@@ -424,7 +429,7 @@ class SessionController extends ChangeNotifier {
       final reply = await api.read(old.key, 'snapshot');
       if (!_valid(version)) return;
       _replace(object(reply['session']));
-      if (pending && !_busy.contains(scope)) await reconcileWrite();
+      if (pending && !_busy.containsKey(scope)) await reconcileWrite();
     } on ClientFailure catch (e) {
       if (!_valid(version)) return;
       if (e.code == 'stale_binding') directory.forgetBinding(old.target);

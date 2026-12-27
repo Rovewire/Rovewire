@@ -66,6 +66,37 @@ void main() {
   });
   tearDown(() => desk.dispose());
   testWidgets(
+    'registration read begins before paint and coalesces live hints',
+    (t) async {
+      await desk.directory.connect();
+      await t.pump();
+      expect(desk.directory.online, isTrue);
+      expect(s.current, isNull);
+      final readback = Completer<Json>();
+      var reads = 0, changes = 0;
+      hub.handle = (r) {
+        if (r.action == 'snapshot' && ++reads == 2) return readback.future;
+        return null;
+      };
+      await s.open(hub.rows.first);
+      expect(reads, 2);
+      expect(s.online, isTrue);
+      s.addListener(() => changes++);
+      for (var i = 0; i < 10; i++) {
+        hub.emit('changed', {'binding_id': s.current!.key});
+      }
+      await t.pump();
+      expect(reads, 2);
+      readback.complete({
+        'session': jsonDecode(jsonEncode(hub.snapshots['binding-a'])),
+      });
+      await t.pump();
+      await t.pump();
+      expect(reads, 3);
+      expect(changes, 0);
+    },
+  );
+  testWidgets(
     'local edits survive switch, restart and clear without transport writes',
     (t) async {
       await desk.run(t);
@@ -343,6 +374,7 @@ void main() {
         ],
       });
       Json copy() => object(jsonDecode(jsonEncode(initial.value)));
+      expect(initial.refresh(copy()), same(initial));
       final data = copy()
         ..['generation'] = initial.generation + 1
         ..['capabilities'] = {

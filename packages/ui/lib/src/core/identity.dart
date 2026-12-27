@@ -194,7 +194,11 @@ class SessionSnapshot {
       if (data['cut'] == value['cut'] &&
           data['next'] == value['next'] &&
           _sameJson(value['rows'], data['rows'])) {
-        return SessionSnapshot({...data, 'rows': value['rows']});
+        final latest = {...data, 'rows': value['rows']};
+        // The first read after subscribing is mandatory. It must not cause
+        // another frame if the entire snapshot has already been presented.
+        if (_sameJson(value, latest)) return this;
+        return SessionSnapshot(latest);
       }
       return SessionSnapshot(data);
     }

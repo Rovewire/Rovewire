@@ -1,0 +1,338 @@
+part of 'workbench.dart';
+
+class _Visit {
+  const _Visit({this.target, this.page});
+  final SessionTarget? target;
+  final String? page;
+  bool same(_Visit other) {
+    if (page != other.page) return false;
+    final item = target;
+    return item == null
+        ? other.target == null
+        : other.target != null && item.matches(other.target!.pointer);
+  }
+}
+
+extension _Navigation on _WorkbenchState {
+  void _visit(_Visit next) {
+    if (_place.same(next)) return;
+    _past.add(_place);
+    if (_past.length > 60) _past.removeAt(0);
+    _future.clear();
+    _place = next;
+  }
+
+  Future<void> _travel(bool forward) async {
+    if (_moving || s.selecting) return;
+    final source = forward ? _future : _past, dest = forward ? _past : _future;
+    _modify(() => _moving = true);
+    final n = ++_action;
+    try {
+      while (source.isNotEmpty && mounted && n == _action) {
+        final next = source.removeLast();
+        final t = next.target;
+        if (t != null) {
+          final row = directory.rowFor(t);
+          if (row == null ||
+              !directory.allowed(t) ||
+              t.readOnly && row['mode'] != 'read')
+            continue;
+          await s.open(row, expected: t);
+          if (!mounted || n != _action) return;
+          if (!s.online || !t.matches(s.current!.value)) continue;
+        } else if (next.page == null) {
+          s.leave();
+        }
+        dest.add(_place);
+        _modify(() {
+          _place = next;
+          _page = next.page;
+          _diagnostics = null;
+          _list = false;
+        });
+        if (_page != null) _settings.currentState?.navigate(_page!);
+        break;
+      }
+    } finally {
+      _modify(() => _moving = false);
+    }
+  }
+
+  void _saveLayout() => unawaited(
+    _guard(
+      () => runtime.records.save('layout-v1', {
+        'collapsed': _hidden,
+        if (_sidebarWidth != null) 'width': _sidebarWidth,
+      }),
+    ),
+  );
+  void _toggle() {
+    _modify(() {
+      if (_narrow) {
+        _list = !_list;
+      } else {
+        _hidden = !_hidden;
+      }
+    });
+    if (!_narrow) _saveLayout();
+  }
+
+  void _backToList() {
+    if (_pane.currentState?.closeTool() == true) return;
+    if (_narrow) {
+      _modify(() => _list = true);
+    } else {
+      _modify(() => _hidden = false);
+      _saveLayout();
+    }
+  }
+
+  Future<void> _open(Json row, {String? after}) async {
+    final n = ++_action;
+    // The outgoing editor is removed before the next snapshot arrives.
+    // Keep search and history shortcuts available throughout that gap.
+    _modify(() {
+      _page = null;
+      _diagnostics = null;
+      _list = false;
+      _notice = null;
+    });
+    final work = s.open(row);
+    _keyTarget.requestFocus();
+    await work;
+    if (!mounted ||
+        n != _action ||
+        !s.online ||
+        !SessionTarget(row).matches(s.current!.value))
+      return;
+    _modify(() => _visit(_Visit(target: s.activeTarget)));
+    if (after == 'activity' || after == 'files') _inspect(after!);
+  }
+
+  Future<void> _create(String host, String workspace) async {
+    ++_action;
+    _modify(() {
+      _page = null;
+      _diagnostics = null;
+      _list = false;
+      _notice = null;
+    });
+    await s.create(host, workspace);
+  }
+
+  Future<void> _begin(
+    String host,
+    String workspace,
+    EditorRecord source,
+  ) async {
+    if (!directory.online ||
+        s.selecting ||
+        _pickingDirectory ||
+        source.text.trim().isEmpty)
+      return;
+    final n = ++_action;
+    final raw = source.text;
+    final revision = source.revision;
+    final editors = s.editors;
+    final instance = directory.instance;
+    final opening = s.selection;
+    final original = catalog.agents[host];
+    if (original == null) return;
+    bool active() =>
+        mounted &&
+        n == _action &&
+        opening == s.selection &&
+        directory.online &&
+        directory.instance == instance &&
+        catalog.agents[host]?.ref == original.ref &&
+        source.revision == revision &&
+        !s.selecting;
+    await _guard(() async {
+      await editors.flush();
+      if (!active()) return;
+      if (workspace.isEmpty) {
+        if (original.remote ||
+            !original.connected ||
+            directory.status['connections'] is! Json)
+          return;
+        final origin = SessionTarget({'host': host, 'hostRef': original.ref});
+        final scope = origin.localKey(directory.status);
+        if (source.scope != 'start/$scope') return;
+        _pickingDirectory = true;
+        try {
+          final reply = await directory.api.call(
+            ClientRequest(Endpoint.pickWorkspace, key: host),
+          );
+          if (!active() || reply['cancelled'] == true) return;
+          workspace = string(reply['workspaceId']);
+          if (workspace.isEmpty)
+            throw const ClientFailure('workspace_unavailable');
+          await directory.refresh();
+          if (!active() || origin.localKey(directory.status) != scope) return;
+          final target = catalog.agents[host];
+          if (target == null ||
+              !catalog.directories.any((w) => w.target(target) == workspace)) {
+            throw const ClientFailure('workspace_unregistered');
+          }
+        } on ClientFailure catch (failure) {
+          if (active() && failure.code != 'cancelled') rethrow;
+          return;
+        } finally {
+          _pickingDirectory = false;
+        }
+      }
+      if (!active()) return;
+      if (!await s.create(host, workspace) || !mounted || n != _action) return;
+      final destination = s.editor;
+      if (destination == null ||
+          destination.text.isNotEmpty ||
+          !s.writable ||
+          s.busy)
+        return;
+      final version = s.selection;
+      if (!s.prepareFirstTurn(raw, version)) return;
+      await editors.flush();
+      if (!mounted || n != _action || s.selection != version) return;
+      if (source.revision == revision)
+        await editors.clearSent(source, recordKey('text', raw));
+      if (!mounted ||
+          n != _action ||
+          s.selection != version ||
+          destination.text != raw)
+        return;
+      await s.action('submit', {
+        'mode': 'start',
+        'text': raw.trim(),
+        'files': <String>[],
+      }, version: version);
+    });
+  }
+
+  void _new() => unawaited(
+    showCatalogCreate(
+      context,
+      data: catalog,
+      live: runtime.catalog,
+      onCreate: _create,
+      onAction: _catalogAction,
+    ),
+  );
+  void _search() => unawaited(
+    showCatalogSearch(
+      context,
+      data: catalog,
+      live: runtime.catalog,
+      onSelect: _open,
+      onAction: _catalogAction,
+    ),
+  );
+  void _zoom(double next) => unawaited(
+    _guard(
+      () => prefs.update({'zoom': (next.clamp(.8, 1.5) * 100).round() / 100}),
+    ),
+  );
+
+  void _catalogAction(String op, Json payload) {
+    switch (op) {
+      case 'toggleSidebar':
+        _toggle();
+      case 'refresh':
+        unawaited(directory.refresh());
+      case 'loadMore':
+        unawaited(
+          directory.more(string(payload['host']), string(payload['page'])),
+        );
+      case 'settings':
+        _openSettings();
+      case 'connections':
+        _openSettings('agents');
+      case 'addWorkspace':
+      case 'importHistory':
+        if (directory.status['connections'] is Json) {
+          _openSettings('workspaces');
+        } else {
+          unawaited(_mountDirectory(op == 'importHistory'));
+        }
+      case 'activity':
+      case 'files':
+        unawaited(_open(payload, after: op));
+      case 'diagnostics':
+        _inspect('overview');
+      case 'theme':
+        unawaited(_guard(() => prefs.update({'mode': payload['mode']})));
+      case 'sidebarPreferences':
+        unawaited(
+          _guard(
+            () => prefs.update({
+              'sidebar': payload,
+              if (payload['grouping'] is String)
+                'grouping': payload['grouping'],
+            }),
+          ),
+        );
+    }
+  }
+
+  WorkbenchCommands _commands(bool visible) => WorkbenchCommands(
+    newSession: _new,
+    search: _search,
+    settings: _openSettings,
+    diagnostics: () => _inspect('overview'),
+    addDirectory: () => _catalogAction('addWorkspace', const {}),
+    toggleSidebar: _toggle,
+    zoom: _zoom,
+    scale: prefs.zoom,
+    sidebarOpen: visible,
+    back: _past.isEmpty || _moving ? null : () => _travel(false),
+    forward: _future.isEmpty || _moving ? null : () => _travel(true),
+    find: s.online && _page == null && _diagnostics == null
+        ? () => _pane.currentState?.search()
+        : null,
+  );
+
+  Map<ShortcutActivator, VoidCallback> _keys(WorkbenchCommands commands) {
+    final result = <ShortcutActivator, VoidCallback>{};
+    void bind(
+      LogicalKeyboardKey key,
+      VoidCallback action, {
+      bool shift = false,
+    }) {
+      result[SingleActivator(
+            key,
+            control: true,
+            shift: shift,
+            includeRepeats: false,
+          )] =
+          action;
+      result[SingleActivator(
+            key,
+            meta: true,
+            shift: shift,
+            includeRepeats: false,
+          )] =
+          action;
+    }
+
+    void increase() => _zoom(prefs.zoom + .1);
+    bind(LogicalKeyboardKey.keyK, _search);
+    bind(LogicalKeyboardKey.keyN, _new);
+    bind(LogicalKeyboardKey.comma, _openSettings);
+    bind(LogicalKeyboardKey.keyB, _toggle);
+    if (commands.find != null) bind(LogicalKeyboardKey.keyF, commands.find!);
+    bind(LogicalKeyboardKey.equal, increase);
+    bind(LogicalKeyboardKey.equal, increase, shift: true);
+    bind(LogicalKeyboardKey.numpadAdd, increase);
+    bind(LogicalKeyboardKey.minus, () => _zoom(prefs.zoom - .1));
+    bind(LogicalKeyboardKey.digit0, () => _zoom(1));
+    if (commands.back != null)
+      result[const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true)] =
+          commands.back!;
+    if (commands.forward != null)
+      result[const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true)] =
+          commands.forward!;
+    if (_diagnostics != null)
+      result[const SingleActivator(LogicalKeyboardKey.escape)] =
+          _hideDiagnostics;
+    return result;
+  }
+}

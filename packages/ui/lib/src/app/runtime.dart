@@ -1,0 +1,174 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import '../core/background.dart';
+import '../core/channel.dart';
+import '../core/directory.dart';
+import '../core/drafts.dart';
+import '../core/identity.dart';
+import '../core/json.dart';
+import '../core/pending.dart';
+import '../core/platform.dart';
+import '../core/session.dart';
+import '../core/storage.dart';
+import '../catalog/catalog.dart';
+import '../files/transfers.dart';
+
+/// One instance per application window. A view may be removed at the narrow
+/// breakpoint without disconnecting the agent or disposing its editor.
+class WorkbenchRuntime {
+  WorkbenchRuntime({
+    required WorkbenchChannel channel,
+    required ClientStorage storage,
+    this.platform = const ClientPlatform(),
+  }) : records = LocalRecords(storage),
+       directory = DirectoryController(ClientApi(channel)) {
+    preferences = ClientPreferences(records);
+    sessions = SessionController(
+      directory,
+      EditorRecords(records),
+      WriteJournal(records),
+    );
+    files = Transfers(sessions, platform);
+    tasks = BackgroundTasks(sessions);
+    catalog = ValueNotifier(_project());
+    for (final source in _sources) {
+      source.addListener(_update);
+    }
+    sessions.addListener(_changed);
+  }
+  final ClientPlatform platform;
+  final LocalRecords records;
+  final DirectoryController directory;
+  late final ClientPreferences preferences;
+  late final SessionController sessions;
+  late final Transfers files;
+  late final BackgroundTasks tasks;
+  late final ValueNotifier<CatalogData> catalog;
+  Iterable<Listenable> get _sources => [
+    directory,
+    preferences,
+    sessions.editors.hasChanges,
+  ];
+  bool _started = false, _closed = false;
+  Object? _signature;
+  void _changed() {
+    final s = sessions.current;
+    final next = (
+      sessions.selection,
+      sessions.selecting,
+      sessions.pending,
+      s?.key,
+      s?.title,
+      s?.running,
+      object(s?.value['summary'])['count'],
+      s?.value['occupancy'],
+      s?.value['queueRevision'],
+    );
+    if (_signature != next) {
+      _signature = next;
+      _update();
+    }
+  }
+
+  void _update() {
+    if (!_closed) catalog.value = _project();
+  }
+
+  CatalogData _project() {
+    final d = directory, s = sessions;
+    final drafts = <String>{}, unfinished = <String>{};
+    for (final row in d.sessions) {
+      final target = SessionTarget(row);
+      if (target.key.isEmpty || !d.allowed(target)) continue;
+      final key = s.localKeyFor(row);
+      if (s.editors.hasText(key)) drafts.add(target.key);
+      if (s.journal[key] != null) unfinished.add(target.key);
+    }
+    final active = s.current;
+    return CatalogData.fromJson(
+      d.status,
+      d.catalog,
+      activeKey: s.selected.value,
+      snapshots: {if (active != null && s.online) active.key: active.value},
+      draftKeys: drafts,
+      unfinishedKeys: unfinished,
+      connected: d.online,
+      loading:
+          d.phase == ConnectionPhase.loading ||
+          d.phase == ConnectionPhase.checking ||
+          d.phase == ConnectionPhase.opening,
+      error: d.problem != null,
+      refreshing: d.refreshing,
+      busy: s.selecting,
+      themeMode: preferences.mode,
+      pageStates: d.pages,
+    );
+  }
+
+  Future<void> start() async {
+    if (_started || _closed) return;
+    _started = true;
+    await preferences.load();
+    if (!_closed) await directory.connect();
+  }
+
+  Future<void> flush() async {
+    await sessions.editors.flush();
+    await records.flush();
+  }
+
+  Future<Json> settingsAction(String op, Json payload) async {
+    if (_closed) throw const ClientFailure('changed');
+    if (op == 'preferences') {
+      const keys = {
+        'mode',
+        'appearance',
+        'zoom',
+        'closeBehavior',
+        'savedTheme',
+        'grouping',
+      };
+      if (payload.keys.any((k) => !keys.contains(k)))
+        throw const ClientFailure('invalid_request');
+      await preferences.update(payload);
+      return const {};
+    }
+    final endpoint = switch (op) {
+      'connections' => Endpoint.connections,
+      'pairing' => Endpoint.pairing,
+      'workspaces' => Endpoint.workspaces,
+      _ => throw const ClientFailure('unsupported_capability'),
+    };
+    if (!directory.online) throw const ClientFailure('not_connected');
+    final reply = await directory.api.call(
+      ClientRequest(endpoint, body: payload),
+    );
+    if (_closed) throw const ClientFailure('changed');
+    if (!const {
+      'status',
+      'list',
+      'discover',
+      'nearby',
+    }.contains(payload['action'])) {
+      unawaited(directory.refresh());
+    }
+    return reply;
+  }
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    for (final source in _sources) {
+      source.removeListener(_update);
+    }
+    sessions.removeListener(_changed);
+    files.dispose();
+    tasks.dispose();
+    catalog.dispose();
+    sessions.dispose();
+    sessions.editors.dispose();
+    directory.dispose();
+    preferences.dispose();
+    records.dispose();
+  }
+}

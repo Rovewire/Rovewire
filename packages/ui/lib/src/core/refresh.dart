@@ -9,24 +9,32 @@ class SnapshotRefresh {
   int? _frame;
   int _generation = 0;
   bool _running = false, _dirty = false, _visible = true;
-  void request() {
+  void request({bool immediate = false}) {
     _dirty = true;
     if (!_visible || _running || _frame != null) return;
     final generation = _generation;
-    _frame = SchedulerBinding.instance.scheduleFrameCallback((_) async {
+    if (immediate) {
+      unawaited(_read(generation));
+      return;
+    }
+    _frame = SchedulerBinding.instance.scheduleFrameCallback((_) {
       _frame = null;
-      if (generation != _generation || !_visible) return;
-      _dirty = false;
-      _running = true;
-      try {
-        await fetch();
-      } finally {
-        if (generation == _generation) {
-          _running = false;
-          if (_dirty) request();
-        }
-      }
+      unawaited(_read(generation));
     });
+  }
+
+  Future<void> _read(int generation) async {
+    if (generation != _generation || !_visible) return;
+    _dirty = false;
+    _running = true;
+    try {
+      await fetch();
+    } finally {
+      if (generation == _generation) {
+        _running = false;
+        if (_dirty) request();
+      }
+    }
   }
 
   void visibility(bool visible) {

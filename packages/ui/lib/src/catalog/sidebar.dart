@@ -116,6 +116,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
       _device != CatalogDevice.all;
   double _before = 0;
   bool get _compact => MediaQuery.sizeOf(context).width <= 780;
+  bool get _short => MediaQuery.sizeOf(context).height <= 480;
 
   @override
   void initState() {
@@ -401,8 +402,12 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
     final t = context.rw;
     final scale = MediaQuery.textScalerOf(context);
     final row = math.max(
-      compact ? 43.0 : t.menuRow,
-      scale.scale(t.uiSize) + 22 + t.density,
+      _short
+          ? 34.0
+          : compact
+          ? 43.0
+          : t.menuRow,
+      scale.scale(t.uiSize) + (_short ? 20 : 22) + t.density,
     );
     final height = _prefs.recent
         ? math.max(
@@ -438,7 +443,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
       },
       child: Scrollbar(
         controller: _scroll,
-        thumbVisibility: !compact,
+        thumbVisibility: false,
         thickness: 5,
         radius: const Radius.circular(8),
         child: CustomScrollView(
@@ -539,7 +544,14 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
 
   Widget _header(bool compact) {
     final t = context.rw;
-    final height = math.max(compact ? 43.0 : 35.0, t.uiSize + 22 + t.density);
+    final height = math.max(
+      _short
+          ? 35.0
+          : compact
+          ? 43.0
+          : 35.0,
+      t.uiSize + (_short ? 21 : 22) + t.density,
+    );
     final failed = data.connected && !data.ready && !data.starting;
     final setup = data.needsAgent || failed && data.sessions.isEmpty;
     final filter = Builder(
@@ -578,7 +590,11 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
         children: [
           if (!widget.desktop)
             SizedBox(
-              height: compact ? 56 : 52,
+              height: _short
+                  ? 42
+                  : compact
+                  ? 56
+                  : 52,
               child: Row(
                 children: [
                   Expanded(
@@ -607,7 +623,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
                   if (!setup) filter,
                   if (widget.canCollapse && !compact)
                     RwIconButton(
-                      icon: LucideIcons.panelLeftClose,
+                      icon: LucideIcons.panelLeft,
                       tooltip: '收起侧栏',
                       size: 20,
                       extent: 30,
@@ -646,7 +662,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
           ),
           if (!setup)
             Padding(
-              padding: const EdgeInsets.only(top: 13, bottom: 7),
+              padding: EdgeInsets.only(top: _short ? 4 : 13, bottom: 7),
               child: _views(),
             ),
         ],
@@ -768,7 +784,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
   Widget _footer(bool compact) {
     final t = context.rw;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: _short ? 2 : 7),
       child: Row(
         children: [
           Expanded(
@@ -776,7 +792,11 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
               label: '设置',
               icon: LucideIcons.slidersHorizontal,
               alignLeft: true,
-              height: compact ? 43 : math.max(34, t.uiSize + 22 + t.density),
+              height: _short
+                  ? math.max(34, t.uiSize + 20 + t.density)
+                  : compact
+                  ? 43
+                  : math.max(34, t.uiSize + 22 + t.density),
               onTap: () => _action('settings'),
             ),
           ),
@@ -795,7 +815,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
           Builder(
             builder: (anchor) => RwIconButton(
               icon: LucideIcons.chevronUp,
-              extent: compact ? 40 : 34,
+              extent: compact && !_short ? 40 : 34,
               tooltip: '快捷设置',
               onPressed: () => _settings(anchor),
             ),
