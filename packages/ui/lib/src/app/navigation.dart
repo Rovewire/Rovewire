@@ -112,8 +112,10 @@ extension _Navigation on _WorkbenchState {
   }
 
   void _backToList() {
-    if (_pane.currentState?.closeTool() == true) return;
+    // Only stacked navigation unwinds the current layer. Restoring the
+    // left column on a wide screen must not consume a right-pane action.
     if (_narrow) {
+      if (_pane.currentState?.closeTool() == true) return;
       _modify(() => _list = true);
     } else {
       _modify(() => _hidden = false);
@@ -364,6 +366,7 @@ extension _Navigation on _WorkbenchState {
     diagnostics: () => _inspect('overview'),
     addDirectory: () => _catalogAction('addWorkspace', const {}),
     toggleSidebar: _toggle,
+    panelGroup: _panelGroup,
     zoom: _zoom,
     scale: prefs.zoom,
     sidebarOpen: visible,

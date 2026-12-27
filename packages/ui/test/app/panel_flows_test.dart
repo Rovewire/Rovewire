@@ -319,6 +319,120 @@ class _Flow {
 }
 
 void main() {
+  for (final width in [812.0, 1080.0, 1440.0]) {
+    testWidgets(
+      'the focused workspace retains its tab and a left toggle at $width',
+      (t) async {
+        final f = _Flow(t);
+        _context(f.a, 'a');
+        await f.start(width: width, browse: true);
+        await f.tap(f.row(_a));
+        await f.tap(find.byTooltip('工作面板'));
+        if (width == 1440) await f.tap(find.byTooltip('展开工作栏'));
+        final panel = find.byType(WorkspacePanel);
+        expect(t.widget<WorkspacePanel>(panel).expanded, isTrue);
+        final state = t.element(panel);
+        final files = _inside(panel, 'README.md');
+        expect(files, findsOneWidget);
+        final reads = f.hub.count('workspace');
+        await f.tap(find.byTooltip('收起侧栏'));
+        expect(t.element(panel), same(state));
+        expect(files, findsOneWidget);
+        await f.tap(find.byTooltip('展开侧栏').hitTestable());
+        expect(t.element(panel), same(state));
+        expect(t.widget<WorkspacePanel>(panel).expanded, isTrue);
+        expect(files, findsOneWidget);
+        expect(f.hub.count('workspace'), reads);
+        await f.finish();
+      },
+    );
+  }
+
+  testWidgets(
+    'rapidly reversing the catalog via keyboard keeps the right panel and its card',
+    (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      await f.start(width: 1260, browse: true);
+      await f.tap(f.row(_a));
+      await f.tap(find.byTooltip('工作面板'));
+      final panel = find.byType(WorkspacePanel);
+      final right = t.getRect(panel), card = t.getRect(_rail);
+      final current = t.element(_rail);
+      for (final hidden in [true, false, true, false]) {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyEvent(LogicalKeyboardKey.keyB);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 74));
+        expect(find.byTooltip('展开侧栏'), hidden ? findsOneWidget : findsNothing);
+        expect(t.element(_rail), same(current));
+        expect(t.getRect(panel), right);
+        expect(t.getRect(_rail), card);
+      }
+      await t.pumpAndSettle();
+      expect(find.byTooltip('收起侧栏').hitTestable(), findsOneWidget);
+      await f.finish();
+    },
+  );
+
+  for (final surface in ['rail', 'tool', 'card', 'floating', 'threshold']) {
+    testWidgets('left toggle preserves the $surface on both clicks', (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      final width = switch (surface) {
+        'floating' => 1000.0,
+        'threshold' => 1080.0,
+        _ => 1260.0,
+      };
+      await f.start(width: width, browse: true);
+      await f.tap(f.row(_a));
+      if (surface == 'tool') await f.tap(find.byTooltip('关闭摘要'));
+      if (surface == 'floating') await f.tap(find.byTooltip('摘要'));
+      if (surface == 'tool' || surface == 'card') {
+        await f.tap(find.byTooltip('工作面板'));
+      }
+      final panel = find.byType(WorkspacePanel);
+      final targets = [
+        find.byTooltip(surface == 'tool' ? '摘要' : '关闭摘要'),
+        if (surface != 'tool') _rail,
+        if (surface == 'tool' || surface == 'card') panel,
+      ];
+      final before = {
+        for (final item in targets) item: (t.element(item), t.getRect(item)),
+      };
+      final timeline = t.element(_timeline);
+      final reads = f.hub.count('workspace');
+      void unchanged() {
+        for (final entry in before.entries) {
+          expect(entry.key, findsOneWidget);
+          expect(t.element(entry.key), same(entry.value.$1));
+          expect(t.getRect(entry.key), entry.value.$2);
+        }
+        expect(t.element(_timeline), same(timeline));
+        expect(f.hub.count('workspace'), reads);
+      }
+
+      for (final close in [true, false]) {
+        final trigger = find.byTooltip(close ? '收起侧栏' : '展开侧栏');
+        final pointer = await t.startGesture(t.getCenter(trigger));
+        await t.pump(const Duration(milliseconds: 70));
+        unchanged();
+        await pointer.up();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 100));
+        unchanged();
+        await t.pumpAndSettle();
+        expect(
+          find.byTooltip(close ? '展开侧栏' : '收起侧栏').hitTestable(),
+          findsOneWidget,
+        );
+        unchanged();
+      }
+      await f.finish();
+    });
+  }
+
   testWidgets(
     'portrait panels travel a few pixels both ways and release interaction before exit',
     (t) async {

@@ -136,6 +136,8 @@ class SessionPane extends StatefulWidget {
     required this.compact,
     this.onBack,
     this.backFocus,
+    required this.panelGroup,
+    required this.panelSpace,
     required this.onSettings,
     required this.onDiagnostics,
     required this.settingsData,
@@ -148,6 +150,8 @@ class SessionPane extends StatefulWidget {
   final bool compact, visible;
   final VoidCallback? onBack;
   final FocusNode? backFocus;
+  final Object panelGroup;
+  final double panelSpace;
   final VoidCallback onSettings;
   final ValueChanged<String> onDiagnostics;
   final SettingsData Function() settingsData;
@@ -456,7 +460,10 @@ class SessionPaneState extends State<SessionPane> {
         builder: (ctx, box) {
           final hasTool = _tab != null;
           final open = hasTool && !_closingTool;
-          final full = hasTool && (_expand || box.maxWidth < 832);
+          // Right panels are sized against the same split layout whether or not
+          // the catalog is visible. Only the transcript takes the extra space.
+          final spaceForPanels = math.min(box.maxWidth, widget.panelSpace);
+          final full = hasTool && (_expand || spaceForPanels < 832);
           final cover = full && open;
           _toolCoversComposer = cover;
           final toolWidth = !hasTool
@@ -464,15 +471,15 @@ class SessionPaneState extends State<SessionPane> {
               : full
               ? box.maxWidth
               : math.min(
-                  box.maxWidth - 480,
-                  (box.maxWidth * .56).roundToDouble().clamp(548.0, 1120.0),
+                  spaceForPanels - 480,
+                  (spaceForPanels * .56).roundToDouble().clamp(548.0, 1120.0),
                 );
-          final fitsRail = !widget.compact && box.maxWidth >= 540 + 244;
+          final fitsRail = !widget.compact && spaceForPanels >= 540 + 244;
           final canDock = fitsRail && !open;
           final viewport = MediaQuery.sizeOf(ctx);
           final rail = fitsRail
               ? math.min(
-                  box.maxWidth - 540,
+                  spaceForPanels - 540,
                   (viewport.width * .186).roundToDouble().clamp(260.0, 340.0),
                 )
               : 0.0;
@@ -500,6 +507,23 @@ class SessionPaneState extends State<SessionPane> {
           void openFiles() =>
               openTool(access ? WorkspaceTab.files : WorkspaceTab.context);
           void dismiss() => _closeSummary(restoreFocus: true);
+          // Keep the catalog reachable when a tool covers the chat header.
+          final compact = widget.compact;
+          final navigation = widget.onBack == null
+              ? null
+              : TapRegion(
+                  groupId: widget.panelGroup,
+                  child: RwIconButton(
+                    icon: compact
+                        ? LucideIcons.chevronLeft
+                        : LucideIcons.panelLeft,
+                    tooltip: compact ? '返回会话列表' : '展开侧栏',
+                    focusNode: widget.backFocus,
+                    onPressed: widget.onBack,
+                    extent: compact && viewport.width >= 360 ? 40 : 36,
+                    size: 18,
+                  ),
+                );
           final conversation = Column(
             children: [
               SessionHeader(
@@ -508,12 +532,12 @@ class SessionPaneState extends State<SessionPane> {
                 host: agent?.remote == true ? agent!.deviceName : '本机',
                 directory: string(space['label'], string(space['name'], '工作区')),
                 compact: widget.compact,
-                onBack: widget.onBack,
-                backFocus: widget.backFocus,
+                navigation: cover ? null : navigation,
                 panelOpen: open,
                 summaryDocked: summary && canDock,
                 summaryOpen: summary,
                 summaryFocus: _summaryButton,
+                panelGroup: widget.panelGroup,
                 status: s.cancelling
                     ? '正在停止'
                     : _composer.pendingCount > 0
@@ -767,7 +791,7 @@ class SessionPaneState extends State<SessionPane> {
                               child: SessionSummary(
                                 docked: docked,
                                 dockFraction: fraction,
-                                group: _summaryButton,
+                                group: widget.panelGroup,
                                 focus: _summaryFocus,
                                 onClose: dismiss,
                                 onOpenPanel: openFiles,
@@ -785,12 +809,13 @@ class SessionPaneState extends State<SessionPane> {
                   ? const SizedBox.shrink()
                   : WorkspacePanel(
                       data: model!,
-                      summaryGroup: _summaryButton,
+                      summaryGroup: widget.panelGroup,
+                      leading: cover && !compact ? navigation : null,
                       initialTab: _tab!,
                       expanded: full,
                       onAction: _action,
                       onClose: _closeWorkspace,
-                      onExpand: box.maxWidth >= 832
+                      onExpand: spaceForPanels >= 832
                           ? () => setState(() {
                               _expand = !_expand;
                               _floatingSummary = false;

@@ -73,6 +73,7 @@ class CatalogSidebar extends StatefulWidget {
     this.desktop = false,
     this.canCollapse = true,
     this.collapseFocus,
+    this.panelGroup,
     this.brand,
     this.onSearch,
     this.onNew,
@@ -87,6 +88,7 @@ class CatalogSidebar extends StatefulWidget {
   final CatalogAction onAction;
   final bool desktop, canCollapse;
   final FocusNode? collapseFocus;
+  final Object? panelGroup;
   final Widget? brand;
   final VoidCallback? onSearch, onNew;
   final Json initialPreferences;
@@ -646,13 +648,16 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                   ),
                   if (!setup) filter,
                   if (widget.canCollapse && !compact)
-                    RwIconButton(
-                      icon: LucideIcons.panelLeft,
-                      tooltip: '收起侧栏',
-                      focusNode: widget.collapseFocus,
-                      size: 20,
-                      extent: 30,
-                      onPressed: () => _action('toggleSidebar'),
+                    TapRegion(
+                      groupId: widget.panelGroup,
+                      child: RwIconButton(
+                        icon: LucideIcons.panelLeft,
+                        tooltip: '收起侧栏',
+                        focusNode: widget.collapseFocus,
+                        size: 20,
+                        extent: 30,
+                        onPressed: () => _action('toggleSidebar'),
+                      ),
                     ),
                 ],
               ),

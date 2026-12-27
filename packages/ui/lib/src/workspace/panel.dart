@@ -29,6 +29,7 @@ class WorkspacePanel extends StatelessWidget {
     required this.onAction,
     this.initialPath,
     this.summaryGroup,
+    this.leading,
     this.initialTab = WorkspaceTab.files,
     this.expanded = false,
     this.onExpand,
@@ -41,6 +42,7 @@ class WorkspacePanel extends StatelessWidget {
 
   /// Moving back to a docked summary must not first dismiss its floating card.
   final Object? summaryGroup;
+  final Widget? leading;
   final VoidCallback onClose;
   final WorkspaceAction onAction;
   final String? initialPath;

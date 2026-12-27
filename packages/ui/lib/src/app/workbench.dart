@@ -47,6 +47,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _collapse = FocusNode(debugLabel: 'Collapse sidebar');
   WeakReference<FocusNode>? _detailsOrigin;
   final _sidebar = GlobalKey();
+  final _panelGroup = Object();
   final _opening = ValueNotifier(false);
   bool _narrow = false,
       _list = true,
@@ -257,8 +258,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                   runtime.catalog,
                                                   _opening,
                                                 ]),
-                                                builder: (_, _) =>
-                                                    _content(visible),
+                                                builder: (_, _) => _content(
+                                                  visible,
+                                                  _narrow
+                                                      ? box.maxWidth
+                                                      : box.maxWidth - width,
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -292,6 +297,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                   desktop: desktop,
                                                   canCollapse: !_narrow,
                                                   collapseFocus: _collapse,
+                                                  panelGroup: _panelGroup,
                                                   onSelect: _open,
                                                   onAction: _catalogAction,
                                                   onCreate: _create,
@@ -313,20 +319,23 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                               width: 6,
                               top: 0,
                               bottom: 0,
-                              child: _Divider(
-                                onResize: (delta) => _modify(
-                                  () => _sidebarWidth = (width + delta)
-                                      .clamp(
-                                        224,
-                                        math.min(480, box.maxWidth - 480),
-                                      )
-                                      .toDouble(),
+                              child: TapRegion(
+                                groupId: _panelGroup,
+                                child: _Divider(
+                                  onResize: (delta) => _modify(
+                                    () => _sidebarWidth = (width + delta)
+                                        .clamp(
+                                          224,
+                                          math.min(480, box.maxWidth - 480),
+                                        )
+                                        .toDouble(),
+                                  ),
+                                  onSave: _saveLayout,
+                                  onReset: () {
+                                    _modify(() => _sidebarWidth = null);
+                                    _saveLayout();
+                                  },
                                 ),
-                                onSave: _saveLayout,
-                                onReset: () {
-                                  _modify(() => _sidebarWidth = null);
-                                  _saveLayout();
-                                },
                               ),
                             ),
                           RwPanelSlot<String>(
@@ -425,7 +434,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     },
   );
 
-  Widget _content(bool sidebar) {
+  Widget _content(bool sidebar, double panelSpace) {
     final active = s.current;
     final showSidebar = (!sidebar && !desktop) || _narrow;
     final holding = s.selecting && _pane.currentState?.canHold == true;
@@ -439,6 +448,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           selection: _lastSelection,
           onBack: showSidebar ? _backToList : null,
           backFocus: _expand,
+          panelSpace: panelSpace,
+          panelGroup: _panelGroup,
           compact: _narrow,
           onSettings: _openSettings,
           onDiagnostics: _inspect,

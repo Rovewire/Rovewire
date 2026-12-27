@@ -206,6 +206,10 @@ class _Header extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: narrow ? 8 : 10),
           child: Row(
             children: [
+              if (panel.leading case final control?) ...[
+                control,
+                SizedBox(width: gap),
+              ],
               Expanded(
                 child: Row(
                   children: [

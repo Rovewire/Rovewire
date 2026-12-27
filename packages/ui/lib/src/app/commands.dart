@@ -9,6 +9,7 @@ class WorkbenchCommands {
     required this.settings,
     required this.diagnostics,
     required this.toggleSidebar,
+    required this.panelGroup,
     required this.zoom,
     required this.scale,
     required this.sidebarOpen,
@@ -26,6 +27,9 @@ class WorkbenchCommands {
   final ValueChanged<double> zoom;
   final double scale;
   final bool sidebarOpen;
+
+  /// Use this TapRegion group for caption buttons that change the columns.
+  final Object panelGroup;
 }
 
 typedef DesktopBar =

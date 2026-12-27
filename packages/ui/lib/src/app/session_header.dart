@@ -65,12 +65,12 @@ class SessionHeader extends StatelessWidget {
     required this.host,
     required this.directory,
     required this.compact,
-    required this.onBack,
-    this.backFocus,
+    this.navigation,
     required this.panelOpen,
     required this.summaryDocked,
     required this.summaryOpen,
     required this.summaryFocus,
+    required this.panelGroup,
     required this.status,
     required this.onTasks,
     required this.onFiles,
@@ -85,9 +85,9 @@ class SessionHeader extends StatelessWidget {
   final bool compact, panelOpen;
   final bool summaryDocked, summaryOpen;
   final FocusNode summaryFocus;
+  final Object panelGroup;
   final SessionSnapshot session;
-  final VoidCallback? onBack;
-  final FocusNode? backFocus;
+  final Widget? navigation;
   final VoidCallback onTasks, onFiles, onSettings, onSearch;
   final ValueChanged<String> onInspect;
   final ValueChanged<Object> onError;
@@ -189,18 +189,18 @@ class SessionHeader extends StatelessWidget {
           : viewport.width < 360
           ? 1.0
           : 3.0;
-      final leading = onBack != null && !compact
+      final leading = navigation != null && !compact
           ? 10.0
           : small
           ? 8.0
           : compact
           ? 14.0
           : 20.0;
-      final trailing = small
-          ? 4.0
-          : compact
-          ? 10.0
-          : 20.0;
+      // The adjacent surface determines the gutter. The transcript can
+      // cross the small-title breakpoint when the left column changes.
+      final trailing = compact
+          ? (small ? 4.0 : 10.0)
+          : (panelOpen ? 12.0 : 20.0);
       final beforeActions = compact ? 4.0 : 12.0;
       final leftWidth =
           box.maxWidth -
@@ -245,17 +245,8 @@ class SessionHeader extends StatelessWidget {
           padding: EdgeInsets.only(left: leading, right: trailing),
           child: Row(
             children: [
-              if (onBack != null) ...[
-                RwIconButton(
-                  icon: compact
-                      ? LucideIcons.chevronLeft
-                      : LucideIcons.panelLeft,
-                  tooltip: compact ? '返回会话列表' : '展开侧栏',
-                  focusNode: backFocus,
-                  onPressed: onBack,
-                  extent: compact ? extent : 36,
-                  size: 18,
-                ),
+              if (navigation != null) ...[
+                navigation!,
                 SizedBox(width: compact ? 7 : 8),
               ],
               if (badge) ...[
@@ -387,7 +378,7 @@ class SessionHeader extends StatelessWidget {
                   selected: summaryOpen,
                   onTap: onTasks,
                   focusNode: summaryFocus,
-                  group: summaryFocus,
+                  group: panelGroup,
                 ),
               ],
               if (!panelOpen && !summaryDocked && !short) ...[
