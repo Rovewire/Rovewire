@@ -26,7 +26,7 @@ export function workspaceScope(store) {
   const mount = store.catalog?.workspaces?.find(row => row.host === session.host &&
     row.hostRef === session.hostRef && row.workspaceId === session.workspaceId);
   if (mount?.canBrowseFiles !== true || mount.canRead !== true) return;
-  const directory = status.connections?.directories?.find(row => row.id === session.workspaceId);
+  const directory = !session.deviceId && status.connections?.directories?.find(row => row.id === session.workspaceId);
   if (directory?.path && mount.path !== directory.path) return;
   const { key, sessionId, hostRef, workspaceId } = session;
   return {

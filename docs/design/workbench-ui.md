@@ -15,6 +15,19 @@ the stored preference. Keep the left list, conversation, context and settings
 roots mounted across layout changes. The composition field, pending forms and
 scroll anchors belong to these views.
 
+Workspace view groups single-line sessions by device and workspace. Append
+the device name to a remote group, including when its folder has the same
+name as a local folder. Recent view uses two lines per row. Put the agent
+icon on the left, the title above the device and workspace, and the activity
+time and action indicators on the right. Opening a conversation, fetching a
+page and reconnecting a device must not reorder it as a new turn. Dim an
+offline device and retain the location of the active conversation in the
+header. The device filter applies to both views.
+
+Use the same sidebar width in both views. Scale the default with window
+width and text size. If an automatic summary would squeeze that width,
+leave the summary closed. An explicit resize remains the user's preference.
+
 `workbench.js` coordinates the current screen. `workbench-navigation.js`
 pairs a screen description with a browser history entry. A compact view can
 enter the same screen that appears beside the conversation on a wider

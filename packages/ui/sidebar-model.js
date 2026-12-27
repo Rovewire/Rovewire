@@ -10,6 +10,7 @@ export const SIDEBAR_GROUPS = [
 ];
 
 const groupingKey = 'rw_sidebar_grouping_v1';
+export const sidebarViewKey = 'rw_sidebar_view_v1';
 export const sidebarPositionKey = 'rw_sidebar_position_v1';
 const validGrouping = value => SIDEBAR_GROUPS.some(group => group.value === value);
 let grouping;
@@ -22,11 +23,16 @@ export function getSidebarGrouping() {
   return grouping;
 }
 
+// Switching to recents must leave the user's workspace/Agent nesting intact.
+export function loadSidebarView() {
+  return loadStorageJson(sidebarViewKey, null) === 'recent' ? 'recent' : 'workspace';
+}
+
 // A layout hint only. Never persist catalog cursors, session identities,
 // workspace names or grants to recover the previous viewport.
 export function sidebarCatalogDepth() {
   const saved = loadStorageJson(sidebarPositionKey, null);
-  const position = saved?.[getSidebarGrouping()];
+  const position = saved?.[loadSidebarView() === 'recent' ? 'recent' : getSidebarGrouping()];
   return Number.isFinite(position) && position > 0 && Number.isSafeInteger(saved.depth) ? saved.depth : 0;
 }
 
@@ -60,18 +66,27 @@ export function saveSidebarFolds(collapsed) {
 }
 
 export function sessionRowKey(item) {
-  return JSON.stringify([item.host, item.hostRef, item.workspaceId, item.nativeHandle || item.boundKey || item.sessionId]);
+  // Offline catalog entries may deliberately omit every live handle.
+  return JSON.stringify([item.host, item.hostRef, item.workspaceId, item.deviceId, item.shareId,
+    item.nativeHandle || item.boundKey || item.sessionId || item.catalogIndex]);
+}
+
+export function matchesDevice(row, status, filter) {
+  if (!filter) return true;
+  const id = row.deviceId || (status?.agents ?? status?.hosts)?.[row.host]?.deviceId;
+  return filter === 'local' ? !id || id === status?.lan?.local?.id : Boolean(id && id === status?.lan?.peer?.id);
 }
 
 // Recompute destinations from the current grants, including on menu refresh.
 // A nested Agent group must never fall through to another installation.
 export function creationTarget(group, directories, hosts, preferredHost, hostFilter) {
   const directory = directories.get(group.groupKey);
-  if (!directory || group.isGeneral) return null;
+  if (!directory || directory.offline || group.offline || group.isGeneral) return null;
   const required = group.host || hostFilter;
   if (required && hostFilter && required !== hostFilter) return null;
   const candidates = required ? [required] : [preferredHost, ...group.items.map(i => i.host), ...directory.byHost.keys()];
   for (const host of candidates) {
+    if (hosts.get(host)?.offline) continue;
     const { workspaceId } = launchTarget(directory, hosts.get(host));
     if (workspaceId) return { host, workspaceId };
   }
@@ -101,7 +116,7 @@ export function organizeGroups(groups, mode, status, directories) {
       const byHost = splitByHost(group.items);
       if (!byHost.size) {
         for (const [host, id] of directories.get(group.groupKey)?.byHost || []) {
-          if (id) byHost.set(host, []);
+          if (id || group.offline) byHost.set(host, []);
         }
       }
       for (const [host, items] of byHost) {
@@ -139,48 +154,74 @@ export function flattenGroups(groups, collapsed) {
   return rows;
 }
 
+// Grouping prioritizes pending tasks. Recents use the effective activity from
+// the same projection, breaking ties by the original, ungrouped catalog order.
+function recentRows(groups) {
+  const rows = [];
+  for (const group of groups) {
+    for (const item of group.items) {
+      rows.push({ key: sessionRowKey(item), item, depth: 0, workspace: group.name });
+    }
+  }
+  return rows.sort((a, b) => b.item.lastActivity - a.item.lastActivity || a.item.catalogIndex - b.item.catalogIndex);
+}
+
 // Catalog refreshes replace the collection, paging appends and forks prepend.
 // Stream snapshots may replace an entire conversation while only its text
 // changed. Observe the small set of fields that can affect grouping and order.
-function projectionKey(store, hosts, mode, query) {
+function projectionKey(store, hosts, mode, query, deviceFilter) {
+  const { local, peer } = store.status?.lan ?? {};
   return JSON.stringify([
     store.catalog?.sessions?.length, store.activeKey, Boolean(store.status?.connections),
-    store.catalog?.workspaces?.map(w => w.canCreate),
-    mode, query, store.hostFilter, store.statusFilter,
-    hosts.map(host => [host.host, host.label]),
+    store.catalog?.workspaces?.map(w => [w.host, w.hostRef, w.workspaceId, w.groupId, w.label,
+      w.canCreate, w.canRead, w.canContinue, w.deviceId, w.deviceName, w.offline, w.shareId]),
+    mode, query, store.hostFilter, store.statusFilter, deviceFilter,
+    local?.id, local?.name, peer?.id, peer?.name, peer?.state, peer?.role,
+    hosts.map(h => [h.host, h.label, h.deviceId, h.deviceName, h.offline, h.shares]),
     Array.from(store.sessions, ([key, s]) => [
       key, s.title, s.running, s.summary?.count, s.pending?.length, s.pendingKinds?.length,
       s.queue?.length, s.mode, s.occupancy, s.lastActivity, s.forkedFrom?.title,
+      s.deviceId, s.deviceName, s.offline, s.shareId, s.agentId, s.hostRef, s.workspaceId,
     ]),
     Object.keys(store.drafts).filter(key => store.drafts[key]?.trim()),
   ]);
 }
 
 export function createSidebarProjection() {
-  let catalog, previous, projection;
-  return function project(store, mode, query = null) {
-    const hosts = getHostEntries(store.status, store.catalog);
-    const key = projectionKey(store, hosts, mode, query);
-    if (catalog === store.catalog && key === previous) return projection;
+  let catalog, source, previous, projection;
+  return function project(store, mode, query = null, deviceFilter = '', hosts = getHostEntries(store.status, store.catalog)) {
+    const key = projectionKey(store, hosts, mode, query, deviceFilter);
+    if (catalog === store.catalog && source === store.catalog?.sessions && key === previous) return projection;
     const searching = query !== null;
-    const { groups, counts } = groupSessionsByWorkspace(
-      store.catalog?.sessions || [], store.catalog?.workspaces || [], {
-        boundSessions: store.sessions, activeKey: store.activeKey, drafts: store.drafts,
-        status: store.status, searchQuery: query,
-        hostFilter: searching ? '' : store.hostFilter,
-        statusFilter: searching ? 'all' : store.statusFilter,
-      });
-    const directories = new Map(workspaceChoices(store.catalog?.workspaces).map(dir => [dir.key, dir]));
-    if (!searching && !store.hostFilter && store.statusFilter === 'all' && store.status?.connections) {
+    const recent = mode === 'recent';
+    let sessions = store.catalog?.sessions || [];
+    let workspaces = store.catalog?.workspaces || [];
+    if (deviceFilter) {
+      const matches = row => matchesDevice(row, store.status, deviceFilter);
+      sessions = sessions.filter(matches);
+      workspaces = workspaces.filter(matches);
+    }
+    const { groups, counts } = groupSessionsByWorkspace(sessions, workspaces, {
+      boundSessions: store.sessions, activeKey: store.activeKey, drafts: store.drafts,
+      status: store.status, searchQuery: query,
+      prioritizeTasks: !recent,
+      hostFilter: searching ? '' : store.hostFilter,
+      statusFilter: searching ? 'all' : store.statusFilter,
+    });
+    const directories = new Map(workspaceChoices(workspaces).map(dir => [dir.key, dir]));
+    if (!recent && !searching && !store.hostFilter && store.statusFilter === 'all' && store.status?.connections) {
       const seen = new Set(groups.map(group => group.groupKey));
       for (const directory of directories.values()) {
         if (!seen.has(directory.key)) {
-          groups.push({ groupKey: directory.key, name: directory.label, fullPath: directory.fullPath, items: [] });
+          const { key, label, baseName, fullPath, deviceId, deviceName, offline } = directory;
+          groups.push({ groupKey: key, name: deviceId ? baseName : label, fullPath, deviceId, deviceName, offline, items: [] });
         }
       }
     }
-    projection = { groups: organizeGroups(groups, mode, store.status, directories), counts, directories };
+    projection = recent ? { groups, rows: recentRows(groups), counts, directories }
+      : { groups: organizeGroups(groups, mode, store.status, directories), counts, directories };
     catalog = store.catalog;
+    source = store.catalog?.sessions;
     previous = key;
     return projection;
   };

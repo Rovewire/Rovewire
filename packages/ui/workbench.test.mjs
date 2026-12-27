@@ -11,7 +11,7 @@ const context = { session: true, useful: true };
 test('a summary opens automatically only with relevant data and enough room for the reader', () => {
   const desktop = layoutFor(1440, {}, context);
   assert.equal(desktop.context, 'docked');
-  assert.deepEqual([desktop.left, desktop.right], [248, 268]);
+  assert.deepEqual([desktop.left, desktop.right], [304, 268]);
   assert.equal(layoutFor(1440, { context: 'closed' }, context).context, 'closed');
   assert.equal(layoutFor(1440, {}, { session: true }).context, 'closed');
   assert.equal(layoutFor(1440, { context: 'open' }, { session: true }).context, 'closed');
@@ -35,7 +35,25 @@ test('continuous resizes enforce the center minimum without erasing the preferre
   }
   const wide = layoutFor(1920, prefs, context);
   assert.deepEqual([wide.left, wide.right], [400, 450]);
-  assert.equal(layoutFor(1366, { left: '300px', right: Infinity }, context).left, 235);
+  assert.equal(layoutFor(1366, { left: '300px', right: Infinity }, context).left, 293);
+});
+
+test('default list keeps room for device labels while manual sizing remains authoritative', () => {
+  for (const [width, left] of [[900,264],[1024,264],[1280,280],[1366,293],[1440,304],[1920,336]]) {
+    const layout = layoutFor(width, {}, context);
+    assert.equal(layout.left,left);
+    assert.equal(layoutFor(width, {left:232}, context).left,232);
+    assert.equal(layoutFor(width).left,layout.left);
+  }
+  assert.equal(layoutFor(1024,{},context).context,'closed');
+  assert.equal(layoutFor(1024,{}, {...context,manual:true}).context,'docked');
+  assert.equal(layoutFor(780,{},context).inset,0);
+  assert.equal(layoutFor(1024,{}, {textSize:20}).left,314);
+  assert.equal(layoutFor(1024,{left:277}, {textSize:20}).left,277);
+  for (let width=781;width<=1366;width++) {
+    const layout = layoutFor(width,{}, {...context,textSize:20});
+    assert.ok(width-layout.inset-(layout.context==='docked'?layout.right:0)>=480);
+  }
 });
 
 function setup(extra) {

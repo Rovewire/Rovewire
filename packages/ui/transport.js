@@ -87,6 +87,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
   return {
     subscribe,
     get sessionReady() { return sessionReady(); },
+    pairing(input) { return manage('/api/pairing', input); },
     connections(action,id) { return manage('/api/connections',{action,id}); },
     pickWorkspace(agent) { return manage('/api/agents/'+encodeURIComponent(agent)+'/pick-workspace'); },
     shutdown() { return manage('/api/shutdown'); },
@@ -103,8 +104,9 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
       return post('/api/sessions/'+encodeURIComponent(key)+'/'+op,{requestId:crypto.randomUUID(), ...body});
     },
 
-    getCatalog({ host = '', workspace = '', query = '', page = '', limit, signal } = {}) {
+    getCatalog({ host = '', workspace = '', query = '', page = '', limit, signal, localOnly } = {}) {
       const params = new URLSearchParams();
+      if (localOnly) params.set('device', 'local');
       if (host) params.set('host', host);
       if (workspace) params.set('workspace', workspace);
       if (query) params.set('q', query);
@@ -296,7 +298,7 @@ export function createHttpTransport({ baseUrl = '' } = {}) {
         handlers.onShutdown?.();
       });
       es.onerror = () => { resetClient(null); handlers.onError?.(); };
-      const eventNames = ['changed', 'status.changed','connections.changed'];
+      const eventNames = ['changed', 'status.changed','connections.changed','catalog.changed'];
       for (const name of eventNames) {
         es.addEventListener(name, (event) => {
           try {

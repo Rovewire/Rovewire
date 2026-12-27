@@ -213,17 +213,71 @@
   gap: 5px;
   max-width: 48%;
 }
-.agent-dialog.adapter-confirm {
+.agent-dialog:is(.adapter-confirm, .pairing-dialog) {
   width: min(420px, 92vw);
   max-height: 92dvh;
   padding: clamp(18px, 4vw, 24px);
   gap: 8px;
   overflow-wrap: anywhere;
 }
-.adapter-confirm h2 { margin: 0; font-size: var(--ui-heading); font-weight: var(--weight-heading); }
-.adapter-confirm p { margin: 4px 0; font-size: var(--ui-text); line-height: 1.65; }
-.adapter-confirm .agent-actions { justify-content: end; margin-top: 8px; }
-.adapter-confirm .agent-actions button { min-height: max(36px, var(--menu-row)); }
+:is(.adapter-confirm, .pairing-dialog) h2 { margin: 0; font-size: var(--ui-heading); font-weight: var(--weight-heading); }
+:is(.adapter-confirm, .pairing-dialog) p { margin: 4px 0; font-size: var(--ui-text); line-height: 1.65; }
+:is(.adapter-confirm, .pairing-dialog) .agent-actions { justify-content: end; margin-top: 8px; }
+:is(.adapter-confirm, .pairing-dialog) .agent-actions button { min-height: max(36px, var(--menu-row)); }
+.pairing-status::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  margin-inline-end: 7px;
+  background: var(--text-muted);
+  vertical-align: 0.1em;
+}
+.pairing-status.is-connected::before { background: var(--good); }
+.pairing-local { display: block; overflow-wrap: anywhere; }
+.pairing-progress:not(:empty) { margin: 4px 0 14px; overflow-wrap: anywhere; }
+.pairing-input {
+  width: 100%;
+  min-width: 0;
+  min-height: max(42px, var(--menu-row));
+  border: 1px solid var(--border-l2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-l1);
+  padding: 6px 8px;
+  font: 500 max(16px, var(--ui-heading)) var(--font-mono);
+  text-align: center;
+}
+.pairing-input[aria-invalid="true"] { border-color: var(--danger); }
+.pairing-dialog .setting-feedback { margin-top: 0; }
+.pairing-dialog .agent-actions { flex-wrap: wrap; }
+.pairing-dialog .agent-actions button { height: auto; white-space: normal; padding-block: 6px; }
+.pairing-qr {
+  width: min(184px, 40%);
+  height: auto;
+  flex: none;
+  forced-color-adjust: none;
+}
+.pairing-code {
+  display: block;
+  margin-block: 6px;
+  font-family: var(--font-mono);
+  font-weight: var(--weight-label);
+  font-size: calc(var(--ui-heading) + 3px);
+  user-select: all;
+}
+.pairing-countdown { font-variant-numeric: tabular-nums; }
+.pairing-choices { min-width: 0; margin: 0; padding: 0; border: 0; }
+.pairing-choices legend { padding: 0; margin-block-end: 8px; }
+.pairing-choices label { min-height: max(38px, var(--menu-row)); padding-block: 7px; cursor: pointer; }
+.pairing-choices input { flex: none; width: 16px; height: 16px; margin: 0; }
+.pairing-choices label svg { color: var(--text-secondary); }
+.pairing-choices + .setting-actions { display: flex; margin-block-start: 14px; }
+@container settings-detail (width < 540px) {
+  .pairing-credentials { flex-direction: column; align-items: start; }
+  .pairing-qr { width: min(184px, 100%); }
+  .pairing-code { font-size: var(--ui-heading); }
+}
 .settings-agent-panel .sync-folders {
   align-items: start;
   color: var(--text-primary);

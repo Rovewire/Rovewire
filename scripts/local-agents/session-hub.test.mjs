@@ -723,6 +723,37 @@ test('a subscriber can read successive live frames while the history refresh is 
   }
 });
 
+test('a newly admitted turn wakes an idle watcher before the previous wait expires', async () => {
+  const idle = Promise.withResolvers(), active = Promise.withResolvers();
+  const capabilities = manifest();
+  capabilities.operations['state.wait'] = {enabled:true};
+  let waiting = 0, submitted = false;
+  const {hub,entry} = await rawBinding(async op => {
+    if (op === 'history.page') return {view_id:'view',records:[],cut:'0'};
+    if (op === 'state.read') return sessionState('s',{capabilities});
+    if (op === 'state.wait') return ++waiting === 1 ? idle.promise : active.promise;
+    assert.equal(op,'message.submit');
+    assert.equal(submitted,false);
+    submitted = true;
+    return {receipt:{receipt_id:'submit',state:'accepted',effect:'admitted'}};
+  });
+  await hub.syncSession(entry);
+  const controller = new AbortController();
+  const watching = hub.watch(entry,controller.signal);
+  try {
+    assert.equal(waiting,1);
+    const before = entry.wake.signal;
+    await hub.submitMessage(entry.key,{requestId:'submit',mode:'start',text:'continue'});
+    assert.equal(before.aborted,true);
+    assert.equal(submitted,true);
+  } finally {
+    controller.abort();
+    idle.resolve({});
+    active.resolve({});
+    await watching;
+  }
+});
+
 test('a late live baseline wakes a watcher before its state poll completes', async () => {
   const poll = Promise.withResolvers(), live = Promise.withResolvers(), pull = Promise.withResolvers();
   const calls = [];

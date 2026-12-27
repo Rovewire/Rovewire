@@ -48,6 +48,39 @@ body [hidden]:not([hidden="until-found"]) { display: none !important; }
 .conversation-pane { flex: 1; }
 .timeline-region[inert] { visibility: hidden; pointer-events: none; }
 .chat-stage { container: chat / size; }
+/* Each part keeps its own ellipsis. A long title must not push the device
+   and workspace out of view when another pane opens. */
+.chat-path, .chat-path-title {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 6px;
+}
+.chat-path { flex: 1; }
+.chat-path :is(.chat-device, .chat-workspace) {
+  display: block;
+  flex: none;
+  max-width: 24%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: max(13px, var(--ui-caption));
+  color: var(--text-secondary);
+}
+.chat-path .chat-workspace::before { content: none; }
+.chat-path-divider { flex: none; font-size: var(--ui-small); color: var(--text-muted); }
+.chat-path-title .chat-title { min-width: 0; }
+.chat-topbar .chat-path-title .session-hint { max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
+.chat-host-indicator[data-state='offline'] { color: var(--text-muted); }
+.chat-host-indicator[data-state='offline']::before { background: currentColor; }
+@container (max-width: 375px) {
+  .chat-path, .chat-path-title { gap: 3px; }
+  .chat-path :is(.chat-device, .chat-workspace, .chat-path-divider) { font-size: var(--ui-caption); }
+}
+@container (max-width: 235px) {
+  .chat-topbar-left .chat-agent { display: none; }
+  .chat-path, .chat-path-title { gap: 2px; }
+}
 .settings-page {
   inset-inline: 0;
   z-index: 6;

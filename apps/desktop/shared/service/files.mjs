@@ -39,6 +39,25 @@ export async function checkAttachments(transport, entry, ids) {
   return items;
 }
 
+// Forward only locally delivered files explicitly selected for a remote turn.
+// The other device receives bytes, never a usable local storage reference.
+export async function readDelivery(transport, id) {
+  const meta = await transport.transfer('finish', { upload_id:id });
+  const size = Number(meta.bytes);
+  if (meta.resource_id !== id || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024) fail('附件信息无效');
+  const bytes = Buffer.alloc(size);
+  for (let n = 0; n < size;) {
+    const part = await transport.transfer('read', {resource_id:id,expected_sha256:meta.sha256,
+      offset:String(n),max_bytes:262144});
+    const block = Buffer.from(part.data,'base64');
+    if (!block.length || n + block.length > size || n + block.length !== Number(part.next_offset)) fail('附件进度不一致');
+    block.copy(bytes,n);
+    n += block.length;
+  }
+  if (digest(bytes) !== meta.sha256) fail('文件校验失败');
+  return {name:meta.name,sha256:meta.sha256,data:bytes.toString('base64')};
+}
+
 export async function grantAttachments(transport, entry, ids) {
   const items = await checkAttachments(transport, entry, ids);
   const parts = [];

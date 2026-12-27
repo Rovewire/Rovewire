@@ -24,6 +24,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
+mod lan;
+
 const USAGE: &str = "\
 rovewire-gateway — Rovewire Gateway
 
@@ -281,6 +283,16 @@ fn unix_ms() -> u64 {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The desktop service owns this child. Never resolve a Gateway configuration,
+    // take the instance lock or attach to a host on this entry point.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("lan")) {
+        if env::args_os().len() != 2 {
+            return Err("lan accepts no arguments".into());
+        }
+        return lan::run()
+            .await
+            .map_err(|_| "LAN transport unavailable".into());
+    }
     #[cfg(feature = "node-core")]
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("workspace-plan")) {
         use std::io::Read;

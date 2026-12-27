@@ -63,6 +63,25 @@ function testWorkbench(t, dismissTransient = () => false, width = 390) {
   return { root, doc, workbench, store, sidebar, more, newSession, history, discovery, entries };
 }
 
+test('automatic task discovery follows the space left by a manually resized sidebar', t => {
+  const { root, discovery } = testWorkbench(t, undefined, 1200);
+  const divider = root.querySelector('#sidebar-divider');
+  assert.equal(discovery.at(-1), true);
+  divider.dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
+  assert.equal(discovery.at(-1), false);
+  divider.dispatchEvent({ type: 'keydown', key: 'Enter', preventDefault() {} });
+  assert.equal(discovery.at(-1), true);
+});
+
+test('a narrow window starts polling only when the user opens the summary', t => {
+  const { discovery, workbench } = testWorkbench(t, undefined, 1024);
+  assert.equal(discovery.at(-1), false);
+  workbench.showDetails('activity');
+  assert.equal(discovery.at(-1), true);
+  workbench.closeDiagnostics();
+  assert.equal(discovery.at(-1), false);
+});
+
 test('Back from a maximized tool saves the split view without overwriting the conversation entry', t => {
   const { history, workbench, root, entries } = testWorkbench(t, undefined, 1440);
   workbench.toggleWork();

@@ -132,5 +132,8 @@ export function createGatewayScheduler(dispatch, now = () => performance.now()) 
     return clients.run(undefined, handle);
   }
 
-  return {call, run, close, forClient, runShared, get busy() { return !!(active || waiting); }};
+  function withSignal(signal, handle) {
+    return clients.run(signal, handle);
+  }
+  return {call, run, close, forClient, runShared, withSignal, get busy() { return !!(active || waiting); }};
 }

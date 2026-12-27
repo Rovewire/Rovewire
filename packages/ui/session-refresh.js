@@ -1,3 +1,5 @@
+import { hasRemoteWorkspaceAccess, isRemoteHost } from './state.js';
+
 // A change event only invalidates the active snapshot. One outstanding read
 // plus a trailing frame is enough, even when several events arrive mid-read.
 export function createRefreshQueue(read, schedule = requestAnimationFrame, cancel = cancelAnimationFrame) {
@@ -60,6 +62,7 @@ export function sameScope(previous, next) {
 // An SSE update can revoke a workspace before the next /status request
 // completes. A simple offline transition alone is not a new installation.
 export function retainsAccess(session, status) {
+  if (isRemoteHost(session?.host)) return hasRemoteWorkspaceAccess(session,status,{allowOffline:true});
   const directories = status?.connections?.directories;
   if (Array.isArray(directories) && !directories.some(row => row.id === session.workspaceId && !row.offline)) return false;
   const hosts = status?.agents ?? status?.hosts;

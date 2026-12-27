@@ -7,6 +7,7 @@ import {
 import { environmentLabel, gatewayReady, getHostEntries } from './state.js';
 import { SIDEBAR_GROUPS, getSidebarGrouping, setSidebarGrouping } from './sidebar-model.js';
 import { colorModeControl, createAppearancePage } from './settings-appearance.js';
+import { createPairingPage } from './settings-pairing.js';
 import { createSettingsPage, searchSettings, settingsButton, settingsSelect } from './settings-page.js';
 
 function connectionWarning(store) {
@@ -294,7 +295,7 @@ export function createSettingsView(root, callbacks) {
 
   function mount() {
     pages = [createGeneralPage, createAppearancePage, createShortcutPage, createWorkspacePage,
-      createAgentPage, options => createAgentPage(options, true)]
+      createAgentPage, createPairingPage, options => createAgentPage(options, true)]
       .map(create => create(callbacks));
     const groups = new Map();
     for (const page of pages) {

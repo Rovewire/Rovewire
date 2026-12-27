@@ -2,7 +2,8 @@ import { createQuickSettings } from './settings-view.js';
 import { createSessionLauncher } from './session-launcher.js';
 import {
   SIDEBAR_GROUPS, createSidebarProjection, creationTarget, flattenGroups, getSidebarGrouping,
-  loadSidebarFolds, saveSidebarFolds, sessionRowKey, setSidebarGrouping, sidebarPositionKey,
+  loadSidebarFolds, loadSidebarView, matchesDevice, saveSidebarFolds, sessionRowKey,
+  setSidebarGrouping, sidebarPositionKey, sidebarViewKey,
 } from './sidebar-model.js';
 import { createSidebarList } from './sidebar-list.js';
 import { el, loadStorageJson, noticeButton, reveal, retirePanel, saveStorageJson } from './dom.js';
@@ -30,8 +31,12 @@ import {
   formatRelativeTime,
   gatewayReady,
   getHostEntries,
+  hasRemoteWorkspaceAccess,
   hostLabel,
+  isRemoteHost,
   launchTarget,
+  matchesBoundSession,
+  sessionDevice,
   waitingForAgent,
   workbenchHint,
 } from './state.js';
@@ -43,15 +48,19 @@ export function createSidebarView(rootEl, callbacks) {
   let actionAnchor;
   let hosts;
   let directories;
+  let view = loadSidebarView();
+  let deviceFilter = '';
+  let peerId;
   let listVersion;
   let visibleGroups;
   let searchGroups;
   let pageVersion, searchPageVersion;
   let scrollScope, catalogDepth, pendingScroll;
+  const layoutKeys = [...SIDEBAR_GROUPS.map(({ value }) => value), 'recent'];
   const positions = new Map();
   const saved = loadStorageJson(sidebarPositionKey, {});
   let savedDepth = saved?.depth;
-  for (const { value } of SIDEBAR_GROUPS) {
+  for (const value of layoutKeys) {
     if (Number.isFinite(saved?.[value]) && saved[value] >= 0) positions.set(value, saved[value]);
   }
 
@@ -79,10 +88,10 @@ export function createSidebarView(rootEl, callbacks) {
     const depth = position && catalogDepth > 50 ? Math.min(256, catalogDepth) : undefined;
     if (positions.get(scrollScope) === position && savedDepth === depth) return;
     positions.set(scrollScope, position);
-    if (!SIDEBAR_GROUPS.some(({ value }) => value === scrollScope)) return;
+    if (!layoutKeys.includes(scrollScope)) return;
     savedDepth = depth;
     saveStorageJson(sidebarPositionKey, { depth,
-      ...Object.fromEntries(SIDEBAR_GROUPS.map(({ value }) => [value, positions.get(value)])) });
+      ...Object.fromEntries(layoutKeys.map(value => [value, positions.get(value)])) });
   }
   // Discrete wheel steps and scrollTop changes may each fire scrollend.
   // Flush immediately on scope change and pagehide, once per burst otherwise.
@@ -182,10 +191,13 @@ export function createSidebarView(rootEl, callbacks) {
   const header = el('div', { class: 'sidebar-top' }, brandRow);
   const searchStatus = el('div', { class: 'search-summary', role: 'status' });
   const results = el('div', { class: 'search-results' });
-  const searchList = createSidebarList(results, '搜索结果', row => row.item
-    ? renderSessionRow(row, true)
-    : el('h3', { class: 'search-folder', title: row.group.fullPath || row.group.name },
-      folderIcon(15), el('span', { text: row.group.name })));
+  const searchList = createSidebarList(results, '搜索结果', row => {
+    if (row.item) return renderSessionRow(row, true);
+    const device = groupDevice(row.group);
+    return el('h3', {
+      class: 'search-folder' + (device.offline ? ' is-offline' : ''), title: groupTitle(row.group, device),
+    }, folderIcon(15), el('span', { text: row.group.name }), deviceSuffix(device));
+  });
   const searchMore = el('div', { class: 'sidebar-more-wrap' });
   results.append(searchList.root, searchMore);
   const searchDialog = el('dialog', {
@@ -223,14 +235,15 @@ export function createSidebarView(rootEl, callbacks) {
   function renderResults(reset = false) {
     if (!searchDialog.open) return;
     const store = currentStore;
-    const { groups, counts } = searchProject(store, 'workspace', searchInput.value);
+    const { groups, counts } = searchProject(store, 'workspace', searchInput.value, deviceFilter);
     const query = searchInput.value.trim();
     const summary = !store.sseConnected && store.catalog ? '连接中断，已加载的会话暂时无法打开'
       : store.catalogError ? '目录刷新失败，结果可能不完整'
       : !store.catalog ? '正在加载会话目录…'
       : !counts.all ? query ? '没有匹配的会话' : '暂无会话'
       : (query ? '已加载的会话中匹配 ' : '全部工作区 · 已加载 ') + counts.all + ' 个会话';
-    if (searchStatus.textContent !== summary) searchStatus.textContent = summary;
+    const text = deviceFilter ? deviceLabel(deviceFilter) + ' · ' + summary : summary;
+    if (searchStatus.textContent !== text) searchStatus.textContent = text;
     const rows = groups === searchGroups ? searchList.rows : flattenGroups(groups, new Set());
     searchList.update(rows, listVersion, reset ? 0 : null);
     if (groups !== searchGroups || reset || pageVersion !== searchPageVersion) {
@@ -266,9 +279,33 @@ export function createSidebarView(rootEl, callbacks) {
     },
   }, startAction.icon(17), el('span', { text: startAction.label }));
 
+  function switchView(next) {
+    if (view === next) return;
+    if (actionAnchor) actions.hidePopover();
+    view = next;
+    saveStorageJson(sidebarViewKey, view);
+    render(currentStore);
+    reveal(listScrollEl, 'translateY(3px)', true);
+  }
+
+  const viewButtons = ['workspace', 'recent'].map(value => el('button', {
+    type: 'button', class: 'btn-ghost compact', dataset: { sidebarView: value },
+    text: value === 'recent' ? '最近会话' : '工作区',
+    onclick: () => switchView(value),
+  }));
+  const views = el('div', {
+    class: 'sidebar-views', role: 'group', 'aria-label': '会话视图',
+    onkeydown: event => {
+      if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+      const next = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      viewButtons[next].focus({ preventScroll: true });
+      viewButtons[next].click();
+    },
+  }, ...viewButtons);
   const shortcuts = el('div', { class: 'activity-shortcuts' });
-  const collectionTitle = el('span', { class: 'sidebar-collection-title' });
-  const collection = el('div', { class: 'sidebar-collection' }, collectionTitle, shortcuts);
+  const collection = el('div', { class: 'sidebar-collection' }, views, shortcuts);
 
   header.append(el('div', { class: 'sidebar-commands' }, newButton, searchButton, reloadButton), collection);
 
@@ -337,8 +374,33 @@ export function createSidebarView(rootEl, callbacks) {
 
   const statusLabels = { all: '全部', running: '运行中', awaiting: '待处理' };
 
-  function renderFilter(store, hostEntries, counts, mode) {
-    filterButton.classList.toggle('is-accent', store.statusFilter !== 'all' || Boolean(store.hostFilter));
+  function deviceLabel(value) {
+    if (!value) return '全部设备';
+    return value === 'local' ? '本机' : sessionDevice({ deviceId: peerId }, currentStore.status).name;
+  }
+
+  function chooseDevice(value) {
+    deviceFilter = value;
+    const { hostFilter, status } = currentStore;
+    const clearHost = hostFilter && !matchesDevice({ host: hostFilter }, status, value);
+    callbacks.onFilterChange(clearHost ? { hostFilter: '' } : {});
+  }
+
+  function groupDevice(group) {
+    const source = group.deviceId || group.offline ? group : group.items[0] || group;
+    return sessionDevice(source, currentStore.status);
+  }
+
+  function groupTitle(group, device) {
+    return [group.fullPath || group.name, device.remote && device.name, device.offline && '离线'].filter(Boolean).join(' · ');
+  }
+
+  function deviceSuffix(device) {
+    return device.remote && el('span', { class: 'dir-device', text: '· ' + device.name });
+  }
+
+  function renderFilter(store, hostEntries, counts, peerChanged) {
+    filterButton.classList.toggle('is-accent', store.statusFilter !== 'all' || Boolean(store.hostFilter || deviceFilter));
     filterButton.setAttribute('aria-expanded', String(store.filterPopoverOpen));
     const previous = filterWrap.querySelector('.filter-popover');
     if (!store.filterPopoverOpen) {
@@ -351,7 +413,7 @@ export function createSidebarView(rootEl, callbacks) {
     }
     const options = [
       { host: '', label: '全部 Agent' },
-      ...hostEntries,
+      ...hostEntries.filter(entry => matchesDevice(entry, store.status, deviceFilter)),
     ];
     const section = (label, items) => el('section', { class: 'filter-section', 'aria-label': label },
       el('div', { class: 'popover-label', text: label }), el('div', { class: 'filter-options' }, ...items));
@@ -366,13 +428,21 @@ export function createSidebarView(rootEl, callbacks) {
     },
       section('会话状态', Object.entries(statusLabels).map(([id, name]) => option('filter', id, name,
         id === store.statusFilter, () => callbacks.onFilterChange({ statusFilter: id }), null, counts[id]))),
-      section('分组方式', SIDEBAR_GROUPS.map(({ value, label }) => option('grouping', value, label,
-        mode === value, () => {
+      peerId && section('设备', ['', 'local', 'peer'].map(value => option('device-filter', value, deviceLabel(value),
+        value === deviceFilter, () => chooseDevice(value)))),
+      section('工作区分组', SIDEBAR_GROUPS.map(({ value, label }) => option('grouping', value, label,
+        getSidebarGrouping() === value, () => {
           setSidebarGrouping(value);
+          switchView('workspace');
           if (store.filterPopoverOpen) callbacks.onFilterChange({});
         }))),
-      section('Agent', options.map(({ host, label }) => option('host-filter', host, label, host === store.hostFilter,
-        () => callbacks.onFilterChange({ hostFilter: host }), host && agentIcon(label, 15)))),
+      section('Agent', options.map(({ host, label }) => {
+        const duplicate = peerId && options.some(other => other.host !== host && other.label === label);
+        const device = duplicate && sessionDevice({ host }, store.status);
+        return option('host-filter', host, label, host === store.hostFilter,
+          () => callbacks.onFilterChange({ hostFilter: host }), host && agentIcon(label, 15),
+          device ? device.remote ? device.name : '本机' : null);
+      })),
       el('button', { id: 'refresh-catalog-btn', class: 'popover-option', type: 'button',
         onclick: () => { callbacks.onClosePopovers?.(); callbacks.onRefresh?.(); } }, refreshIcon(16), '刷新会话目录'));
     if (!previous) {
@@ -380,13 +450,22 @@ export function createSidebarView(rootEl, callbacks) {
       filterButton.setAttribute('aria-controls', panel.id);
       return;
     }
-    const focus = [...previous.querySelectorAll('button')].indexOf(document.activeElement);
+    // Devices and Agents can appear or disappear while the menu is open.
+    const focused = previous.contains(document.activeElement) && document.activeElement;
     const scroll = previous.scrollTop;
-    const inner = [...previous.querySelectorAll('.filter-options')].map(list => list.scrollTop);
+    const sectionName = list => list.parentElement.getAttribute('aria-label');
+    const inner = new Map([...previous.querySelectorAll('.filter-options')].map(list => [sectionName(list), list.scrollTop]));
     previous.replaceWith(panel);
     panel.scrollTop = scroll;
-    panel.querySelectorAll('.filter-options').forEach((list, i) => { list.scrollTop = inner[i]; });
-    if (focus >= 0) (panel.querySelectorAll('button')[focus] || filterButton).focus({ preventScroll: true });
+    const lists = panel.querySelectorAll('.filter-options');
+    lists.forEach(list => { list.scrollTop = inner.get(sectionName(list)) || 0; });
+    if (focused) {
+      const key = ['filter', 'deviceFilter', 'grouping', 'hostFilter'].find(name => focused.dataset[name] !== undefined);
+      const replaced = peerChanged && focused.dataset.deviceFilter === 'peer';
+      const next = !replaced && [...panel.querySelectorAll('button')].find(button =>
+        key ? button.dataset[key] === focused.dataset[key] : button.id === focused.id);
+      (next || filterButton).focus({ preventScroll: lists.length === inner.size });
+    }
   }
 
   function positionActions() {
@@ -432,21 +511,25 @@ export function createSidebarView(rootEl, callbacks) {
     trigger.setAttribute('aria-expanded', 'true');
     const active = Boolean(item.boundKey && item.boundKey === store.activeKey);
     const host = hosts.get(item.host);
-    const ready = enabled(item) && (!active || store.bindingReady) && !store.selectingSession;
+    const offline = isOffline(item);
+    const ready = enabled(item, offline) && (offline || !active || store.bindingReady) && !store.selectingSession;
     const directory = directories.get(item.groupKey);
     const { workspaceId } = launchTarget(directory, host);
     const action = (icon, title, run) => actionButton(icon, title, run, !ready);
     const items = [
-      el('div', { class: 'popover-label' }, agentIcon(host?.label, 16), host?.label || item.host),
-      active ? action(conversationIcon(17), '返回当前会话', () => callbacks.onShowCurrent?.())
-        : action(conversationIcon(17), '打开会话', () => callbacks.onSelectSession?.(item)),
-      action(sidePanelIcon(17), '会话详情', () => callbacks.onSelectSession?.(item, 'activity')),
-      action(fileTypeIcon('generic', 17), '文件收发箱', () => callbacks.onSelectSession?.(item, 'files')),
+      el('div', { class: 'popover-label' }, agentIcon(host?.label, 16), host?.label || 'Agent'),
+      active && !offline ? action(conversationIcon(17), '返回当前会话', () => callbacks.onShowCurrent?.())
+        : action(conversationIcon(17), offline ? '查看只读快照' : '打开会话', () => selectItem(item)),
+      action(sidePanelIcon(17), '会话详情', () => selectItem(item, 'activity')),
+      actionButton(fileTypeIcon('generic', 17), '文件收发箱', () => selectItem(item, 'files'), !ready || offline),
     ];
-    if (workspaceId && workspaceId === item.workspaceId && !store.catalogError) {
-      items.push(action(plusIcon(17), '在此目录新建会话', () => callbacks.onCreateSession?.(item.host, workspaceId)));
+    if (!offline && workspaceId && workspaceId === item.workspaceId && !store.catalogError) {
+      items.push(action(plusIcon(17), '在此目录新建会话', () => {
+        if (!isOffline(item) && enabled(item) && canCreate()) callbacks.onCreateSession?.(item.host, workspaceId);
+      }));
     }
-    if (!ready) items.push(el('div', { class: 'action-limit', text: '等待会话连接就绪' }));
+    if (!ready) items.push(el('div', { class: 'action-limit',
+      text: offline ? '设备离线，暂无可查看的快照' : '等待会话连接就绪' }));
     showActions('会话操作', items);
   }
 
@@ -460,7 +543,13 @@ export function createSidebarView(rootEl, callbacks) {
 
   function destination(group) {
     const store = currentStore;
-    return creationTarget(group, directories, hosts, store.sessions.get(store.activeKey)?.host, store.hostFilter);
+    if (groupDevice(group).offline) return null;
+    const target = creationTarget(group, directories, hosts, store.sessions.get(store.activeKey)?.host, store.hostFilter);
+    if (target && isRemoteHost(target.host)) {
+      const grant = directories.get(group.groupKey).grants.get(target.host);
+      if (!hasRemoteWorkspaceAccess(grant, store.status)) return null;
+    }
+    return target;
   }
 
   function canCreate() {
@@ -471,8 +560,7 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   function renderContextActions(store) {
-    const { group } = actionAnchor;
-    if (!group) {
+    if (!actionAnchor.group) {
       showActions('侧栏操作', [
         actionButton(startAction.icon(17), startAction.label, () => newButton.click(), newButton.disabled),
         actionButton(searchIcon(17), '搜索会话', () => {
@@ -485,15 +573,19 @@ export function createSidebarView(rootEl, callbacks) {
       return;
     }
 
-    const trigger = findGroupHead(group.id);
-    if (!trigger) return actions.hidePopover();
+    const current = list.find(actionAnchor.group.id);
+    if (!current) return actions.hidePopover();
+    const { group } = current.row;
+    const trigger = current.node.querySelector('.dir-group-head');
     actionAnchor.trigger = trigger;
     const closed = store.collapsedGroups.has(group.id);
     const target = destination(group);
     const items = [];
     if (target) {
       items.push(actionButton(plusIcon(17), '在此目录新建会话', () => {
-        if (group.host) return callbacks.onCreateSession(target.host, target.workspaceId);
+        const latest = destination(group);
+        if (!canCreate() || !latest) return;
+        if (group.host) return callbacks.onCreateSession(latest.host, latest.workspaceId);
         launchGroupId = group.id;
         callbacks.onNewSession(group.groupKey);
       }, !canCreate() || !gatewayReady(store.status)));
@@ -535,6 +627,7 @@ export function createSidebarView(rootEl, callbacks) {
   });
 
   function renderGroup(group, closed) {
+    const device = groupDevice(group);
     const expandable = hasContents(group);
     const toggle = () => {
       const store = currentStore;
@@ -547,11 +640,11 @@ export function createSidebarView(rootEl, callbacks) {
       const next = head?.closest('.sidebar-entry')?.nextElementSibling;
       if (next) reveal(next, closed ? 'translateY(-4px)' : 'translateY(4px)', true);
     };
-    const awaiting = closed && group.items.some(item => item.awaiting);
-    const running = closed && group.items.some(item => item.running);
+    const awaiting = closed && !device.offline && group.items.some(item => item.awaiting);
+    const running = closed && !device.offline && group.items.some(item => item.running);
     const head = el(expandable ? 'button' : 'div', {
-      class: 'dir-group-head',
-      title: group.fullPath || group.name,
+      class: 'dir-group-head' + (device.offline ? ' is-offline' : ''),
+      title: groupTitle(group, device),
       type: expandable && 'button', 'aria-expanded': expandable && String(!closed),
       oncontextmenu: event => openContextActions(event, group),
       onclick: expandable && toggle,
@@ -567,6 +660,8 @@ export function createSidebarView(rootEl, callbacks) {
       el('span', { class: 'dir-icon' }, group.agent ? agentIcon(group.name, 16) : folderIcon(17),
         expandable && chevronIcon(15, closed ? '' : 'is-open')),
       el('span', { class: 'dir-group-name', text: group.name }),
+      !group.agent && deviceSuffix(device),
+      device.offline && el('span', { class: 'sr-only', text: '离线' }),
       (awaiting || running) && el('span', {
         class: 'status-dot ' + (awaiting ? 'is-warn' : 'is-running'),
         title: awaiting ? '待你处理' : '运行中',
@@ -577,7 +672,7 @@ export function createSidebarView(rootEl, callbacks) {
       type: 'button', class: 'btn-ghost icon-only compact workspace-create',
       disabled: !target || !canCreate(),
       title: target ? '新建会话 · ' + hosts.get(target.host).label : '请先连接 Agent 并授权工作区',
-      'aria-label': '在 ' + group.name + ' 新建会话',
+      'aria-label': '在 ' + (device.remote ? device.name + ' / ' : '') + group.name + ' 新建会话',
       onclick: () => {
         const latest = destination(group);
         if (latest && canCreate()) callbacks.onCreateSession(latest.host, latest.workspaceId);
@@ -586,14 +681,28 @@ export function createSidebarView(rootEl, callbacks) {
     return el('div', { class: 'dir-group' }, head, create);
   }
 
-  function enabled(item) {
+  function isOffline(item) {
+    return Boolean(directories.get(item.groupKey)?.offline || sessionDevice(item, currentStore.status).offline);
+  }
+
+  function enabled(item, offline = isOffline(item)) {
     const store = currentStore;
+    if (offline && !matchesBoundSession(item, store.sessions.get(item.boundKey))) return false;
+    if (isRemoteHost(item.host) && !hasRemoteWorkspaceAccess(item, store.status, { allowOffline: offline })) return false;
+    if (offline) return true;
     const agent = hosts.get(item.host);
     return store.sseConnected && gatewayReady(store.status) && agent?.connected === true &&
       (!item.hostRef || item.hostRef === agent.hostRef);
   }
 
-  function rowStatus(item, active, previous) {
+  function selectItem(item, tab) {
+    const offline = isOffline(item);
+    if (!enabled(item, offline) || (offline && tab === 'files')) return;
+    callbacks.onSelectSession?.(offline ? { ...item, offline: true } : item, tab);
+  }
+
+  function rowStatus(item, active, offline) {
+    if (offline) return el('span', { class: 'session-readonly-tag', text: '离线' });
     if (item.awaiting) {
       return el('span', { class: 'session-trailing is-awaiting', title: '等待你处理' },
         el('span', { class: 'status-dot is-warn' }), el('span', { class: 'sr-only', text: '待处理' }),
@@ -615,6 +724,10 @@ export function createSidebarView(rootEl, callbacks) {
       return el('span', { class: 'session-trailing ' + (failed ? 'is-failed' : 'is-completed'), title },
         failed ? alertIcon(15) : checkIcon(15), el('span', { class: 'sr-only', text: title }));
     }
+    return null;
+  }
+
+  function rowTime(item, previous) {
     const time = formatRelativeTime(item.lastActivity);
     if (time && previous?.className === 'session-time') {
       if (previous.textContent !== time) previous.textContent = time;
@@ -635,34 +748,44 @@ export function createSidebarView(rootEl, callbacks) {
   function renderSessionRow(initial, search = false) {
     const { host } = initial.item;
     const depth = initial.depth;
+    const recent = initial.workspace !== undefined;
     const label = hostLabel(host, currentStore.status);
     const title = el('span', { class: 'session-row-title' });
     const main = el('span', { class: 'session-row-main' });
-    let item, trailing, more;
+    const location = recent && el('span', { class: 'session-location' });
+    const signals = recent && el('span', { class: 'session-signals' });
+    let item, trailing, time, more, draft;
     const row = el(
       'button',
       {
         class: 'session-row', type: 'button', 'data-host': host,
         onclick: () => {
           if (search) toggleSearch(false);
-          callbacks.onSelectSession?.(item);
+          selectItem(item);
         },
       },
       !search && depth > 0 ? el('span', { class: 'sr-only', text: label })
-        : el('span', { class: 'session-agent-slot' }, agentIcon(label, 16, { announce: !search })),
-      main, search && el('span', { class: 'search-host', text: label, title: label })
+        : el('span', { class: 'session-agent-slot' }, agentIcon(label, recent ? 30 : 16, { announce: !search, avatar: true })),
+      main, location, signals, search && el('span', { class: 'search-host', text: label, title: label })
     );
 
     // Keep the Agent mark and event listeners. Every action reads the latest
     // binding, including when a catalog response replaces a native handle.
     function update(entry) {
       const next = entry.item;
-      if (!next || entry.depth !== depth || next.host !== host || hostLabel(host, currentStore.status) !== label) return false;
+      if (!next || entry.depth !== depth || next.host !== host || (entry.workspace !== undefined) !== recent ||
+          hostLabel(host, currentStore.status) !== label) return false;
       if (more && actionAnchor?.trigger === more && actionAnchor.key !== entry.key) return false;
       if (item && !row.isConnected && row.lastElementChild?.className === 'rw-ripple') return false;
       const active = activeRow(next);
+      const device = sessionDevice(next, currentStore.status);
+      const offline = device.offline || Boolean(directories.get(next.groupKey)?.offline);
+      const disabled = !enabled(next, offline);
       const name = [next.displayTitle, next.displayHint].filter(Boolean).join(' ');
-      const tooltip = [label + ' · ' + name + (next.isReadOnly ? '（外部只读）' : ''), forkOriginLabel(next)]
+      const path = recent && (device.remote ? device.name : '本机') + ' / ' + entry.workspace;
+      if (recent && location.textContent !== path) location.textContent = path;
+      const note = offline ? (disabled ? '（离线，暂无快照）' : '（离线，只读快照）') : next.isReadOnly ? '（外部只读）' : '';
+      const tooltip = [label + ' · ' + name + note, path, forkOriginLabel(next)]
         .filter(Boolean).join(' · ');
       if (row.getAttribute('title') !== tooltip) row.setAttribute('title', tooltip);
       if (row.classList.contains('is-active') !== active) {
@@ -671,23 +794,33 @@ export function createSidebarView(rootEl, callbacks) {
         else row.removeAttribute('aria-current');
       }
       if (item?.isReadOnly !== next.isReadOnly) row.classList.toggle('is-readonly', next.isReadOnly);
+      row.classList.toggle('is-offline', offline);
       if (item?.mode !== next.mode) row.setAttribute('data-mode', next.mode);
-      const disabled = !enabled(next);
       if (row.disabled !== disabled) row.disabled = disabled;
       if (item?.displayTitle !== next.displayTitle) title.textContent = next.displayTitle;
       if (!item || item.displayHint !== next.displayHint || item.hasDraft !== next.hasDraft) {
         main.replaceChildren(title);
         if (next.displayHint) main.append(el('span', { class: 'session-hint', text: next.displayHint }));
-        if (next.hasDraft) main.append(el('span', {
-          class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
-        }, draftIcon(13)));
+        draft?.remove();
+        if (next.hasDraft) {
+          draft = el('span', {
+            class: 'session-draft', role: 'img', title: '有未发送草稿', 'aria-label': '有未发送草稿',
+          }, draftIcon(13));
+          (signals || main).append(draft);
+        }
       }
       if (more && more.getAttribute('aria-label') !== name + ' · 会话操作') more.setAttribute('aria-label', name + ' · 会话操作');
-      const status = rowStatus(next, active, trailing);
+      const status = rowStatus(next, active, offline);
       if (status !== trailing) {
-        if (trailing) trailing.remove();
-        if (status) row.append(status);
+        trailing?.remove();
+        if (status) (signals || row).append(status);
         trailing = status;
+      }
+      const nextTime = recent || !status ? rowTime(next, time) : null;
+      if (nextTime !== time) {
+        if (time) time.remove();
+        if (nextTime) row.append(nextTime);
+        time = nextTime;
       }
       item = next;
       return true;
@@ -723,6 +856,11 @@ export function createSidebarView(rootEl, callbacks) {
   const quick = createQuickSettings(callbacks);
   rootEl.append(header, listScrollEl, quick.footer);
 
+  function availableHost(host, info) {
+    const row = { host, deviceId: info?.deviceId, offline: info?.offline };
+    return matchesDevice(row, currentStore.status, deviceFilter) && !sessionDevice(row, currentStore.status).offline;
+  }
+
   function renderLoadMore(target, store, hostFilter) {
     const focused = target.contains(document.activeElement) && document.activeElement.dataset.pageHost;
     const buttons = [];
@@ -732,7 +870,7 @@ export function createSidebarView(rootEl, callbacks) {
         text: '重新加载目录', disabled: Boolean(blocked), onclick: callbacks.onRefresh }));
     }
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
-      if (hostFilter && hostFilter !== host) continue;
+      if ((hostFilter && hostFilter !== host) || !availableHost(host, info)) continue;
       const state = store.catalogPages?.get(host);
       const refresh = info?.state === 'error';
       if (!refresh && (!info?.hasMore || !info.next)) continue;
@@ -741,15 +879,17 @@ export function createSidebarView(rootEl, callbacks) {
       const text = refresh ? '重试加载 ' + label + ' 会话'
         : state === 'error' ? '加载失败，重试 ' + label
         : state === 'loading' ? '正在加载 ' + label + ' 会话…' : '加载更多 ' + label + ' 会话';
+      const device = peerId && sessionDevice({ host, deviceId: info?.deviceId }, store.status);
+      const source = device && (device.remote ? '远端 · ' + device.name : '本机');
       buttons.push(el('button', {
-        class: 'btn-ghost sidebar-more-btn', type: 'button', text, dataset: { pageHost: host },
-        'aria-disabled': String(disabled),
+        class: 'btn-ghost sidebar-more-btn', type: 'button', dataset: { pageHost: host },
+        'aria-label': source && text + ' · ' + source, 'aria-disabled': String(disabled),
         onclick: () => {
           if (disabled) return;
           if (refresh) callbacks.onRefresh?.();
           else callbacks.onLoadMore?.(host, info.next);
         },
-      }));
+      }, text, source && el('span', { class: 'sidebar-page-device', text: source, title: source })));
     }
     target.replaceChildren(...buttons);
     if (focused) {
@@ -758,8 +898,10 @@ export function createSidebarView(rootEl, callbacks) {
     }
   }
 
-  function renderActivity(store, counts, mode) {
-    collectionTitle.textContent = mode === 'agent-workspace' ? 'Agent' : '工作区';
+  function renderActivity(store, counts) {
+    for (const button of viewButtons) {
+      button.setAttribute('aria-pressed', String(view === button.dataset.sidebarView));
+    }
     if (store.statusFilter !== 'all') {
       const label = statusLabels[store.statusFilter];
       shortcuts.replaceChildren(el('button', {
@@ -770,13 +912,21 @@ export function createSidebarView(rootEl, callbacks) {
     }
     shortcuts.replaceChildren(...['awaiting', 'running'].filter(id => counts[id]).map(id =>
       el('button', { type: 'button', class: 'btn-ghost compact',
+        title: statusLabels[id] + ' ' + counts[id], 'aria-label': statusLabels[id] + ' ' + counts[id],
         onclick: () => callbacks.onFilterChange({ statusFilter: id }) },
       el('span', { class: 'status-dot ' + (id === 'awaiting' ? 'is-warn' : 'is-running') }),
-      statusLabels[id] + ' ' + counts[id])));
+      el('span', { class: 'activity-label', text: statusLabels[id] }), ' ' + counts[id])));
   }
 
   function renderNotices(store, groups) {
     const items = [];
+    if (deviceFilter) {
+      const label = deviceLabel(deviceFilter);
+      items.push(el('button', {
+        class: 'active-host-filter', type: 'button', 'aria-label': '清除 ' + label + ' 设备筛选',
+        onclick: () => chooseDevice(''),
+      }, el('span', { text: label }), closeIcon(14)));
+    }
     if (store.hostFilter) {
       const label = hostLabel(store.hostFilter, store.status);
       items.push(el('button', {
@@ -794,12 +944,14 @@ export function createSidebarView(rootEl, callbacks) {
     const offline = new Set();
     const failed = [];
     for (const [host, info] of Object.entries(store.catalog?.hosts || {})) {
+      if (!availableHost(host, info)) continue;
       if (info?.state === 'offline') offline.add(hostLabel(host, store.status));
       if (info?.state === 'error') failed.push(hostLabel(host, store.status));
     }
     if (store.sseConnected && (!store.status?.gateway?.state || gatewayReady(store.status))) {
       const agents = store.status?.agents ?? store.status?.hosts;
       for (const [host, agent] of Object.entries(agents || {})) {
+        if (!availableHost(host, agent)) continue;
         if (agent?.connected === false && store.catalog?.hosts?.[host]?.state !== 'error') {
           offline.add(hostLabel(host, store.status));
         }
@@ -869,17 +1021,24 @@ export function createSidebarView(rootEl, callbacks) {
   function render(store) {
     if (!currentStore) for (const key of loadSidebarFolds()) store.collapsedGroups.add(key);
     currentStore = store;
-    const mode = getSidebarGrouping();
+    const mode = view === 'recent' ? view : getSidebarGrouping();
+    const peer = store.status?.lan?.peer?.role === 'controller' ? store.status.lan.peer : null;
+    const peerChanged = peerId !== peer?.id;
+    if (peerChanged) {
+      if (peerId && isRemoteHost(store.hostFilter)) store.hostFilter = '';
+      deviceFilter = '';
+      peerId = peer?.id;
+    }
     const hostEntries = getHostEntries(store.status, store.catalog);
     hosts = new Map(hostEntries.map(host => [host.host, host]));
-    const projection = project(store, mode);
+    const projection = project(store, mode, null, deviceFilter, hostEntries);
     const { groups, counts } = projection;
     directories = projection.directories;
     const pages = JSON.stringify([store.sseConnected, gatewayReady(store.status), store.catalogRefreshing, store.catalogError,
       Object.entries(store.catalog?.hosts || {}).map(([host, info]) =>
         [host, info?.state, info?.hasMore, info?.next, store.catalogPages?.get(host)])]);
-    const scope = store.catalog && groups.length && (store.hostFilter || store.statusFilter !== 'all'
-      ? JSON.stringify([mode, store.hostFilter, store.statusFilter]) : mode);
+    const scope = store.catalog && groups.length && (store.hostFilter || deviceFilter || store.statusFilter !== 'all'
+      ? JSON.stringify([mode, store.hostFilter, store.statusFilter, deviceFilter]) : mode);
     if (scope !== scrollScope) {
       saveScroll();
       pendingScroll = null;
@@ -897,13 +1056,13 @@ export function createSidebarView(rootEl, callbacks) {
       outcome?.kind === 'turn' && outcome.status, hostEntries.map(host => [host.host, host.connected, host.hostRef, host.label]),
     ]);
     const controls = JSON.stringify([
-      counts, mode, store.filterPopoverOpen, store.statusFilter, store.hostFilter,
-      hostEntries.map(host => [host.host, host.label]),
+      counts, mode, store.filterPopoverOpen, store.statusFilter, store.hostFilter, deviceFilter, peerId, peer?.name,
+      hostEntries.map(host => [host.host, host.label, matchesDevice(host, store.status, 'local')]),
     ]);
     if (controlsVersion !== controls) {
       controlsVersion = controls;
-      renderFilter(store, hostEntries, counts, mode);
-      renderActivity(store, counts, mode);
+      renderFilter(store, hostEntries, counts, peerChanged);
+      renderActivity(store, counts);
     }
     if (groups !== visibleGroups || previousNotice !== store.notice || previousNarrowView !== store.narrowView ||
         pages !== pageVersion || version !== listVersion) {
@@ -915,14 +1074,14 @@ export function createSidebarView(rootEl, callbacks) {
       pageVersion = pages;
       renderLoadMore(pagination, store, store.hostFilter);
     }
-    const rows = groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups);
+    const rows = projection.rows ?? (groups === visibleGroups ? list.rows : flattenGroups(groups, store.collapsedGroups));
     const changed = rows !== list.rows || listVersion !== version;
     visibleGroups = groups;
     listVersion = version;
-    list.update(rows, version, restore);
+    list.update(rows, version, restore, view);
     if (restore > 0) {
       const more = Object.entries(store.catalog.hosts ?? {}).some(([host, info]) =>
-        (!store.hostFilter || store.hostFilter === host) && info?.hasMore && info.next);
+        (!store.hostFilter || store.hostFilter === host) && availableHost(host, info) && info?.hasMore && info.next);
       pendingScroll = more && list.position + 0.05 < restore ? { position: restore, top: listScrollEl.scrollTop, count } : null;
     }
     const minute = Math.floor(Date.now() / 60000);
@@ -960,7 +1119,9 @@ export function createSidebarView(rootEl, callbacks) {
   }
 
   window.addEventListener('rw-sidebar-grouping', () => {
-    if (currentStore) render(currentStore);
+    if (!currentStore) return;
+    if (view === 'recent') switchView('workspace');
+    else render(currentStore);
   });
   return { render, toggleSearch, goBack };
 }

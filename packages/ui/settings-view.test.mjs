@@ -194,6 +194,76 @@ test('settings filter real capabilities, refresh search and route each desktop a
   assert.equal(find('[data-page="workspaces"]').hidden, true);
 });
 
+test('LAN pairing belongs to the full workbench settings and follows the service capability', t => {
+  const { store, callbacks, view, find, search, actions } = settings(t);
+  const link = find('[data-page="pairing"]');
+  const group = link.closest('.settings-nav-group');
+  assert.equal(group.querySelector('h2').textContent, '工作台');
+  assert.equal(link.hidden, true);
+  search('局域网');
+  assert.equal(find('.settings-result'), null);
+  store.status.lan = { local: { id: 'desktop', name: '本机', platform: 'win32' } };
+  view.render(store);
+  assert.equal(link.hidden, true);
+  callbacks.onPairing = input => actions.push(input);
+  view.render(store);
+  assert.equal(link.hidden, false);
+  assert.equal(find('.settings-result').textContent, '配对与连接');
+  find('.settings-result').click();
+  assert.equal(view.page, 'pairing');
+  assert.deepEqual(actions, [['page', 'pairing']]);
+  const quick = createQuickSettings(callbacks);
+  assert.doesNotMatch(quick.panel.textContent, /配对/);
+  delete store.status.lan;
+  view.render(store);
+  assert.equal(view.page, null);
+  assert.equal(link.hidden, true);
+  assert.equal(find('.settings-result'), null);
+});
+
+test('leaving pairing drops temporary credentials across compact back, settings exit and lost capability', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000000 });
+  const { store, view, callbacks, find, search, shell } = settings(t);
+  const local = { id: 'host', name: '本机', platform: 'linux' };
+  const invite = { code: 'aB12eF34Gh56iJ78', qr: ['10', '01'], expiresAt: Date.now() + 180000 };
+  const calls = [];
+  callbacks.onPairing = async ({ action }) => {
+    calls.push(action);
+    return { local, invite };
+  };
+  store.status.lan = { local };
+  view.render(store);
+  search('二维码');
+  find('.settings-result').click();
+  assert.equal(view.page, 'pairing');
+  const display = find('#setting-pairing-invite button');
+  for (const leave of [
+    () => view.back(),
+    () => { shell.dataset.layout = 'wide'; view.navigate('general'); },
+    () => { store.settingsOpen = false; view.render(store); },
+    () => { delete store.status.lan; view.render(store); },
+  ]) {
+    store.settingsOpen = true;
+    view.render(store);
+    view.navigate('pairing');
+    assert.equal(find('.pairing-code'), null);
+    display.click();
+    await Promise.resolve();
+    assert.ok(find('.pairing-credentials'));
+    search(invite.code);
+    assert.equal(find('.settings-result'), null);
+    search('');
+    store.status = { ...store.status, lan: { local } };
+    view.render(store);
+    assert.ok(find('.pairing-credentials'));
+    leave();
+    assert.equal(find('.pairing-code'), null);
+    assert.equal(find('.pairing-qr'), null);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls.splice(0), ['invite', 'cancel']);
+  }
+});
+
 test('appearance controls apply values, save a snapshot, reset and restore both palettes', t => {
   const { view, find, root } = settings(t, 'wide');
   view.navigate('appearance');
