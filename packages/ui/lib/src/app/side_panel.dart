@@ -11,9 +11,13 @@ class SidePanel extends StatefulWidget {
     required this.child,
     this.enter = false,
     this.compact = false,
+    this.onHidden,
+    this.vertical = false,
   });
 
   final bool shown, enter, compact;
+  final bool vertical;
+  final VoidCallback? onHidden;
   final Widget child;
 
   @override
@@ -41,6 +45,7 @@ class _SidePanelState extends State<SidePanel>
     super.didUpdateWidget(old);
     if (widget.compact != old.compact) {
       _position.value = _target;
+      _notifyHidden();
     } else if (widget.shown != old.shown) {
       _move();
     }
@@ -49,17 +54,34 @@ class _SidePanelState extends State<SidePanel>
   bool get _reduced =>
       context.rw.reducedMotion || MediaQuery.disableAnimationsOf(context);
 
+  void _notifyHidden() {
+    if (widget.shown || widget.onHidden == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !widget.shown && _position.value == 0) {
+        widget.onHidden?.call();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   void _move() {
     final distance = (_target - _position.value).abs();
     if (_reduced || distance == 0) {
       _position.value = _target;
+      _notifyHidden();
       return;
     }
-    _position.animateTo(
-      _target,
-      curve: RwTokens.panelCurve,
-      duration: context.rw.panel * math.sqrt(distance),
-    );
+    final t = context.rw;
+    _position
+        .animateTo(
+          _target,
+          curve: widget.shown ? RwTokens.quickCurve : Curves.easeOutCubic,
+          duration:
+              (widget.shown ? t.panel : t.panelExit) * math.sqrt(distance),
+        )
+        .then<void>((_) {
+          if (mounted) _notifyHidden();
+        });
   }
 
   @override
@@ -70,6 +92,7 @@ class _SidePanelState extends State<SidePanel>
 
   @override
   Widget build(BuildContext context) => ClipRect(
+    clipBehavior: widget.vertical ? Clip.none : Clip.hardEdge,
     child: AnimatedBuilder(
       animation: _position,
       child: IgnorePointer(
@@ -86,15 +109,15 @@ class _SidePanelState extends State<SidePanel>
         ),
       ),
       builder: (_, child) {
-        final left = 1 - _position.value;
+        final remaining = 1 - _position.value;
         return Offstage(
           offstage: !widget.shown && _position.value == 0,
-          child: widget.enter
-              ? Transform.translate(offset: Offset(16 * left, 0), child: child)
-              : FractionalTranslation(
-                  translation: Offset(-left, 0),
-                  child: child,
-                ),
+          child: Transform.translate(
+            offset: widget.vertical
+                ? Offset(0, -7 * remaining)
+                : Offset((widget.enter ? 12 : -12) * remaining, 0),
+            child: Opacity(opacity: _position.value, child: child),
+          ),
         );
       },
     ),

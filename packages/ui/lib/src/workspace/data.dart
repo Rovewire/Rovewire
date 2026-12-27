@@ -1,5 +1,5 @@
 import '../core/channel.dart' show ClientFailure;
-import '../core/identity.dart' show SessionTarget;
+import '../core/identity.dart' show SessionSnapshot, SessionTarget;
 import '../core/json.dart';
 import '../timeline/markdown.dart' show FileReference;
 import 'files.dart' show validFilePath, fileSize;
@@ -76,6 +76,16 @@ class ContextGroup {
 /// Immutable affordances for a *currently subscribed* snapshot. No paths in
 /// messages, file candidates, or attachment permissions can grant browsing.
 class WorkspaceData {
+  // A quick test for the optional rail. Do not scan transcript rows, collect
+  // file references or build the full workspace model for an empty summary.
+  static bool suggestsSummary(SessionSnapshot session, Json? tasks) {
+    final plan = object(session.value['plan']);
+    if (_visible(plan) && _plan(plan['items']).isNotEmpty) return true;
+    if (tasks?['key'] != session.key) return false;
+    return session.supports('agent.list') && _tasks(tasks, true).isNotEmpty ||
+        session.supports('job.list') && _tasks(tasks, false).isNotEmpty;
+  }
+
   WorkspaceData._(
     this.scope,
     this.label,

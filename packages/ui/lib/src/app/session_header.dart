@@ -68,6 +68,9 @@ class SessionHeader extends StatelessWidget {
     required this.onBack,
     this.backFocus,
     required this.panelOpen,
+    required this.summaryDocked,
+    required this.summaryOpen,
+    required this.summaryFocus,
     required this.status,
     required this.onTasks,
     required this.onFiles,
@@ -80,6 +83,8 @@ class SessionHeader extends StatelessWidget {
   });
   final String title, agent, host, directory, status;
   final bool compact, panelOpen;
+  final bool summaryDocked, summaryOpen;
+  final FocusNode summaryFocus;
   final SessionSnapshot session;
   final VoidCallback? onBack;
   final FocusNode? backFocus;
@@ -200,8 +205,8 @@ class SessionHeader extends StatelessWidget {
           trailing -
           beforeActions -
           extent -
-          (tiny ? 0 : gap + 32) -
-          (panelOpen || short ? 0 : gap + 32);
+          (tiny || summaryDocked ? 0 : gap + 32) -
+          (panelOpen || summaryDocked || short ? 0 : gap + 32);
       final dense = leftWidth <= 375;
       final badge = leftWidth > 235;
       final space = leftWidth <= 235
@@ -354,7 +359,12 @@ class SessionHeader extends StatelessWidget {
                       icon: LucideIcons.activity,
                     ),
                     choice('打开设置', onSettings, icon: LucideIcons.settings2),
-                    if (tiny) choice('摘要', onTasks, icon: LucideIcons.list),
+                    if (tiny)
+                      choice(
+                        summaryOpen ? '关闭摘要' : '摘要',
+                        onTasks,
+                        icon: LucideIcons.list,
+                      ),
                     if (short)
                       choice('工作面板', onFiles, icon: LucideIcons.panelRight),
                   ],
@@ -368,31 +378,16 @@ class SessionHeader extends StatelessWidget {
                   ),
                 ),
               ),
-              if (!tiny) ...[
+              if (!tiny && !summaryDocked) ...[
                 SizedBox(width: gap),
-                Tooltip(
-                  message: '摘要',
-                  excludeFromSemantics: true,
-                  child: Semantics(
-                    label: '摘要',
-                    child: RwAction(
-                      onPressed: onTasks,
-                      foreground: t.secondary,
-                      ripple: false,
-                      child: SizedBox.square(
-                        dimension: 32,
-                        child: Center(
-                          child: CustomPaint(
-                            size: const Size.square(19),
-                            painter: _SummaryMark(t.secondary),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                _SummaryButton(
+                  selected: summaryOpen,
+                  onTap: onTasks,
+                  focusNode: summaryFocus,
+                  group: summaryFocus,
                 ),
               ],
-              if (!panelOpen && !short) ...[
+              if (!panelOpen && !summaryDocked && !short) ...[
                 SizedBox(width: gap),
                 RwIconButton(
                   icon: LucideIcons.panelRight,

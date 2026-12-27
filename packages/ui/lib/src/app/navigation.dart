@@ -141,7 +141,25 @@ extension _Navigation on _WorkbenchState {
     // Reopening the active row on a phone does not create a new binding.
     if (_list) _modify(() => _list = false);
     _visit(_Visit(target: s.activeTarget));
-    if (after == 'activity' || after == 'files') _inspect(after!);
+    if (after == 'activity') {
+      final selection = s.selection;
+      // The title bar and summary share the incoming conversation's scope.
+      // A menu selection can finish before its pane has mounted.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _action == n &&
+            s.online &&
+            s.selection == selection &&
+            _page == null &&
+            _diagnostics == null &&
+            !(_narrow && _list)) {
+          _pane.currentState?.showSummary();
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    } else if (after == 'files') {
+      _inspect('files');
+    }
   }
 
   Future<void> _create(String host, String workspace) async {
@@ -396,9 +414,13 @@ extension _Navigation on _WorkbenchState {
     if (commands.forward != null)
       result[const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true)] =
           commands.forward!;
-    if (_diagnostics != null)
+    if (_diagnostics != null) {
       result[const SingleActivator(LogicalKeyboardKey.escape)] =
           _hideDiagnostics;
+    } else if (_page == null && !(_narrow && _list)) {
+      result[const SingleActivator(LogicalKeyboardKey.escape)] = () =>
+          _pane.currentState?.dismissSummary();
+    }
     return result;
   }
 }

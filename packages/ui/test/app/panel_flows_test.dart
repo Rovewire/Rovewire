@@ -5,7 +5,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
-import 'package:rovewire_ui/src/app/session_pane.dart' show SessionHeader;
+import 'package:rovewire_ui/src/app/session_pane.dart'
+    show SessionHeader, SessionSummary;
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/composer/composer.dart';
 import 'package:rovewire_ui/src/settings/settings.dart';
@@ -16,6 +17,7 @@ import '../support/hub.dart';
 import '../workspace/fixture.dart' show diff, respond, summary;
 
 const _a = 'binding-a', _b = 'binding-b';
+final _rail = find.byType(SessionSummary);
 final _drawer = find.byType(DiagnosticsDrawer);
 final _timeline = find.byType(ConversationTimeline);
 final _input = find.descendant(
@@ -434,8 +436,8 @@ void main() {
       };
       await f.start();
       await f.tap(f.row(_a));
-      await f.tap(find.byTooltip('摘要'));
-      expect(_inside(_drawer, 'plan-a'), findsOneWidget);
+      expect(t.widget<SessionSummary>(_rail).docked, isTrue);
+      expect(_inside(_rail, 'plan-a'), findsOneWidget);
       expect(
         f.hub.requests.any((r) => r.key == _a && r.body['action'] == 'summary'),
         isTrue,
@@ -443,12 +445,12 @@ void main() {
       await f.escape();
       await f.menu(_b, '会话详情');
       f.selected(_b);
-      expect(_inside(_drawer, '摘要'), findsOneWidget);
+      expect(_inside(_rail, '摘要'), findsOneWidget);
       delayed.complete(_tasks(first));
       changes.complete(_changes('a'));
       await t.pumpAndSettle();
       for (final label in ['来源', '输出内容', '最近文件变更', '任务计划', '子代理', '后台任务']) {
-        expect(_inside(_drawer, label), findsOneWidget, reason: label);
+        expect(_inside(_rail, label), findsOneWidget, reason: label);
       }
       for (final label in [
         'plan-b',
@@ -459,11 +461,11 @@ void main() {
         'plot-b.png',
         'change-b.ts',
       ]) {
-        expect(_inside(_drawer, label), findsOneWidget, reason: label);
-        expect(_inside(_drawer, label.replaceFirst('-b', '-a')), findsNothing);
+        expect(_inside(_rail, label), findsOneWidget, reason: label);
+        expect(_inside(_rail, label.replaceFirst('-b', '-a')), findsNothing);
       }
-      expect(_inside(_drawer, 'hidden.log'), findsNothing);
-      expect(_inside(_drawer, '收发箱'), findsNothing);
+      expect(_inside(_rail, 'hidden.log'), findsNothing);
+      expect(_inside(_rail, '收发箱'), findsNothing);
       for (final op in ['agent.list', 'job.list']) {
         final reads = f.hub.requests.where((r) => r.body['op'] == op);
         expect(reads.map((r) => r.body['target']), [
@@ -471,10 +473,10 @@ void main() {
           {'binding_id': _b, 'session_id': 'session-b'},
         ]);
       }
-      final change = _inside(_drawer, 'change-b.ts');
+      final change = _inside(_rail, 'change-b.ts');
       await t.ensureVisible(change);
       await f.tap(change);
-      expect(_drawer, findsNothing);
+      expect(_rail, findsNothing);
       expect(_inside(_timeline, 'change-b.ts'), findsOneWidget);
       expect(_inside(_timeline, '+const start = anchor ?? 0;'), findsOneWidget);
       final diffRead = f.hub.requests.singleWhere(
@@ -497,17 +499,21 @@ void main() {
         expect(f.timeline.timelineController!.following, isTrue);
         if (width == 340) {
           await f.more('摘要');
-        } else {
+        } else if (width < 1008) {
           await f.tap(find.byTooltip('摘要'));
         }
-        expect(_inside(_drawer, '摘要'), findsOneWidget);
+        expect(t.widget<SessionSummary>(_rail).docked, width == 1200);
+        expect(
+          _inside(_rail, '摘要'),
+          width == 1200 ? findsOneWidget : findsNothing,
+        );
         expect(find.byType(WorkspacePanel), findsNothing);
-        expect(_inside(_drawer, 'plan-a'), findsOneWidget);
-        expect(_inside(_drawer, 'job-a'), findsOneWidget);
-        final source = _inside(_drawer, 'ref-a.dart');
+        expect(_inside(_rail, 'plan-a'), findsOneWidget);
+        expect(_inside(_rail, 'job-a'), findsOneWidget);
+        final source = _inside(_rail, 'ref-a.dart');
         await t.ensureVisible(source);
         await f.tap(source);
-        expect(_drawer, findsNothing);
+        expect(_rail, findsNothing);
         expect(f.timeline.timelineController!.following, isFalse);
         final text = _inside(
           _timeline,
@@ -581,10 +587,16 @@ void main() {
           );
           await f.key(LogicalKeyboardKey.enter);
         }
-        expect(_inside(_drawer, title), findsOneWidget);
+        final surface = title == '摘要' ? _rail : _drawer;
+        expect(surface, findsOneWidget);
+        if (width == 340) {
+          expect(t.widget<SessionSummary>(_rail).docked, isFalse);
+        } else {
+          expect(_inside(surface, title), findsOneWidget);
+        }
         expect(trigger.hasFocus, isFalse);
         await f.escape();
-        expect(_drawer, findsNothing);
+        expect(surface, findsNothing);
         expect(FocusManager.instance.primaryFocus, same(trigger));
         await f.finish();
       },
@@ -615,10 +627,10 @@ void main() {
       f.intercept = null;
       await f.menu(_b, '会话详情');
       f.selected(_b);
-      expect(_inside(_drawer, '当前会话'), findsOneWidget);
-      expect(_inside(_drawer, '示例项目'), findsOneWidget);
+      expect(_inside(_rail, '当前会话'), findsOneWidget);
+      expect(_inside(_rail, '示例项目'), findsOneWidget);
       for (final label in ['任务计划', '子代理', '后台任务', '来源', '输出内容', '最近文件变更']) {
-        expect(_inside(_drawer, label), findsNothing);
+        expect(_inside(_rail, label), findsNothing);
       }
       await f.tap(find.byTooltip('关闭摘要'));
       expect(f.editor.controller.text, isEmpty);
@@ -641,8 +653,9 @@ void main() {
         await f.start();
         await f.tap(f.row(_a));
         await f.menu(_a, option);
-        expect(_inside(_drawer, 'ref-a.dart'), findsOneWidget);
-        expect(_inside(_drawer, 'change-a.ts'), findsOneWidget);
+        final surface = option == '文件收发箱' ? _drawer : _rail;
+        expect(_inside(surface, 'ref-a.dart'), findsOneWidget);
+        expect(_inside(surface, 'change-a.ts'), findsOneWidget);
         final revoked = {
           ...f.hub.status,
           'connections': {'directories': <Json>[]},
@@ -654,10 +667,10 @@ void main() {
           _ => null,
         };
         if (option == '文件收发箱') {
-          await f.tap(_inside(_drawer, '添加文件'));
+          await f.tap(_inside(surface, '添加文件'));
           expect(f.runtime.files.uploading, isTrue);
         } else {
-          expect(_inside(_drawer, 'job-a'), findsOneWidget);
+          expect(_inside(surface, 'job-a'), findsOneWidget);
         }
         final before = f.hub.requests.length;
         f.hub.emit('status.changed', revoked);

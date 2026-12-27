@@ -233,28 +233,35 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                   child: Stack(
                                     fit: StackFit.expand,
                                     children: [
-                                      if (!startList)
+                                      if (!startList || s.current != null)
                                         Positioned.fill(
-                                          left: visible ? width : 0,
-                                          child: PopScope(
-                                            canPop:
-                                                !_narrow ||
-                                                _page != null ||
-                                                _diagnostics != null,
-                                            onPopInvokedWithResult:
-                                                (didPop, _) {
-                                                  if (!didPop &&
-                                                      _page == null &&
-                                                      _diagnostics == null)
-                                                    _backToList();
-                                                },
-                                            child: ListenableBuilder(
-                                              listenable: Listenable.merge([
-                                                runtime.catalog,
-                                                _opening,
-                                              ]),
-                                              builder: (_, _) =>
-                                                  _content(visible),
+                                          left: visible && !_narrow ? width : 0,
+                                          child: SidePanel(
+                                            shown: !startList,
+                                            enter: _narrow,
+                                            compact: _narrow,
+                                            child: PopScope(
+                                              canPop:
+                                                  !_narrow ||
+                                                  startList ||
+                                                  _page != null ||
+                                                  _diagnostics != null,
+                                              onPopInvokedWithResult:
+                                                  (didPop, _) {
+                                                    if (!didPop &&
+                                                        !startList &&
+                                                        _page == null &&
+                                                        _diagnostics == null)
+                                                      _backToList();
+                                                  },
+                                              child: ListenableBuilder(
+                                                listenable: Listenable.merge([
+                                                  runtime.catalog,
+                                                  _opening,
+                                                ]),
+                                                builder: (_, _) =>
+                                                    _content(visible),
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -425,6 +432,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
           onError: _report,
           visible:
               !holding &&
+              !(_narrow && _list) &&
               _page == null &&
               _diagnostics == null &&
               !_guided &&
