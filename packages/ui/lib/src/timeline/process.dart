@@ -106,6 +106,7 @@ extension _Processes on _ConversationState {
     return Builder(
       builder: (context) => SelectionContainer.disabled(
         child: Semantics(
+          container: true,
           expanded: open,
           child: RwAction(
             onPressed: () => toggle(context),

@@ -174,6 +174,15 @@ extension _Navigation on _ConversationState {
     _current = math.max(0, old);
   }
 
+  // Reserve enough space to reveal the very first line, even at the top
+  // scroll limit. Respect the system text scale and the reading font size.
+  double get _searchClearance => math.max(
+    62,
+    40 +
+        (MediaQuery.textScalerOf(pane).scale(pane.rw.uiSize) * 1.4)
+            .ceilToDouble(),
+  );
+
   void _showMatch() {
     final match = _hit;
     if (match == null) return;
@@ -182,7 +191,7 @@ extension _Navigation on _ConversationState {
     final row = _rows[index];
     if (match.step != null) _revealStep(row.item as TimelineGroup, match.step!);
     final block = row.block;
-    var top = 62.0;
+    var top = _searchClearance;
     if (block != null && block.kind == 'code') {
       final lines = '\n'
           .allMatches(
@@ -234,9 +243,10 @@ extension _Navigation on _ConversationState {
 
     visit(root);
     final top = y;
-    if (top == null || (top >= 48 && top < position.viewportDimension - 30))
+    if (top == null ||
+        (top >= _searchClearance - 4 && top < position.viewportDimension - 30))
       return false;
-    return _move(position.pixels + top - 62);
+    return _move(position.pixels + top - _searchClearance);
   }
 
   void _next(bool backwards) {

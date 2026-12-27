@@ -66,6 +66,7 @@ class SessionHeader extends StatelessWidget {
     required this.directory,
     required this.compact,
     required this.onBack,
+    this.backFocus,
     required this.panelOpen,
     required this.status,
     required this.onTasks,
@@ -81,6 +82,7 @@ class SessionHeader extends StatelessWidget {
   final bool compact, panelOpen;
   final SessionSnapshot session;
   final VoidCallback? onBack;
+  final FocusNode? backFocus;
   final VoidCallback onTasks, onFiles, onSettings, onSearch;
   final ValueChanged<String> onInspect;
   final ValueChanged<Object> onError;
@@ -245,6 +247,7 @@ class SessionHeader extends StatelessWidget {
                       ? LucideIcons.chevronLeft
                       : LucideIcons.panelLeft,
                   tooltip: compact ? '返回会话列表' : '展开侧栏',
+                  focusNode: backFocus,
                   onPressed: onBack,
                   extent: compact ? extent : 36,
                   size: 18,

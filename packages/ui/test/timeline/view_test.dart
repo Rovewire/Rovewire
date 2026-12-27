@@ -353,6 +353,30 @@ void main() {
     },
   );
 
+  for (final size in [15.0, 20.0]) {
+    testWidgets('the first result clears the find bar at size $size', (
+      tester,
+    ) async {
+      final pane = Pane();
+      final data = session([
+        for (var i = 1; i <= 150; i++)
+          {'kind': 'user', 'cursor': '$i', 'text': '核对第 $i 号航标'},
+      ]);
+      await pane.show(tester, data, size: size, width: 390, height: 844);
+      pane.reader.openSearch('核对第 ');
+      await tester.pumpAndSettle();
+      expect(pane.reader.matchCount, 150);
+      final line = containsText('核对第 1 号航标');
+      final bar = find.byType(TextField);
+      expect(line, findsOneWidget);
+      expect(
+        tester.getTopLeft(line).dy,
+        greaterThan(tester.getBottomLeft(bar).dy + 4),
+      );
+      expect(tester.getBottomLeft(line).dy, lessThan(844 - 118));
+    });
+  }
+
   testWidgets('4200 line code stays lazy, distant find and exact copy', (
     tester,
   ) async {

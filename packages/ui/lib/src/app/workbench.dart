@@ -43,6 +43,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   GlobalKey<SessionPaneState> _pane = GlobalKey<SessionPaneState>();
   final _settings = GlobalKey<WorkbenchSettingsState>();
   final _keyTarget = FocusNode(debugLabel: 'Workbench shortcuts');
+  final _expand = FocusNode(debugLabel: 'Expand sidebar');
+  final _collapse = FocusNode(debugLabel: 'Collapse sidebar');
   WeakReference<FocusNode>? _detailsOrigin;
   final _sidebar = GlobalKey();
   bool _narrow = false,
@@ -54,6 +56,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   int _action = 0, _lastSelection = 0;
   bool _monitorTasks = true;
   bool _pickingDirectory = false;
+  bool _layoutChanged = false;
+  Json _sidebarLayout = const {};
   double? _sidebarWidth;
   final _past = <_Visit>[], _future = <_Visit>[];
   _Visit _place = const _Visit();
@@ -98,8 +102,9 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   Future<void> _preferences() async {
     try {
       final data = await runtime.records.read('layout-v1');
-      if (!mounted || data.isEmpty) return;
+      if (!mounted || _layoutChanged || data.isEmpty) return;
       setState(() {
+        _sidebarLayout = object(data['sidebar']);
         _hidden = data['collapsed'] == true;
         if (data['width'] is num)
           _sidebarWidth = (data['width'] as num).toDouble().clamp(224, 480);
@@ -124,6 +129,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_incoming?.cancel());
     _keyTarget.dispose();
+    _expand.dispose();
+    _collapse.dispose();
     s.removeListener(_selectionChanged);
     super.dispose();
   }
@@ -245,9 +252,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                             key: _sidebar,
                                             data: catalog,
                                             selectedKey: s.selected.value,
-                                            initialPreferences: object(
-                                              prefs.value['sidebar'],
-                                            ),
+                                            initialPreferences: _sidebarLayout,
                                             grouping:
                                                 prefs.value['grouping']
                                                     is String
@@ -257,6 +262,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                 : null,
                                             desktop: desktop,
                                             canCollapse: !_narrow,
+                                            collapseFocus: _collapse,
                                             onSelect: _open,
                                             onAction: _catalogAction,
                                             onCreate: _create,
@@ -380,6 +386,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         runtime: runtime,
         selection: s.selection,
         onBack: showSidebar ? _backToList : null,
+        backFocus: _expand,
         compact: _narrow,
         onSettings: _openSettings,
         onDiagnostics: _inspect,
@@ -400,6 +407,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
               child: RwIconButton(
                 icon: _narrow ? LucideIcons.chevronLeft : LucideIcons.panelLeft,
                 tooltip: _narrow ? '返回会话列表' : '展开侧栏',
+                focusNode: _expand,
                 onPressed: _backToList,
               ),
             ),

@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/composer/composer.dart';
+import 'package:rovewire_ui/src/design/material.dart' show Tooltip;
 import 'package:rovewire_ui/src/settings/settings.dart';
 import 'package:rovewire_ui/src/timeline/timeline.dart';
 import '../support/hub.dart';
@@ -17,11 +18,12 @@ void main() {
     WidgetTester t, {
     Size size = const Size(1200, 760),
     void Function(Hub)? prepare,
+    MemoryStore? prior,
     ClientPlatform platform = const ClientPlatform(),
   }) async {
     hub = Hub();
     prepare?.call(hub);
-    store = MemoryStore();
+    store = prior ?? MemoryStore();
     runtime = WorkbenchRuntime(
       channel: hub,
       storage: store,
@@ -89,6 +91,87 @@ void main() {
       await end(t);
     });
   }
+
+  testWidgets(
+    'sidebar button and keyboard can alternate without taking focus from a draft',
+    (t) async {
+      await run(t);
+      await open(t);
+      await t.tap(find.byTooltip('收起侧栏'));
+      await t.pumpAndSettle();
+      expect(find.byType(CatalogSidebar), findsNothing);
+      String? currentToggle() => FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<Tooltip>()
+          ?.message;
+      expect(currentToggle(), '展开侧栏');
+      await chord(t, LogicalKeyboardKey.keyB);
+      expect(find.byType(CatalogSidebar), findsOneWidget);
+      expect(currentToggle(), '收起侧栏');
+      await t.tap(find.byTooltip('收起侧栏'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('展开侧栏'));
+      await t.pumpAndSettle();
+      expect(currentToggle(), '收起侧栏');
+      await t.enterText(input(), '切换前');
+      final draft = t.widget<EditableText>(input());
+      await chord(t, LogicalKeyboardKey.keyB);
+      expect(find.byType(CatalogSidebar), findsNothing);
+      expect(draft.focusNode.hasPrimaryFocus, isTrue);
+      expect(t.widget<EditableText>(input()).controller.text, '切换前');
+      await end(t);
+    },
+  );
+
+  testWidgets(
+    'selecting and changing the list view keep app preferences quiet',
+    (t) async {
+      await run(t);
+      var changes = 0;
+      runtime.preferences.addListener(() => changes++);
+      await open(t);
+      await t.tap(find.text('独立的会话').first);
+      await t.pumpAndSettle();
+      expect(runtime.sessions.current?.key, 'binding-b');
+      expect(
+        changes,
+        0,
+        reason: 'selection must not invalidate the global theme',
+      );
+      expect(store.data.containsKey('preferences-v1'), isFalse);
+      final catalog = runtime.catalog.value;
+      await t.tap(find.text('最近会话').first);
+      await t.pumpAndSettle();
+      expect(changes, 0);
+      expect(runtime.catalog.value, same(catalog));
+      expect(
+        (await runtime.records.read('layout-v1'))['sidebar']['view'],
+        'recent',
+      );
+      await t.tap(find.byTooltip('收起侧栏'));
+      await t.pumpAndSettle();
+      final saved = await runtime.records.read('layout-v1');
+      expect(saved['collapsed'], isTrue);
+      expect(saved['sidebar']['view'], 'recent');
+      expect(changes, 0);
+      await end(t);
+      await run(t, prior: store);
+      expect(find.byType(CatalogSidebar), findsNothing);
+      await chord(t, LogicalKeyboardKey.keyB);
+      expect(find.byType(CatalogSidebar), findsOneWidget);
+      bool selected(String name) => t
+          .widget<RwAction>(
+            find
+                .ancestor(of: find.text(name), matching: find.byType(RwAction))
+                .first,
+          )
+          .selected;
+      expect(selected('最近会话'), isTrue);
+      await t.tap(find.text('工作区').first);
+      await t.pumpAndSettle();
+      expect(selected('工作区'), isTrue);
+      await end(t);
+    },
+  );
 
   testWidgets('navigate, type, switch and send through the R3 fixture', (
     t,

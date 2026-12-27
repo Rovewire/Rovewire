@@ -58,15 +58,40 @@ extension _Navigation on _WorkbenchState {
     }
   }
 
-  void _saveLayout() => unawaited(
-    _guard(
-      () => runtime.records.save('layout-v1', {
-        'collapsed': _hidden,
-        if (_sidebarWidth != null) 'width': _sidebarWidth,
-      }),
-    ),
-  );
-  void _toggle() {
+  void _saveLayout() {
+    _layoutChanged = true;
+    unawaited(
+      _guard(
+        () => runtime.records.save('layout-v1', {
+          'collapsed': _hidden,
+          if (_sidebarWidth != null) 'width': _sidebarWidth,
+          if (_sidebarLayout.isNotEmpty) 'sidebar': _sidebarLayout,
+        }),
+      ),
+    );
+  }
+
+  // The control being used is removed from the semantics tree. Move focus
+  // to its visible counterpart only after that button has been mounted.
+  void _focusToggle() {
+    if (desktop || _narrow) return;
+    final target = _hidden ? _expand : _collapse;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _narrow ||
+          target != (_hidden ? _expand : _collapse) ||
+          target.context == null ||
+          !target.canRequestFocus ||
+          ModalRoute.isCurrentOf(context) == false)
+        return;
+      target.requestFocus();
+    });
+  }
+
+  void _toggle({bool fromButton = false}) {
+    final focus = FocusManager.instance.primaryFocus;
+    final fromSidebar =
+        focus?.context?.findAncestorWidgetOfExactType<CatalogSidebar>() != null;
     _modify(() {
       if (_narrow) {
         _list = !_list;
@@ -74,6 +99,15 @@ extension _Navigation on _WorkbenchState {
         _hidden = !_hidden;
       }
     });
+    if (fromButton ||
+        fromSidebar ||
+        _expand.hasFocus ||
+        _collapse.hasFocus ||
+        focus is FocusScopeNode ||
+        focus == null) {
+      _keyTarget.requestFocus();
+      _focusToggle();
+    }
     if (!_narrow) _saveLayout();
   }
 
@@ -83,6 +117,7 @@ extension _Navigation on _WorkbenchState {
       _modify(() => _list = true);
     } else {
       _modify(() => _hidden = false);
+      _focusToggle();
       _saveLayout();
     }
   }
@@ -235,7 +270,7 @@ extension _Navigation on _WorkbenchState {
   void _catalogAction(String op, Json payload) {
     switch (op) {
       case 'toggleSidebar':
-        _toggle();
+        _toggle(fromButton: true);
       case 'refresh':
         unawaited(directory.refresh());
       case 'loadMore':
@@ -261,14 +296,13 @@ extension _Navigation on _WorkbenchState {
       case 'theme':
         unawaited(_guard(() => prefs.update({'mode': payload['mode']})));
       case 'sidebarPreferences':
+        // Scroll positions, folds and the active list are private to the
+        // sidebar. They must not invalidate MaterialApp and every session.
+        _sidebarLayout = payload;
+        _saveLayout();
+      case 'sidebarGrouping':
         unawaited(
-          _guard(
-            () => prefs.update({
-              'sidebar': payload,
-              if (payload['grouping'] is String)
-                'grouping': payload['grouping'],
-            }),
-          ),
+          _guard(() => prefs.update({'grouping': payload['grouping']})),
         );
     }
   }

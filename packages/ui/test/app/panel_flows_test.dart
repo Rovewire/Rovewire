@@ -486,7 +486,7 @@ void main() {
     },
   );
 
-  for (final width in [1200.0, 340.0]) {
+  for (final width in [1200.0, 390.0, 340.0]) {
     testWidgets(
       'session header opens its summary at width $width and returns to the source',
       (t) async {
@@ -530,6 +530,13 @@ void main() {
         await f.tap(find.byTooltip('在对话中定位 plot-a.png'));
         expect(_drawer, findsNothing);
         final output = _inside(_timeline, 'output-a');
+        expect(
+          output,
+          findsOneWidget,
+          reason:
+              'Expected cursor 20, got ${f.timeline.timelineController!.readBookmark()} '
+              'at ${f.timeline.controller.position}',
+        );
         expect(t.getRect(_timeline).contains(t.getCenter(output)), isTrue);
         expect(f.timeline.timelineController!.following, isFalse);
         if (width == 1200) {

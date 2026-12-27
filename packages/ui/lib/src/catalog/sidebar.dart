@@ -70,6 +70,7 @@ class CatalogSidebar extends StatefulWidget {
     required this.onAction,
     this.desktop = false,
     this.canCollapse = true,
+    this.collapseFocus,
     this.brand,
     this.onSearch,
     this.onNew,
@@ -83,6 +84,7 @@ class CatalogSidebar extends StatefulWidget {
   final CatalogCreate onCreate;
   final CatalogAction onAction;
   final bool desktop, canCollapse;
+  final FocusNode? collapseFocus;
   final Widget? brand;
   final VoidCallback? onSearch, onNew;
   final Json initialPreferences;
@@ -194,11 +196,14 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
     );
   }
 
-  void _remember() {
+  bool _remember() {
     if (!_filtered && _scroll.hasClients && _extent > 0 && _restore == null) {
-      _prefs.positions[_prefs.layout] =
-          math.max(0, _scroll.offset - _before) / _extent;
+      final next = math.max(0, _scroll.offset - _before) / _extent;
+      if ((_prefs.positions[_prefs.layout] ?? 0) == next) return false;
+      _prefs.positions[_prefs.layout] = next;
+      return true;
     }
+    return false;
   }
 
   void _project({bool preserve = false}) {
@@ -270,6 +275,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
   }
 
   void _change(VoidCallback apply, {bool layout = false}) {
+    final grouping = _prefs.grouping;
     _remember();
     setState(() {
       apply();
@@ -277,6 +283,9 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
       if (layout) _reveal = null;
       _project();
     });
+    if (grouping != _prefs.grouping) {
+      _action('sidebarGrouping', {'grouping': _prefs.grouping.id});
+    }
     if (layout) _persist();
   }
 
@@ -291,8 +300,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
 
   void _select(Json row) {
     if (!mounted) return;
-    _remember();
-    _persist();
+    if (_remember()) _persist();
     widget.onSelect(row);
   }
 
@@ -433,8 +441,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
           _restore = null;
           _reveal = null;
         }
-        if (n is ScrollEndNotification && !_filtered && _restore == null) {
-          _remember();
+        if (n is ScrollEndNotification && _remember()) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) _persist();
           });
@@ -625,6 +632,7 @@ class _CatalogSidebarState extends State<CatalogSidebar> {
                     RwIconButton(
                       icon: LucideIcons.panelLeft,
                       tooltip: '收起侧栏',
+                      focusNode: widget.collapseFocus,
                       size: 20,
                       extent: 30,
                       onPressed: () => _action('toggleSidebar'),

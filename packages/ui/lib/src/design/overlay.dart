@@ -291,7 +291,12 @@ class AnchorMenu extends StatelessWidget {
         },
       ),
     );
-    if (select != null && context.mounted) entries[select].action?.call();
+    if (select != null && context.mounted) {
+      // Complete the navigator's focus handoff before an action can open
+      // another surface and record where keyboard focus should return.
+      FocusManager.instance.applyFocusChangesIfNeeded();
+      if (context.mounted) entries[select].action?.call();
+    }
   }
 
   @override

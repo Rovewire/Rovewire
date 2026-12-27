@@ -118,6 +118,7 @@ class _ChangeCardState extends State<_ChangeCard> {
               ? row
               : Builder(
                   builder: (button) => Semantics(
+                    container: true,
                     expanded: active,
                     child: RwAction(
                       ripple: false,
@@ -230,6 +231,7 @@ class _ChangeCardState extends State<_ChangeCard> {
           else ...[
             Builder(
               builder: (button) => Semantics(
+                container: true,
                 expanded: open,
                 child: RwAction(
                   radius: 12,

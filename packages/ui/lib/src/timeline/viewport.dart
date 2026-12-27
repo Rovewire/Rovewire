@@ -391,11 +391,11 @@ class _ConversationState extends State<ConversationTimeline> {
     super.dispose();
   }
 
-  void _setOrigin(int index) {
+  void _setOrigin(int index, {bool explicitTarget = false}) {
     // Above the seam Flutter lays children out in reverse growth direction,
     // below it in normal order. A distant jump never builds intervening rows.
     final room = math.max(20, (_height / 25).ceil() + 2);
-    _origin = _rows.length < room * 2 ? 0 : index;
+    _origin = !explicitTarget && _rows.length < room * 2 ? 0 : index;
     _fromEnd = _origin > 0 && _origin >= _rows.length ~/ 2;
   }
 
@@ -659,9 +659,11 @@ class _ConversationState extends State<ConversationTimeline> {
     final id = _rows[index].id;
     _following = false;
     _pending = (id: id, top: top);
-    if (_rect(id) == null && _rows.length >= 40) {
+    if (_rect(id) == null) {
+      // Even a short list can span several screens when it contains images
+      // or wrapped prose. Position from the target, never a sample row height.
       _seam++;
-      _setOrigin(index);
+      _setOrigin(index, explicitTarget: true);
       _move(0);
     }
     setState(() {});
@@ -721,7 +723,9 @@ class _ConversationState extends State<ConversationTimeline> {
           final n = position(i), row = _rows[n], t = context.rw;
           final first = n == 0, last = n == _rows.length - 1;
           final tablet = MediaQuery.sizeOf(context).width <= 980 && !narrow;
-          final top = first
+          final top = first && _searching
+              ? _searchClearance
+              : first
               ? (short
                     ? 6.0
                     : tablet

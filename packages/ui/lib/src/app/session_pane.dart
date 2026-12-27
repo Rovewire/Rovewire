@@ -27,6 +27,7 @@ class SessionPane extends StatefulWidget {
     required this.selection,
     required this.compact,
     this.onBack,
+    this.backFocus,
     required this.onSettings,
     required this.onDiagnostics,
     required this.settingsData,
@@ -39,6 +40,7 @@ class SessionPane extends StatefulWidget {
   final int selection;
   final bool compact, visible;
   final VoidCallback? onBack;
+  final FocusNode? backFocus;
   final VoidCallback onSettings;
   final CatalogCreate onCreate;
   final ValueChanged<String> onDiagnostics;
@@ -327,6 +329,7 @@ class SessionPaneState extends State<SessionPane> {
                 directory: string(space['label'], string(space['name'], '工作区')),
                 compact: widget.compact,
                 onBack: widget.onBack,
+                backFocus: widget.backFocus,
                 panelOpen: open,
                 status: s.cancelling
                     ? '正在停止'
