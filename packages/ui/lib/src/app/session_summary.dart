@@ -24,7 +24,8 @@ extension _SessionSummaryActions on SessionPaneState {
     _updateSummary(false);
     if (!restoreFocus) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_active || _summary != false || !widget.visible) return;
+      if (!_active || !widget.visible || (_renderSummary && !_closingSummary))
+        return;
       final target = node?.context?.mounted == true && node!.canRequestFocus
           ? node
           : _summaryButton;

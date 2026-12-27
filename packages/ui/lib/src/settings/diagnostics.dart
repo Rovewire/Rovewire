@@ -38,7 +38,6 @@ class DiagnosticsDrawer extends StatefulWidget {
     this.onSaveFileCopy,
     this.onToggleFileAttachment,
     this.onTabChanged,
-    this.activity,
     this.fileContext,
     this.embedded = false,
     this.fromSettings = true,
@@ -53,7 +52,7 @@ class DiagnosticsDrawer extends StatefulWidget {
   final Future<void> Function(String key, String id, bool selected)?
   onToggleFileAttachment;
   final ValueChanged<String>? onTabChanged;
-  final Widget? activity, fileContext;
+  final Widget? fileContext;
   final bool embedded, fromSettings, handleBack;
   @override
   State<DiagnosticsDrawer> createState() => _DiagnosticsDrawerState();
@@ -62,7 +61,7 @@ class DiagnosticsDrawer extends StatefulWidget {
 class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
   SettingsData get data => widget.data;
   static String _tab(String tab) =>
-      const {'session', 'files', 'activity'}.contains(tab) ? tab : 'overview';
+      const {'session', 'files'}.contains(tab) ? tab : 'overview';
   late String tab = _tab(widget.initialTab);
   final _overview = FocusNode(), _session = FocusNode();
   final _pages = PageStorageBucket();
@@ -266,26 +265,6 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
         ),
       ],
     );
-  }
-
-  Widget _summary() {
-    final session = data.current;
-    if (session == null) {
-      return _block([const Detail('请先打开一个会话。')], first: true);
-    }
-    final host = data.hosts.where((h) => h.id == session.host).firstOrNull;
-    return _block([
-      _heading('当前会话'),
-      _fields({
-        if (host != null) 'Agent': host.name,
-        '状态': !data.bindingReady || !data.online
-            ? '离线'
-            : session.running
-            ? '运行中'
-            : '空闲',
-        '模型': session.model,
-      }),
-    ], first: true);
   }
 
   Widget _sessionDetails() {
@@ -541,16 +520,11 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
   @override
   Widget build(BuildContext context) {
     final t = context.rw;
-    final files = tab == 'files', activity = tab == 'activity';
-    final title = files
-        ? '文件收发箱'
-        : activity
-        ? '摘要'
-        : '连接与诊断';
+    final files = tab == 'files';
+    final title = files ? '文件收发箱' : '连接与诊断';
     final body = switch (tab) {
       'session' => _sessionDetails(),
       'files' => _inbox(),
-      'activity' => widget.activity ?? _summary(),
       _ => _hosts(),
     };
     final inset =
@@ -590,7 +564,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
                     ),
                   ),
                 ),
-                if (!files && !activity && widget.onExport != null)
+                if (!files && widget.onExport != null)
                   RwIconButton(
                     icon: LucideIcons.copy,
                     tooltip: '复制脱敏诊断',
@@ -611,7 +585,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
               ],
             ),
           ),
-        if (!files && !activity && !widget.embedded)
+        if (!files && !widget.embedded)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: inset),
             child: _tabs(),
@@ -634,7 +608,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
             child: RwScrollView(
               key: PageStorageKey((tab, data.current?.key)),
               padding: EdgeInsets.fromLTRB(inset, 0, inset, 28),
-              child: files || activity ? body : SelectionArea(child: body),
+              child: files ? body : SelectionArea(child: body),
             ),
           ),
         ),
@@ -657,22 +631,19 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
           return KeyEventResult.ignored;
         },
         child: Material(
-          color: activity ? t.l3 : t.l0,
+          color: t.l0,
           child: DefaultTextStyle(
             style: settingsText(context),
             child: SafeArea(
-              child: PanelEntrance(
-                side: true,
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: files ? 808 : 960 + inset * 2,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: surface,
-                    ),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: files ? 808 : 960 + inset * 2,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: surface,
                   ),
                 ),
               ),

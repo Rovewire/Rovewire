@@ -229,7 +229,7 @@ void main() {
       await resize(t, width: 390, height: 590);
       final h = Harness()..session = session;
       var closed = 0;
-      Future<void> show(String tab, {bool inject = false}) async {
+      Future<void> show(String tab) async {
         await t.pumpWidget(
           h.wrap(
             DiagnosticsDrawer(
@@ -238,7 +238,6 @@ void main() {
               initialTab: tab,
               onClose: () => closed++,
               onExport: (_) async {},
-              activity: inject ? const Text('摘要内容') : null,
               fileContext: const Text('文件上下文'),
             ),
           ),
@@ -255,13 +254,9 @@ void main() {
       await show('session');
       expect(find.text('thread-secret'), findsOneWidget);
       expect(find.text('运行环境'), findsNothing);
-      await show('activity');
-      expect(find.text('thread-secret'), findsNothing);
-      expect(find.text('demo / Atlas 3'), findsOneWidget);
-      await show('activity', inject: true);
-      expect(find.text('摘要内容'), findsOneWidget);
-      expect(find.text('当前会话'), findsNothing);
       await show('files');
+      expect(find.text('thread-secret'), findsNothing);
+      expect(find.text('摘要'), findsNothing);
       expect(find.text('文件上下文'), findsOneWidget);
       expect(find.text('收发箱'), findsOneWidget);
       await t.sendKeyEvent(LogicalKeyboardKey.escape);

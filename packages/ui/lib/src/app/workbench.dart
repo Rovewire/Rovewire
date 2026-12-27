@@ -20,7 +20,6 @@ import '../workspace/workspace.dart';
 import 'commands.dart';
 import 'runtime.dart';
 import 'session_pane.dart';
-import 'side_panel.dart';
 import 'start.dart';
 
 part 'navigation.dart';
@@ -195,7 +194,6 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             _focused &&
             !_guided &&
             ((_page == null && !startList && _diagnostics == null) ||
-                _diagnostics == 'activity' ||
                 _diagnostics == 'files');
         if (_monitorTasks != monitorTasks) {
           _monitorTasks = monitorTasks;
@@ -222,8 +220,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          Offstage(
-                            offstage: _page != null,
+                          SidePanel(
+                            shown: _page == null,
                             child: ExcludeSemantics(
                               excluding: covered,
                               child: ExcludeFocus(
@@ -331,16 +329,34 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                 },
                               ),
                             ),
-                          if (_page != null)
-                            ExcludeFocus(
+                          RwPanelSlot<String>(
+                            key: ValueKey(('settings', directory.instance)),
+                            value: _page,
+                            builder: (page, shown) => ExcludeFocus(
                               excluding: _diagnostics != null,
                               child: ExcludeSemantics(
                                 excluding: _diagnostics != null,
-                                child: _settingsPage(width),
+                                child: _settingsPage(width, page, shown),
                               ),
                             ),
-                          if (!hasDetails && _guided) _onboarding(),
-                          if (_diagnostics != null) _diagnosticPanel(),
+                          ),
+                          RwPanelSlot<String>(
+                            key: ValueKey(('guide', directory.instance)),
+                            value: !hasDetails && _guided
+                                ? directory.instance
+                                : null,
+                            vertical: true,
+                            builder: (_, _) => _onboarding(),
+                          ),
+                          RwPanelSlot<String>(
+                            key: ValueKey((
+                              'diagnostics',
+                              directory.instance,
+                              s.selection,
+                            )),
+                            value: _diagnostics,
+                            builder: _diagnosticPanel,
+                          ),
                         ],
                       ),
                     ),

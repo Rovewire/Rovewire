@@ -91,60 +91,57 @@ extension _Pages on _WorkbenchState {
     catalogError: directory.problem != null,
     channelLabel: desktop ? '本机通道' : 'SSE',
   );
-  Widget _settingsPage(double width) => ListenableBuilder(
-    listenable: Listenable.merge([s, runtime.files]),
-    builder: (context, _) => WorkbenchSettings(
-      key: _settings,
-      data: _data(),
-      initialPage: _page!,
-      onBack: _closeSettings,
-      onDiagnostics: _inspect,
-      desktop: desktop,
-      onExit: runtime.platform.requestExit,
-      sidebarWidth: width,
-      onAction: runtime.settingsAction,
-      visible: _focused && _diagnostics == null,
-      onPageChanged: (id) {
-        if (!mounted || id == _page || _page == null) return;
-        _modify(() {
-          _visit(_Visit(page: id));
-          _page = id;
-        });
-      },
-      onImportTheme: runtime.platform.chooseFiles == null
-          ? null
-          : () async {
-              final selection = await runtime.platform.chooseFiles!();
-              if (selection.isEmpty) return null;
-              if (selection.length != 1 || selection.single.size > 65536)
-                throw const ClientFailure('invalid_request');
-              return utf8.decode(await selection.single.read());
-            },
-      onExportTheme: runtime.platform.saveBytes == null
-          ? null
-          : (text) => runtime.platform.saveBytes!(
-              'Rovewire-theme.json',
-              utf8.encode(text),
-            ),
-    ),
-  );
+  Widget _settingsPage(double width, String page, bool shown) =>
+      ListenableBuilder(
+        listenable: Listenable.merge([s, runtime.files]),
+        builder: (context, _) => WorkbenchSettings(
+          key: _settings,
+          data: _data(),
+          initialPage: page,
+          onBack: _closeSettings,
+          onDiagnostics: _inspect,
+          desktop: desktop,
+          onExit: runtime.platform.requestExit,
+          sidebarWidth: width,
+          onAction: runtime.settingsAction,
+          visible: shown && _focused && _diagnostics == null,
+          onPageChanged: (id) {
+            if (!mounted || id == _page || _page == null) return;
+            _modify(() {
+              _visit(_Visit(page: id));
+              _page = id;
+            });
+          },
+          onImportTheme: runtime.platform.chooseFiles == null
+              ? null
+              : () async {
+                  final selection = await runtime.platform.chooseFiles!();
+                  if (selection.isEmpty) return null;
+                  if (selection.length != 1 || selection.single.size > 65536)
+                    throw const ClientFailure('invalid_request');
+                  return utf8.decode(await selection.single.read());
+                },
+          onExportTheme: runtime.platform.saveBytes == null
+              ? null
+              : (text) => runtime.platform.saveBytes!(
+                  'Rovewire-theme.json',
+                  utf8.encode(text),
+                ),
+        ),
+      );
 
   Widget _onboarding() => AgentOnboarding(
     data: _data(),
     onAction: runtime.settingsAction,
     onClose: () => _modify(() => _dismissed = directory.instance),
   );
-  Widget _diagnosticPanel() => ListenableBuilder(
+  Widget _diagnosticPanel(String tab, bool shown) => ListenableBuilder(
     listenable: Listenable.merge([s, runtime.files, runtime.tasks]),
     builder: (context, _) {
       final session = s.current, version = s.selection;
       final space = session == null ? null : directory.spaceFor(session.target);
       final slots = workspaceDrawerContexts(
-        data:
-            session == null ||
-                space == null ||
-                !s.online ||
-                !const {'activity', 'files'}.contains(_diagnostics)
+        data: session == null || space == null || !s.online || tab != 'files'
             ? null
             : WorkspaceData.fromSnapshot(
                 session.value,
@@ -174,10 +171,10 @@ extension _Pages on _WorkbenchState {
         },
       );
       return DiagnosticsDrawer(
-        activity: slots.activity,
         fileContext: slots.fileContext,
         data: _data(),
-        initialTab: _diagnostics!,
+        initialTab: tab,
+        handleBack: shown,
         fromSettings: _page != null,
         onOpenLink: runtime.platform.openLink == null ? null : _external,
         onClose: _hideDiagnostics,

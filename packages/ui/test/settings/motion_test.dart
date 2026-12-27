@@ -67,10 +67,27 @@ void main() {
     (t) async {
       final h = Harness();
       await resize(t);
-      Widget view() => h.wrap(DiagnosticsDrawer(data: h.data, onClose: () {}));
+      var shown = true;
+      Widget view() => h.wrap(
+        RwPanelSlot<String>(
+          value: shown ? 'overview' : null,
+          builder: (tab, active) => DiagnosticsDrawer(
+            data: h.data,
+            initialTab: tab,
+            handleBack: active,
+            onClose: () {},
+          ),
+        ),
+      );
       await t.pumpWidget(view());
-      final transition = find.byType(SettingsTransition);
-      double value() => t.widget<SettingsTransition>(transition).progress.value;
+      final transition = find.byType(SidePanel);
+      double value() => t
+          .widget<Opacity>(
+            find
+                .descendant(of: transition, matching: find.byType(Opacity))
+                .first,
+          )
+          .opacity;
       final text = find.text('运行环境');
       final start = t.getTopLeft(text);
       final size = t.getSize(transition);
@@ -81,11 +98,27 @@ void main() {
       h.reduce = true;
       await t.pumpWidget(view());
       expect(value(), 1);
-      expect(t.getTopLeft(text).dx, closeTo(start.dx - 16, .01));
+      expect(t.getTopLeft(text).dx, closeTo(start.dx - 12, .01));
       expect(t.getSize(transition), size);
       h.reduce = false;
       await t.pumpWidget(view());
       expect(value(), 1);
+      shown = false;
+      await t.pumpWidget(view());
+      await t.pump(const Duration(milliseconds: 80));
+      final exit = value();
+      expect(exit, inExclusiveRange(0, 1));
+      expect(t.getTopLeft(text).dx, inExclusiveRange(start.dx - 12, start.dx));
+      expect(text.hitTestable(), findsNothing);
+      shown = true;
+      await t.pumpWidget(view());
+      expect(value(), closeTo(exit, .001));
+      await t.pumpAndSettle();
+      expect(value(), 1);
+      shown = false;
+      await t.pumpWidget(view());
+      await t.pumpAndSettle();
+      expect(find.byType(DiagnosticsDrawer, skipOffstage: false), findsNothing);
     },
   );
 

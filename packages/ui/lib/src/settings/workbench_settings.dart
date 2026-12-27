@@ -55,7 +55,9 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   final _rowKeys = <String, GlobalKey>{};
   final _scroll = PageStorageBucket();
   final _results = RwScrollController();
-  final _heading = FocusNode(skipTraversal: true);
+  final _headings = <String, FocusNode>{};
+  FocusNode _heading(String id) =>
+      _headings.putIfAbsent(id, () => FocusNode(skipTraversal: true));
   FocusNode get _input => widget.searchFocusNode ?? _focus;
   SettingsData get data => widget.data;
   late String _page = widget.initialPage.isEmpty
@@ -87,7 +89,9 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   void dispose() {
     _search.dispose();
     _focus.dispose();
-    _heading.dispose();
+    for (final node in _headings.values) {
+      node.dispose();
+    }
     _results.dispose();
     for (final f in _menuFocus.values) {
       f.dispose();
@@ -118,7 +122,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
       _diagnostic = null;
     });
     _after(() {
-      if (_compact && _detail) _heading.requestFocus();
+      if (_compact && _detail) _heading(_page).requestFocus();
       if (!_detail) {
         final node = _menuFocus[_returnId];
         if (node?.context != null) {
@@ -156,7 +160,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
       if (_page != id) return;
       final item = hit.item;
       if (item == null) {
-        if (_query.isNotEmpty || _compact) _heading.requestFocus();
+        if (_query.isNotEmpty || _compact) _heading(id).requestFocus();
         return;
       }
       final row = _rowKey(item.id).currentContext;
@@ -518,6 +522,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
       case 'appearance':
         return AppearancePane(
           data: data,
+          active: widget.visible && info.id == _page && (!_compact || _detail),
           page: info,
           anchor: _anchor,
           save: _save,
@@ -608,34 +613,30 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                     pad + 6,
                     56,
                   ),
-                  child: PanelEntrance(
-                    key: ValueKey(info.id),
-                    side: _compact,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Focus(
-                          focusNode: _heading,
-                          child: Semantics(
-                            header: true,
-                            child: Text(
-                              info.title,
-                              style: TextStyle(
-                                fontSize: t.uiSize + 10,
-                                fontWeight: FontWeight.w600,
-                                height: 1.35,
-                              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Focus(
+                        focusNode: _heading(info.id),
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            info.title,
+                            style: TextStyle(
+                              fontSize: t.uiSize + 10,
+                              fontWeight: FontWeight.w600,
+                              height: 1.35,
                             ),
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          info.description,
-                          style: TextStyle(color: t.secondary),
-                        ),
-                        _content(info),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        info.description,
+                        style: TextStyle(color: t.secondary),
+                      ),
+                      _content(info),
+                    ],
                   ),
                 );
               },
@@ -664,7 +665,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
     }
     final t = context.rw;
     return PopScope(
-      canPop: false,
+      canPop: !widget.visible,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && widget.visible && !back()) widget.onBack();
       },
@@ -716,12 +717,10 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                           width: _compact ? b.maxWidth : left,
                           top: 0,
                           bottom: 0,
-                          child: Offstage(
-                            offstage: !menu,
-                            child: ExcludeFocus(
-                              excluding: !menu,
-                              child: _navigation(pages),
-                            ),
+                          child: SidePanel(
+                            shown: menu,
+                            compact: _compact,
+                            child: _navigation(pages),
                           ),
                         ),
                         if (!_compact)
@@ -732,24 +731,36 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                             bottom: 0,
                             child: ColoredBox(color: t.border),
                           ),
-                        if ((widget.visible || info.id != 'pairing') &&
-                            (!_compact || _detail) &&
-                            _diagnostic == null)
-                          Positioned(
-                            key: const ValueKey('detail'),
-                            left: _compact ? 0 : left + 1,
-                            right: 0,
-                            top: 0,
-                            bottom: 0,
-                            child: _body(info),
-                          ),
-                        if (_diagnostic != null)
-                          DiagnosticsDrawer(
+                        for (final section in pages)
+                          if (section.id != 'pairing' ||
+                              (widget.visible &&
+                                  _diagnostic == null &&
+                                  info.id == section.id &&
+                                  (!_compact || _detail)))
+                            Positioned(
+                              key: ValueKey((data.instance, section.id)),
+                              left: _compact ? 0 : left + 1,
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              child: RwPanelSlot<String>(
+                                value:
+                                    info.id == section.id &&
+                                        (!_compact || _detail)
+                                    ? section.id
+                                    : null,
+                                builder: (_, _) => _body(section),
+                              ),
+                            ),
+                        RwPanelSlot<String>(
+                          value: _diagnostic,
+                          builder: (tab, _) => DiagnosticsDrawer(
                             data: data,
-                            initialTab: _diagnostic!,
+                            initialTab: tab,
                             handleBack: false,
                             onClose: back,
                           ),
+                        ),
                       ],
                     );
                   },

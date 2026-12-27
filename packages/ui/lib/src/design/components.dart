@@ -6,6 +6,7 @@ export 'material.dart';
 export 'package:lucide_icons_flutter/lucide_icons.dart' show LucideIcons;
 export 'tokens.dart';
 export 'scroll.dart';
+export 'panel_motion.dart';
 export 'agent_badge.dart';
 
 /// Shared pointer, keyboard and screen-reader activation. The rounded clip

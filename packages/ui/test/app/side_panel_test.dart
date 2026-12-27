@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rovewire_ui/src/app/side_panel.dart';
+import 'package:rovewire_ui/src/design/panel_motion.dart';
 
 void main() {
   testWidgets('sidebar hands off input immediately and reverses in place', (

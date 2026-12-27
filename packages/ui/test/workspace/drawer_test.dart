@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/src/app/session_pane.dart' show SessionSummary;
 import 'package:rovewire_ui/src/core/channel.dart';
 import 'package:rovewire_ui/src/core/json.dart';
 import 'package:rovewire_ui/src/design/components.dart';
@@ -96,6 +97,21 @@ Widget drawer({
     onMedia: media,
     onDenied: denied,
   );
+  if (tab == 'activity') {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    return host(
+      SessionSummary(
+        docked: false,
+        group: focus,
+        focus: focus,
+        onClose: () {},
+        onOpenPanel: () {},
+        onDismiss: () {},
+        child: slots.activity,
+      ),
+    );
+  }
   return host(
     DiagnosticsDrawer(
       data: SettingsData.fromJson(
@@ -107,7 +123,6 @@ Widget drawer({
       ),
       onClose: () {},
       initialTab: tab,
-      activity: slots.activity,
       fileContext: slots.fileContext,
     ),
   );
@@ -126,7 +141,7 @@ Json changesFor(String owner) => summary(
 
 void main() {
   testWidgets(
-    'activity uses the drawer scroll view, preserves source, output, change locations and inline diff',
+    'the floating summary scrolls sources, outputs, locations and inline diffs',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 844);

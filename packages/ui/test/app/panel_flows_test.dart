@@ -221,7 +221,11 @@ class _Flow {
     return null;
   }
 
-  Future<void> start({double width = 1200, bool browse = false}) async {
+  Future<void> start({
+    double width = 1200,
+    double? height,
+    bool browse = false,
+  }) async {
     hub.handle = _reply;
     objects(hub.catalog['workspaces']).single['canBrowseFiles'] = browse;
     for (final snapshot in [a, b]) {
@@ -237,7 +241,7 @@ class _Flow {
       ),
     );
     t.view.devicePixelRatio = 1;
-    t.view.physicalSize = Size(width, width <= 780 ? 844 : 760);
+    t.view.physicalSize = Size(width, height ?? (width <= 780 ? 844 : 760));
     addTearDown(t.view.reset);
     await t.pumpWidget(RovewireApp(runtime: runtime));
     await t.pumpAndSettle();
@@ -315,6 +319,103 @@ class _Flow {
 }
 
 void main() {
+  testWidgets(
+    'portrait panels travel a few pixels both ways and release interaction before exit',
+    (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      await f.start(width: 489, height: 611, browse: true);
+      double opacity(Finder target) =>
+          t.element(target).findAncestorWidgetOfExactType<Opacity>()!.opacity;
+      Future<void> mid(Finder target) async {
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 72));
+        expect(target, findsOneWidget);
+        expect(opacity(target), inExclusiveRange(0, 1));
+      }
+
+      await t.tap(f.row(_a));
+      await mid(find.byType(CatalogSidebar));
+      await t.pumpAndSettle();
+      expect(find.byType(CatalogSidebar), findsNothing);
+      final timeline = t.element(_timeline);
+      await t.tap(find.byTooltip('摘要'));
+      await mid(_rail);
+      final entering = t.getRect(_rail);
+      await t.pumpAndSettle();
+      final card = t.getRect(_rail);
+      expect(card.width, lessThanOrEqualTo(336));
+      expect(card.right, closeTo(479, .01));
+      expect(card.top, greaterThanOrEqualTo(48));
+      expect(card.bottom, lessThanOrEqualTo(590));
+      expect(card.top - entering.top, inExclusiveRange(0, 8));
+      expect(find.byTooltip('关闭摘要'), findsOneWidget);
+      expect(_inside(_rail, '摘要'), findsNothing);
+      await t.tapAt(const Offset(32, 160));
+      await mid(_rail);
+      expect(card.top - t.getTopLeft(_rail).dy, inExclusiveRange(0, 8));
+      expect(_inside(_rail, 'plan-a').hitTestable(), findsNothing);
+      await t.pumpAndSettle();
+      expect(_rail, findsNothing);
+      await t.tap(find.byTooltip('摘要'));
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await mid(_rail);
+      await t.pumpAndSettle();
+      expect(_rail, findsNothing);
+      expect(t.element(_timeline), same(timeline));
+
+      final panel = find.byType(WorkspacePanel);
+      await t.tap(find.byTooltip('工作面板'));
+      await mid(panel);
+      final incoming = t.getTopLeft(panel).dx;
+      await t.pumpAndSettle();
+      final open = t.getTopLeft(panel).dx;
+      expect(incoming - open, inExclusiveRange(0, 13));
+      await t.tap(find.byTooltip('收起工作栏'));
+      await mid(panel);
+      expect(t.getTopLeft(panel).dx - open, inExclusiveRange(0, 13));
+      expect(find.byTooltip('收起工作栏').hitTestable(), findsNothing);
+      await t.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(t.element(_timeline), same(timeline));
+      await t.tap(find.byTooltip('返回会话列表'));
+      await mid(find.byType(CatalogSidebar));
+      await t.pumpAndSettle();
+      expect(f.row(_a).hitTestable(), findsOneWidget);
+      await f.finish();
+    },
+  );
+
+  testWidgets(
+    'a docked summary floats alongside the file tree and returns to the rail',
+    (t) async {
+      final f = _Flow(t);
+      _context(f.a, 'a');
+      await f.start(width: 1440, browse: true);
+      await f.tap(f.row(_a));
+      expect(t.widget<SessionSummary>(_rail).docked, isTrue);
+      await f.tap(find.descendant(of: _rail, matching: find.byTooltip('工作面板')));
+      expect(t.widget<SessionSummary>(_rail).docked, isFalse);
+      final panel = find.byType(WorkspacePanel);
+      expect(t.getRect(_rail).right, lessThan(t.getRect(panel).left));
+      await f.tap(find.byTooltip('收起工作栏'));
+      expect(t.widget<SessionSummary>(_rail).docked, isTrue);
+      expect(panel, findsNothing);
+      await f.tap(find.byTooltip('关闭摘要'));
+      await f.tap(find.byTooltip('工作面板'));
+      expect(_rail, findsNothing);
+      await f.tap(find.byTooltip('摘要'));
+      expect(t.widget<SessionSummary>(_rail).docked, isFalse);
+      await f.escape();
+      expect(_rail, findsNothing);
+      expect(panel, findsOneWidget);
+      await f.tap(find.byTooltip('收起工作栏'));
+      expect(_rail, findsNothing);
+      await f.finish();
+    },
+  );
+
   testWidgets(
     'header and current row share the inbox, separate from the file tree',
     (t) async {

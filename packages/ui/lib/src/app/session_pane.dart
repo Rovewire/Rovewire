@@ -16,7 +16,6 @@ import '../settings/settings.dart';
 import '../timeline/timeline.dart';
 import '../workspace/workspace.dart';
 import 'runtime.dart';
-import 'side_panel.dart';
 
 part 'session_header.dart';
 part 'session_summary.dart';
@@ -190,6 +189,7 @@ class SessionPaneState extends State<SessionPane> {
   WorkspaceTab? _tab;
   bool _closingTool = false;
   bool? _summary;
+  bool _floatingSummary = false;
   bool _renderSummary = false, _closingSummary = false;
   final _summaryButton = FocusNode(debugLabel: 'Session summary');
   final _summaryFocus = FocusNode(debugLabel: 'Summary content');
@@ -284,7 +284,13 @@ class SessionPaneState extends State<SessionPane> {
 
   void _updateSummary(bool open) {
     setState(() {
-      _summary = open;
+      // Closing a transient card over the file tree must not change the
+      // preference for the docked rail that preceded it.
+      if (_tab == null) {
+        _summary = open;
+      } else {
+        _floatingSummary = open;
+      }
       _closingSummary = !open;
     });
   }
@@ -326,6 +332,7 @@ class SessionPaneState extends State<SessionPane> {
     if (!mounted || !_closingTool) return;
     setState(() {
       _tab = null;
+      _floatingSummary = false;
       _expand = _closingTool = false;
     });
   }
@@ -333,7 +340,7 @@ class SessionPaneState extends State<SessionPane> {
   void openTool(WorkspaceTab next) {
     if (!_active) return;
     setState(() {
-      if (_renderSummary && !_closingSummary) _summary = true;
+      if (_tab == null) _floatingSummary = _renderSummary && !_closingSummary;
       _tab = next;
       _closingTool = false;
       _expand = false;
@@ -493,11 +500,12 @@ class SessionPaneState extends State<SessionPane> {
                   (viewport.width * .186).roundToDouble().clamp(260.0, 340.0),
                 )
               : 0.0;
-          final summary =
-              !full &&
-              (_summary ??
-                  (canDock &&
-                      WorkspaceData.suggestsSummary(session, _tasks.value)));
+          final summary = open
+              ? !full && _floatingSummary
+              : _summary ??
+                    (canDock &&
+                        WorkspaceData.suggestsSummary(session, _tasks.value));
+          if (full) _closingSummary = false;
           _renderSummary = !full && (summary || _closingSummary);
           final reserve = open && !full && !_closingTool
               ? toolWidth
@@ -547,17 +555,12 @@ class SessionPaneState extends State<SessionPane> {
                 onAction: _action,
                 onError: widget.onError,
               ),
-              if (_inspection != null)
-                _InspectionTabs(
-                  tab: _inspection!,
-                  onChange: (value) => setState(() => _inspection = value),
-                ),
               Expanded(
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Offstage(
-                      offstage: _inspection != null,
+                    SidePanel(
+                      shown: _inspection == null,
                       child: ExcludeFocus(
                         excluding: _inspection != null,
                         child: TickerMode(
@@ -614,17 +617,30 @@ class SessionPaneState extends State<SessionPane> {
                         ),
                       ),
                     ),
-                    if (_inspection != null)
-                      DiagnosticsDrawer(
-                        embedded: true,
-                        data: widget.settingsData(),
-                        initialTab: _inspection!,
-                        onClose: _returnToChat,
-                        onRetry: d.refresh,
-                        onOpenLink: runtime.platform.openLink == null
-                            ? null
-                            : widget.openLink,
+                    RwPanelSlot<String>(
+                      value: _inspection,
+                      builder: (tab, _) => Column(
+                        children: [
+                          _InspectionTabs(
+                            tab: tab,
+                            onChange: (value) =>
+                                setState(() => _inspection = value),
+                          ),
+                          Expanded(
+                            child: DiagnosticsDrawer(
+                              embedded: true,
+                              data: widget.settingsData(),
+                              initialTab: tab,
+                              onClose: _returnToChat,
+                              onRetry: d.refresh,
+                              onOpenLink: runtime.platform.openLink == null
+                                  ? null
+                                  : widget.openLink,
+                            ),
+                          ),
+                        ],
                       ),
+                    ),
                   ],
                 ),
               ),
@@ -728,7 +744,10 @@ class SessionPaneState extends State<SessionPane> {
                         onAction: _action,
                         onClose: _closeWorkspace,
                         onExpand: box.maxWidth >= 832
-                            ? () => setState(() => _expand = !_expand)
+                            ? () => setState(() {
+                                _expand = !_expand;
+                                _floatingSummary = false;
+                              })
                             : null,
                         onCopy: runtime.platform.writeClipboard,
                         onRetry: d.refresh,

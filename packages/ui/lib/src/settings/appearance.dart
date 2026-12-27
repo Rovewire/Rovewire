@@ -17,6 +17,7 @@ class AppearancePane extends StatefulWidget {
     required this.anchor,
     required this.save,
     required this.saving,
+    this.active = true,
     this.onImport,
     this.onExport,
   });
@@ -24,7 +25,7 @@ class AppearancePane extends StatefulWidget {
   final SettingsPageInfo page;
   final Widget Function(SettingSpec, Widget) anchor;
   final Future<bool> Function(Json) save;
-  final bool saving;
+  final bool saving, active;
   final Future<String?> Function()? onImport;
   final Future<void> Function(String)? onExport;
   @override
@@ -37,6 +38,12 @@ class _AppearancePaneState extends State<AppearancePane> {
   String _message = '', _at = '';
   bool _error = false;
   int _edit = 0;
+
+  @override
+  void didUpdateWidget(AppearancePane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) _edit++;
+  }
 
   bool get dark =>
       theme.mode == 'dark' ||

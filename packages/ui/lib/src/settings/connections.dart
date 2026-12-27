@@ -172,33 +172,30 @@ class AgentOnboarding extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Center(
-              child: PanelEntrance(
-                key: ValueKey(data.instance),
-                child: Material(
-                  color: t.l3,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: t.border2),
+              child: Material(
+                color: t.l3,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: t.border2),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: 760,
+                    maxHeight: 660,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: 760,
-                      maxHeight: 660,
+                  child: Padding(
+                    padding: EdgeInsets.all(
+                      MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
                     ),
-                    child: Padding(
-                      padding: EdgeInsets.all(
-                        MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
-                      ),
-                      child: DefaultTextStyle(
-                        style: settingsText(context),
-                        child: ConnectionPane(
-                          key: ValueKey(data.instance),
-                          data: data,
-                          onAction: onAction,
-                          onClose: onClose,
-                          welcome: welcome,
-                        ),
+                    child: DefaultTextStyle(
+                      style: settingsText(context),
+                      child: ConnectionPane(
+                        key: ValueKey(data.instance),
+                        data: data,
+                        onAction: onAction,
+                        onClose: onClose,
+                        welcome: welcome,
                       ),
                     ),
                   ),

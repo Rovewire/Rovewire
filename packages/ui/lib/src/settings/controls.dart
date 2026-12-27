@@ -4,8 +4,6 @@ import '../design/components.dart';
 import 'choice_menu.dart';
 import 'motion.dart';
 
-export 'motion.dart' show PanelEntrance;
-
 TextStyle settingsText(
   BuildContext context, {
   Color? color,

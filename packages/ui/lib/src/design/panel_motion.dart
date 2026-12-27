@@ -1,5 +1,55 @@
 import 'dart:math' as math;
-import '../design/components.dart';
+import 'package:flutter/widgets.dart';
+import 'tokens.dart';
+
+/// Keep only the outgoing identity until the reverse animation completes.
+/// Rebuild it from current data so that revoked resources never get frozen
+/// into a departing surface. Use a new key when the owning instance changes.
+class RwPanelSlot<T extends Object> extends StatefulWidget {
+  const RwPanelSlot({
+    super.key,
+    required this.value,
+    required this.builder,
+    this.vertical = false,
+  });
+
+  final T? value;
+  final Widget Function(T value, bool shown) builder;
+  final bool vertical;
+
+  @override
+  State<RwPanelSlot<T>> createState() => _RwPanelSlotState<T>();
+}
+
+class _RwPanelSlotState<T extends Object> extends State<RwPanelSlot<T>> {
+  late T? _current = widget.value;
+
+  @override
+  void didUpdateWidget(RwPanelSlot<T> old) {
+    super.didUpdateWidget(old);
+    _current = widget.value ?? _current;
+  }
+
+  void _release() {
+    if (mounted && widget.value == null && _current != null) {
+      setState(() => _current = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _current;
+    if (current == null) return const SizedBox.shrink();
+    final shown = widget.value != null;
+    return SidePanel(
+      enter: true,
+      vertical: widget.vertical,
+      shown: shown,
+      onHidden: _release,
+      child: widget.builder(current, shown),
+    );
+  }
+}
 
 /// A fixed-size slot. The adjacent pane lays out once at its new width.
 /// Reversing a gesture starts at the current paint position. A departing
@@ -75,7 +125,7 @@ class _SidePanelState extends State<SidePanel>
     _position
         .animateTo(
           _target,
-          curve: widget.shown ? RwTokens.quickCurve : Curves.easeOutCubic,
+          curve: widget.shown ? RwTokens.pushCurve : RwTokens.popCurve,
           duration:
               (widget.shown ? t.panel : t.panelExit) * math.sqrt(distance),
         )

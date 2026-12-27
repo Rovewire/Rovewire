@@ -206,6 +206,8 @@ class RwTokens {
   late final String mono, font;
   late final Duration fast, exit, panel, panelExit, press, release, ripple;
   static const quickCurve = Cubic(.2, 0, 0, 1);
+  static const pushCurve = Cubic(.30, .06, .20, 1);
+  static const popCurve = Cubic(.32, 0, .34, 1);
   static const panelCurve = Cubic(.16, 1, .3, 1);
   static const releaseCurve = Cubic(.34, 1.56, .64, 1);
   static const pressedScale = .97, panelScale = .975, menuTravel = 4.0;
