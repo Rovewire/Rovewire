@@ -614,63 +614,56 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!widget.desktop)
-            SizedBox(
-              height: _short
-                  ? 42
-                  : compact
-                  ? 56
-                  : 52,
-              child: Row(
-                children: [
-                  Expanded(
-                    child:
-                        widget.brand ??
-                        Row(
-                          children: [
-                            const SizedBox(width: 8),
-                            RovewireMark(width: 24, color: t.text),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'Rovewire',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: t.text,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 19,
-                                ),
+          SizedBox(
+            height: _short
+                ? 42
+                : compact
+                ? 56
+                : 52,
+            child: Row(
+              children: [
+                Expanded(
+                  child:
+                      widget.brand ??
+                      Row(
+                        children: [
+                          const SizedBox(width: 8),
+                          RovewireMark(width: 24, color: t.text),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              'Rovewire',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: t.text,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 19,
                               ),
                             ),
-                          ],
-                        ),
-                  ),
-                  if (!setup) filter,
-                  if (widget.canCollapse && !compact)
-                    TapRegion(
-                      groupId: widget.panelGroup,
-                      child: RwIconButton(
-                        icon: LucideIcons.panelLeft,
-                        tooltip: '收起侧栏',
-                        focusNode: widget.collapseFocus,
-                        size: 20,
-                        extent: 30,
-                        onPressed: () => _action('toggleSidebar'),
+                          ),
+                        ],
                       ),
+                ),
+                if (!setup) filter,
+                if (!widget.desktop && widget.canCollapse && !compact)
+                  TapRegion(
+                    groupId: widget.panelGroup,
+                    child: RwIconButton(
+                      icon: LucideIcons.panelLeft,
+                      tooltip: '收起侧栏',
+                      focusNode: widget.collapseFocus,
+                      size: 20,
+                      extent: 30,
+                      onPressed: () => _action('toggleSidebar'),
                     ),
-                ],
-              ),
-            )
-          else
-            const SizedBox(height: 11),
+                  ),
+              ],
+            ),
+          ),
           Row(
             children: [
               Expanded(child: create),
-              if (widget.desktop && !setup) ...[
-                const SizedBox(width: 8),
-                filter,
-              ],
               if (!widget.desktop && !(setup && failed)) ...[
                 const SizedBox(width: 6),
                 RwIconButton(

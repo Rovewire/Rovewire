@@ -772,12 +772,25 @@ void main() {
   });
 
   testWidgets(
-    'desktop removes duplicate Web controls, filters stay reachable',
+    'desktop shares the Web brand and filter without duplicating title-bar actions',
     (tester) async {
       final h = Harness();
-      await h.show(tester, desktop: true);
-      expect(find.text('Rovewire'), findsNothing);
-      expect(find.text('搜索'), findsNothing);
+      final logo = find.byType(RovewireMark);
+      final name = find.text('Rovewire');
+      final filter = find.byTooltip('筛选与分组');
+      // Leave enough width for the synthetic test font and both Web actions.
+      await h.show(tester, width: 320);
+      final brandRect = tester.getRect(logo);
+      final nameRect = tester.getRect(name);
+      await h.show(tester, desktop: true, width: 320);
+      expect(tester.getRect(logo), brandRect);
+      expect(tester.getRect(name), nameRect);
+      expect(tester.getCenter(filter).dy, closeTo(brandRect.center.dy, .01));
+      expect(
+        tester.getTopLeft(find.text('新建会话')).dy,
+        greaterThan(brandRect.bottom),
+      );
+      expect(find.byTooltip('搜索会话 (Ctrl / ⌘ K)'), findsNothing);
       expect(find.byTooltip('收起侧栏'), findsNothing);
       await press(tester, find.byTooltip('筛选与分组'));
       await press(tester, find.text('Codex'));
@@ -787,6 +800,33 @@ void main() {
       expect(find.text('检查本地航线文件'), findsOneWidget);
     },
   );
+
+  testWidgets('brand stays above the desktop onboarding action', (
+    tester,
+  ) async {
+    final h = Harness()..selected = null;
+    h.data = CatalogData.fromJson({
+      ...status,
+      'agents': <String, dynamic>{},
+    }, {});
+    for (final dark in [false, true]) {
+      await h.show(
+        tester,
+        desktop: true,
+        dark: dark,
+        width: 236,
+        height: 400,
+        scale: 1.3,
+      );
+      expect(find.text('Rovewire'), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byType(RovewireMark)).dy,
+        lessThan(tester.getTopLeft(find.text('连接 Agent')).dy),
+      );
+      expect(find.byTooltip('筛选与分组'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   testWidgets(
     '390px, enlarged text, theme switching, high contrast and unknown Agent',
