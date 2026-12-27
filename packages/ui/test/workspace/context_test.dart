@@ -9,6 +9,43 @@ import 'harness.dart';
 
 void main() {
   testWidgets(
+    'a narrow summary preserves Chinese references and gives labels the remaining width',
+    (t) async {
+      final data = projection(
+        extra: {
+          'plan': {
+            'items': [
+              {'text': '校验东岬的两个分区', 'state': 'in_progress'},
+            ],
+          },
+        },
+        rows: [
+          {
+            'kind': 'assistant',
+            'cursor': '14',
+            'text': '[rovewire-ref:charts/东岬.md#L14]',
+          },
+        ],
+      );
+      WorkspaceLocation? target;
+      final slots = workspaceDrawerContexts(
+        data: data,
+        onAction: respond,
+        onLocate: (location) => target = location,
+      );
+      await mountPanel(
+        t,
+        host(RwScrollView(child: slots.activity), width: 236),
+      );
+      expect(find.text('来源'), findsOneWidget);
+      expect(t.getSize(find.text('校验东岬的两个分区')).width, greaterThan(110));
+      await tap(t, find.text('东岬.md'));
+      expect(target?.cursor, '14');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'menu adds context and changes, closing returns to previous tab and files remain addressable',
     (tester) async {
       await mountPanel(

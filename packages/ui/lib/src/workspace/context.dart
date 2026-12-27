@@ -316,20 +316,20 @@ class _ContextSectionState extends State<_ContextSection> {
           ),
           if (entry.meta.isNotEmpty) ...[
             const SizedBox(width: 8),
-            Flexible(
-              fit: FlexFit.loose,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  entry.meta,
-                  style: TextStyle(
-                    fontSize: t.captionSize,
-                    color: switch (entry.state) {
-                      'failed' => t.danger,
-                      'running' || 'accepted' || 'resident' => t.accentBright,
-                      _ => entry.kind == ContextKind.request ? t.warn : t.muted,
-                    },
-                  ),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: t.captionSize * 5.5),
+              child: Text(
+                entry.meta,
+                textAlign: TextAlign.end,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: t.captionSize,
+                  color: switch (entry.state) {
+                    'failed' => t.danger,
+                    'running' || 'accepted' || 'resident' => t.accentBright,
+                    _ => entry.kind == ContextKind.request ? t.warn : t.muted,
+                  },
                 ),
               ),
             ),

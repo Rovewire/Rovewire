@@ -451,22 +451,30 @@ bool httpLink(String url) {
 class FileReference {
   FileReference(this.path, this.caption);
   final String path, caption;
+  static final _escaped = RegExp(r'(?:%[0-9a-fA-F]{2})+|%');
   static FileReference? parse(String value, [String label = '']) {
     var path = value.trim().replaceFirst(
       RegExp(r'^file://', caseSensitive: false),
       '',
     );
-    if (RegExp(r'^[a-zA-Z][\w+.-]*:').hasMatch(path) &&
-        !RegExp(r'^[a-zA-Z]:[/\\]').hasMatch(path))
-      return null;
     try {
-      path = Uri.decodeComponent(path);
+      // A native path may mix literal Unicode with UTF-8 percent escapes.
+      // Decode only escaped runs, once, including rejection of stray '%'.
+      if (path.contains('%')) {
+        path = path.replaceAllMapped(
+          _escaped,
+          (part) => Uri.decodeComponent(part[0]!),
+        );
+      }
     } on FormatException {
       return null;
     } on ArgumentError {
       return null;
     }
     if (_unsafe.hasMatch(path)) return null;
+    if (RegExp(r'^[a-zA-Z][\w+.-]*:').hasMatch(path) &&
+        !RegExp(r'^[a-zA-Z]:[/\\]').hasMatch(path))
+      return null;
     final match = RegExp(
       r'(?:#L|:)(\d+)(?::\d+)?(?:-L?(\d+))?$',
       caseSensitive: false,

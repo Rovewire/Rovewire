@@ -106,6 +106,15 @@ void main() {
         'a b.dart:12-14',
       );
       expect(FileReference.parse(r'C:\src\a.dart:5:10')?.caption, 'a.dart:5');
+      expect(FileReference.parse('charts/东岬.md#L14')?.caption, '东岬.md:14');
+      expect(
+        FileReference.parse('地图/东岬%20%F0%9F%8C%8A.md#L3')?.caption,
+        '东岬 🌊.md:3',
+      );
+      expect(FileReference.parse('地图/%E6%ff.md'), isNull);
+      expect(FileReference.parse('地图/错误%.md'), isNull);
+      expect(FileReference.parse('地图/分区%0A.md'), isNull);
+      expect(FileReference.parse('bad%3Ascheme.dart'), isNull);
       expect(FileReference.parse('x%0ahelp.dart'), isNull);
       expect(FileReference.parse('javascript:bad.js'), isNull);
       expect(httpLink('https://example.org/notes'), isTrue);
