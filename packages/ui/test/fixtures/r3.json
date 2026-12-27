@@ -1,0 +1,194 @@
+{
+  "hello": {
+    "id": "projection-client",
+    "revision": 3
+  },
+  "status": {
+    "instance": "instance-a",
+    "method": "host_exchange",
+    "revision": 3,
+    "capability": "host_session_v1_r3",
+    "ready": true,
+    "gateway": {
+      "state": "ready"
+    },
+    "agents": {
+      "pi": {
+        "host": "pi",
+        "hostRef": "host-local",
+        "workspaceId": "workspace-a",
+        "label": "Pi",
+        "connected": true,
+        "status": "connected"
+      }
+    }
+  },
+  "catalog": {
+    "hosts": {
+      "pi": {
+        "hostRef": "host-local",
+        "state": "ready"
+      }
+    },
+    "workspaces": [
+      {
+        "host": "pi",
+        "hostRef": "host-local",
+        "workspaceId": "workspace-a",
+        "label": "示例项目",
+        "canRead": true,
+        "canContinue": true,
+        "canCreate": true
+      }
+    ],
+    "sessions": [
+      {
+        "host": "pi",
+        "hostRef": "host-local",
+        "workspaceId": "workspace-a",
+        "boundKey": "binding-a",
+        "sessionId": "session-a",
+        "nativeHandle": "history-a",
+        "mode": "continue",
+        "title": "在工作区中恢复草稿"
+      }
+    ]
+  },
+  "session": {
+    "host": "pi",
+    "hostRef": "host-local",
+    "workspaceId": "workspace-a",
+    "key": "binding-a",
+    "bindingId": "binding-a",
+    "nativeHandle": "history-a",
+    "sessionId": "session-a",
+    "title": "在工作区中恢复草稿",
+    "mode": "continue",
+    "persisted": true,
+    "epoch": "1",
+    "viewId": "view-a",
+    "generation": 1,
+    "features": [
+      "message.submit",
+      "model.select",
+      "permission.select",
+      "request.lookup",
+      "interaction.respond",
+      "attempt.cancel",
+      "input.candidates"
+    ],
+    "controls": {
+      "can_submit": true,
+      "can_cancel": false
+    },
+    "running": false,
+    "occupancy": "detached_idle",
+    "submitModes": [
+      "start",
+      "queue",
+      "steer"
+    ],
+    "capabilities": {
+      "operations": {
+        "message.submit": {
+          "enabled": true,
+          "modes": [
+            "start",
+            "queue",
+            "steer"
+          ],
+          "placements": [
+            {
+              "mode": "start"
+            },
+            {
+              "mode": "queue",
+              "requires_queue_revision": true
+            },
+            {
+              "mode": "steer",
+              "requires_turn": true
+            }
+          ]
+        },
+        "model.select": {
+          "enabled": true,
+          "scopes": [
+            "session"
+          ]
+        },
+        "permission.select": {
+          "enabled": true,
+          "scopes": [
+            "session"
+          ]
+        },
+        "request.lookup": {
+          "enabled": true
+        },
+        "interaction.respond": {
+          "enabled": true
+        },
+        "attempt.cancel": {
+          "enabled": true
+        },
+        "input.candidates": {
+          "enabled": true,
+          "kinds": [
+            "command",
+            "file"
+          ]
+        },
+        "resource.read": {
+          "enabled": false
+        }
+      }
+    },
+    "summary": {
+      "count": 0,
+      "kinds": []
+    },
+    "pending": [],
+    "queue": [],
+    "rows": [],
+    "cut": "0",
+    "hasMore": false,
+    "drafts": [],
+    "liveTools": []
+  },
+  "send": {
+    "requestId": "c5f466a6-2d7a-4a18-8276-c37a517e078d",
+    "text": "请检查草稿恢复。",
+    "mode": "start",
+    "files": []
+  },
+  "events": [
+    {
+      "type": "changed",
+      "binding_id": "binding-a"
+    },
+    {
+      "type": "changed",
+      "binding_id": "binding-a"
+    },
+    {
+      "type": "changed",
+      "binding_id": "binding-b"
+    }
+  ],
+  "failure": {
+    "code": "outcome_unknown",
+    "effect": "unknown"
+  },
+  "receipt": {
+    "receipt_id": "c5f466a6-2d7a-4a18-8276-c37a517e078d",
+    "state": "accepted",
+    "effect": "admitted"
+  },
+  "answer": {
+    "requestId": "304752b4-85e1-42b0-98cf-1cf0e3bc013f",
+    "interactionId": "interaction-a",
+    "revision": "4",
+    "decision": "decline"
+  }
+}
