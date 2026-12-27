@@ -102,11 +102,10 @@ class SessionHeader extends StatelessWidget {
             children: [
               Text(switch (op) {
                 'rename' => '输入新的会话名称。',
-                'compact' => '由 Agent 压缩当前会话上下文，可填写需要保留的内容。',
                 'archive' => '将“$title”移入归档？',
                 _ => '在此工作台继续“$title”？',
               }, style: TextStyle(color: t.secondary, fontSize: t.uiSize)),
-              if (op == 'rename' || op == 'compact') ...[
+              if (op == 'rename') ...[
                 const SizedBox(height: 12),
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -120,10 +119,9 @@ class SessionHeader extends StatelessWidget {
                       autofillHints: null,
                       initialValue: text,
                       autofocus: true,
-                      maxLines: op == 'rename' ? 1 : 4,
                       onChanged: (value) => update(() => text = value),
-                      decoration: InputDecoration.collapsed(
-                        hintText: op == 'rename' ? '会话名称' : '保留内容（可选）',
+                      decoration: const InputDecoration.collapsed(
+                        hintText: '会话名称',
                       ),
                     ),
                   ),
@@ -145,8 +143,6 @@ class SessionHeader extends StatelessWidget {
                             'confirm': true,
                             if (op == 'rename') 'title': text.trim(),
                             if (op == 'archive') 'archived': true,
-                            if (op == 'compact' && text.trim().isNotEmpty)
-                              'instructions': text.trim(),
                           }),
                   ),
                 ],
@@ -418,7 +414,6 @@ class SessionHeader extends StatelessWidget {
     if (session.writable && !session.running)
       for (final command in const [
         ('rename', 'session.rename', '重命名', LucideIcons.pencil),
-        ('compact', 'context.compact', '压缩上下文', LucideIcons.minimize2),
         ('archive', 'session.archive', '归档会话', LucideIcons.archive),
         ('resume', 'session.resume', '继续对话', LucideIcons.play),
       ])

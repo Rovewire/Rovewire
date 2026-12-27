@@ -233,7 +233,7 @@ class _ComposerDockState extends State<ComposerDock> {
 
   Future<void> _submit(
     bool modified,
-    String? claimed, {
+    Candidate? claimed, {
     bool confirmed = false,
   }) async {
     if (!_canWrite || composing(owner.controller.value)) return;
@@ -253,8 +253,10 @@ class _ComposerDockState extends State<ComposerDock> {
       if (command == null) return _notify('请选择可用命令。');
       if (claimed == null && _local.containsKey(command.id))
         return _runLocal(command.id);
-      if (!data.hasCommand) return _notify('当前会话无法执行命令，草稿已保留。');
-      if (claimed != command.id) {
+      final compact = command.id == 'compact' && data.canCompact;
+      var native = claimed?.id == command.id && !claimed!.contextAction;
+      if (!data.hasCommand && !compact) return _notify('当前会话无法执行命令，草稿已保留。');
+      if (data.hasCommand && claimed?.id != command.id) {
         // A pasted command must match the actual catalog. Its text can never
         // fall through to ordinary message submission.
         setState(() => _writing = true);
@@ -268,22 +270,29 @@ class _ComposerDockState extends State<ComposerDock> {
               edit != _edits ||
               files.isNotEmpty)
             return;
-          if (!readCandidates(
+          native = readCandidates(
             CandidateKind.command,
             response,
-          ).any((option) => option.id == command.id)) {
-            return _notify('当前会话不支持 /${command.id}，未发送。');
-          }
+          ).any((option) => option.id == command.id);
         } catch (_) {
           return _notify('暂时无法加载命令，草稿已保留。');
         } finally {
           if (mounted) setState(() => _writing = false);
         }
       }
-      result = await _write('command', {
-        'commandId': command.id,
-        'arguments': command.arguments,
-      });
+      if (native && data.hasCommand) {
+        result = await _write('command', {
+          'commandId': command.id,
+          'arguments': command.arguments,
+        });
+      } else if (compact && !native) {
+        result = await _write('compact', {
+          'confirm': true,
+          if (command.arguments.isNotEmpty) 'instructions': command.arguments,
+        });
+      } else {
+        return _notify('当前会话不支持 /${command.id}，未发送。');
+      }
     } else {
       if (data.running && files.isNotEmpty)
         return _notify('追加消息只支持文本，请等待本轮结束或移除附件。');

@@ -11,9 +11,16 @@ enum CandidateKind {
 }
 
 class Candidate {
-  const Candidate(this.kind, this.id, this.label, this.description);
+  const Candidate(
+    this.kind,
+    this.id,
+    this.label,
+    this.description, {
+    this.contextAction = false,
+  });
   final CandidateKind kind;
   final String id, label, description;
+  final bool contextAction;
 }
 
 class Completion {
@@ -86,8 +93,9 @@ Future<({List<Candidate> items, String note})> lookupCandidates(
   Completion trigger,
   Set<CandidateKind> kinds,
   Map<String, String> local,
-  CandidateLookup lookup,
-) async {
+  CandidateLookup lookup, {
+  bool canCompact = false,
+}) async {
   final wanted = kinds.where(
     (kind) => (kind == CandidateKind.command) == trigger.command,
   );
@@ -108,8 +116,21 @@ Future<({List<Candidate> items, String note})> lookupCandidates(
       }
     }),
   );
+  final remote = groups.expand((items) => items).toList();
   final items = [
-    ...groups.expand((items) => items),
+    ...remote,
+    if (trigger.command &&
+        canCompact &&
+        note.isEmpty &&
+        'compact'.startsWith(trigger.query) &&
+        !remote.any((item) => item.id == 'compact'))
+      const Candidate(
+        CandidateKind.command,
+        'compact',
+        '/compact',
+        '压缩上下文，可附上需要保留的内容',
+        contextAction: true,
+      ),
     if (trigger.command)
       for (final entry in local.entries)
         if (entry.key.contains(trigger.query))

@@ -47,7 +47,7 @@ class ComposerEditor extends StatefulWidget {
   final bool short, ready, attaching;
   final VoidCallback onAttach;
   final VoidCallback? onStop;
-  final void Function(bool modified, String? command) send;
+  final void Function(bool modified, Candidate? command) send;
   final void Function(String id) runLocal;
   final Map<String, String> local;
   final void Function(List<SettingChange>) apply;
@@ -63,7 +63,8 @@ class ComposerEditorState extends State<ComposerEditor> {
   TextEditingController get editor =>
       _command == null ? owner.controller : _arguments;
   PopupKind? menu;
-  String? _command;
+  Candidate? _selectedCommand;
+  String? get _command => _selectedCommand?.id;
   bool _mirroring = false;
   Completion? _trigger;
   List<Candidate> items = const [];
@@ -88,7 +89,7 @@ class ComposerEditorState extends State<ComposerEditor> {
     if (old.controller != owner.controller) {
       old.controller.removeListener(_changed);
       owner.controller.addListener(_changed);
-      _command = null;
+      _selectedCommand = null;
       _reset();
     }
     if (old.focusNode != owner.focusNode) {
@@ -97,7 +98,11 @@ class ComposerEditorState extends State<ComposerEditor> {
       _reset();
     }
     if (!widget.ready || old.data.inputScope != owner.data.inputScope) _reset();
-    if (!owner.data.hasCommand) _command = null;
+    if (_selectedCommand?.contextAction == true
+        ? !owner.data.canCompact
+        : !owner.data.hasCommand) {
+      _selectedCommand = null;
+    }
   }
 
   @override
@@ -171,7 +176,7 @@ class ComposerEditorState extends State<ComposerEditor> {
         (!owner.controller.text.startsWith('/$_command ') ||
             commandArgument(_command!, owner.controller.text) !=
                 _arguments.text))
-      _command = null;
+      _selectedCommand = null;
     setState(_reset);
     final value = editor.value;
     if (!widget.ready ||
@@ -191,9 +196,13 @@ class ComposerEditorState extends State<ComposerEditor> {
     _searching = true;
     menu = PopupKind.candidates;
     _note = '正在查找…';
-    lookupCandidates(trigger, kinds, widget.local, owner.onAction).then((
-      result,
-    ) {
+    lookupCandidates(
+      trigger,
+      kinds,
+      widget.local,
+      owner.onAction,
+      canCompact: owner.data.canCompact,
+    ).then((result) {
       if (!mounted ||
           _trigger != trigger ||
           editor.value != value ||
@@ -227,7 +236,7 @@ class ComposerEditorState extends State<ComposerEditor> {
       _arguments.value = const TextEditingValue(
         selection: TextSelection.collapsed(offset: 0),
       );
-      _command = item.id;
+      _selectedCommand = item;
     }
     owner.controller.value = TextEditingValue(
       text: result.text,
@@ -239,7 +248,7 @@ class ComposerEditorState extends State<ComposerEditor> {
   void _send(bool modified) {
     if (!widget.ready || composing(editor.value) || _searching) return;
     close();
-    widget.send(modified, _command);
+    widget.send(modified, _selectedCommand);
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -477,7 +486,7 @@ class ComposerEditorState extends State<ComposerEditor> {
                   ? null
                   : () {
                       final text = _arguments.text;
-                      setState(() => _command = null);
+                      setState(() => _selectedCommand = null);
                       owner.controller.value = TextEditingValue(
                         text: text,
                         selection: TextSelection.collapsed(offset: text.length),

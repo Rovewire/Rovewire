@@ -378,6 +378,65 @@ void main() {
     },
   );
 
+  for (final source in ['native', 'capability', 'both', 'neither']) {
+    testWidgets(
+      '/compact has one route and never becomes a chat message ($source)',
+      (tester) async {
+        final native = source == 'native' || source == 'both';
+        final capability = source == 'capability' || source == 'both';
+        final h = Harness(
+          tester,
+          snapshot: session(
+            operations: {
+              'context.compact': {'enabled': capability},
+              if (source == 'capability') 'command.invoke': {'enabled': false},
+            },
+          ),
+        );
+        h.handler = (op, body) async => op == 'candidates'
+            ? {
+                'supported': true,
+                'candidates': [
+                  if (native) {'id': 'compact', 'description': 'Agent 压缩'},
+                ],
+              }
+            : accepted;
+        await h.render();
+        await h.type('/comp');
+        expect(
+          find.text('/compact'),
+          native || capability ? findsOneWidget : findsNothing,
+        );
+        if (native || capability) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(h.writes, isEmpty);
+          expect(h.controller.text, '/compact ');
+          await h.type('保留任务计划');
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          expect(h.writes.single.op, native ? 'command' : 'compact');
+          expect(
+            h.writes.single.body,
+            native
+                ? {'commandId': 'compact', 'arguments': '保留任务计划'}
+                : {'confirm': true, 'instructions': '保留任务计划'},
+          );
+          expect(h.controller.text, isEmpty);
+        }
+        await h.type('/compact 保留变更');
+        await h.tap(h.send);
+        if (native || capability) {
+          expect(h.writes.length, 2);
+          expect(h.writes.last.op, native ? 'command' : 'compact');
+        } else {
+          expect(h.writes, isEmpty);
+          expect(h.controller.text, '/compact 保留变更');
+        }
+      },
+    );
+  }
+
   testWidgets(
     'a claimed command keeps its prefix, typed commands cannot fall back to chat',
     (tester) async {
@@ -429,6 +488,7 @@ void main() {
       expect(h.input, findsNothing);
       expect(find.textContaining('私有草稿'), findsNothing);
       expect(find.text('外部占用 · 只读'), findsOneWidget);
+      expect(find.text('允许编辑工作区'), findsNothing);
       h.raw = session(patch: {'occupancy': 'external_locked'});
       await h.render();
       await h.type('可以先写草稿');

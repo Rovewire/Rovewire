@@ -153,21 +153,7 @@ class ReadOnlyStrip extends StatelessWidget {
       constraints: BoxConstraints(minHeight: extent + inset * 2 + 2),
       child: Row(
         children: [
-          if (data.settings.hasPermissions) ...[
-            const SizedBox(width: 7),
-            Icon(LucideIcons.shield, size: 17, color: t.secondary),
-            const SizedBox(width: 5),
-            if (MediaQuery.sizeOf(context).width > 500)
-              Flexible(
-                child: Text(
-                  data.settings.permissionName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: t.uiSize - 1, color: t.secondary),
-                ),
-              ),
-            const SizedBox(width: 18),
-          ],
+          const SizedBox(width: 7),
           Icon(LucideIcons.lockKeyhole, size: 16, color: t.secondary),
           const SizedBox(width: 7),
           Flexible(
