@@ -6,6 +6,36 @@ import 'package:flutter/services.dart';
 import 'package:rovewire_ui/client.dart';
 import 'package:web/web.dart' as web;
 
+/// With browser accessibility enabled a second click in the editor may hit
+/// its transparent semantics layer. The browser then blurs the textarea
+/// before Flutter finishes moving the caret. Cancel only that default blur.
+/// Pointer events, text selection, keyboard events and IME stay with Flutter.
+void preserveEditorFocus() {
+  web.window.addEventListener(
+    'mousedown',
+    ((web.MouseEvent event) {
+      if (event.button != 0 || event.defaultPrevented) return;
+      final editor = web.document.activeElement;
+      if (editor == null || editor.localName != 'textarea') return;
+      final node = event.target;
+      if (node == null || !node.isA<web.Element>()) return;
+      final layer = node as web.Element;
+      if (layer.localName != 'flt-semantics' || layer.hasAttribute('role'))
+        return;
+      final view = editor.closest('flutter-view');
+      if (view == null || view != layer.closest('flutter-view')) return;
+      final rect = editor.getBoundingClientRect();
+      if (event.clientX >= rect.left &&
+          event.clientX < rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY < rect.bottom) {
+        event.preventDefault();
+      }
+    }).toJS,
+    true.toJS,
+  );
+}
+
 List<PickedFile> _selected(web.FileList? files) {
   final selected = <PickedFile>[];
   if (files == null) return selected;

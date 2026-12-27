@@ -142,6 +142,13 @@ class _ComposerDockState extends State<ComposerDock> {
 
   Future<void> _attach() async {
     if (!_canWrite || data.running || !data.policy.canAdd) return;
+    final origin = owner.focusNode;
+    final scope = data.inputScope;
+    // A native picker can move the platform's editing target even if the
+    // Flutter focus tree still says that the field is active.
+    final editing = origin.hasFocus;
+    if (editing) origin.unfocus();
+    var restore = editing;
     setState(() {
       _attaching = true;
       _confirmedDraft = null;
@@ -149,12 +156,35 @@ class _ComposerDockState extends State<ComposerDock> {
     });
     try {
       final added = await owner.onAttach();
-      if (!mounted || added.isEmpty || !data.writable) return;
-      owner.focusNode.requestFocus();
+      restore = editing || added.isNotEmpty;
     } catch (error) {
       _notify(error is ClientFailure ? error.message : '暂时无法添加附件，请重新选择。');
     } finally {
-      if (mounted) setState(() => _attaching = false);
+      if (mounted) {
+        setState(() => _attaching = false);
+        if (restore) {
+          // Let the attachment strip and the accessibility tree settle before
+          // restoring the editing connection. Never steal a different editor.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                owner.focusNode != origin ||
+                scope != data.inputScope ||
+                !owner.connected ||
+                !data.writable ||
+                _attaching ||
+                !origin.canRequestFocus ||
+                origin.context == null ||
+                ModalRoute.isCurrentOf(context) == false)
+              return;
+            final focused = FocusManager.instance.primaryFocus?.context;
+            if (focused?.findAncestorWidgetOfExactType<EditableText>() !=
+                null) {
+              return;
+            }
+            origin.requestFocus();
+          });
+        }
+      }
     }
   }
 

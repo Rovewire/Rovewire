@@ -8,6 +8,7 @@ import 'platform.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   prepareRovewire();
+  preserveEditorFocus();
   LicenseRegistry.addLicense(() async* {
     yield LicenseEntryWithLineBreaks([
       'Roboto',

@@ -244,6 +244,35 @@ void main() {
   );
 
   testWidgets(
+    'file picker reconnects editing after rebuilding chips and respects revocation',
+    (tester) async {
+      final h = Harness(tester);
+      await h.render();
+      await h.type('检查附件');
+      final chosen = Completer<List<Json>>();
+      h.attachment = () => chosen.future;
+      await h.tap(find.byTooltip('添加附件'));
+      expect(h.focus.hasFocus, isFalse);
+      h.files.add(file);
+      chosen.complete([file]);
+      await h.render();
+      expect(h.focus.hasPrimaryFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(h.controller.text, '检查附件');
+      expect(h.writes, isEmpty);
+      final stale = Completer<List<Json>>();
+      h.attachment = () => stale.future;
+      await h.tap(find.byTooltip('添加附件'));
+      h.connected = false;
+      await h.render();
+      stale.complete([file]);
+      await tester.pumpAndSettle();
+      expect(h.focus.hasFocus, isFalse);
+      expect(h.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
     'a cancelled picker does not send, and submit revocation hides its action',
     (tester) async {
       final h = Harness(tester);
