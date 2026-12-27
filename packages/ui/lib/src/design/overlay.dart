@@ -10,7 +10,7 @@ Future<T?> showSheet<T>(
   double width = 440,
 }) {
   final t = context.rw;
-  return _showOverlay<T>(
+  return showRwOverlay<T>(
     context: context,
     barrierLabel: '关闭$title',
     barrierColor: Colors.black.withValues(alpha: t.dark ? .54 : .24),
@@ -23,7 +23,7 @@ Future<T?> showSheet<T>(
           20 + MediaQuery.viewInsetsOf(ctx).bottom,
         ),
         child: Center(
-          child: _OverlaySurface(
+          child: RwOverlaySurface(
             progress: progress,
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: width),
@@ -182,7 +182,7 @@ class AnchorMenu extends StatelessWidget {
     final frame = overlay.context.findRenderObject()! as RenderBox;
     final rect = box.localToGlobal(Offset.zero, ancestor: frame) & box.size;
     final t = context.rw;
-    final select = await _showOverlay<int>(
+    final select = await showRwOverlay<int>(
       context: context,
       barrierColor: Colors.transparent,
       barrierLabel: '关闭$label',
@@ -209,7 +209,7 @@ class AnchorMenu extends StatelessWidget {
                 width: w,
                 top: up ? null : rect.bottom + 5,
                 bottom: up ? max.maxHeight - rect.top + 5 : null,
-                child: _OverlaySurface(
+                child: RwOverlaySurface(
                   progress: progress,
                   menuAbove: up,
                   child: ConstrainedBox(

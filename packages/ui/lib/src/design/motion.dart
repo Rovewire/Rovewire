@@ -7,16 +7,17 @@ bool _reduceMotion(BuildContext context) {
       !TickerMode.valuesOf(context).enabled;
 }
 
-Future<T?> _showOverlay<T>({
+Future<T?> showRwOverlay<T>({
   required BuildContext context,
   required String barrierLabel,
   required Color barrierColor,
   required RoutePageBuilder pageBuilder,
   bool menu = false,
+  bool rootNavigator = true,
 }) {
   final t = context.rw;
   final still = _reduceMotion(context);
-  return Navigator.of(context, rootNavigator: true).push(
+  return Navigator.of(context, rootNavigator: rootNavigator).push(
     _OverlayRoute<T>(
       menu: menu,
       barrierLabel: barrierLabel,
@@ -132,8 +133,8 @@ class _OverlayRoute<T> extends RawDialogRoute<T> {
 
 /// Keep the layout and the focus/scroll subtree mounted throughout. Only the
 /// surface paints at an offset, not the full-screen route or its hit targets.
-class _OverlaySurface extends StatelessWidget {
-  const _OverlaySurface({
+class RwOverlaySurface extends StatelessWidget {
+  const RwOverlaySurface({
     required this.progress,
     required this.child,
     this.menuAbove,
@@ -148,7 +149,7 @@ class _OverlaySurface extends StatelessWidget {
     final still = _reduceMotion(context);
     return AnimatedBuilder(
       animation: progress,
-      child: child,
+      child: RepaintBoundary(child: child),
       builder: (_, child) {
         final value = still
             ? (progress.isForwardOrCompleted ? 1.0 : 0.0)

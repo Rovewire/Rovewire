@@ -5,6 +5,7 @@ import 'package:flutter/services.dart'
 
 import '../core/json.dart';
 import '../design/components.dart';
+import '../design/overlay.dart' show showRwOverlay, RwOverlaySurface;
 import 'catalog_data.dart';
 import 'projection.dart';
 

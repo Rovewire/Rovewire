@@ -16,31 +16,16 @@ Future<void> _overlay(
   final t = context.rw;
   final navigator = Navigator.of(context);
   final themes = InheritedTheme.capture(from: context, to: navigator.context);
-  return showGeneralDialog<void>(
+  return showRwOverlay<void>(
     context: context,
-    useRootNavigator: false,
-    barrierDismissible: true,
+    rootNavigator: false,
+    menu: anchor != null,
     barrierLabel: '关闭$label',
     barrierColor: anchor != null
         ? Colors.transparent
         : t.dark
         ? const Color(0x7007090d)
         : const Color(0x3d111827),
-    transitionDuration: t.fast,
-    transitionBuilder: (context, animation, secondaryAnimation, child) {
-      final eased = animation.drive(CurveTween(curve: RwTokens.quickCurve));
-      return FadeTransition(
-        opacity: eased,
-        child: AnimatedBuilder(
-          animation: eased,
-          builder: (context, content) => Transform.translate(
-            offset: Offset(0, (above ? 4 : -4) * (1 - eased.value)),
-            child: content,
-          ),
-          child: child,
-        ),
-      );
-    },
     pageBuilder: (route, animation, secondaryAnimation) => themes.wrap(
       Builder(
         builder: (context) {
@@ -94,7 +79,11 @@ Future<void> _overlay(
               padding: MediaQuery.viewInsetsOf(context),
               child: CustomSingleChildLayout(
                 delegate: _Placement(width, anchor, above, search),
-                child: surface,
+                child: RwOverlaySurface(
+                  progress: animation,
+                  menuAbove: anchor == null ? null : above,
+                  child: surface,
+                ),
               ),
             ),
           );
@@ -296,20 +285,33 @@ extension _Menus on _CatalogSidebarState {
       live: _live,
       anchor: anchor,
       above: above,
-      builder: (context, current) => RwScrollView(
-        padding: EdgeInsets.symmetric(horizontal: 6, vertical: above ? 7 : 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: mounted ? items(current) : const [],
-        ),
-      ),
+      builder: (context, current) {
+        final entries = mounted ? items(current) : const <Widget>[];
+        return RwScrollArea(
+          builder: (wheel) => ListView.builder(
+            controller: wheel,
+            shrinkWrap: true,
+            padding: EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: above ? 7 : 6,
+            ),
+            itemCount: entries.length,
+            itemBuilder: (_, i) => entries[i],
+          ),
+        );
+      },
     );
   }
 
   void _filters(BuildContext anchor) {
     _menu(anchor, '筛选与分组', (current) {
-      final options = current.agents.values.where(_device.accepts);
+      final options = current.agents.values
+          .where(_device.accepts)
+          .toList(growable: false);
+      final names = <String>{}, repeated = <String>{};
+      for (final agent in options) {
+        if (!names.add(agent.label)) repeated.add(agent.label);
+      }
       return [
         const _Caption('会话状态'),
         for (final f in [
@@ -361,7 +363,7 @@ extension _Menus on _CatalogSidebarState {
             () => _change(() => _host = a.host),
             agent: a,
             selected: _host == a.host,
-            suffix: options.any((v) => v != a && v.label == a.label)
+            suffix: repeated.contains(a.label)
                 ? a.remote
                       ? a.deviceName
                       : '本机'

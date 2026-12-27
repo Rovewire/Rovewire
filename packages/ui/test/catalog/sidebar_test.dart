@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/core/json.dart';
 import 'package:rovewire_ui/src/design/components.dart';
+import 'package:rovewire_ui/src/design/overlay.dart' show RwOverlaySurface;
 
 import 'fixtures.dart';
 
@@ -73,6 +74,59 @@ Future<void> press(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'the filter animates only its card and builds visible agents on demand',
+    (t) async {
+      final h = Harness();
+      h.data = CatalogData.fromJson({
+        ...status,
+        'agents': {
+          ...object(status['agents']),
+          for (var i = 0; i < 200; i++)
+            'agent-$i': {
+              'hostRef': 'ref-$i',
+              'label': '工作节点 $i',
+              'connected': true,
+            },
+        },
+      }, catalog());
+      expect(h.data.agents.length, greaterThan(200));
+      await h.show(t, compact: true, motion: true, height: 611);
+      final list = t.element(find.byType(CustomScrollView));
+      final trigger = find.byTooltip('筛选与分组');
+      final card = find.byType(RwOverlaySurface);
+      double alpha() => t.widget<RwOverlaySurface>(card).progress.value;
+      await t.tap(trigger);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 40));
+      expect(alpha(), inExclusiveRange(0, 1));
+      expect(t.getSize(card).width, lessThanOrEqualTo(320));
+      await t.pumpAndSettle();
+      expect(
+        find
+            .descendant(of: card, matching: find.byType(AgentBadge))
+            .evaluate()
+            .length,
+        inInclusiveRange(1, 40),
+      );
+      expect(find.text('刷新会话目录'), findsNothing);
+      final options = find.descendant(
+        of: card,
+        matching: find.byType(Scrollable),
+      );
+      final position = t.state<ScrollableState>(options).position;
+      expect(position.maxScrollExtent, greaterThan(2000));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 45));
+      expect(alpha(), inExclusiveRange(0, 1));
+      await t.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(t.element(find.byType(CustomScrollView)), same(list));
+      expect(h.events, isEmpty);
+    },
+  );
+
   testWidgets(
     'workspace shortcut is on the view strip with an adaptive label',
     (t) async {
