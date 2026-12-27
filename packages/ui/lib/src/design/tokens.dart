@@ -153,6 +153,7 @@ class RwTokens {
     fast = ms(145);
     exit = ms(115);
     panel = ms(230);
+    panelExit = ms(200);
     press = ms(80);
     release = ms(190);
     ripple = ms(340);
@@ -203,9 +204,11 @@ class RwTokens {
       warn;
   late final double bodySize, readingWidth, density;
   late final String mono, font;
-  late final Duration fast, exit, panel, press, release, ripple;
+  late final Duration fast, exit, panel, panelExit, press, release, ripple;
   static const quickCurve = Cubic(.2, 0, 0, 1);
   static const panelCurve = Cubic(.16, 1, .3, 1);
+  static const releaseCurve = Cubic(.34, 1.56, .64, 1);
+  static const pressedScale = .97, panelScale = .975, menuTravel = 4.0;
   static const small = 8.0, medium = 12.0, large = 18.0;
   static const fallback = [
     'PingFang SC',
