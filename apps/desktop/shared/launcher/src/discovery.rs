@@ -267,18 +267,16 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         for s in p["sources"].as_array().unwrap() {
             let origin = s["type"].as_str().unwrap();
             if let Some(file) = self.manual {
-                if origin == "winget"
-                    && same(file, expand(s["entry"].as_str().unwrap()).to_str().unwrap())
-                {
-                    self.record(&rule, s, file, None);
-                } else if origin == "known_path"
+                let winget = origin == "winget"
+                    && same(file, expand(s["entry"].as_str().unwrap()).to_str().unwrap());
+                let version_path = origin == "known_path"
                     && s["version_depth"] == 1
                     && file.parent() == Some(&(self.location)(s["path"].as_str().unwrap()))
                     && file.file_name().is_some_and(|n| {
                         n.to_string_lossy()
                             .starts_with(|c: char| c.is_ascii_digit())
-                    })
-                {
+                    });
+                if winget || version_path {
                     self.record(&rule, s, file, None);
                 } else if origin == "npm" {
                     if matches!(self.scope, Scope::Share(_)) {

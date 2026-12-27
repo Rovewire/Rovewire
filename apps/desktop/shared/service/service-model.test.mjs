@@ -30,6 +30,22 @@ test('service status and event stream expose only workbench facts', () => {
   assert.equal(hub.clients.size,0);
 });
 
+test('slow readers keep one current invalidation per kind after a large hello', () => {
+  const hub = new SessionHub({state:{ready:true},refs:{}});
+  const events=[];
+  const stream=Object.assign(new EventEmitter(),{write:s=>{events.push(s);return events.length > 1;}});
+  const id = hub.addSseClient(stream);
+  for (let i=0; i<1000; i++) {
+    hub.event(hub.clients.get(id),'changed',{binding_id:'one'});
+    hub.event(hub.clients.get(id),'connections.changed',{generation:i});
+  }
+  assert.equal(events.length,1);
+  stream.emit('drain');
+  assert.equal(events.length,3);
+  assert.match(events[2],/"generation":999/);
+  stream.emit('close');
+});
+
 test('attachments enforce manifest, MIME, running and byte ceilings before issuing grants', () => {
   const plan = {operations:{'message.submit':{enabled:true,modes:['start']}},
     content:['file','image'],limits:{transfer_bytes:64*1024*1024}};

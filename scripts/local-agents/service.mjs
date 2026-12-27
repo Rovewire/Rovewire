@@ -66,7 +66,9 @@ if (action === 'start') {
     layout.common = resolve(destination, 'common');
   }
   const { serve } = await import('../../apps/desktop/shared/service/service.mjs');
-  await serve({control, verifyHost:async (...args) => (await import('./verify.mjs')).verify(...args)});
+  const {loadAssets,workbenchAsset} = await import('../../apps/desktop/shared/service/web-assets.mjs');
+  loadAssets();
+  await serve({control, site:workbenchAsset, verifyHost:async (...args) => (await import('./verify.mjs')).verify(...args)});
 } else {
   const client = net.connect(control, () => client.write(action || 'status'));
   client.on('error', () => process.exit(3));

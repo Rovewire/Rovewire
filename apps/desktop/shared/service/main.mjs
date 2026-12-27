@@ -9,10 +9,8 @@ try {
     .map(name => [name, {type:'string'}]));
   const { values } = parseArgs({options});
   productionLayout(values['program-root'], values['user-data-root']);
-  if ('desktop-pipe' in values || 'auth-fd' in values) {
-    if (!values['desktop-pipe'] || values['auth-fd'] !== '0') throw Error();
-    desktop = await connectDesktop(values['desktop-pipe']);
-  }
+  if (!values['desktop-pipe'] || values['auth-fd'] !== '0') throw Error();
+  desktop = await connectDesktop(values['desktop-pipe']);
   const { serve } = await import('./service.mjs');
   await serve({desktop});
 } catch {

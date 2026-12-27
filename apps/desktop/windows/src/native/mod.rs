@@ -1,12 +1,13 @@
 mod capabilities;
 mod pipe;
 mod process;
+mod window;
 
 use rovewire_desktop_launcher::{
     adapters::CacheAction,
     layout::Layout,
     lifecycle,
-    platform::{DesktopPlatform, FileIdentity, Instance},
+    platform::{DesktopPlatform, FileIdentity, Instance, WindowLaunch, WindowWake},
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -23,7 +24,7 @@ use windows_sys::Win32::{
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
     System::{Com::*, Threading::*},
-    UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+    UI::Shell::*,
 };
 
 fn check(ok: i32) -> io::Result<()> {
@@ -230,21 +231,13 @@ impl DesktopPlatform for Windows {
         pipe::acquire(self)
     }
 
-    fn open_browser(&self, url: &str) -> io::Result<()> {
-        unsafe {
-            let result = ShellExecuteW(
-                null_mut(),
-                wide("open").as_ptr(),
-                wide(url).as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-            if result as usize <= 32 {
-                return Err(io::Error::other("ShellExecuteW failed"));
-            }
-        }
-        Ok(())
+    fn open_window(
+        &self,
+        layout: &Layout,
+        service: &mut Self::Service,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'_>> {
+        service.open_window(layout, launch)
     }
 
     fn spawn_owned(

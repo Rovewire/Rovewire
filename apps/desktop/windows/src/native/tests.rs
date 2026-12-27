@@ -128,24 +128,28 @@ impl DesktopPlatform for Harness {
     ) -> io::Result<Self::Service> {
         self.os.spawn_owned(guard, layout, id, token)
     }
-    fn open_browser(&self, url: &str) -> io::Result<()> {
-        assert_eq!(url, "http://127.0.0.1:4567/");
+    fn open_window(
+        &self,
+        _: &Layout,
+        _: &mut Self::Service,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'_>> {
+        assert_ne!(launch.endpoint, launch.ticket);
         self.opens.set(self.opens.get() + 1);
-        if self.opens.get() == 1 {
-            let pid = fs::read_to_string(self.data.join("pid"))?
-                .parse::<u32>()
-                .unwrap();
-            let child = unsafe { handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid))? };
-            assert_eq!(
-                unsafe { WaitForSingleObject(child.as_raw_handle(), 0) },
-                WAIT_TIMEOUT
-            );
-            self.descendant.replace(Some(child));
-            assert!(matches!(self.acquire_instance()?, Instance::Notified));
-        } else {
-            fs::write(self.data.join("woken"), [])?;
-        }
-        Ok(())
+        let pid = fs::read_to_string(self.data.join("pid"))?
+            .parse::<u32>()
+            .unwrap();
+        let child = unsafe { handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid))? };
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        self.descendant.replace(Some(child));
+        assert!(matches!(self.acquire_instance()?, Instance::Notified));
+        Ok(Box::new(|| {
+            self.opens.set(self.opens.get() + 1);
+            fs::write(self.data.join("woken"), []).unwrap();
+        }))
     }
 }
 
@@ -155,7 +159,7 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     let source = std::env::var_os("ROVEWIRE_TEST_NODE").expect("node.exe path");
     let root = tempfile::tempdir()?;
     let program = root.path().join("apps with spaces");
-    for dir in ["runtime", "resources", "web", "service"] {
+    for dir in ["runtime", "resources", "app", "service"] {
         fs::create_dir_all(program.join(dir))?;
     }
     fs::copy(source, program.join("runtime/node.exe"))?;
@@ -165,6 +169,7 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     )?;
     let exe = program.join("Rovewire.exe");
     fs::write(&exe, [])?;
+    fs::write(program.join("app/RovewireWindow.exe"), [])?;
     fs::write(program.join("runtime/rovewire-gateway.exe"), [])?;
     for mode in [
         "shutdown",

@@ -110,7 +110,12 @@ impl DesktopPlatform for Fixture {
     fn acquire_instance(&self) -> io::Result<Instance<()>> {
         unreachable!()
     }
-    fn open_browser(&self, _: &str) -> io::Result<()> {
+    fn open_window(
+        &self,
+        _: &Layout,
+        _: &mut Self,
+        _: &crate::platform::WindowLaunch,
+    ) -> io::Result<crate::platform::WindowWake<'_>> {
         unreachable!()
     }
     fn spawn_owned(&self, _: (), _: &Layout, _: &str, _: &str) -> io::Result<Self> {

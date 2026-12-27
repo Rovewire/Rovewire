@@ -146,8 +146,36 @@ fn environment() -> Vec<u16> {
 }
 
 pub(super) fn spawn(layout: &Layout, pipe: &str, token: &str) -> io::Result<Child> {
+    start(
+        &layout.node(),
+        layout.data(),
+        command(layout, pipe)?,
+        token,
+        &[],
+    )
+}
+
+pub(super) fn window(
+    program: &Path,
+    data: &Path,
+    input: &str,
+    events: &[HANDLE],
+) -> io::Result<Child> {
+    let path = node_path(program);
+    let mut line = OsString::from("\"");
+    line.push(path);
+    line.push("\"");
+    start(program, data, wide(line), input, events)
+}
+
+fn start(
+    program: &Path,
+    cwd: &Path,
+    mut args: Vec<u16>,
+    input: &str,
+    events: &[HANDLE],
+) -> io::Result<Child> {
     let job = job()?;
-    let mut args = command(layout, pipe)?;
     unsafe {
         let mut read = null_mut();
         let mut write = null_mut();
@@ -173,7 +201,8 @@ pub(super) fn spawn(layout: &Layout, pipe: &str, token: &str) -> io::Result<Chil
             0,
             null_mut(),
         ))?;
-        let handles = [stdin.as_raw_handle(), output.as_raw_handle()];
+        let mut handles = vec![stdin.as_raw_handle(), output.as_raw_handle()];
+        handles.extend_from_slice(events);
         let jobs = [job.as_raw_handle()];
         let mut attrs = Attributes::new()?;
         attrs.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
@@ -188,20 +217,20 @@ pub(super) fn spawn(layout: &Layout, pipe: &str, token: &str) -> io::Result<Chil
         startup.lpAttributeList = attrs.0.as_mut_ptr().cast();
         let mut info = PROCESS_INFORMATION::default();
         check(CreateProcessW(
-            wide(layout.node()).as_ptr(),
+            wide(program).as_ptr(),
             args.as_mut_ptr(),
             null(),
             null(),
             1,
             CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment().as_ptr().cast(),
-            wide(layout.data()).as_ptr(),
+            wide(cwd).as_ptr(),
             &startup.StartupInfo,
             &mut info,
         ))?;
         let process = handle(info.hProcess)?;
         drop(handle(info.hThread)?);
-        secret.write_all(token.as_bytes())?;
+        secret.write_all(input.as_bytes())?;
         Ok(Child {
             process,
             pid: info.dwProcessId,

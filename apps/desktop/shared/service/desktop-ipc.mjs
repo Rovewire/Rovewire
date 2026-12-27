@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { once } from 'node:events';
+import { windowBinding } from './window-data.mjs';
 
-const protocol = 'desktop_ipc_v1';
+const protocol = 'desktop_ipc_v2';
 const limit = 1048576;
 
 async function credential() {
@@ -22,7 +23,7 @@ export async function connectDesktop(path) {
   const socket = net.connect(path);
   await once(socket, 'connect');
   const pending = new Map();
-  let serial = 0, capabilities;
+  let serial = 0, capabilities, stopId, onStop;
   const decoder = new TextDecoder('utf-8', {fatal:true});
   let buffer = Buffer.alloc(0);
   socket.on('error', () => socket.destroy());
@@ -39,6 +40,13 @@ export async function connectDesktop(path) {
         if (buffer.length < n + 4) return;
         const msg = JSON.parse(decoder.decode(buffer.subarray(4, n + 4)));
         buffer = buffer.subarray(n + 4);
+        if (msg.type === 'stop') {
+          if (!onStop || stopId || typeof msg.id !== 'string' || !/^[0-9a-f]{64}$/.test(msg.id) ||
+              Object.keys(msg).length !== 2) throw Error();
+          stopId = msg.id;
+          void onStop();
+          continue;
+        }
         const hello = msg.type === 'hello_ack';
         const id = hello ? '' : msg.id;
         const waiter = pending.get(id);
@@ -114,15 +122,16 @@ export async function connectDesktop(path) {
   return {
     socket, invoke: capabilities.includes('discovery.scan') ? invoke : undefined,
     supports:method=>capabilities.includes(method),
-    async ready(url) {
-      let response = await request('service.ready', {url});
-      if (response.type === 'error' && response.code === 'browser_open_failed')
-        response = await request('browser.open');
-      if (response.type !== 'result') throw Error('Launcher rejected readiness');
+    async ready(instance, shutdown) {
+      if (onStop || typeof shutdown !== 'function') throw Error('Invalid startup');
+      onStop = shutdown;
+      const reply = await request('service.ready', {instance,revision:3});
+      if (reply.type !== 'result') throw Error('Launcher rejected readiness');
+      return windowBinding(reply.result, instance);
     },
     async shutdown() {
       try {
-        const response = await request('service.shutdown');
+        const response = await request('service.shutdown', stopId ? {id:stopId} : {});
         if (response.type !== 'result') throw Error('Launcher rejected shutdown');
       } finally { socket.destroy(); }
     },

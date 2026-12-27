@@ -987,7 +987,22 @@ export class SessionHub {
       return;
     }
     const res = client.res;
-    if (!res.writableEnded && !res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n')) res.destroy();
+    if (res.writableEnded || res.destroyed) return;
+    // write(false) means the bytes were accepted. A catalog-sized hello
+    // often crosses the high-water mark. Retain only the latest invalidation
+    // of each type for this client's single active subscription until drain.
+    if (client.deferred && name !== 'service.stopping') {
+      client.deferred.set(name,data);
+      return;
+    }
+    if (res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n') ||
+        name === 'service.stopping') return;
+    client.deferred = new Map();
+    res.once('drain', () => {
+      const pending = client.deferred;
+      client.deferred = null;
+      for (const [type,payload] of pending) this.event(client,type,payload);
+    });
   }
   broadcast(type) {
     if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', this.statusPayload());

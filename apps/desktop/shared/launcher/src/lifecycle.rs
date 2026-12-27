@@ -2,7 +2,7 @@ use crate::{
     adapters::CacheFileOp,
     ipc::{self, Frame, Session},
     layout::Layout,
-    platform::{DesktopPlatform, Instance, OwnedService},
+    platform::{DesktopPlatform, Instance, OwnedService, WindowLaunch, WindowWake},
 };
 use serde_json::{Value, json};
 use std::{
@@ -46,7 +46,7 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
     let mut session = Session::with_removal(removal.is_some())?;
     let mut child =
         platform.spawn_owned(guard, layout, &ipc::random_hex()?, session.credential())?;
-    let mut browser = Browser::default();
+    let mut window: Option<WindowWake<'_>> = None;
     let mut offline = HashMap::<String, PathBuf>::new();
     let mut workers = HashMap::<String, Arc<AtomicBool>>::new();
     let (send, recv) = mpsc::sync_channel::<(Frame, Option<(String, PathBuf)>)>(16);
@@ -54,6 +54,7 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
         // The pipe stays on its owning thread. While native calls run, wait
         // for progress or completion without blocking input from another agent.
         if !workers.is_empty() {
+            child.poll_window()?;
             match recv.recv_timeout(Duration::from_millis(15)) {
                 Ok((frame, selection)) => {
                     let id = match &frame {
@@ -82,10 +83,9 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
                 Err(_) => {}
             }
         }
-        let frame = child.receive(browser.url.is_none(), &mut || {
-            // The initial open also fulfils any wake during startup.
-            if let Some(url) = &browser.url {
-                let _ = platform.open_browser(url);
+        let frame = child.receive(window.is_none(), &mut || {
+            if let Some(wake) = &window {
+                wake();
             }
         })?;
         if matches!(&frame,Frame::Cancel{id} if session.finished(id)) {
@@ -97,7 +97,7 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
         }
         let (reply, shutdown) = match frame {
             Frame::Request { id, method, params } => {
-                if browser.url.is_some() && session.supports_worker(&method) {
+                if window.is_some() && session.supports_worker(&method) {
                     if workers.len() >= 12 {
                         let reply = Frame::Error {
                             id,
@@ -197,14 +197,8 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
                     });
                     continue;
                 }
-                match browser.request(platform, &method, params) {
-                    Ok(()) => (
-                        Frame::Result {
-                            id,
-                            result: json!({}),
-                        },
-                        method == "service.shutdown",
-                    ),
+                match start_window(platform, &mut child, layout, &mut window, &method, params) {
+                    Ok(result) => (Frame::Result { id, result }, method == "service.shutdown"),
                     Err(code) => (
                         Frame::Error {
                             id,
@@ -268,59 +262,68 @@ fn scan_installations(params: &Value, scan: impl Fn(Option<&Path>) -> Vec<Value>
     Value::Array(rows)
 }
 
-#[derive(Default)]
-struct Browser {
-    url: Option<String>,
+/// A fresh window gets its data connection from the launcher. Neither the
+/// service nor a session can supply an executable, a pipe path, or a URI.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ready {
+    instance: String,
+    revision: u32,
 }
 
-impl Browser {
-    fn request(
-        &mut self,
-        platform: &impl DesktopPlatform,
-        method: &str,
-        params: Value,
-    ) -> Result<(), &'static str> {
-        match method {
-            "service.ready" => {
-                if self.url.is_some() {
-                    return Err("already_ready");
-                }
-                let url = params["url"]
-                    .as_str()
-                    .filter(|url| workbench_url(url))
-                    .ok_or("invalid_url")?;
-                self.url = Some(url.into());
-            }
-            "browser.open" => {
-                let url = self.url.as_ref().ok_or("not_ready")?;
-                if let Some(requested) = params.get("url")
-                    && requested != url
-                {
-                    return Err("invalid_url");
-                }
-            }
-            "service.shutdown" => return Ok(()),
-            _ => return Err("unsupported_capability"),
-        }
-        platform
-            .open_browser(self.url.as_deref().unwrap())
-            .map_err(|_| "browser_open_failed")
-    }
-}
-
-// ShellExecute must only receive the workbench origin, never a scheme,
-// executable, arbitrary path or external URL supplied by another process.
-fn workbench_url(url: &str) -> bool {
-    ["http://127.0.0.1:", "http://[::1]:"]
-        .into_iter()
-        .any(|prefix| {
-            let Some(port) = url.strip_suffix('/').unwrap_or(url).strip_prefix(prefix) else {
-                return false;
-            };
-            port.len() <= 5
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && port.parse::<u16>().is_ok_and(|n| n != 0)
+fn ready(params: Value) -> Result<Ready, &'static str> {
+    let data: Ready = serde_json::from_value(params).map_err(|_| "invalid_request")?;
+    if data.revision != 3
+        || data.instance.len() != 36
+        || !data.instance.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
         })
+    {
+        return Err("invalid_request");
+    }
+    Ok(data)
+}
+
+fn start_window<'a, P: DesktopPlatform>(
+    platform: &'a P,
+    child: &mut P::Service,
+    layout: &Layout,
+    window: &mut Option<WindowWake<'a>>,
+    method: &str,
+    params: Value,
+) -> Result<Value, &'static str> {
+    match method {
+        "service.ready" if window.is_some() => Err("already_ready"),
+        "service.ready" => {
+            let status = ready(params)?;
+            let launch = WindowLaunch {
+                endpoint: ipc::random_hex().map_err(|_| "window_failed")?,
+                ticket: ipc::random_hex().map_err(|_| "window_failed")?,
+            };
+            *window = Some(
+                platform
+                    .open_window(layout, child, &launch)
+                    .map_err(|_| "window_failed")?,
+            );
+            Ok(json!({"instance":status.instance,"revision":3,
+                "endpoint":launch.endpoint,"ticket":launch.ticket}))
+        }
+        "service.shutdown" => {
+            let id = if params.is_null() || params == json!({}) {
+                None
+            } else if params.as_object().is_some_and(|fields| fields.len() == 1) {
+                Some(params["id"].as_str().ok_or("invalid_request")?)
+            } else {
+                return Err("invalid_request");
+            };
+            if !child.accepts_shutdown(id) {
+                return Err("invalid_request");
+            }
+            Ok(json!({}))
+        }
+        _ => Err("unsupported_capability"),
+    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { waitFor } from './wait-for.mjs';
 import { realpathSync, existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { workbenchAsset, loadAssets } from './web-assets.mjs';
+import { attachWindow, privateOrigin } from './window-data.mjs';
 import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
 import { openOwner } from './desktop-ipc.mjs';
@@ -25,7 +25,7 @@ import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
 const claudeEnvironment = takeClaudeEnvironment();
-let manager, owner, promotion, desktop, verifyHost, originUrl, starting, lan;
+let manager, owner, promotion, desktop, verifyHost, originUrl, starting, lan, windowData, siteAsset;
 const names = Object.keys(labels);
 const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: {state:'starting', protocol_revision:3}, model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
@@ -348,8 +348,11 @@ async function stop() {
   scheduler.close();
   state.ready = false;
   hub.close();
-  web.close();
-  web.closeIdleConnections();
+  windowData?.close();
+  if (web.listening) {
+    web.close();
+    web.closeIdleConnections();
+  }
   if (server.listening) server.close();
   await starting;
   await transport?.close().catch(() => {});
@@ -359,7 +362,7 @@ async function stop() {
     for (const child of children.values()) child.kill('SIGKILL');
     await Promise.all([...children.values()].map((child) => once(child, 'close')));
   }
-  web.closeAllConnections();
+  if (siteAsset) web.closeAllConnections();
   log('stopped');
   if (desktop && !desktop.socket.destroyed) {
     try { await desktop.shutdown(); }
@@ -370,8 +373,10 @@ async function stop() {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
+  const text = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text) });
+  res.end(text);
 }
 
 async function readJsonBody(req, limit = 131072) {
@@ -399,12 +404,17 @@ const web = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'");
-  const origin = req.headers.origin;
+  if (closing) return res.writeHead(503).end();
   const allowedOrigin = originUrl.origin;
-  if (req.headers.host !== originUrl.host || (origin !== undefined && origin !== allowedOrigin))
-    return res.writeHead(403).end();
-  if (req.method === 'POST' && (origin !== allowedOrigin || req.headers['x-rovewire-session'] !== sessionToken))
-    return res.writeHead(403).end();
+  if (desktop) {
+    if (!windowData?.accept(req,hub.clients)) return res.writeHead(403).end();
+  } else {
+    const origin = req.headers.origin;
+    if (!siteAsset || req.headers.host !== originUrl.host || (origin !== undefined && origin !== allowedOrigin))
+      return res.writeHead(403).end();
+    if (req.method === 'POST' && (origin !== allowedOrigin || req.headers['x-rovewire-session'] !== sessionToken))
+      return res.writeHead(403).end();
+  }
   if (req.method !== 'GET' && req.method !== 'POST') return res.writeHead(405).end();
 
   let url;
@@ -414,7 +424,7 @@ const web = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (req.method === 'GET' && pathname === '/status') {
-    res.setHeader('X-Rovewire-Session', sessionToken);
+    if (siteAsset) res.setHeader('X-Rovewire-Session', sessionToken);
     return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: true });
   }
 
@@ -422,27 +432,27 @@ const web = http.createServer(async (req, res) => {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
-      Connection: 'keep-alive',
+      Connection: desktop ? 'close' : 'keep-alive',
     });
     res.flushHeaders?.();
     const id = hub.addSseClient(res);
     if (id) res.once('close',()=>lan?.closeClient(id));
     const keepalive = setInterval(() => {
-      try { if (!res.write(': ping\n\n')) res.destroy(); } catch { clearInterval(keepalive); }
+      try { if (!res.writableNeedDrain) res.write(': ping\n\n'); } catch { clearInterval(keepalive); }
     }, 20000);
     keepalive.unref?.();
     res.on('close', () => clearInterval(keepalive));
     return;
   }
 
-  const asset = req.method === 'GET' && workbenchAsset(pathname);
+  const asset = req.method === 'GET' && siteAsset?.(pathname);
   if (asset) {
-    res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' });
+    res.writeHead(200, { 'Content-Type': asset.type, ...asset.headers });
     return res.end(asset.bytes);
   }
 
   try {
-    if (req.method === 'POST' && pathname === '/api/shutdown') {
+    if (siteAsset && req.method === 'POST' && pathname === '/api/shutdown') {
       await readJsonBody(req);
       res.once('finish', () => void stop());
       return sendJson(res, 202, {status:'stopping'});
@@ -683,34 +693,56 @@ const server = net.createServer((socket) => {
   });
 });
 
+function serviceState() {
+  return {
+    instance:state.instance,
+    service:closing ? 'stopping' : 'ready',
+    ready:state.ready,
+    gateway:state.gateway.state,
+    activeTasks:[...hub.sessions.values()].filter(entry => entry.running).length,
+    pairedOnline:lan?.pairing.connected === true,
+    ...(state.gateway.error && {error:state.gateway.error}),
+  };
+}
+
 export async function serve(options = {}) {
   ({desktop, verifyHost} = options);
-  loadAssets();
+  const site = options.site;
+  if ([!!site, !!desktop, !!options.headless].filter(Boolean).length !== 1 ||
+      (!site && (options.control || options.port != null || verifyHost))) throw Error('Invalid service mode');
   startLan(options.lan);
   try {
-    if (options.control) {
-      server.listen(options.control);
-      await once(server, 'listening');
-    }
-    try {
-      web.listen(options.port ?? 17860, ip);
-      await once(web, 'listening');
-    } catch (err) {
-      if (err.code !== 'EADDRINUSE') throw err;
-      web.listen(0, ip);
-      await once(web, 'listening');
-    }
-    originUrl = new URL('http://' + ip + ':' + web.address().port + '/');
-    state.workbench = {state:'ready', url:originUrl.href};
-    process.once('SIGTERM', stop);
-    process.once('SIGINT', stop);
-    if (desktop) {
+    if (site) {
+      siteAsset = site;
+      if (options.control) {
+        server.listen(options.control);
+        await once(server, 'listening');
+      }
+      try {
+        web.listen(options.port ?? 17860, ip);
+        await once(web, 'listening');
+      } catch (err) {
+        if (err.code !== 'EADDRINUSE') throw err;
+        web.listen(0, ip);
+        await once(web, 'listening');
+      }
+      originUrl = new URL('http://' + ip + ':' + web.address().port + '/');
+      state.workbench = {state:'ready', url:originUrl.href};
+      console.log(originUrl.href);
+    } else if (desktop) {
+      originUrl = privateOrigin;
       desktop.socket.once('close', () => {
         if (!closing) { process.exitCode = 1; void stop(); }
       });
-      await desktop.ready(originUrl.href);
-    } else console.log(originUrl.href);
-    if (!closing) starting = start().catch(gatewayError);
+      const binding = await desktop.ready(state.instance, stop);
+      if (!closing) windowData = attachWindow(web,binding);
+    }
+    if (!closing) {
+      process.once('SIGTERM', stop);
+      process.once('SIGINT', stop);
+      starting = start().catch(gatewayError);
+    }
+    return {status:serviceState, stop, initialized:starting};
   } catch (err) {
     desktop?.socket.destroy();
     await stop();
