@@ -79,7 +79,13 @@ class AcceptedMessages {
     if (items == null) return;
     final index = items.indexWhere((c) => c['requestId'] == entry.id);
     if (index < 0) return;
-    if ((outcome == Outcome.accepted || outcome == Outcome.failedAfterSubmit) &&
+    // Only a new turn stages a copy. Some hosts admit it through their
+    // queue even though it is already running and the queue is empty.
+    final admittedStart =
+        outcome == Outcome.queued && objects(snapshot.value['queue']).isEmpty;
+    if ((outcome == Outcome.accepted ||
+            outcome == Outcome.failedAfterSubmit ||
+            admittedStart) &&
         !entry.inHistory(snapshot) &&
         items[index]['view'] == entry.viewTag) {
       items[index] = {

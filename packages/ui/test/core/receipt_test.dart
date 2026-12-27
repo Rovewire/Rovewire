@@ -475,6 +475,58 @@ void main() {
   );
 
   testWidgets(
+    'an admitted start stays above early streamed text until native history catches up',
+    (t) async {
+      await desk.run(t);
+      desk.edit(prompt);
+      hub.handle = (r) {
+        if (r.action != 'submit') return null;
+        final response = hub.accepted(r);
+        object(object(response['result'])['receipt'])['state'] = 'queued';
+        return response;
+      };
+      await desk.send();
+      expect(desk.session.editor!.text, isEmpty);
+      expect(desk.session.outgoing.single['text'], prompt);
+      await change(t, {
+        'running': true,
+        'drafts': [
+          {'kind': 'text', 'text': '中间帧'},
+        ],
+      });
+      expect(desk.session.outgoing.single['text'], prompt);
+      await change(t, {
+        'rows': [
+          {'kind': 'user', 'cursor': '7', 'text': prompt.trim()},
+        ],
+      });
+      expect(desk.session.outgoing, isEmpty);
+      expect(hub.count('submit'), 1);
+    },
+  );
+
+  testWidgets(
+    'an admitted start already shown in the queue does not add a second bubble',
+    (t) async {
+      await desk.run(t);
+      desk.edit(prompt);
+      hub.handle = (r) {
+        if (r.action != 'submit') return null;
+        final response = hub.accepted(r);
+        object(object(response['result'])['receipt'])['state'] = 'queued';
+        object(response['snapshot'])['queue'] = [
+          {'queue_id': 'q1', 'text': prompt},
+        ];
+        return response;
+      };
+      await desk.send();
+      expect(desk.session.editor!.text, isEmpty);
+      expect(desk.session.outgoing, isEmpty);
+      expect(hub.count('submit'), 1);
+    },
+  );
+
+  testWidgets(
     'accepted text survives A-B-A and restart, only its committed user row retires it',
     (t) async {
       await desk.run(t);
