@@ -12,7 +12,7 @@ import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
 import { runtimeForDsh } from './dsh-runtime.mjs';
-import { verifyDesktopVersions } from './desktop-version.mjs';
+import { checkFlutterRuntime, verifyDesktopVersions } from './desktop-version.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
 const version = adapter.tag.slice(1);
@@ -181,6 +181,7 @@ try {
     files.set(name,data);
   }
   for (const [name,data] of files) build.files[name] = digest(data);
+  checkFlutterRuntime(build.files);
   files.set(manifest,json(build));
   const paths = new Set();
   const sizes = {};

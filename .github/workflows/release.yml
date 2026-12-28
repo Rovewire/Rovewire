@@ -172,9 +172,13 @@ jobs:
         shell: pwsh
         run: |
           $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
-          git clone --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git $sdk
-          if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -cne '7ba05ddf9b7af365a5d690bd7c42718d74a17a75') {
+          $flutter = Get-Content scripts/distribution/flutter-windows-x64.json -Raw | ConvertFrom-Json
+          git clone --depth 1 --branch $flutter.version https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -cne $flutter.revision) {
             throw 'Unexpected Flutter SDK revision'
+          }
+          if ((Get-Content (Join-Path $sdk 'bin/internal/engine.version') -Raw).Trim() -cne $flutter.engineRevision) {
+            throw 'Unexpected Flutter engine revision'
           }
           "$sdk\bin" >> $env:GITHUB_PATH
           & "$sdk\bin\flutter.bat" --no-version-check precache --windows --web

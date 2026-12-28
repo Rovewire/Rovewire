@@ -21,6 +21,15 @@ local Windows directory for each output. The build uses the portable
 checks the download digest and Authenticode publisher. End users need no
 compiler or separate runtime. The installer itself is currently unsigned.
 
+Keep the SDK version, SDK revision and engine revision in
+`flutter-windows-x64.json` together. When upgrading Flutter, check out the
+reviewed SDK revision, verify `bin/internal/engine.version` and precache
+Windows on a clean runner. Under `bin/cache/artifacts/engine`, compare
+`windows-x64-release/flutter_windows.dll` and `windows-x64/icudtl.dat`
+with the clean Release build. Record both byte lengths and SHA-256 digests
+in the same change. Assembly and ZIP verification reject mismatched files,
+including a Profile engine accidentally copied into a Release directory.
+
 Use the executable and license in `node-windows-x64.json` for the paired version.
 For the original [Windows x64 pin](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt),
 supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
