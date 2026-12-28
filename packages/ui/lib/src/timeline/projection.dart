@@ -71,8 +71,8 @@ typedef _ToolIndex = ({
   String signature,
 });
 
-/// Live updates supply progress only. Never use a live payload to fill in
-/// arguments, restricted output or a missing terminal result.
+/// Only explicit visibility grants can expose live data. A progress update
+/// never replaces a persisted tool's arguments or its terminal result.
 _ToolIndex _indexTools(List<Json> tools) {
   final byId = <String, Json>{}, anonymous = <Json>[];
   for (final tool in tools) {
@@ -81,10 +81,22 @@ _ToolIndex _indexTools(List<Json> tools) {
       'callId': id,
       'name': string(tool['name']),
       'phase': string(tool['phase']),
+      if (tool['order'] != null) 'order': tool['order'],
       'status': _first([
         tool['status'],
       ], _terminal(tool) ? 'unknown' : 'running'),
       'durationMs': tool['durationMs'] ?? tool['duration_ms'],
+      if (tool['is_secret'] != true) ...{
+        'argumentsState': tool['argumentsState'],
+        if (tool['argumentsState'] == 'available')
+          'arguments': tool['arguments'],
+        if (_terminal(tool) &&
+            tool['availability'] == 'available' &&
+            _readable(tool)) ...{
+          'availability': 'available',
+          'output': tool['output'],
+        },
+      },
     };
     if (id.isEmpty) {
       anonymous.add(meta);
@@ -97,6 +109,11 @@ _ToolIndex _indexTools(List<Json> tools) {
 
 Json _mergeTool(Json prior, Json row) {
   final result = _terminal(prior) && !_terminal(row) ? prior : row;
+  final hiddenInput =
+      prior['argumentsState'] == 'restricted' ||
+      row['argumentsState'] == 'restricted';
+  bool hidden(Json v) =>
+      v['availability'] == 'restricted' || v['restricted'] == true;
   final input =
       row['arguments'] == null &&
           row['argumentsState'] != 'restricted' &&
@@ -108,11 +125,12 @@ Json _mergeTool(Json prior, Json row) {
     'name': prior['name'] == 'tool'
         ? row['name'] ?? prior['name']
         : prior['name'] ?? row['name'],
-    'arguments': input['arguments'],
-    'argumentsState':
-        input['argumentsState'] ??
-        (input['restricted'] == true ? 'restricted' : null),
-    if (row['availability'] == 'restricted' || row['restricted'] == true) ...{
+    'arguments': hiddenInput ? null : input['arguments'],
+    'argumentsState': hiddenInput
+        ? 'restricted'
+        : input['argumentsState'] ??
+              (input['restricted'] == true ? 'restricted' : null),
+    if (hidden(row) || hidden(prior)) ...{
       'availability': 'restricted',
       'restricted': true,
     },
@@ -146,7 +164,7 @@ TimelineNotice? _outcome(Json row, Json previous) {
   final code = matches ? string(previous['code']) : '';
   final text = switch (state) {
     'failed' => _remedy[code] ?? '本轮执行失败。',
-    'interrupted' => '本轮已中断。',
+    'interrupted' => '本轮已停止。',
     'unknown' => '本轮结果未确认。',
     _ => '',
   };
@@ -178,6 +196,7 @@ _History _project(
   List<TimelineStep> commands,
   bool changes,
   bool mediaAllowed,
+  bool summary,
 ) {
   final calls = <String, Json>{}, linked = <String>{}, emitted = <String>{};
   final latest = <String, int>{}, revisions = <(String, String), int>{};
@@ -240,15 +259,27 @@ _History _project(
     final row = calls[id], progress = tools.byId[id];
     if (row != null || progress != null) {
       steps.add(
-        _tool(row ?? {'callId': id}, 'id:$id', progress, live: row == null),
+        _tool(
+          row ?? progress ?? {'callId': id},
+          'id:$id',
+          progress,
+          live: row == null,
+        ),
       );
     }
   }
 
-  void think(String id, String cursor, String text, Object? state) {
-    final step = _thought(id, cursor, text, state);
+  void think(
+    String id,
+    String cursor,
+    String text,
+    Object? state, [
+    String blockId = '',
+  ]) {
+    final step = _thought(id, cursor, text, state, summary: summary);
     if (step == null) return;
-    if (step.detail.isNotEmpty) thoughts.add(step.detail);
+    if (step.detail.isNotEmpty)
+      thoughts.add(blockId.isEmpty ? 'text:${step.detail}' : 'block:$blockId');
     steps.add(step);
   }
 
@@ -339,7 +370,12 @@ _History _project(
               part,
               cursor,
               string(b['text']),
-              _readable(b) ? row['reasoningState'] : 'restricted',
+              b['availability'] == 'not_recorded'
+                  ? 'not_recorded'
+                  : !_readable(b)
+                  ? 'restricted'
+                  : b['availability'] ?? row['reasoningState'],
+              string(b['blockId']),
             );
           } else if (b['kind'] == 'text') {
             // A fence or a significant space can straddle adjacent blocks.
@@ -389,59 +425,89 @@ List<TimelineItem> _live(
   Json? tasks,
   bool Function(String) enabled,
 ) {
-  final live = <TimelineItem>[],
-      text = StringBuffer(),
-      thoughts = <String>{},
-      placeholders = <Json>[];
-  var partial = history.partial;
-  for (final draft in objects(session['drafts'])) {
-    if (!_readable(draft)) continue;
-    partial = partial || draft['truncated'] == true;
-    final value = string(draft['text']);
-    switch (draft['kind']) {
-      case 'text':
-      case 'agent':
-        text.write(value);
-      case 'thinking':
-      case 'reasoning':
-        final part = value.trim();
-        if (part.isNotEmpty &&
-            !_hiddenThought.contains(part) &&
-            !history.thoughts.contains(part)) {
-          thoughts.add(part);
-        }
-      case 'tool':
-      case 'tool_call':
-        placeholders.add(draft);
-    }
-  }
+  final live = <TimelineItem>[];
+  final drafts = objects(session['drafts']);
   final progress = tools.byId.isEmpty && tools.anonymous.isEmpty
-      ? _indexTools(placeholders)
+      ? _indexTools(
+          drafts
+              .where((b) => b['kind'] == 'tool' || b['kind'] == 'tool_call')
+              .toList(),
+        )
       : tools;
-  final think = _thought(
-    'live',
-    '',
-    thoughts.join('\n'),
-    'available',
-    live: true,
-  );
-  if (think != null) live.add(TimelineGroup([think], false));
-  for (final (i, tool)
-      in progress.byId.values.followedBy(progress.anonymous).indexed) {
-    final id = string(tool['callId']);
-    if (history.persisted.contains(id)) continue;
-    live.add(
-      TimelineGroup([
-        _tool(tool, id.isEmpty ? 'live:$i' : 'id:$id', null, live: true),
-      ], false),
-    );
+  // R3 splits tools from text in the snapshot. Restore the native sequence
+  // before grouping adjacent text, keeping distinct items even if summaries repeat.
+  final parts = <Json>[
+    for (final draft in drafts)
+      if (_readable(draft) &&
+          (draft['kind'] == 'text' ||
+              draft['kind'] == 'agent' ||
+              draft['kind'] == 'reasoning' ||
+              draft['kind'] == 'thinking'))
+        draft,
+    ...progress.byId.values,
+    ...progress.anonymous,
+  ];
+  if (parts.length > 1 && parts.every((b) => b['order'] != null)) {
+    int sequence(Json b) => int.tryParse('${b['order']}') ?? 0;
+    parts.sort((a, b) => sequence(a).compareTo(sequence(b)));
+  } else if (progress.byId.isNotEmpty || progress.anonymous.isNotEmpty) {
+    // Without native ordering, keep tool progress ahead of the final reply.
+    final text = parts
+        .where((b) => b['kind'] == 'text' || b['kind'] == 'agent')
+        .toList();
+    parts.removeWhere((b) => b['kind'] == 'text' || b['kind'] == 'agent');
+    parts.addAll(text);
   }
-  if (text.isNotEmpty) {
-    final body = text.toString(), last = history.items.lastOrNull;
-    if (last is! TimelineMessage || last.user || last.text != body) {
-      live.add(TimelineMessage('live:reply', '', body, streaming: true));
+  var partial = history.partial;
+  for (var i = 0; i < parts.length; i++) {
+    final block = parts[i];
+    partial = partial || block['truncated'] == true;
+    final id = string(block['block_id']);
+    if (block['kind'] == 'thinking' || block['kind'] == 'reasoning') {
+      final value = string(block['text']).trim();
+      if (history.thoughts.contains(id.isEmpty ? 'text:$value' : 'block:$id'))
+        continue;
+      final step = _thought(
+        'live:${id.isEmpty ? i : id}',
+        '',
+        value,
+        'available',
+        live: true,
+        summary: session['host'] == 'codex',
+      );
+      if (step != null) live.add(TimelineGroup([step], false));
+    } else if (block['kind'] == 'text' || block['kind'] == 'agent') {
+      final text = StringBuffer(string(block['text']));
+      final start = i;
+      while (i + 1 < parts.length &&
+          (parts[i + 1]['kind'] == 'text' || parts[i + 1]['kind'] == 'agent')) {
+        final next = parts[++i];
+        partial = partial || next['truncated'] == true;
+        text.write(string(next['text']));
+      }
+      final body = text.toString(), last = history.items.lastOrNull;
+      if (body.isNotEmpty &&
+          (last is! TimelineMessage || last.user || last.text != body)) {
+        live.add(
+          TimelineMessage(
+            'live:reply:${id.isEmpty ? start : id}',
+            '',
+            body,
+            streaming: true,
+          ),
+        );
+      }
+    } else {
+      final call = string(block['callId']);
+      if (history.persisted.contains(call)) continue;
+      live.add(
+        TimelineGroup([
+          _tool(block, call.isEmpty ? 'live:$i' : 'id:$call', null, live: true),
+        ], false),
+      );
     }
-  } else if (live.isEmpty && history.running && !partial) {
+  }
+  if (live.isEmpty && history.running && !partial) {
     live.add(const TimelineNotice('live:waiting', '', '等待回复…'));
   }
   if (partial)

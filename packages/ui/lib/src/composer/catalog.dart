@@ -11,6 +11,7 @@ String effortLabel(String value) =>
       'medium': '中',
       'high': '高',
       'xhigh': '超高',
+      'max': '最高',
       'off': '关闭',
       'none': '关闭',
       'default': '默认',
@@ -69,6 +70,18 @@ class SessionSettings {
       session['thinkingLevel'],
       string(current['thinking_level'], string(current['reasoning_effort'])),
     );
+    // Keep declared defaults separate from observations used to confirm writes.
+    final currentOption = SettingOption.fromModel(current);
+    shownEffort = effort.isNotEmpty ? effort : currentOption.defaultLabel;
+    effortLookup =
+        effort.isEmpty &&
+        !current.containsKey('efforts') &&
+        model.id.isNotEmpty &&
+        model.provider.isNotEmpty &&
+        pendingModel == null &&
+        enabled('model.list') &&
+        enabled('reasoning.select');
+    modelRevision = string(current['revision']);
     pendingEffort = pendingModel == null ? '' : string(next['effort']);
     preset = string(policy['current']);
     pendingPreset = string(next['presetId']);
@@ -151,6 +164,8 @@ class SessionSettings {
       reasoningScope,
       notice,
       revision;
+  late final String shownEffort, modelRevision;
+  late final bool effortLookup;
   late final ModelRef model;
   late final ModelRef? pendingModel;
   late final bool canSetPermission,
@@ -195,6 +210,12 @@ class SettingOption {
   final bool selectable;
   final List<String> efforts;
   ModelRef get model => (provider: provider, id: id);
+
+  String get defaultLabel => efforts.isEmpty
+      ? ''
+      : efforts.contains(defaultEffort)
+      ? defaultEffort
+      : 'default';
 
   factory SettingOption.fromModel(Json item) {
     final ref = _model(item);

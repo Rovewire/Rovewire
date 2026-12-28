@@ -94,6 +94,20 @@ class CatalogDirectory {
   }
 }
 
+enum SessionSignal { none, running, attention, failed, completed }
+
+/// Tool completion, a pause in streaming and an idle catalog are not turn ends.
+String terminalOutcome(Json? snapshot) {
+  if (snapshot == null ||
+      snapshot['running'] == true ||
+      string(snapshot['activeAttemptId']).isNotEmpty)
+    return '';
+  final rows = snapshot['rows'];
+  if (rows is! List || rows.isEmpty) return '';
+  final last = object(rows.last);
+  return last['kind'] == 'turn' ? string(last['status']) : '';
+}
+
 class CatalogSession {
   CatalogSession._({
     required this.row,
@@ -134,14 +148,31 @@ class CatalogSession {
   String get displayTitle => _hint.isEmpty ? title : '$title $_hint';
   String get location =>
       (agent.remote ? agent.deviceName : '本机') + ' / ' + directory.displayName;
+  SessionSignal get signal {
+    if (offline)
+      return outcome == 'failed' ? SessionSignal.failed : SessionSignal.none;
+    if (awaiting) return SessionSignal.attention;
+    if (running || external) return SessionSignal.running;
+    if (outcome == 'failed') return SessionSignal.failed;
+    if (unfinished || outcome == 'unknown') {
+      return SessionSignal.attention;
+    }
+    return outcome == 'completed' || outcome == 'interrupted'
+        ? SessionSignal.completed
+        : SessionSignal.none;
+  }
+
   String get status {
+    if (offline && outcome == 'failed') return '连接异常';
     if (offline) return enabled ? '离线，只读快照' : '离线，暂无快照';
     if (awaiting) return pendingCount > 1 ? '待处理 $pendingCount' : '待处理';
     if (external) return '外部运行中';
     if (running) return queueCount > 0 ? '运行中 · 队列 $queueCount' : '运行中';
+    if (outcome == 'failed') return '上轮失败';
+    if (outcome == 'interrupted') return '已停止';
+    if (outcome == 'unknown') return '状态未知';
     if (readOnly) return '只读';
     if (unfinished) return queueCount > 0 ? '排队中 $queueCount' : '未完成任务';
-    if (outcome == 'failed') return '上轮失败';
     if (outcome == 'completed') return '已完成';
     return '';
   }
@@ -345,10 +376,9 @@ class CatalogData {
       final fallback = exact ? string(cached['title']).trim() : '';
       final time = _activity(live?['lastActivity']);
       final base = _activity(row['lastActivity']);
-      final last = key == activeKey && live?['rows'] is List
-          ? (live!['rows'] as List).lastOrNull
-          : null;
-      final result = object(last);
+      final outcome = live == null
+          ? string(row['turnOutcome'])
+          : terminalOutcome(live);
       final session = CatalogSession._(
         row: offline ? {...row, 'offline': true} : row,
         id: id,
@@ -386,7 +416,11 @@ class CatalogData {
                 awaiting ||
                 queue > 0 ||
                 marked && unfinishedKeys.contains(key)),
-        outcome: result['kind'] == 'turn' ? string(result['status']) : '',
+        outcome: offline
+            ? (agent.failed || key == activeKey && error && !loading)
+                  ? 'failed'
+                  : ''
+            : outcome,
         origin: string(
           object(live?['forkedFrom'] ?? row['forkedFrom'])['title'],
         ),

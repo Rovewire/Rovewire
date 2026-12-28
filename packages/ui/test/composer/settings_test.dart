@@ -18,6 +18,164 @@ final model = find.byTooltip('模型 · Atlas 3 · 思考 中');
 final permission = find.byTooltip('权限预设 · 允许编辑工作区');
 
 void main() {
+  const d1 = {
+    'provider_id': 'd1',
+    'model_id': 'deepseek-v4.1-flash-1214',
+    'label': 'DeepSeek V4.1 Flash',
+    'available': true,
+    'efforts': ['low', 'high', 'max'],
+  };
+  Json dsh({bool running = false, String? level}) => session(
+    running: running,
+    operations: {
+      for (final op in ['model.select', 'reasoning.select'])
+        op: {
+          'enabled': true,
+          'scopes': ['session_and_host_default'],
+        },
+    },
+    patch: {
+      'model': d1,
+      'host': 'dsh',
+      'thinkingLevel': level,
+      'scopeEffect': 'session_and_host_default',
+    },
+  );
+
+  testWidgets(
+    'model suffix stays beside the name and never inherits a pending choice',
+    (tester) async {
+      final h = Harness(tester, snapshot: dsh(level: 'high'));
+      for (final width in [1200.0, 390.0, 320.0]) {
+        h.size = Size(width, 760);
+        h.raw = {
+          ...dsh(level: 'high'),
+          'pendingSettings': {'model': d1, 'effort': 'max'},
+        };
+        await h.render();
+        final name = find.text('DeepSeek V4.1 Flash');
+        final level = find.byKey(const ValueKey('model-effort'));
+        expect(tester.widget<Text>(level).data, '高');
+        expect(
+          tester.getRect(level).left - tester.getRect(name).right,
+          closeTo(5, .1),
+        );
+        expect(
+          tester.getCenter(level).dy,
+          closeTo(tester.getCenter(name).dy, .5),
+        );
+      }
+      expect(h.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'an unpaged lookup is bound to the selected provider and runs once',
+    (tester) async {
+      final h = Harness(
+        tester,
+        snapshot: {
+          ...dsh(),
+          'model': {'provider_id': 'd1', 'model_id': d1['model_id']},
+        },
+      );
+      final catalog = Completer<Json>();
+      h.handler = (op, body) => catalog.future;
+      await h.render();
+      await h.render();
+      expect(h.calls.map((c) => c.op), ['reasoning']);
+      h.raw = dsh(level: 'low');
+      await h.render();
+      catalog.complete({
+        'result': {'model': d1, 'efforts': d1['efforts']},
+      });
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('model-effort'))).data,
+        '低',
+      );
+      h.raw = {
+        ...dsh(),
+        'model': {'provider_id': 'd1', 'model_id': d1['model_id']},
+      };
+      await h.render();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('model-effort'))).data,
+        '默认',
+      );
+      expect(h.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'DSH exposes actual efforts read-only while running, even beyond the first page',
+    (tester) async {
+      final h = Harness(tester, snapshot: dsh(running: true))
+        ..agentLabel = 'DSH';
+      h.handler = (op, body) async => {
+        'result': op == 'reasoning'
+            ? {'model': d1, 'efforts': d1['efforts']}
+            : {
+                'models': [other],
+                'has_more': true,
+                'next': '64',
+              },
+      };
+      await h.render();
+      expect(find.text('默认'), findsOneWidget);
+      await h.tap(find.byTooltip('模型 · DeepSeek V4.1 Flash · 思考 提供商默认'));
+      expect(find.text('思考等级'), findsNothing);
+      await h.click('d1');
+      expect(find.text('当前使用提供商默认值'), findsOneWidget);
+      expect(h.calls.map((c) => c.op), ['models', 'reasoning']);
+      for (final label in ['回合结束后可切换。', '思考等级', '低', '高', '最高']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('中'), findsNothing);
+      expect(find.text('加载更多模型'), findsNothing);
+      await h.click('最高');
+      expect(h.writes, isEmpty);
+      expect(find.text('切换并设为默认'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'DSH changes only the requested native effort with explicit host scope and reopens the actual value',
+    (tester) async {
+      final h = Harness(tester, snapshot: dsh())..agentLabel = 'DSH';
+      h.handler = (op, body) async => body['action'] == 'catalog'
+          ? {
+              'result': {
+                'models': [other, d1],
+              },
+            }
+          : {...accepted, 'snapshot': dsh(level: 'max')};
+      await h.render();
+      await h.tap(find.byTooltip('模型 · DeepSeek V4.1 Flash · 思考 提供商默认'));
+      expect(find.text('思考等级'), findsNothing);
+      expect(find.text('demo'), findsOneWidget);
+      await h.click('d1');
+      await h.click('最高');
+      expect(find.text('同时更改默认思考等级？'), findsOneWidget);
+      expect(h.writes, isEmpty);
+      await h.click('切换并设为默认');
+      expect(h.writes.single.op, 'reasoning');
+      expect(h.writes.single.body, {
+        'action': 'select',
+        'scope': 'session_and_host_default',
+        'confirm': true,
+        'model': {'provider_id': 'd1', 'model_id': 'deepseek-v4.1-flash-1214'},
+        'effort': 'max',
+      });
+      h.raw = dsh(level: 'max');
+      await h.render();
+      await h.tap(find.byTooltip('模型 · DeepSeek V4.1 Flash · 思考 最高'));
+      expect(find.text('d1'), findsOneWidget);
+      expect(find.text('思考：最高'), findsNothing);
+    },
+  );
+
   testWidgets(
     'timeline model recovery opens and focuses a single catalog without a write',
     (tester) async {

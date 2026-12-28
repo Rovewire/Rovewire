@@ -73,7 +73,12 @@ class _Arguments {
       _first([object(parsed)['command'], object(parsed)['cmd']]).trim();
   String get path {
     final map = object(parsed);
-    return _first([map['path'], map['file_path'], map['file']]).trim();
+    return _first([
+      map['path'],
+      map['file_path'],
+      map['filePath'],
+      map['file'],
+    ]).trim();
   }
 
   bool get commandOnly =>
@@ -128,6 +133,7 @@ class TimelineStep {
   bool get error => status == 'failed' || status == 'error';
   bool get active => !_ended.contains(status) && status != 'unknown';
   bool get attention => active || error || status == 'unknown';
+  bool get flowing => tool && active && status != 'awaiting_approval';
   bool get hasDetail =>
       _args != null ||
       detail.isNotEmpty ||
@@ -138,7 +144,7 @@ class TimelineStep {
   String get statusLabel => _labels[status] ?? '状态未知';
   String get summary {
     if (!tool) return name;
-    if (live) return '$statusLabel · $name';
+    if (live && !flowing) return '$statusLabel · $name';
     if (!hasDetail) {
       final action =
           const {
@@ -192,10 +198,12 @@ TimelineStep _tool(Json row, String id, Json? progress, {bool live = false}) {
   final restricted =
       row['restricted'] == true || row['availability'] == 'restricted';
   final showArgs =
-      !live &&
+      row['is_secret'] != true &&
       (row['argumentsState'] == 'available' ||
-          row['argumentsState'] == null && !restricted);
-  final showResult = !live && _readable(row);
+          !live && row['argumentsState'] == null && !restricted);
+  final ended = _terminal(row);
+  final showResult =
+      ended && _readable(row) && (!live || row['availability'] == 'available');
   final input = showArgs ? row['arguments'] : null;
   final args = input == null || input is String && input.trim().isEmpty
       ? null
@@ -207,6 +215,7 @@ TimelineStep _tool(Json row, String id, Json? progress, {bool live = false}) {
       : const <String, dynamic>{};
   final diff = _first([details['diff'], details['patch']]);
   final notes = [
+    if (showResult && row['exitCode'] is int) '退出码 ${row['exitCode']}',
     for (final entry in const {
       'linesTruncated': '输出行已截断',
       'matchLimitReached': '匹配数达到上限',
@@ -231,7 +240,9 @@ TimelineStep _tool(Json row, String id, Json? progress, {bool live = false}) {
           args != null)) {
     notes.add('仅显示部分输出。');
   }
-  final duration = row['durationMs'] ?? progress?['durationMs'];
+  final duration = int.tryParse(
+    '${row['durationMs'] ?? progress?['durationMs']}',
+  );
   final argRestricted = row['argumentsState'] == 'restricted';
   return TimelineStep._(
     'tool:$id',
@@ -243,15 +254,22 @@ TimelineStep _tool(Json row, String id, Json? progress, {bool live = false}) {
     args: args,
     tool: true,
     live: live,
-    durationMs: duration is num && duration.isFinite ? duration.round() : null,
+    durationMs: duration,
     firstLine: int.tryParse('${details['firstChangedLine']}'),
     output: output,
     errorText: error,
     diff: diff,
     note: notes.join(' · '),
     argsRestricted: argRestricted,
-    outputRestricted: restricted,
-    unavailable: live
+    outputRestricted: ended && restricted,
+    unavailable:
+        live ||
+            !ended && !argRestricted ||
+            args != null ||
+            output.isNotEmpty ||
+            error.isNotEmpty ||
+            diff.isNotEmpty ||
+            notes.isNotEmpty
         ? ''
         : restricted || argRestricted
         ? '详情受限'
@@ -349,6 +367,7 @@ TimelineStep? _thought(
   String text,
   Object? state, {
   bool live = false,
+  bool summary = false,
 }) {
   final body = text.trim();
   final hidden = state == 'restricted' || _hiddenThought.contains(body);
@@ -358,7 +377,11 @@ TimelineStep? _thought(
     'think:$id',
     cursor,
     'thinking',
-    live ? '正在思考…' : '思考过程',
+    summary && !hidden
+        ? '思考摘要'
+        : live
+        ? '正在思考…'
+        : '思考过程',
     live ? 'running' : 'completed',
     detail: hidden ? '' : body,
     live: live,

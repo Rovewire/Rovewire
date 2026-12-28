@@ -60,6 +60,7 @@ class WorkbenchRuntime {
       s?.key,
       s?.title,
       s?.running,
+      terminalOutcome(s?.value),
       object(s?.value['summary'])['count'],
       s?.value['occupancy'],
       s?.value['queueRevision'],

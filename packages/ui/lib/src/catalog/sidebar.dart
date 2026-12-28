@@ -761,7 +761,6 @@ class _CatalogSidebarState extends State<CatalogSidebar>
             box.maxWidth *
             14 /
             MediaQuery.textScalerOf(context).scale(t.uiSize);
-        final roomy = available > (data.canAdd ? 390 : 286);
         final labelled = available >= 312;
         return Wrap(
           alignment: WrapAlignment.spaceBetween,
@@ -820,52 +819,6 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                 trailing: LucideIcons.x,
                 active: true,
                 onTap: () => _change(() => _filter = CatalogFilter.all),
-              )
-            else
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final f in [
-                    CatalogFilter.awaiting,
-                    CatalogFilter.running,
-                  ])
-                    if (_view.count(f) > 0)
-                      Flexible(
-                        child: Tooltip(
-                          message: '${f.label} ${_view.count(f)}',
-                          child: RwAction(
-                            ripple: false,
-                            foreground: t.secondary,
-                            onPressed: () => _change(() => _filter = f),
-                            child: Container(
-                              constraints: const BoxConstraints(minHeight: 28),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _Dot(
-                                    f == CatalogFilter.awaiting
-                                        ? t.warn
-                                        : t.accentBright,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      '${roomy ? f.label + " " : ""}${_view.count(f)}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: t.captionSize),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                ],
               ),
           ],
         );

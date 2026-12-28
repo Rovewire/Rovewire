@@ -317,14 +317,17 @@ class SessionHeader extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: status == '待处理' ? t.warn : t.accentBright,
-                              shape: BoxShape.circle,
+                          if (status == '运行中' || status == '正在停止')
+                            const RwRunningRing()
+                          else
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: t.warn,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const SizedBox.square(dimension: 7),
                             ),
-                            child: const SizedBox.square(dimension: 6),
-                          ),
-                          if (box.maxWidth >= 430) ...[
+                          if (status != '运行中' && box.maxWidth >= 430) ...[
                             const SizedBox(width: 6),
                             Text(status, style: part),
                           ],

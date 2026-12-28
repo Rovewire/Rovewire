@@ -83,14 +83,52 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         next = '';
         return;
       }
+      // A provider can have hundreds of models. Pin the active model and
+      // its native efforts without requiring the user to page through them.
+      if (directory == Directory.models &&
+          next.isEmpty &&
+          page.next.isNotEmpty &&
+          settings.target.id.isNotEmpty &&
+          settings.target.provider.isNotEmpty &&
+          !page.items.any((option) => option.model == settings.target)) {
+        try {
+          final response = await widget.read('reasoning', {
+            'action': 'catalog',
+          });
+          if (!mounted) return;
+          final active = CatalogPage.fromResponse(
+            Directory.reasoning,
+            response,
+            settings,
+          );
+          if (active.changed) {
+            stale = true;
+            return;
+          }
+          page.items.insert(0, active.items.single);
+        } catch (_) {
+          // A provider failing to load must not prevent manual model browsing.
+          partial = true;
+        }
+      }
       for (final option in page.items) {
         if (option.id.trim().isEmpty || !identities.add(option.model)) continue;
         if (!names.add(option.name)) ambiguousNames.add(option.name);
-        options.add(option);
+        if (directory == Directory.models && option.model == settings.target) {
+          options.insert(0, option);
+        } else {
+          options.add(option);
+        }
       }
       if (directory == Directory.reasoning) detail = options.firstOrNull;
       if (next.isNotEmpty) cursors.add(next);
-      next = cursors.contains(page.next) ? '' : page.next;
+      next =
+          cursors.contains(page.next) ||
+              (directory == Directory.models &&
+                  !settings.canSetModel &&
+                  options.isNotEmpty)
+          ? ''
+          : page.next;
     } catch (_) {
       failed = true;
     } finally {
@@ -136,25 +174,18 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
 
   Widget _model(SettingOption option) {
     final selected = option.model == settings.target;
-    final levels = settings.canSetEffort && option.efforts.isNotEmpty;
+    final levels =
+        option.efforts.isNotEmpty &&
+        (settings.canSetEffort || selected && !settings.editable);
     final enabled =
         !loading &&
         option.selectable &&
         (selected ? levels : settings.canSetModel);
-    final ambiguous = options.any(
-      (other) =>
-          other.provider != option.provider &&
-          (other.id == option.id || other.name == option.name),
-    );
     final suffix = !option.selectable
         ? '不可用'
-        : selected
-        ? [
-            if (settings.pendingModel != null) '下次发送',
-            if (settings.targetEffort.isNotEmpty)
-              '思考：${effortLabel(settings.targetEffort)}',
-          ].join(' · ')
-        : option.model == settings.model
+        : selected && settings.pendingModel != null
+        ? '下次发送'
+        : !selected && option.model == settings.model
         ? '当前'
         : '';
     void pick() => levels ? _showLevels(option) : _choose(option);
@@ -175,7 +206,7 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         option.name,
         modelOption: true,
         selected: selected,
-        description: ambiguous ? option.provider : '',
+        description: option.provider,
         leading: providerBadge(context, option.provider),
         forward: enabled && levels,
         suffix: suffix,
@@ -192,21 +223,36 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         leading: const Icon(LucideIcons.arrowLeft, size: 15),
         onPressed: _back,
       ),
-      const PanelLabel('思考等级'),
-      for (final effort in option.efforts)
-        PanelRow(
-          effortLabel(effort),
-          selected: selected && effort == settings.targetEffort,
-          suffix: effort == option.defaultEffort ? '默认' : '',
-          onPressed: option.selectable && settings.canSetEffort
-              ? () => _choose(option, effort)
-              : null,
-        ),
+      if (!settings.editable) const PanelLabel('回合结束后可切换。'),
+      ..._effortRows(option),
       if (option.efforts.isEmpty) const PanelLabel('当前模型未提供可选的思考等级。'),
       if (!selected && settings.canSetModel)
         PanelRow('仅切换模型', onPressed: () => _choose(option)),
     ];
   }
+
+  List<Widget> _effortRows(SettingOption option) => [
+    const PanelLabel('思考等级'),
+    if (option.model == settings.target &&
+        settings.targetEffort.isEmpty &&
+        option.defaultLabel == 'default')
+      const PanelLabel('当前使用提供商默认值'),
+    for (final effort in option.efforts)
+      PanelRow(
+        effortLabel(effort),
+        selected:
+            option.model == settings.target &&
+            effort ==
+                (settings.targetEffort.isEmpty
+                    ? option.defaultEffort
+                    : settings.targetEffort),
+        suffix: effort == option.defaultEffort ? '默认' : '',
+        onPressed:
+            option.selectable && settings.canSetEffort && !loading && !stale
+            ? () => _choose(option, effort)
+            : null,
+      ),
+  ];
 
   Widget _preset(SettingOption item, bool permission) {
     final pending = permission ? settings.pendingPreset : settings.pendingMode;
@@ -252,7 +298,11 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
     if (changes != null) {
       final target = changes.last;
       return [
-        const PanelLabel('同时更改默认模型？'),
+        PanelLabel(
+          changes.length == 1 && target.directory == Directory.reasoning
+              ? '同时更改默认思考等级？'
+              : '同时更改默认模型？',
+        ),
         PanelLabel(
           '${target.option.name}${target.effort.isNotEmpty ? ' · 思考等级 ${effortLabel(target.effort)}' : ''}。此次调整也会影响该 Agent 的新会话。',
           warn: true,
@@ -328,7 +378,8 @@ class _DirectoryPanelState extends State<DirectoryPanel> {
         const PanelLabel('可用选项已变化，请关闭并重新查看。', warn: true)
       else if (permission && (!live || !settings.canSetPermission))
         const PanelLabel('当前只能查看权限。', warn: true),
-      if (model && !settings.editable) const PanelLabel('回合结束后可切换。'),
+      if (model && !settings.editable && detail == null)
+        const PanelLabel('回合结束后可切换。'),
       for (final (index, option) in options.indexed) ...[
         if (index > 0) const SizedBox(height: 2),
         model ? _model(option) : _preset(option, permission),

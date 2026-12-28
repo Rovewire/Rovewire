@@ -138,6 +138,7 @@ class RwTokens {
     accentSoft = standardAccent
         ? (dim ? const Color(0x1f81aeff) : const Color(0x14235ce2))
         : accent.withValues(alpha: .10);
+    completed = readable(base(0x2058d9, 0x8bb6ff));
     good = readable(base(0x187350, 0x69d3a3));
     warn = readable(base(0x925208, 0xf0bc63));
     danger = readable(base(0xb72942, 0xff8a98));
@@ -199,6 +200,7 @@ class RwTokens {
       code,
       shell,
       composer,
+      completed,
       good,
       danger,
       warn;

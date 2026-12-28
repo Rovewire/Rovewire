@@ -12,6 +12,7 @@ class ComposerBar extends StatelessWidget {
   const ComposerBar({
     super.key,
     required this.data,
+    this.defaultEffort = '',
     required this.extent,
     required this.ready,
     required this.hasText,
@@ -24,6 +25,7 @@ class ComposerBar extends StatelessWidget {
     required this.attaching,
   });
   final ComposerData data;
+  final String defaultEffort;
   final double extent;
   final bool ready, hasText, command, attaching;
   final PopupKind? open;
@@ -59,10 +61,10 @@ class ComposerBar extends StatelessWidget {
           (send ? 1 : 0);
       final rail = (width - fixed * (extent + gap)).clamp(0.0, width);
       final roomy = rail >= 220;
-      final showEffort =
-          !compact &&
-          roomy &&
-          !const {'', 'off', 'none'}.contains(settings.effort);
+      final level = settings.shownEffort.isNotEmpty
+          ? settings.shownEffort
+          : defaultEffort;
+      final effort = effortLabel(level);
       final showPreset = !compact && roomy;
       final showMode = width >= 558 && roomy;
       final modelText = rail >= 150;
@@ -72,6 +74,7 @@ class ComposerBar extends StatelessWidget {
         Widget icon,
         String text, {
         required double maxWidth,
+        String suffix = '',
         bool showIcon = true,
         bool chevron = false,
         bool enabled = true,
@@ -129,6 +132,25 @@ class ComposerBar extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (suffix.isNotEmpty) ...[
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: maxWidth * .35,
+                              ),
+                              child: Text(
+                                suffix,
+                                key: const ValueKey('model-effort'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: size,
+                                  fontWeight: FontWeight.w400,
+                                  color: t.muted,
+                                ),
+                              ),
+                            ),
+                          ],
                           if (chevron) ...[
                             const SizedBox(width: 4),
                             Icon(
@@ -182,10 +204,6 @@ class ComposerBar extends StatelessWidget {
             enabled: ready,
           ),
       ];
-      final display = [
-        settings.modelName,
-        if (showEffort) effortLabel(settings.effort),
-      ].join('  ');
       final right = [
         if (data.offersCancel)
           _Circle(
@@ -241,8 +259,8 @@ class ComposerBar extends StatelessWidget {
                       PopupKind.models,
                       [
                         '模型 · ${settings.modelName}',
-                        if (settings.effort.isNotEmpty)
-                          '思考 ${effortLabel(settings.effort)}',
+                        if (level.isNotEmpty)
+                          level == 'default' ? '思考 提供商默认' : '思考 $effort',
                       ].join(' · '),
                       providerBadge(
                             context,
@@ -250,7 +268,8 @@ class ComposerBar extends StatelessWidget {
                             toolbar: true,
                           ) ??
                           const Icon(LucideIcons.cpu, size: 15),
-                      modelText ? display : '',
+                      modelText ? settings.modelName : '',
+                      suffix: modelText ? effort : '',
                       maxWidth: narrow ? math.max(96, rail * .55) : rail * .52,
                       showIcon: !compact,
                       chevron: settings.listModels,

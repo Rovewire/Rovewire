@@ -7,6 +7,113 @@ TimelineData project(List<Json> rows, [Json extra = const {}]) =>
 
 void main() {
   test(
+    'unfinished tools cannot publish a provisional result, even via search',
+    () {
+      for (final status in [
+        'pending',
+        'running',
+        'proposed',
+        'awaiting',
+        'queued',
+        'awaiting_approval',
+      ]) {
+        final data = project(
+          [
+            {
+              'kind': 'tool',
+              'cursor': '1',
+              'name': 'read',
+              'status': status,
+              'argumentsState': 'available',
+              'arguments': {'filePath': 'index.html'},
+              'availability': 'available',
+              'output': 'premature',
+              'error': 'premature',
+              'details': {'diff': 'premature'},
+            },
+          ],
+          {'running': true},
+        );
+        final step = (data.history.single as TimelineGroup).steps.single;
+        expect(step.flowing, status != 'awaiting_approval');
+        expect(step.argsFormatted, contains('index.html'));
+        expect(step.searchable.join(), isNot(contains('premature')));
+        expect(step.outputRestricted, isFalse);
+      }
+    },
+  );
+  test(
+    'summary, tool, repeated summary and answer keep native order during live and replay',
+    () {
+      const available = {
+        'kind': 'reasoning',
+        'text': '核对文件',
+        'availability': 'available',
+      };
+      const first = {...available, 'block_id': 'a', 'order': '0'};
+      const second = {...available, 'block_id': 'b', 'order': '2'};
+      final stream = project([], {
+        'host': 'codex',
+        'running': true,
+        'drafts': [
+          first,
+          second,
+          {'order': '3', 'kind': 'text', 'text': '已完成'},
+        ],
+        'liveTools': [
+          {'order': '1', 'callId': 'r', 'name': 'read', 'status': 'completed'},
+        ],
+      });
+      expect(
+        stream.live.whereType<TimelineGroup>().map((g) => g.steps.single.name),
+        ['思考摘要', 'read', '思考摘要'],
+      );
+      expect((stream.live.last as TimelineMessage).text, '已完成');
+      final replay = project(
+        [
+          {
+            'kind': 'assistant',
+            'messageId': 'a',
+            'reasoningState': 'restricted',
+            'blocks': [
+              {...available, 'blockId': 'a'},
+              {'kind': 'tool', 'callId': 'r'},
+              {
+                'kind': 'reasoning',
+                'availability': 'restricted',
+                'text': 'private',
+              },
+              {'kind': 'reasoning', 'availability': 'not_recorded'},
+            ],
+          },
+          {
+            'kind': 'tool',
+            'callId': 'r',
+            'name': 'read',
+            'status': 'completed',
+            'argumentsState': 'available',
+            'arguments': '{"filePath":"index.html"}',
+            'durationMs': '27',
+          },
+        ],
+        {
+          'host': 'codex',
+          'running': true,
+          'drafts': [first, second],
+        },
+      );
+      final steps = (replay.history.single as TimelineGroup).steps;
+      expect(steps.map((s) => s.detail), ['核对文件', '', '']);
+      expect(steps.first.name, '思考摘要');
+      expect(steps[1].durationMs, 27);
+      expect(steps[1].argsFormatted, contains('index.html'));
+      expect(steps[1].unavailable, isEmpty);
+      expect(steps.last.hasDetail, isFalse);
+      expect((replay.live.single as TimelineGroup).steps.single.detail, '核对文件');
+    },
+  );
+
+  test(
     'immutable rows reuse the projection across equal non-empty commands',
     () {
       final rows = <Json>[

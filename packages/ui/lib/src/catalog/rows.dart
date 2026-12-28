@@ -17,18 +17,34 @@ class _AddWorkspace extends StatelessWidget {
         ripple: false,
         child: Padding(
           padding: const EdgeInsets.all(6),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            SizedBox.square(dimension: 18, child: Stack(children: [
-              const Align(alignment: Alignment.bottomLeft, child: Icon(LucideIcons.folder, size: 16)),
-              Positioned(top: 0, right: 0, child: ColoredBox(
-                color: t.l1, child: const Icon(LucideIcons.plus, size: 10),
-              )),
-            ])),
-            if (labelled) ...[
-              const SizedBox(width: 5),
-              Text('新建工作区', style: TextStyle(fontSize: t.captionSize)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: 18,
+                child: Stack(
+                  children: [
+                    const Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Icon(LucideIcons.folder, size: 16),
+                    ),
+                    Positioned(
+                      top: 0,
+                      right: 0,
+                      child: ColoredBox(
+                        color: t.l1,
+                        child: const Icon(LucideIcons.plus, size: 10),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (labelled) ...[
+                const SizedBox(width: 5),
+                Text('新建工作区', style: TextStyle(fontSize: t.captionSize)),
+              ],
             ],
-          ]),
+          ),
         ),
       ),
     );
@@ -97,21 +113,29 @@ class _Command extends StatelessWidget {
   }
 }
 
-class _Dot extends StatelessWidget {
-  const _Dot(this.color, {this.size = 6, this.label});
-  final Color color;
-  final double size;
-  final String? label;
-
+class _Signal extends StatelessWidget {
+  const _Signal(this.signal);
+  final SessionSignal signal;
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: label,
-    child: Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final t = context.rw;
+    if (signal == SessionSignal.running) return const RwRunningRing();
+    final (color, label) = switch (signal) {
+      SessionSignal.attention => (t.warn, '待处理'),
+      SessionSignal.failed => (t.danger, '上轮失败'),
+      SessionSignal.completed => (t.completed, '已完成'),
+      _ => (null, ''),
+    };
+    if (color == null) return const SizedBox.shrink();
+    return Semantics(
+      label: label,
+      child: DecoratedBox(
+        key: ValueKey(signal),
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        child: const SizedBox.square(dimension: 7),
+      ),
+    );
+  }
 }
 
 class _Notice extends StatelessWidget {
@@ -305,18 +329,9 @@ class _TreeRowState extends State<_TreeRow> {
                         ),
                       ),
               ),
-              if (closed && (group.unfinished || group.unread)) ...[
+              if (closed && group.signal != SessionSignal.none) ...[
                 const SizedBox(width: 5),
-                _Dot(
-                  group.awaiting ? t.warn : t.accentBright,
-                  label: group.awaiting
-                      ? '待处理'
-                      : group.running
-                      ? '运行中'
-                      : group.unfinished
-                      ? '未完成任务'
-                      : '未读',
-                ),
+                _Signal(group.signal),
               ],
               const SizedBox(width: 8),
               ConstrainedBox(
@@ -484,9 +499,9 @@ class _SessionContent extends StatelessWidget {
           color: t.secondary,
           semanticLabel: '有未发送草稿',
         ),
-      if (s.unread) _Dot(t.accentBright, label: '未读'),
     ];
     final signals = <Widget>[
+      if (s.external && s.signal == SessionSignal.running) _Signal(s.signal),
       if (s.offline || !s.awaiting && (s.external || s.readOnly && !s.running))
         Text(
           s.offline
@@ -496,22 +511,18 @@ class _SessionContent extends StatelessWidget {
               : '只读',
           maxLines: 1,
           style: caption,
-        )
-      else if (s.awaiting || s.running) ...[
-        _Dot(s.awaiting ? t.warn : t.accentBright, size: 7),
-        if (s.awaiting && s.pendingCount > 1)
-          Text('${s.pendingCount}', style: caption.copyWith(color: t.warn)),
-      ] else if (s.unfinished)
-        Icon(LucideIcons.listTodo, size: 15, color: t.warn)
-      else if (s.outcome == 'completed')
-        Icon(LucideIcons.check, size: 15, color: t.muted)
-      else if (s.outcome == 'failed')
-        Icon(LucideIcons.circleAlert, size: 15, color: t.danger),
+        ),
+      if (s.awaiting && s.pendingCount > 1)
+        Text('${s.pendingCount}', style: caption.copyWith(color: t.warn)),
+      if (s.signal != SessionSignal.none &&
+          !(s.external && s.signal == SessionSignal.running))
+        _Signal(s.signal),
     ];
     final description = [
       s.agent.label,
       s.displayTitle,
       s.location,
+      if (s.unread) '未读',
       if (status.isNotEmpty) status,
       if (s.origin.isNotEmpty) '分支来源 · ${s.origin}',
     ].join(' · ');

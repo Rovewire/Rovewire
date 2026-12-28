@@ -101,6 +101,20 @@ class CatalogGroup {
   final bool isAgent;
   final List<CatalogSession> sessions;
   final int depth;
+  SessionSignal get signal {
+    // A group is finished only when every child has a confirmed end.
+    if (sessions.any((s) => s.signal == SessionSignal.failed))
+      return SessionSignal.failed;
+    if (sessions.any((s) => s.signal == SessionSignal.attention))
+      return SessionSignal.attention;
+    if (sessions.any((s) => s.signal == SessionSignal.running))
+      return SessionSignal.running;
+    if (sessions.isNotEmpty &&
+        sessions.every((s) => s.signal == SessionSignal.completed))
+      return SessionSignal.completed;
+    return SessionSignal.none;
+  }
+
   bool get awaiting => sessions.any((s) => s.awaiting);
   bool get running => sessions.any((s) => s.running);
   bool get unfinished => sessions.any((s) => s.unfinished);

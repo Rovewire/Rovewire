@@ -188,6 +188,53 @@ class Pane {
 Finder text(String s) => find.text(s, findRichText: true);
 Finder containsText(String s) => find.textContaining(s, findRichText: true);
 void main() {
+  testWidgets(
+    'flowing tool discloses only arguments until its own result arrives',
+    (tester) async {
+      final pane = Pane();
+      const input = {
+        'kind': 'tool',
+        'name': 'read',
+        'callId': 'tool-1',
+        'argumentsState': 'available',
+        'arguments': {'filePath': 'index.html'},
+        'availability': 'available',
+        'output': 'read complete',
+      };
+      final running = {
+        ...session([]),
+        'running': true,
+        'liveTools': [
+          {...input, 'status': 'pending'},
+        ],
+      };
+      await pane.show(tester, running, reduced: false, settle: false);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(RwToolFlow), findsOneWidget);
+      expect(find.textContaining('等待中'), findsNothing);
+      expect(find.text('参数'), findsNothing);
+      await tester.tap(find.byType(RwToolFlow));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('参数'), findsOneWidget);
+      expect(find.text('输出'), findsNothing);
+      expect(find.textContaining('read complete'), findsNothing);
+      expect(find.text('输出受限'), findsNothing);
+      await pane.show(tester, {
+        ...session([
+          {...input, 'cursor': '1', 'status': 'completed'},
+        ]),
+        'running': true,
+      }, reduced: false);
+      expect(find.byType(RwToolFlow), findsNothing);
+      expect(find.text('参数'), findsOneWidget);
+      expect(find.text('输出'), findsOneWidget);
+      expect(
+        find.textContaining('read complete', findRichText: true),
+        findsOneWidget,
+      );
+    },
+  );
   for (final mobile in [false, true]) {
     testWidgets(
       'same synthetic session layout, disclosures and diff at ${mobile ? 390 : 1200}',

@@ -135,10 +135,12 @@ fn profile(host: &str, legacy: bool) -> Value {
     let ops = &mut m["operations"];
     ops["resource.begin"]["kinds"] = json!(["image"]);
     for (op, direction) in [
+        ("history.page", "read"),
         ("state.read", "read"),
         ("state.wait", "subscribe"),
         ("model.list", "read"),
         ("model.select", "write"),
+        ("reasoning.select", "write"),
         ("mode.list", "read"),
         ("mode.select", "write"),
         ("permission.list", "read"),
@@ -184,6 +186,8 @@ fn profile(host: &str, legacy: bool) -> Value {
     }
     ops["permission.select"]["scopes"] = json!(["session_and_host_default", "session"]);
     ops["input.candidates"]["kinds"] = json!(["command"]);
+    // Every fixture advertises the wider scope. Only DSH can retain it.
+    ops["reasoning.select"]["scopes"] = json!(["session_and_host_default"]);
     if host.starts_with("dsh:") {
         ops["model.select"]["scopes"] = json!(["session_and_host_default"]);
     }
@@ -223,6 +227,20 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         "session.rename" => json!({"receipt":receipt, "title":x["body"]["title"]}),
         "session.archive" => json!({"receipt":receipt, "archived":x["body"]["archived"]}),
         "context.compact" => json!({"receipt":receipt}),
+        "history.page" => {
+            let records = if x["route"]["checkpoint"] == "1" {
+                json!([])
+            } else {
+                json!([{"key":"call","kind":"tool.execution","entity_id":"call","payload":{
+                    "block_id":"call","order":"0","revision":"1","kind":"tool_execution",
+                    "truncated":false,"availability":"available","tool":{
+                        "call_id":"call","name":"read","phase":"end","status":"completed",
+                        "arguments_state":"available","arguments":"notes.txt","output":"example result"
+                    }
+                }}])
+            };
+            json!({"records":records,"checkpoint":"1","has_more":false})
+        }
         "state.read" | "state.wait" => {
             // Deliberately report all fields, including those a reader cannot see.
             let mut state = json!({
@@ -257,6 +275,15 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
             current["model_id"] = x["body"]["model_id"].clone();
             current["revision"] = json!("r2");
             json!({"receipt":receipt,"current":current,"scope_effect":scope,"revision":"r2"})
+        }
+        "reasoning.select" => {
+            let scope = &profile["operations"]["reasoning.select"]["scopes"][0];
+            let current = &mut session["model"];
+            assert_eq!(x["body"]["model_id"], current["model_id"]);
+            assert_eq!(x["if_match"]["entity_revision"], current["revision"]);
+            current["reasoning_effort"] = x["body"]["reasoning_effort"].clone();
+            current["revision"] = json!("r3");
+            json!({"receipt":receipt,"current":current,"scope_effect":scope,"revision":"r3"})
         }
         "mode.list" => json!({
             "has_more":false, "current":session["mode"],

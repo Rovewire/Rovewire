@@ -55,10 +55,26 @@ extension _Processes on _ConversationState {
     required bool open,
     required Color color,
     String trailing = '',
+    bool flowing = false,
     Color? statusColor,
     void Function(BuildContext button)? toggle,
   }) {
     final t = pane.rw;
+    final label = Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: color,
+        fontSize: t.bodySize - 2,
+        fontFamily: t.font,
+        fontFamilyFallback: RwTokens.fallback,
+        fontWeight: FontWeight.w400,
+        letterSpacing: 0,
+        fontFeatures: const [FontFeature('palt')],
+        height: 1.46,
+      ),
+    );
     final row = Padding(
       padding: const EdgeInsets.fromLTRB(2, 3, 6, 3),
       child: Row(
@@ -68,21 +84,12 @@ extension _Processes on _ConversationState {
           Icon(icon, size: 13, color: color),
           const SizedBox(width: 6),
           Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontSize: t.bodySize - 2,
-                fontFamily: t.font,
-                fontFamilyFallback: RwTokens.fallback,
-                fontWeight: FontWeight.w400,
-                letterSpacing: 0,
-                fontFeatures: const [FontFeature('palt')],
-                height: 1.46,
-              ),
-            ),
+            child: flowing
+                ? Semantics(
+                    label: '工具执行中',
+                    child: RwToolFlow(child: label),
+                  )
+                : label,
           ),
           if (trailing.isNotEmpty) ...[
             const SizedBox(width: 6),
@@ -124,7 +131,10 @@ extension _Processes on _ConversationState {
     final t = pane.rw, steps = group.steps;
     final single = steps.length == 1;
     final collapsed =
-        !single && !(_expanded[group.id] ?? !group.defaultCollapsed);
+        !single &&
+        !(_expanded[group.id] ??
+            (!group.defaultCollapsed ||
+                steps.any((s) => _expanded[s.id] == true)));
     final list = collapsed ? steps.where((s) => s.attention).toList() : steps;
     final page = (_pages[group.id] ?? 0).clamp(
       0,
@@ -213,7 +223,8 @@ extension _Processes on _ConversationState {
 
   Widget _step(TimelineStep step, String query) {
     final t = pane.rw, detail = step.hasDetail;
-    final open = detail && (_expanded[step.id] ?? step.attention);
+    final open =
+        detail && (_expanded[step.id] ?? (step.attention && !step.flowing));
     final tone = step.error
         ? t.danger
         : step.active
@@ -223,7 +234,8 @@ extension _Processes on _ConversationState {
         : t.muted;
     final suffix = [
       if (step.durationMs != null) '${step.durationMs} ms',
-      if (!step.live && step.status != 'completed') step.statusLabel,
+      if (!step.live && !step.flowing && step.status != 'completed')
+        step.statusLabel,
       if (!detail && step.unavailable.isNotEmpty) step.unavailable,
     ].join(' · ');
     return Builder(
@@ -246,6 +258,7 @@ extension _Processes on _ConversationState {
           children: [
             _line(
               text: step.summary,
+              flowing: step.flowing,
               icon: _icon(step.kind),
               open: open,
               color: t.muted,
@@ -352,18 +365,21 @@ extension _Processes on _ConversationState {
               step.diff,
               diff: true,
             ),
-          if (step.output.isNotEmpty) log('输出', step.output),
+          if (step.output.isNotEmpty) _Reveal(child: log('输出', step.output)),
           if (step.note.isNotEmpty) note(step.note),
           if (step.errorText.isNotEmpty) log('错误', step.errorText, error: true),
           if (step.outputRestricted) note('输出受限'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 5, 12, 7),
-            child: Text(
-              step.statusLabel,
-              style: small.copyWith(color: tone),
-              textAlign: TextAlign.end,
+          if (step.flowing)
+            const SizedBox(height: 7)
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 5, 12, 7),
+              child: Text(
+                step.statusLabel,
+                style: small.copyWith(color: tone),
+                textAlign: TextAlign.end,
+              ),
             ),
-          ),
         ],
       ),
     );

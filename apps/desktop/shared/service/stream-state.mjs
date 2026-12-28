@@ -15,6 +15,10 @@ export function mergeLive(base, page) {
         !cursor(frame.through_index) || BigInt(frame.index) !== after + 1n) return null;
     const through = BigInt(frame.through_index);
     if (through <= after) return null;
+    if (frame.kind === 'usage.updated') {
+      after = through;
+      continue;
+    }
     const block = frame.payload;
     if (typeof block?.block_id !== 'string' || block.block_id !== frame.entity_id) return null;
     if (frame.kind === 'content.delta') {

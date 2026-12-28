@@ -118,6 +118,7 @@ class TimelineData {
             commands,
             enabled('changes.summary'),
             enabled('resource.read'),
+            session['host'] == 'codex',
           );
     final live = _live(session, history, tools, backgroundTasks, enabled);
     final empty = !bindingReady

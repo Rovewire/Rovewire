@@ -672,9 +672,23 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
         .unwrap_err();
     assert_eq!(denied["code"], "grant_denied");
 
+    let full_page = h.read(7, "history.page", &writer, json!({})).await;
+    let tool = &full_page["records"][0]["payload"]["tool"];
+    assert_eq!(tool["output"], "example result");
+    let redacted = |page: Value| {
+        let item = &page["records"][0]["payload"];
+        assert_eq!(item["availability"], "restricted");
+        assert_eq!(item["tool"]["arguments_state"], "restricted");
+        assert_eq!(item["tool"]["status"], "completed");
+        assert!(item["tool"].get("arguments").is_none());
+        assert!(item["tool"].get("output").is_none());
+    };
+    redacted(h.read(8, "history.page", &reader, json!({})).await);
     let downgrade = update(agent, &slot, json!([h.grant(false)]));
     let narrowed = h.command(downgrade).await;
     assert_eq!(narrowed["chat_ready"], false);
+    // The populated writer page now comes from the existing journal.
+    redacted(h.read(9, "history.page", &writer, json!({})).await);
     for (id, op, mut body) in [
         (10, "state.read", json!({})),
         (20, "state.wait", json!({"after":"0","timeout_ms":1})),
@@ -755,6 +769,14 @@ async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
         json!({"profile_epoch":profile["profile_epoch"], "entity_revision":"r1"}),
     ).await.unwrap();
     assert_eq!(global["scope_effect"], "session_and_host_default");
+    assert!(enabled(&profile, "reasoning.select"));
+    let effort = h.exchange(
+        7, "reasoning.select", &target,
+        json!({"scope":"session_and_host_default","provider_id":"fake","model_id":"group/large","reasoning_effort":"max"}),
+        json!({"profile_epoch":profile["profile_epoch"], "entity_revision":"r2"}),
+    ).await.unwrap();
+    assert_eq!(effort["current"]["reasoning_effort"], "max");
+    assert_eq!(effort["scope_effect"], "session_and_host_default");
     let state = h.read(3, "state.read", &target, json!({})).await;
     assert_state_kinds(
         &state["capabilities"],

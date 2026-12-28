@@ -814,6 +814,7 @@ class _ConnectionPaneState extends State<ConnectionPane> {
             children: [
               Flexible(
                 child: RwScrollView(
+                  padding: const EdgeInsetsDirectional.only(end: 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

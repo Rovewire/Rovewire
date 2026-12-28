@@ -11,6 +11,47 @@ List<String> keys(CatalogProjection view) => [
 
 void main() {
   test(
+    'no blue signal from a tool result, an idle gap, or an active attempt',
+    () {
+      const end = {'kind': 'turn', 'status': 'completed'};
+      for (final snapshot in [
+        {
+          'rows': [
+            {'kind': 'tool', 'status': 'completed'},
+          ],
+        },
+        {
+          'rows': [
+            end,
+            {'kind': 'user'},
+          ],
+        },
+        {
+          'rows': [
+            end,
+            {'kind': 'gap'},
+          ],
+        },
+        {
+          'rows': [end],
+          'running': true,
+        },
+        {
+          'rows': [end],
+          'activeAttemptId': 'next',
+        },
+      ]) {
+        expect(terminalOutcome(snapshot), isEmpty);
+      }
+      expect(
+        terminalOutcome({
+          'rows': [end],
+        }),
+        'completed',
+      );
+    },
+  );
+  test(
     'native results replace only the same temporary binding across pages',
     () {
       final temporary = session('live')

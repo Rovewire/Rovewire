@@ -72,6 +72,38 @@ class ComposerEditorState extends State<ComposerEditor> {
   bool _searching = false;
   bool _pointerFocus = false;
   bool _dismissed = false;
+  Object? _effortKey;
+  int _effortRequest = 0;
+  String _defaultEffort = '';
+
+  // Query only a selected model whose live snapshot omits the effort.
+  // An old response must never label the next binding or an unconfirmed choice.
+  void _syncEffort() {
+    final data = owner.data, s = data.settings;
+    final key = s.effortLookup
+        ? (data.binding, s.model, s.modelRevision)
+        : null;
+    if (key == _effortKey) return;
+    _effortKey = key;
+    _defaultEffort = '';
+    final request = ++_effortRequest;
+    if (key == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || request != _effortRequest) return;
+      try {
+        final response = await owner.onAction('reasoning', {
+          'action': 'catalog',
+        });
+        if (!mounted || request != _effortRequest) return;
+        final page = CatalogPage.fromResponse(Directory.reasoning, response, s);
+        if (!page.changed && page.items.single.defaultLabel.isNotEmpty) {
+          setState(() => _defaultEffort = page.items.single.defaultLabel);
+        }
+      } catch (_) {
+        // An unavailable catalog cannot establish the model's default.
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -79,6 +111,7 @@ class ComposerEditorState extends State<ComposerEditor> {
     owner.controller.addListener(_changed);
     owner.focusNode.addListener(_focus);
     _arguments.addListener(_mirrorArguments);
+    _syncEffort();
   }
 
   @override
@@ -101,6 +134,7 @@ class ComposerEditorState extends State<ComposerEditor> {
         old.data.inputScope != owner.data.inputScope;
     if (!widget.ready || changed) _reset();
     if (changed || !owner.data.hasCommand) _selectedCommand = null;
+    _syncEffort();
   }
 
   @override
@@ -607,6 +641,7 @@ class ComposerEditorState extends State<ComposerEditor> {
             SizedBox(height: gap),
             ComposerBar(
               data: owner.data,
+              defaultEffort: _defaultEffort,
               extent: widget.extent,
               ready: widget.ready && !composing(editor.value),
               hasText: editor.text.trim().isNotEmpty || _command != null,

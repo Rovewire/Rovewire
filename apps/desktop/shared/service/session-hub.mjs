@@ -52,10 +52,15 @@ function pendingSettings(previous, op, body) {
   return settings;
 }
 
-const toolRow = b => ({
+const toolRow = (b, allowed) => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
-  argumentsState: b.tool.arguments_state, arguments: b.tool.arguments,
-  output: b.tool.output, availability: b.availability, restricted: b.availability === 'restricted',
+  argumentsState: allowed ? b.tool.arguments_state : 'restricted',
+  arguments: allowed && b.tool.arguments_state === 'available' ? b.tool.arguments : undefined,
+  output: allowed && b.availability === 'available' ? b.tool.output : undefined,
+  availability: allowed ? b.availability : 'restricted',
+  restricted: !allowed || b.availability === 'restricted',
+  ...(allowed && Number.isSafeInteger(b.tool.exit_code) && {exitCode:b.tool.exit_code}),
+  ...(b.order != null && {order:b.order}),
   durationMs: b.tool.duration_ms, truncated: b.truncated,
 });
 
@@ -71,6 +76,16 @@ function restrictedUserTail(parts) {
 }
 
 function mergeTool(prior, next) {
+  // Visibility is independent of execution state, including late restrictions.
+  if (next.argumentsState === 'restricted' || prior.argumentsState === 'restricted') {
+    prior.arguments = next.arguments = undefined;
+    prior.argumentsState = next.argumentsState = 'restricted';
+  }
+  if (next.restricted || prior.restricted) {
+    prior.output = next.output = undefined;
+    prior.availability = next.availability = 'restricted';
+    prior.restricted = next.restricted = true;
+  }
   const terminal = ['completed','failed','error','cancelled'].includes(prior.status);
   if (terminal && !['completed','failed','error','cancelled'].includes(next.status)) {
     if (!prior.arguments && next.arguments) {
@@ -81,15 +96,30 @@ function mergeTool(prior, next) {
     return;
   }
   if (!next.name || next.name === 'tool') next.name = prior.name;
-  if (terminal && next.output == null) next.output = prior.output;
-  if (next.arguments == null && prior.arguments != null) {
+  if (terminal && next.output == null && next.availability === 'available') next.output = prior.output;
+  if (next.arguments == null && prior.arguments != null &&
+      next.argumentsState !== 'restricted') {
     next.arguments = prior.arguments;
     next.argumentsState = prior.argumentsState;
   }
   Object.assign(prior, next);
 }
 
-export function renderHistoryRecords(records) {
+// An idle catalog or a completed tool does not prove the turn has ended.
+// Only reuse the matching local view while it is at least as new as the catalog.
+export function catalogTurnOutcome(entry, item) {
+  if (!entry || entry.running || entry.writes || item.state !== 'idle' ||
+      entry.state?.controls?.active_attempt_id || entry.state?.queue?.items?.length ||
+      item.pending_interactions_summary?.count > 0) return;
+  const last = entry.historyWindow?.records.at(-1);
+  const p = last?.payload;
+  if (last?.kind !== 'turn.changed' || !p?.turn_id || (last.turn_id && last.turn_id !== p.turn_id) ||
+      !['completed','failed','interrupted','unknown'].includes(p.status)) return;
+  if (Number(item.updated_at) > Math.max(Number(last.occurred_at) || 0, entry.lastActivity || 0)) return;
+  return p.status;
+}
+
+export function renderHistoryRecords(records, allowed = true) {
   const rows = [];
   const toolsByCall = new Map();
   const messages = new Set();
@@ -114,23 +144,38 @@ export function renderHistoryRecords(records) {
         if (messages.has(key)) continue;
         messages.add(key);
       }
-      const blocks = [], media = [], toolCalls = [], textParts = [], reasoningParts = [];
+      const blocks = [], media = [], toolCalls = [], inline = [], textParts = [], reasoningParts = [];
       for (const part of p.blocks || []) {
         if (part.tool) {
-          const row = toolRow(part);
+          const row = toolRow(part, allowed);
           const previous = toolsByCall.get(row.callId);
-          if (previous) mergeTool(previous, row);
-          else {
-            toolsByCall.set(row.callId, row);
-            toolCalls.push(row.callId);
-            blocks.push({ kind: 'tool', callId: row.callId });
+          // An embedded tool reference owns position, even when a separate
+          // execution event already supplied the arguments on this page.
+          toolCalls.push(row.callId);
+          blocks.push({kind:'tool', callId:row.callId});
+          const reference = part.kind === 'tool_call' && part.tool.name === 'tool' &&
+            part.tool.status === 'proposed' && part.tool.phase === 'start' && part.tool.arguments_state !== 'available';
+          if (allowed && reference && !previous) {
+            row.argumentsState = row.availability = 'not_recorded';
+            row.restricted = false;
           }
+          if (!previous) {
+            toolsByCall.set(row.callId, row);
+            inline.push(row);
+          } else if (!reference) mergeTool(previous, row);
         } else if (['image', 'file'].includes(part.kind)) {
           media.push({ type: part.kind, resourceId: part.resource_id, availability: part.availability });
         } else {
-          const text = (part.truncated ? '[部分内容已截断] ' : '') + (part.text ?? '[内容受限]');
-          (part.kind === 'reasoning' ? reasoningParts : textParts).push(text);
-          blocks.push({ kind: part.kind, text });
+          const available = (part.availability == null || part.availability === 'available') && typeof part.text === 'string';
+          const text = available ? (part.truncated ? '[部分内容已截断] ' : '') + part.text : '[内容受限]';
+          if (part.kind === 'reasoning') {
+            if (available) reasoningParts.push(text);
+            blocks.push({kind:part.kind, text, blockId:part.block_id,
+              availability:available ? 'available' : part.availability === 'not_recorded' ? 'not_recorded' : 'restricted'});
+          } else {
+            textParts.push(text);
+            blocks.push({kind:part.kind, text});
+          }
         }
       }
       const usage = Array.isArray(p.usage_ids)
@@ -145,8 +190,8 @@ export function renderHistoryRecords(records) {
         revision: String(p.revision ?? '1'),
         text: textParts.join(''),
         reasoning: reasoningParts.join('\n'),
-        reasoningState: !reasoningParts.length ? 'not_recorded' :
-          p.blocks.some(part => part?.kind === 'reasoning' && typeof part.text !== 'string') ? 'restricted' : 'available',
+        reasoningState: reasoningParts.length ? 'available' :
+          blocks.some(part => part.kind === 'reasoning' && part.availability === 'restricted') ? 'restricted' : 'not_recorded',
         toolCalls,
         blocks: p.role === 'assistant' && blocks.length ? blocks : undefined,
         clientMessageId: p.role === 'user' ? p.client_message_id : undefined,
@@ -156,9 +201,9 @@ export function renderHistoryRecords(records) {
         finish: typeof p.finish === 'string' ? p.finish : undefined,
         usage,
       });
-      for (const id of toolCalls) rows.push(Object.assign(toolsByCall.get(id), { cursor }));
+      for (const row of inline) rows.push(Object.assign(row, {cursor}));
     } else if (['tool.changed','tool.result','tool.execution'].includes(rec.kind) && p.tool) {
-      const row = toolRow(p);
+      const row = toolRow(p, allowed);
       const prior = toolsByCall.get(row.callId);
       if (prior) {
         mergeTool(prior, row);
@@ -347,6 +392,7 @@ export class SessionHub {
             title:e?.title ?? title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
+            turnOutcome:catalogTurnOutcome(e,item),
             lastActivity:this.activity.latest(hostRef,item.workspace_id,item.native_handle,item.updated_at)});
         }
       } catch (err) { hosts[host] = {state:'error', code:err.code}; }
@@ -560,7 +606,12 @@ export class SessionHub {
       state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
     // Read-only observers may have no attempt IDs. In that case never carry
     // uncommitted output across a state change without a new baseline.
-    if (!canStream || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
+    const viewChanged = e.historyWindow != null && historyWindow.view_id !== e.historyWindow.view_id;
+    if (viewChanged) {
+      e.modelCheck = e.intent = null;
+      this.#forgetPending(e);
+    }
+    if (!canStream || viewChanged || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
       e.live = e.liveRead = null;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
@@ -577,7 +628,7 @@ export class SessionHub {
     const imageInputDisabled = Boolean(state.capabilities.content?.includes('image') &&
       (state.model?.image_input === false || profileExcludesImages));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
-    if (!canList || e.state?.permissions?.revision !== state.permissions.revision ||
+    if (!canList || viewChanged || e.state?.permissions?.revision !== state.permissions.revision ||
         e.state?.profile_epoch !== state.profile_epoch) {
       e.presets = e.presetRead = undefined;
       e.presetRetryAt = 0;
@@ -603,14 +654,15 @@ export class SessionHub {
     const {view_id} = e.historyWindow ?? fail('session_busy');
     const page = await this.call('history.page', e.target, {before, through, view_id, limit:50});
     if (page.view_id !== view_id || view_id !== e.historyWindow.view_id) fail('stale_cursor');
-    return {rows:renderHistoryRecords(page.records), cut:page.cut, hasMore:page.has_more, next:page.next};
+    return {rows:renderHistoryRecords(page.records, e.mode === 'continue'), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 
   snapshot(e) {
     const s = requireState(e), m = s.capabilities, ops = m.operations, c = s.controls;
     const q = s.queue, candidateKinds = ops['input.candidates']?.enabled ? ops['input.candidates'].kinds : [];
     const h = e.historyWindow, blocks = e.live?.blocks ?? [];
-    const rows = renderHistoryRecords(h.records);
+    const allowed = e.mode === 'continue';
+    const rows = renderHistoryRecords(h.records, allowed);
     if (e.live?.truncated) rows.push({kind:'gap', code:'window_limit', cursor:h.cut});
     return {
       key:e.key, host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, nativeHandle:e.nativeHandle,
@@ -634,7 +686,7 @@ export class SessionHub {
       ...(e.intent && {pendingSettings:structuredClone(e.intent.settings)}),
       notice:e.intent ? '待下次发送生效' : e.notice, commands:[], telemetry:{recent:[]},
       rows, cut:h.cut, next:h.next, hasMore:h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
-      drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(toolRow),
+      drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(b => toolRow(b, allowed)),
     };
   }
 
@@ -959,7 +1011,8 @@ export class SessionHub {
         input = {provider_id, model_id};
         if (name === 'reasoning') {
           if (!validId(body.effort)) fail('invalid_request');
-          input[s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
+          // Pi accepts a thinking level even before the first level is set.
+          input[e.host === 'pi' || s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
         }
         const check = e.modelCheck;
         if (check?.state.model.revision === entity_revision && sameModelState(s,check.state)) {

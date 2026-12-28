@@ -177,14 +177,40 @@ const SELECTIONS: [&str; 4] = [
     "mode.select",
 ];
 
-// DSH's native model selector has always changed the session and host
-// default together. Require its exact advertised scope on that transport.
+// DSH selects both the model and its effort via the same native setter.
+// Only that host can advertise a combined session and default scope.
 fn selection_scope(conn: &LocalConnection, op: &str, scope: &Value) -> bool {
     scope == "session"
-        || (op == "model.select"
+        || (matches!(op, "model.select" | "reasoning.select")
             && scope == "session_and_host_default"
             && matches!(conn, LocalConnection::Framed(host)
                 if host.desktop_agent.as_deref() == Some("dsh")))
+}
+
+// A view may have been populated before a workspace grant changed. Apply the
+// same projection to fresh imports, cached pages and live responses.
+fn restrict_tool_details(value: &mut Value) {
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(tool) = fields.get_mut("tool").and_then(Value::as_object_mut) {
+        tool.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "call_id" | "name" | "phase" | "status" | "duration_ms"
+            )
+        });
+        tool.insert("arguments_state".into(), json!("restricted"));
+        fields.insert("availability".into(), json!("restricted"));
+    }
+    if let Some(payload) = fields.get_mut("payload") {
+        restrict_tool_details(payload);
+    }
+    for key in ["records", "events", "frames", "blocks"] {
+        if let Some(items) = fields.get_mut(key).and_then(Value::as_array_mut) {
+            items.iter_mut().for_each(restrict_tool_details);
+        }
+    }
 }
 
 // The same grant governs advertised keys, explicit reads and unsolicited fields.
@@ -870,6 +896,8 @@ impl Route<'_> {
             }
             local["route"] = json!({"session":b.adapter,"mode":b.mode,"workspace_id":w,"digest":digest,"view_id":b.view});
         }
+        let show_tools = bound.as_ref().is_some_and(|b| b.mode == "continue")
+            && conn.permits(remote, w, true, false);
         let mut reply = match op {
             "catalog.list" | "catalog.search" if executor => {
                 let Output::Catalog(c) = self
@@ -975,7 +1003,7 @@ impl Route<'_> {
             }
             "sync.pull" | "sync.ack" | "history.page" | "sync.snapshot" => {
                 let b = bound.unwrap();
-                self.history(&conn, x, b, local).await?
+                self.history(&conn, x, b, local, show_tools).await?
             }
             _ => {
                 let mut data = conn.exchange(remote, local).await.map_err(|e| {
@@ -1095,6 +1123,15 @@ impl Route<'_> {
         drop(slot);
         self.check().await?;
         self.current(h, &conn)?;
+        if !show_tools
+            && matches!(
+                op,
+                "history.page" | "sync.pull" | "sync.snapshot" | "live.baseline" | "live.pull"
+            )
+            && let Some(result) = reply.get_mut("result")
+        {
+            restrict_tool_details(result);
+        }
         if !x.matches(&reply) {
             return Err(if x.is_mutation() {
                 "outcome_unknown"
@@ -1180,7 +1217,14 @@ impl Route<'_> {
         self.current(&host, conn)?;
         Ok(reply)
     }
-    async fn history(&self, conn: &Lease, x: &Exchange, b: Binding, mut local: Value) -> R<Value> {
+    async fn history(
+        &self,
+        conn: &Lease,
+        x: &Exchange,
+        b: Binding,
+        mut local: Value,
+        show_tools: bool,
+    ) -> R<Value> {
         if !self
             .rt
             .pulls
@@ -1224,11 +1268,14 @@ impl Route<'_> {
                     return Err("stale_cursor");
                 }
                 let next = r["checkpoint"].clone();
-                let records = r["records"]
+                let mut records = r["records"]
                     .as_array()
                     .filter(|a| a.len() <= 256)
                     .ok_or("adaptation_incomplete")?
                     .clone();
+                if !show_tools {
+                    records.iter_mut().for_each(restrict_tool_details);
+                }
                 if next.is_null() {
                     return Err("adaptation_incomplete");
                 }

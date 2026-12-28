@@ -64,7 +64,11 @@ class Harness {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (motion && find.byType(RwRunningRing).evaluate().isNotEmpty) {
+      await tester.pump();
+    } else {
+      await tester.pumpAndSettle();
+    }
   }
 }
 
@@ -74,6 +78,55 @@ Future<void> press(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('busy ring keeps turning until a confirmed terminal turn', (
+    t,
+  ) async {
+    final h = Harness();
+    Future<void> update(Json state) async {
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(
+          rows: [
+            {...session('active'), ...state},
+          ],
+        ),
+      );
+      await h.show(t, motion: true);
+    }
+
+    await update({'running': true, 'turnOutcome': 'completed'});
+    final ring = find.byType(RwRunningRing);
+    expect(ring, findsOneWidget);
+    double rotation() => t
+        .widget<RotationTransition>(
+          find.descendant(of: ring, matching: find.byType(RotationTransition)),
+        )
+        .turns
+        .value;
+    final a = rotation();
+    await t.pump(const Duration(milliseconds: 320));
+    expect(rotation(), isNot(a));
+    await t.pump(const Duration(milliseconds: 1440));
+    expect(rotation(), inExclusiveRange(.3, .5));
+    expect(find.byKey(const ValueKey(SessionSignal.completed)), findsNothing);
+    await update({'running': true, 'pendingCount': 1});
+    expect(ring, findsNothing);
+    expect(find.byKey(const ValueKey(SessionSignal.attention)), findsOneWidget);
+    for (final state in ['failed', 'completed']) {
+      await update({'turnOutcome': state});
+      expect(
+        find.byKey(ValueKey(SessionSignal.values.byName(state))),
+        findsOneWidget,
+      );
+    }
+    await update({'turnOutcome': 'interrupted'});
+    expect(find.byKey(const ValueKey(SessionSignal.completed)), findsOneWidget);
+    expect(h.data.sessions.single.status, '已停止');
+    await update({'turnOutcome': 'unknown'});
+    expect(find.byKey(const ValueKey(SessionSignal.attention)), findsOneWidget);
+    await update({});
+    expect(find.byKey(const ValueKey(SessionSignal.completed)), findsNothing);
+  });
   testWidgets(
     'the filter animates only its card and builds visible agents on demand',
     (t) async {
@@ -89,7 +142,7 @@ void main() {
               'connected': true,
             },
         },
-      }, catalog());
+      }, catalog(rows: [session('static')]));
       expect(h.data.agents.length, greaterThan(200));
       await h.show(t, compact: true, motion: true, height: 611);
       final list = t.element(find.byType(CustomScrollView));
@@ -313,12 +366,7 @@ void main() {
       );
       final edge = tester.getRect(find.text('8h')).right;
       expect(tester.getRect(find.text('外部运行中')).right, closeTo(edge, .1));
-      final dot = find.byWidgetPredicate(
-        (w) =>
-            w is Container &&
-            w.constraints?.maxWidth == 7 &&
-            w.constraints?.maxHeight == 7,
-      );
+      final dot = find.byType(RwRunningRing).first;
       expect(tester.getRect(dot).right, closeTo(edge, .1));
       expect(
         tester.getCenter(dot).dy,
@@ -474,11 +522,14 @@ void main() {
       await h.show(tester);
       expect(find.text('外部运行中'), findsOneWidget);
       expect(find.byIcon(LucideIcons.pencilLine), findsOneWidget);
-      expect(find.byIcon(LucideIcons.listTodo), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey(SessionSignal.attention)),
+        findsOneWidget,
+      );
       await press(tester, find.text('readonly'));
       expect(h.selections.single['mode'], 'read');
       await press(tester, find.text('航线规划'));
-      expect(find.bySemanticsLabel(RegExp('未完成任务')), findsWidgets);
+      expect(find.bySemanticsLabel(RegExp('待处理')), findsWidgets);
     },
   );
   testWidgets(
@@ -721,7 +772,9 @@ void main() {
     (tester) async {
       final h = Harness();
       await h.show(tester);
-      await press(tester, find.byTooltip('待处理 1'));
+      expect(find.byTooltip('待处理 1'), findsNothing);
+      await press(tester, find.byTooltip('筛选与分组'));
+      await press(tester, find.text('待处理'));
       expect(find.text('恢复上次阅读的位置'), findsNothing);
       await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
       await tester.enterText(find.byType(TextField), '阅读');
