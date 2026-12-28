@@ -8,6 +8,68 @@ import 'support.dart';
 
 void main() {
   testWidgets(
+    'cancel is independent from pending connect and retry has one error surface',
+    (t) async {
+      final h = Harness();
+      await resize(t, width: 390, height: 720);
+      final started = Completer<Json>(), cancel = Completer<Json>();
+      Future<void> render([Json extra = const {}]) async {
+        h.view = {
+          ...status,
+          'agents': {},
+          'connections': {
+            ...managed,
+            'installations': [
+              {
+                ...installed,
+                'agent': 'dsh',
+                'label': 'DSH',
+                'selected': false,
+                'enabled': false,
+                'connected': false,
+                ...extra,
+              },
+            ],
+          },
+        };
+        await h.show(t, page: 'agents');
+      }
+
+      h.handler = (_, body) async => switch (body['action']) {
+        'connect' => started.future,
+        'cancel' => cancel.future,
+        'offline' => throw const ClientFailure('invalid_request'),
+        _ => <String, dynamic>{},
+      };
+      await render();
+      await click(t, '连接');
+      await render({'phase': 'start'});
+      expect(find.text('正在启动 DSH 并加载插件…'), findsOneWidget);
+      await click(t, '取消');
+      expect(h.calls.last.$2, {'action': 'cancel', 'id': 'installation-1'});
+      expect(find.text('正在取消连接…'), findsOneWidget);
+      expect(find.text('取消'), findsNothing);
+      await render({'phase': 'cancelling'});
+      cancel.complete({});
+      await t.pumpAndSettle();
+      expect(find.text('取消'), findsNothing);
+      started.completeError(const ClientFailure('cancelled'));
+      await render();
+      expect(find.text('正在取消连接…'), findsNothing);
+      expect(find.text('连接'), findsOneWidget);
+      await click(t, '离线导入');
+      const message = '无法处理本次操作，请检查所选内容。';
+      expect(find.text(message), findsOneWidget);
+      await render({'error': 'invalid_request'});
+      expect(find.text(message), findsOneWidget);
+      await render();
+      expect(find.text(message), findsNothing);
+      await click(t, '连接');
+      expect(h.calls.where((v) => v.$2['action'] == 'connect'), hasLength(2));
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'workspace revocation requires a live unchanged grant and keeps unrelated files',
     (t) async {
       final h = Harness();
@@ -244,6 +306,12 @@ void main() {
       await resize(t, width: 390, height: 540);
       await h.show(t, onboarding: true);
       expect(find.textContaining('未发现支持的安装'), findsOneWidget);
+      final heading = t.getRect(find.text('连接本机 Agent'));
+      final detail = t.getRect(find.textContaining('连接后可同步工作区'));
+      expect(
+        t.getCenter(find.byType(RovewireMark)).dy,
+        closeTo((heading.top + detail.bottom) / 2, .1),
+      );
       await click(t, '稍后配置');
       expect(h.calls.last.$2, {'action': 'later'});
       expect(find.text('仅本次关闭'), findsOneWidget);

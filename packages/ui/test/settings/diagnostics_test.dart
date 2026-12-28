@@ -52,6 +52,83 @@ const image = <String, dynamic>{
 
 void main() {
   testWidgets(
+    'ready gateway distinguishes discovered, in-flight and offline agents',
+    (t) async {
+      final h = Harness();
+      await resize(t, width: 390, height: 710);
+      final candidate = {
+        ...installed,
+        'selected': false,
+        'enabled': false,
+        'connected': false,
+      };
+      var manage = 0;
+      Future<void> render({bool scan = false, Json extra = const {}}) async {
+        h.view = {
+          ...status,
+          'agents': {},
+          'connections': {
+            ...managed,
+            'scanning': scan,
+            'installations': [
+              {...candidate, ...extra},
+              {...candidate, 'id': 'installation-2'},
+              {
+                ...candidate,
+                'id': 'ignored',
+                'agent': 'hidden',
+                'label': 'Ignored',
+                'ignored': true,
+              },
+              {
+                ...candidate,
+                'id': 'removed',
+                'agent': 'missing',
+                'label': 'Missing',
+                'missing': true,
+              },
+            ],
+          },
+        };
+        await t.pumpWidget(
+          h.wrap(
+            DiagnosticsDrawer(
+              data: h.data,
+              onClose: () {},
+              onManageAgents: () {
+                manage++;
+              },
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      await render();
+      expect(find.text('Gateway 已就绪'), findsOneWidget);
+      expect(find.text('尚未连接 Agent'), findsOneWidget);
+      expect(find.text('已发现 1 种本机 Agent'), findsOneWidget);
+      expect(find.text('Codex'), findsOneWidget);
+      expect(find.text('Ignored'), findsNothing);
+      expect(find.text('Missing'), findsNothing);
+      expect(find.textContaining('codex.exe'), findsNothing);
+      await click(t, '打开 Agent 与连接');
+      expect(manage, 1);
+      await render(scan: true);
+      expect(find.text('正在扫描本机 Agent'), findsOneWidget);
+      await render(extra: {'phase': 'cancelling'});
+      expect(find.text('正在取消连接…'), findsOneWidget);
+      await render(extra: {'error': 'invalid_request'});
+      expect(find.text('连接异常'), findsOneWidget);
+      h.online = false;
+      await render();
+      expect(find.text('Gateway 状态待更新'), findsOneWidget);
+      expect(find.text('等待服务恢复后更新'), findsOneWidget);
+      expect(find.text('打开 Agent 与连接'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'offline channel, retry and anonymized export never echo identifiers or service values',
     (t) async {
       final h = Harness();

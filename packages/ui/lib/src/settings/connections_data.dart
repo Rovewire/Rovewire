@@ -42,8 +42,16 @@ class Installation {
   }
 
   bool get canEnable => enabled == false && !connected && !ignored && !missing;
-  bool get canCancel =>
-      phase.isNotEmpty && phase != 'sync' && phase != 'workspace';
+  bool get canCancel => const {
+    'prepare',
+    'offline',
+    'download',
+    'drain',
+    'wait_confirmation',
+    'settle',
+    'release',
+    'start',
+  }.contains(phase);
   String get phaseLabel => switch (phase) {
     '' => '',
     'sync' => '正在同步工作区',
@@ -54,7 +62,8 @@ class Installation {
     'wait_confirmation' => '有任务正在运行，结束后可继续切换。',
     'settle' => '正在等待任务结束',
     'release' => '正在断开原连接',
-    'start' when agent == 'dsh' => '正在启动 DSH 并加载插件，首次可能需要约 30 秒…',
+    'start' when agent == 'dsh' => '正在启动 DSH 并加载插件…',
+    'cancelling' => '正在取消连接…',
     'start' => '正在连接',
     'commit' => '正在保存连接',
     'workspace' => '请选择工作目录',

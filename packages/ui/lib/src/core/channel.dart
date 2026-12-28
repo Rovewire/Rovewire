@@ -82,6 +82,20 @@ class ClientRequest {
     seconds: switch (endpoint) {
       Endpoint.upload => 60,
       Endpoint.pickWorkspace => 300,
+      // A native picker, a verified download, a cold launch, and a rollback
+      // can all belong to one transaction. The owner bounds each phase.
+      // Cancellation and status reads keep their short, independent deadlines.
+      Endpoint.connections => switch (body['action']) {
+        'connect' || 'enable' || 'offline' || 'rollback' => 600,
+        'add' ||
+        'workspace' ||
+        'sync' ||
+        'update' ||
+        'disable' ||
+        'remove-adapter' => 300,
+        'scan' || 'check-updates' => 60,
+        _ => 25,
+      },
       _ => 25,
     },
   );

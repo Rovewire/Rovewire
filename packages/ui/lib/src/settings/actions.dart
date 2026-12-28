@@ -54,6 +54,7 @@ String problem(Object error) => switch (errorCode(error)) {
   'inventory_unavailable' => '未能读取工作区，请检查 Agent 状态后重试。',
   'download_failed' => '下载失败，请检查网络或导入官方离线包。',
   'installation_io' => '无法写入适配器，请检查磁盘空间和目录权限。',
+  'picker_failed' => '无法打开系统选择窗口，请重试。',
   'no_file_selected' || 'picker_required' => '未选择文件，请重新选择官方适配器 ZIP。',
   'invalid_index' => '无法验证兼容的适配器版本，请重试或导入官方离线包。',
   'invalid_package' => '安装包校验失败，文件可能已损坏或与当前版本不匹配。请下载对应版本的官方 ZIP。',

@@ -32,6 +32,7 @@ class DiagnosticsDrawer extends StatefulWidget {
     required this.onClose,
     this.initialTab = 'overview',
     this.onRetry,
+    this.onManageAgents,
     this.onExport,
     this.onOpenLink,
     this.onPickFiles,
@@ -45,6 +46,7 @@ class DiagnosticsDrawer extends StatefulWidget {
   });
   final SettingsData data;
   final VoidCallback onClose;
+  final VoidCallback? onManageAgents;
   final String initialTab;
   final Future<void> Function()? onRetry, onPickFiles;
   final Future<void> Function(String)? onExport, onSaveFileCopy;
@@ -193,16 +195,97 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
       '${h.name} ${h.version}'.trim(),
       icon: AgentBadge(h.name, offline: !h.connected, surface: context.rw.l0),
       state: StatusLabel(
-        h.connected ? '已连接' : h.status,
-        good: h.connected,
-        error: !h.connected,
+        !data.online
+            ? '状态待更新'
+            : h.connected
+            ? '已连接'
+            : h.status == 'offline'
+            ? '离线'
+            : h.status,
+        good: data.online && h.connected,
+        error: data.online && !h.connected,
       ),
     ),
     _fields(h.fields),
   ]);
+
+  Widget _agentStatus() {
+    final directory = data.connections;
+    final valid =
+        directory?.installations
+            .where((row) => !row.ignored && directory.valid(row))
+            .toList() ??
+        [];
+    final available = <String, String>{
+      for (final row in valid)
+        if (!row.missing) row.agent: row.label,
+    };
+    final failed = valid.any(
+      (row) =>
+          row.error.isNotEmpty ||
+          (row.selected && row.enabled == true && row.missing),
+    );
+    final inProgress = valid.where((row) => row.phase.isNotEmpty).firstOrNull;
+    final linked = valid.any((row) => row.connected && !row.missing);
+    final current =
+        data.online && data.gateway == 'ready' && !data.catalogError;
+    final (message, error) = switch (directory) {
+      _ when data.catalogError => ('暂时无法读取 Agent 列表', true),
+      _ when !current => (data.hasStatus ? '等待服务恢复后更新' : '等待本机服务', false),
+      _ when directory?.scanning == true => ('正在扫描本机 Agent', false),
+      _ when inProgress != null => (inProgress.phaseLabel, false),
+      _ when linked => ('正在获取 Agent 状态', false),
+      _ when failed => ('连接异常', true),
+      _ => ('尚未连接 Agent', false),
+    };
+    return _block([
+      _heading('Agent 连接', state: StatusLabel(message, error: error)),
+      if (current && directory != null && !directory.scanning) ...[
+        if (available.isNotEmpty) ...[
+          Detail('已发现 ${available.length} 种本机 Agent'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 18,
+            runSpacing: 10,
+            children: [
+              for (final entry in available.entries)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AgentBadge(entry.key, surface: context.rw.l0),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        entry.value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ] else
+          const Detail('未发现可用的本机 Agent。可以重新扫描或手动添加。'),
+        if (widget.onManageAgents != null) ...[
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: RwButton(
+              label: '打开 Agent 与连接',
+              icon: LucideIcons.plug,
+              onPressed: widget.onManageAgents,
+            ),
+          ),
+        ],
+      ],
+    ]);
+  }
+
   Widget _hosts() {
     final gateway = switch (data.gateway) {
-      'ready' => 'Gateway 已连接',
+      'ready' when !data.connected || !data.sessionReady => 'Gateway 状态待更新',
+      'ready' => 'Gateway 已就绪',
       'starting' => 'Gateway 正在启动',
       'error' => 'Gateway 异常',
       _ => '状态未知',
@@ -216,13 +299,17 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
             '运行环境',
             state: StatusLabel(
               gateway,
-              good: data.gateway == 'ready',
+              good: data.online && data.gateway == 'ready',
               error: data.gateway == 'error',
             ),
           ),
-          if (!data.hasStatus) const Detail('正在连接本机服务…', live: true),
           _fields({
             '环境': data.environment.isEmpty ? '本机' : data.environment,
+            '本机服务': !data.hasStatus
+                ? '正在连接'
+                : !data.connected || !data.sessionReady
+                ? '正在重连'
+                : '已响应',
             '实时通道': '${data.channelLabel} ${data.connected ? '已连接' : '重连中'}',
             if (data.model.isNotEmpty &&
                 data.hosts.any((h) => h.localCredentials))
@@ -246,23 +333,27 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
               error: true,
             ),
         ], first: true),
-        LayoutBuilder(
-          builder: (context, b) {
-            final two =
-                b.maxWidth >= 720 &&
-                MediaQuery.textScalerOf(context).scale(context.rw.uiSize) < 19;
-            return Wrap(
-              spacing: 36,
-              children: [
-                for (final h in data.hosts)
-                  SizedBox(
-                    width: two ? (b.maxWidth - 36) / 2 : b.maxWidth,
-                    child: _host(h),
-                  ),
-              ],
-            );
-          },
-        ),
+        if (data.hosts.isEmpty)
+          _agentStatus()
+        else
+          LayoutBuilder(
+            builder: (context, b) {
+              final two =
+                  b.maxWidth >= 720 &&
+                  MediaQuery.textScalerOf(context).scale(context.rw.uiSize) <
+                      19;
+              return Wrap(
+                spacing: 36,
+                children: [
+                  for (final h in data.hosts)
+                    SizedBox(
+                      width: two ? (b.maxWidth - 36) / 2 : b.maxWidth,
+                      child: _host(h),
+                    ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
@@ -591,7 +682,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
             child: _tabs(),
           ),
         if (_notice.isNotEmpty) Detail(_notice, error: _failed, live: true),
-        if (!data.online && widget.onRetry != null)
+        if ((!data.online || data.catalogError) && widget.onRetry != null)
           Wrap(
             alignment: WrapAlignment.end,
             children: [

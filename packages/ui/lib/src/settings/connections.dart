@@ -244,6 +244,7 @@ class _ConnectionPaneState extends State<ConnectionPane> {
   bool get enabled => widget.data.online && data != null && !_saving;
   bool get setup => widget.welcome && data?.showOnboarding == true;
   String _message = '';
+  ({String id, String code})? _reported;
   bool _error = false, _saving = false, _attempted = false;
   int _generation = 0, _request = 0;
   ({String action, String agent, Object target})? _confirming;
@@ -287,6 +288,19 @@ class _ConnectionPaneState extends State<ConnectionPane> {
       _pending.clear();
       if (old.data.instance != widget.data.instance) _attempted = false;
       _enter();
+    }
+    final reported = _reported;
+    if (reported != null &&
+        data?.installations.any(
+              (r) =>
+                  r.id == reported.id &&
+                  (r.error == reported.code || r.connected),
+            ) ==
+            true) {
+      // The snapshot may arrive after the action failed. Let the specific
+      // installation own the error rather than keeping a second footer.
+      _message = '';
+      _reported = null;
     }
     if (_prompt.open && !valid) {
       _confirming = null;
@@ -332,12 +346,15 @@ class _ConnectionPaneState extends State<ConnectionPane> {
     String? agent,
     bool signed = false,
   }) async {
-    final key = agent ?? action;
+    final key = action == 'cancel' || action == 'confirm'
+        ? 'decision-$id'
+        : agent ?? action;
     if (!enabled || _pending.containsKey(key)) return;
     final generation = _generation;
     final request = ++_request;
     setState(() {
       _pending[key] = action;
+      _reported = null;
       _message = '';
       _error = false;
     });
@@ -365,6 +382,7 @@ class _ConnectionPaneState extends State<ConnectionPane> {
             r.id == id && code.isNotEmpty && r.error == code && r.phase.isEmpty,
       )) {
         _error = true;
+        if (id != null && code.isNotEmpty) _reported = (id: id, code: code);
         final hint =
             signed && const {'invalid_index', 'invalid_package'}.contains(code)
             ? _indexHint
@@ -641,7 +659,10 @@ class _ConnectionPaneState extends State<ConnectionPane> {
         !row.connected &&
         !row.missing &&
         !row.ignored;
-    final status = row.phase.isNotEmpty
+    final deciding = _pending['decision-$id'];
+    final status = deciding == 'cancel' && row.canCancel
+        ? '正在取消连接…'
+        : row.phase.isNotEmpty
         ? row.phaseLabel
         : pending != null && selected
         ? '正在$pending…'
@@ -659,9 +680,9 @@ class _ConnectionPaneState extends State<ConnectionPane> {
           (a.available || a.percent != null))
         _update(a),
       if (row.phase.isNotEmpty) ...[
-        if (row.phase == 'wait_confirmation')
+        if (deciding == null && row.phase == 'wait_confirmation')
           _button('继续切换', 'confirm', id: id, disabled: !c.valid(row)),
-        if (row.canCancel)
+        if (deciding == null && row.canCancel)
           _button('取消', 'cancel', id: id, disabled: !c.valid(row)),
       ] else if (row.ignored)
         _button('恢复', 'restore', agent: agent, id: id, disabled: busy)
@@ -797,7 +818,6 @@ class _ConnectionPaneState extends State<ConnectionPane> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const RovewireMark(width: 38),
                           const SizedBox(width: 12),

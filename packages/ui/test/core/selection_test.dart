@@ -103,6 +103,38 @@ void main() {
     );
   }
 
+  testWidgets('a late status read does not restore a cancelled connection', (
+    t,
+  ) async {
+    Json state(String phase) => {
+      ...grants('workspace-a'),
+      'installations': [
+        {'id': 'app', 'agent': 'codex', 'phase': phase},
+      ],
+    };
+    hub.status['connections'] = state('start');
+    await desk.run(t);
+    final stale = Completer<Json>(), current = Completer<Json>();
+    var calls = 0;
+    hub.handle = (r) => r.endpoint == Endpoint.status
+        ? (++calls == 1 ? stale.future : current.future)
+        : null;
+    final refresh = desk.directory.refresh();
+    await t.pump();
+    hub.emit('connections.changed', state('cancelling'));
+    await t.pump();
+    expect(desk.directory.status['connections'], state('cancelling'));
+    stale.complete({...hub.status});
+    await t.pump();
+    expect(desk.directory.status['connections'], state('cancelling'));
+    current.complete({...hub.status, 'connections': state('')});
+    await t.pump();
+    await refresh;
+    expect(desk.directory.status['connections'], state(''));
+    expect(desk.directory.online, isTrue);
+    expect(calls, 2);
+  });
+
   for (final source in ['connections.changed', 'status.changed', 'refresh']) {
     testWidgets(
       'revoked workspace blocks every write before delayed catalog ($source)',

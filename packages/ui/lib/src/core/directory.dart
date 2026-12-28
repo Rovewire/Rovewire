@@ -27,7 +27,7 @@ class DirectoryController extends ChangeNotifier {
   Completer<void>? _refreshDone;
   Timer? _handshake, _retry;
   bool _disposed = false, _refreshing = false, _refreshAgain = false;
-  int _link = 0, _revision = 0, _failures = 0;
+  int _link = 0, _revision = 0, _failures = 0, _connectionRevision = 0;
   ConnectionPhase phase = ConnectionPhase.opening;
   Json status = const {}, catalog = const {};
   final pages = <String, String>{};
@@ -141,7 +141,9 @@ class DirectoryController extends ChangeNotifier {
         if (phase == ConnectionPhase.opening) return;
         // A changed grant immediately fences writes, including during a slow
         // catalog request. The refresh below reads the authoritative status.
-        final update = event.type == 'connections.changed'
+        final connections = event.type == 'connections.changed';
+        if (connections) _connectionRevision++;
+        final update = connections
             ? <String, dynamic>{...status, 'connections': event.data}
             : event.data;
         if (update['instance'] != null &&
@@ -152,7 +154,10 @@ class DirectoryController extends ChangeNotifier {
           catalog = const {};
           _invalidate();
           notifyListeners();
-        } else if (update['instance'] != null && _prune(update)) {
+        } else if (update['instance'] != null &&
+            (_prune(update) || connections)) {
+          // Show start/cancel/settle immediately, even if a catalog refresh
+          // for another agent is still pending.
           status = update;
           notifyListeners();
         }
@@ -198,6 +203,7 @@ class DirectoryController extends ChangeNotifier {
     try {
       do {
         _refreshAgain = false;
+        final revision = _connectionRevision;
         final fresh = await api.status();
         if (!current()) return;
         if (instance.isNotEmpty &&
@@ -208,8 +214,15 @@ class DirectoryController extends ChangeNotifier {
           _resetPages();
           onInvalidated?.call();
         }
-        status = fresh;
-        _prune(fresh);
+        // An older status read must not resurrect a cancelled installation.
+        if (revision != _connectionRevision &&
+            fresh['instance'] == instance &&
+            status.containsKey('connections')) {
+          status = {...fresh, 'connections': status['connections']};
+        } else {
+          status = fresh;
+        }
+        _prune(status);
         if (!gatewayReady) {
           phase = ConnectionPhase.checking;
           _resetPages();

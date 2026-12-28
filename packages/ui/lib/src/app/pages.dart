@@ -178,6 +178,7 @@ extension _Pages on _WorkbenchState {
         fromSettings: _page != null,
         onOpenLink: runtime.platform.openLink == null ? null : _external,
         onClose: _hideDiagnostics,
+        onManageAgents: () => _openSettings('agents'),
         onRetry: directory.refresh,
         onExport: runtime.platform.writeClipboard,
         onPickFiles: s.writable && runtime.platform.chooseFiles != null

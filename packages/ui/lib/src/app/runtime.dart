@@ -144,19 +144,22 @@ class WorkbenchRuntime {
       _ => throw const ClientFailure('unsupported_capability'),
     };
     if (!directory.online) throw const ClientFailure('not_connected');
-    final reply = await directory.api.call(
-      ClientRequest(endpoint, body: payload),
-    );
-    if (_closed) throw const ClientFailure('changed');
-    if (!const {
+    final write = !const {
       'status',
       'list',
       'discover',
       'nearby',
-    }.contains(payload['action'])) {
-      unawaited(directory.refresh());
+    }.contains(payload['action']);
+    try {
+      final reply = await directory.api.call(
+        ClientRequest(endpoint, body: payload),
+      );
+      if (_closed) throw const ClientFailure('changed');
+      return reply;
+    } finally {
+      // Failed or cancelled operations can still update the host directory.
+      if (!_closed && write && directory.online) unawaited(directory.refresh());
     }
-    return reply;
   }
 
   void dispose() {

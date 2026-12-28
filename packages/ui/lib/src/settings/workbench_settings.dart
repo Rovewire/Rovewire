@@ -758,6 +758,12 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                             data: data,
                             initialTab: tab,
                             handleBack: false,
+                            onManageAgents: widget.canManage
+                                ? () {
+                                    navigate('agents');
+                                    widget.onPageChanged?.call('agents');
+                                  }
+                                : null,
                             onClose: back,
                           ),
                         ),
