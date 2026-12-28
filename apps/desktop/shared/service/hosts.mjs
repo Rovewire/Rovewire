@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { atomicJson as json } from './layout.mjs';
+import { atomicJson as json, runtimeNode } from './layout.mjs';
 import {directoryRetries,inventoryDirectories,migrateDirectoryPins,pickedDirectory,restoredDirectory,sameDirectoryPath,validDirectoryPin,workspacePath,
   settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
@@ -674,7 +674,7 @@ export class ManagedConnections {
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
     if (job) job.touched=true;
-    const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch},signal);
+    const status=await this.command({op:'host.register',agent_id,node:runtimeNode(),adapter:asset.adapter,launch},signal);
     const waiting=agent_id==='codex' && status.state==='waiting_for_desktop_exit';
     if ((!waiting && (status.state!=='connected' || status.grants_revision!==0)) ||
         status.installation_id!==installation_id ||

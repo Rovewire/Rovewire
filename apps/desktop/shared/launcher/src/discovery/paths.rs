@@ -140,7 +140,7 @@ pub(super) fn from_os(path: &Path) -> Option<PathBuf> {
 impl<'a> Scope<'a> {
     pub(super) fn selected(path: &'a Path) -> Option<Self> {
         let raw = path.to_str()?;
-        if raw.len() > 1024 {
+        if !super::valid_path_length(raw) {
             return None;
         }
         if raw.starts_with(r"\\") {

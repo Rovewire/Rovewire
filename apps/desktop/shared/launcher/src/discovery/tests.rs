@@ -11,6 +11,13 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[test]
+fn path_limits_count_windows_units_instead_of_utf8_bytes() {
+    assert!(valid_path_length(&"工作区".repeat(500)));
+    assert!(valid_path_length(&"a".repeat(32_760)));
+    assert!(!valid_path_length(&"🧭".repeat(16_381)));
+}
+
 struct Fixture {
     root: TempDir,
     registered: Vec<PathBuf>,

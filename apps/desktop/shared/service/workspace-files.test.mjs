@@ -25,6 +25,38 @@ const preview = path => ({ action: 'preview', path });
 const paths = result => result.entries.map(entry => entry.path);
 const denied = { code: 'grant_denied' };
 
+test('long Unicode paths survive listing, pagination, open and preview', { timeout: 30000 }, async t => {
+  const { dir, write, read } = fixture(t);
+  const part = '工作区资料'.repeat(13);
+  const folder = Array(13).fill(part).join('/');
+  const path = folder + '/海边.txt';
+  dir(folder);
+  write(path, '长路径预览');
+  assert.ok(Buffer.byteLength(path) > 1024);
+  assert.deepEqual(paths(await read(list(folder))), [path]);
+  assert.equal((await read(preview(path))).content, '长路径预览');
+  const deep = Array(38).fill('层').join('/');
+  dir(deep);
+  write(deep + '/end.txt', 'nested');
+  assert.equal((await read(preview(deep + '/end.txt'))).content, 'nested');
+  if (process.platform === 'win32') {
+    const name = '长'.repeat(120) + '.md';
+    write(folder + '/' + name, 'windows');
+    assert.equal((await read(preview(folder + '/' + name))).content,'windows');
+  }
+  const results = [];
+  for (let i=0; i<106; i++) write(folder + '/page-' + i + '.txt');
+  let cursor;
+  do {
+    const page = await read({...list(folder), cursor});
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 512 * 1024);
+    results.push(...paths(page));
+    cursor = page.next;
+  } while (cursor);
+  assert.equal(results.length, process.platform === 'win32' ? 108 : 107);
+  assert.equal(new Set(results).size, results.length);
+});
+
 test('lists directories before files and searches relative paths, never file contents', async t => {
   const { dir, write, read } = fixture(t);
   dir('中文 项目');
@@ -105,7 +137,7 @@ test('rejects malformed, ambiguous, Windows device, stream and traversal paths b
   const { read, root } = fixture(t);
   for (const path of ['', '.', '..', 'a//b', 'a/./b', 'a/../b', '/etc/passwd', 'ab\\cd', 'C:/a',
     'C:foo', '\\\\?\\C:\\t', '\\\\.\\pipe', '\\\\host\\share', 'test.txt:stream', 'a\0b', 'a\nb', 'a\u202eb',
-    'aux.txt', 'nul', 'LPT1.dat', 'com².md', 'conin$', 'a. ', 'app/.', 'x/', 't'.repeat(256), 'a/'.repeat(32) + 'z']) {
+    'aux.txt', 'nul', 'LPT1.dat', 'com².md', 'conin$', 'a. ', 'app/.', 'x/', 't'.repeat(256), 'a/'.repeat(128) + 'z']) {
     await assert.rejects(read(preview(path)), { code: 'invalid_request' });
   }
   for (const input of [null, [], { action: 'constructor' }, { ...list(), root }, { ...list(), cursor: 100 },

@@ -77,6 +77,15 @@ function Get-Uninstaller {
     return $path
 }
 
+function Get-ProgramTree([string]$Program) {
+    $tree = [ordered]@{}
+    foreach ($entry in (Get-ChildItem -LiteralPath $Program -Recurse -Force | Sort-Object FullName)) {
+        $name = [IO.Path]::GetRelativePath($Program,$entry.FullName)
+        $tree[$name] = if ($entry.PSIsContainer) { 'dir' } else { (Get-FileHash -LiteralPath $entry.FullName).Hash }
+    }
+    $tree | ConvertTo-Json -Compress
+}
+
 function Get-InstallationState {
     $entry = Get-Item -LiteralPath $key
     try {
@@ -189,7 +198,7 @@ function Test-ShortcutConflict {
     }
 }
 
-$areas = 'config','gateway','logs','tmp','home','launcher','adapters','hosts'
+$areas = 'config','gateway','logs','tmp','home','launcher','adapters','hosts','workbench'
 function Test-Data([bool]$Keep) {
     foreach ($area in $areas) {
         $path = "$data\$area\state.txt"
@@ -239,24 +248,57 @@ try {
     }
     Write-Host 'PASS - running, setup and maintenance mutexes block concurrent upgrades and removal'
 
-    # The QA versions deliberately use the same payload. An interrupted
-    # replacement must leave the old files, registration and choices intact.
+    # Check the entire old installation independently of the incoming ZIP.
     $originalState = Get-InstallationState
-    foreach ($failure in 'locked-file','interrupted') {
-        if ($failure -eq 'locked-file') {
-            $locked = [IO.File]::Open("$first\web\index.html",'Open','Read','None')
-            try { Invoke-Setup $failure $Installer @('/MERGETASKS=!desktopicon') -Reject }
-            finally { $locked.Dispose() }
-        } else {
-            Invoke-Setup $failure $Installer @('/MERGETASKS=!desktopicon','/TESTINTERRUPT=1') -Reject
-            $marker = 'Rovewire QA interrupted replacement'
-            Assert-Result (Select-String -LiteralPath "$Root\Logs\$failure.log" -SimpleMatch -Quiet -Pattern $marker) 'Failure injection did not reach file replacement'
+    $originalTree = Get-ProgramTree $first
+    if ($chain.Count -gt 1) {
+        $old = Join-Path $first 'app\Rovewire-Test-Previous-1.dll'
+        $extra = Join-Path $first 'app\unlisted-test.dll'
+        $before = [IO.File]::ReadAllBytes($old)
+        foreach ($file in $old,$extra) {
+            if ($file -eq $extra) { Assert-Result (!(Test-Path -LiteralPath $extra)) 'Unexpected fixture conflict' }
+            [IO.File]::WriteAllText($file,'user change')
+            try {
+                $changed = Get-ProgramTree $first
+                $label = 'changed-' + [IO.Path]::GetFileName($file)
+                Invoke-Setup $label $Installer -Reject
+                Invoke-Setup "$label-move" $Installer @("/DIR=$moved") -Reject
+                Assert-Result ((Get-ProgramTree $first) -ceq $changed) 'Changed runtime was overwritten'
+                Assert-Result (!(Test-Path -LiteralPath "$moved\Rovewire.exe")) 'Second launcher after rejected move'
+                Assert-Result ((Get-InstallationState) -ceq $originalState) 'Changed registration after rejection'
+                Test-Data $true
+                Write-Host "PASS - $label blocked replacement and relocation without changing installed files"
+            } finally {
+                if ($file -eq $extra) { [IO.File]::Delete($extra) }
+                else { [IO.File]::WriteAllBytes($old,$before) }
+            }
         }
-        Get-VerifiedPayloadFiles -Program $first -Zip $Zip -Exact | Out-Null
-        Assert-Result ((Get-InstallationState) -ceq $originalState) 'Failed update changed shortcuts or uninstaller'
-        Test-Registration $first $true $chain[0].Version
-        Test-Data $true
-        Write-Host "PASS - $failure update preserved files, data, registration and shortcuts"
+    }
+    $locks = @('service\main.mjs')
+    if ($chain.Count -gt 1) {
+        $locks += @('app\Rovewire-Test-Previous-1.dll','app\data\flutter_assets\retired\Rovewire-Test-Previous-1.bin')
+    }
+    foreach ($move in $false,$true) {
+        $mode = if ($move) {'relocate'} else {'replace'}
+        $argsForCase = @('/MERGETASKS=!desktopicon')
+        if ($move) { $argsForCase += "/DIR=$moved" }
+        foreach ($leaf in ($locks + @('interrupted'))) {
+            $label = $mode + '-' + [IO.Path]::GetFileName($leaf)
+            if ($leaf -ne 'interrupted') {
+                $locked = [IO.File]::Open((Join-Path $first $leaf),'Open','Read','None')
+                try { Invoke-Setup $label $Installer $argsForCase -Reject }
+                finally { $locked.Dispose() }
+            } else {
+                Invoke-Setup $label $Installer ($argsForCase + '/TESTINTERRUPT=1') -Reject
+                Assert-Result (Select-String -LiteralPath "$Root\Logs\$label.log" -SimpleMatch -Quiet -Pattern 'Rovewire QA interrupted replacement') 'Failure injection did not reach file replacement'
+            }
+            Assert-Result ((Get-ProgramTree $first) -ceq $originalTree) 'Rollback did not restore the whole prior tree'
+            Assert-Result (!(Test-Path -LiteralPath "$moved\Rovewire.exe")) 'Failed move left a second launcher'
+            Assert-Result ((Get-InstallationState) -ceq $originalState) 'Failed update changed shortcuts or uninstaller'
+            Test-Registration $first $true $chain[0].Version
+            Test-Data $true
+            Write-Host "PASS - $label preserved files, data, registration and shortcuts"
+        }
     }
 
     $service = "$first\service\main.mjs"
@@ -274,6 +316,11 @@ try {
         }
         Test-Registration $first $true $current.Version
         Test-Data $true
+        $retired = "Rovewire-Test-Previous-$i"
+        foreach ($leaf in "app\$retired.dll","app\data\flutter_assets\retired\$retired.bin","service\$retired.mjs") {
+            Assert-Result (!(Test-Path -LiteralPath (Join-Path $first $leaf))) "Stale versioned file $leaf"
+        }
+        Assert-Result (!(Get-ChildItem -LiteralPath $first -Force -Filter '.Rovewire-backup-*')) 'Abandoned setup backup'
         Assert-Result ([IO.File]::ReadAllText($service) -cne 'obsolete code') 'Upgrade did not replace old code'
         Invoke-Setup "downgrade-$i" $previous.Path @('/MERGETASKS=!desktopicon') -Reject
         Test-Registration $first $true $current.Version
@@ -283,8 +330,8 @@ try {
     $payloadFiles = @(Get-VerifiedPayloadFiles -Program $first -Zip $Zip -Exact)
     Write-Host "PASS - $($payloadFiles.Count) payload files and all directories match the verified archive"
 
-    [IO.Directory]::Delete("$first\web\assets")
-    New-Item -ItemType Junction -Path "$first\web\assets" -Target "$Root\Workspace" | Out-Null
+
+    New-Item -ItemType Junction -Path "$first\redirected-assets" -Target "$Root\Workspace" | Out-Null
     try {
         Invoke-Setup redirected-upgrade $Installer -Reject
         Invoke-Setup redirected-uninstall (Get-Uninstaller) -Reject
@@ -292,8 +339,7 @@ try {
         Test-Data $true
     }
     finally {
-        Remove-TestJunction "$first\web\assets"
-        [IO.Directory]::CreateDirectory("$first\web\assets") | Out-Null
+        Remove-TestJunction "$first\redirected-assets"
     }
     $before = (Get-FileHash -LiteralPath $service).Hash
     [IO.File]::WriteAllText($service,'outdated payload')
@@ -355,19 +401,17 @@ try {
     Test-Data $true
     Move-TestInstallation $default
     $fresh = "$Root\重新选择的目录"
-    Invoke-Setup recover $Installer @("/DIR=$fresh")
-    Test-Registration $fresh $true
+    Invoke-Setup unverified-move $Installer @("/DIR=$fresh") -Reject
+    Assert-Result (!(Test-Path -LiteralPath "$fresh\Rovewire.exe")) 'Unverified move left another launcher'
     Test-DisplacedInstallation $default
     Test-Data $true
-    Write-Host 'PASS - installing elsewhere left the manually moved app and reused directory intact'
+    Write-Host 'PASS - no second installation when the previous location has been repurposed'
 
-    Move-TestInstallation $fresh
     Invoke-Setup purge (Get-Uninstaller) @('/PURGEDATA=1')
     Test-Unregistered
-    Test-DisplacedInstallation $fresh
     Test-DisplacedInstallation $default
     Test-Data $false
-    Write-Host 'PASS - uninstall and opt-in data purge spared both moved copies and both reused directories'
+    Write-Host 'PASS - uninstall and opt-in data purge spared a moved copy and reused directory'
 } catch {
     Write-Warning $_.ScriptStackTrace
     throw

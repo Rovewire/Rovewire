@@ -16,7 +16,8 @@ import { attachWindow, privateOrigin } from './window-data.mjs';
 import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
 import { openOwner } from './desktop-ipc.mjs';
-import { layout } from './layout.mjs';
+import { layout, runtimeNode } from './layout.mjs';
+import { toNamespacedPath } from 'node:path';
 import { requestValidator } from './request-validation.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
@@ -138,7 +139,7 @@ async function launch(host, identity) {
   catch (e) { row.status = code(e); return false; }
   const {args,env} = spec;
   if (closing) return false;
-  const child = spawn(process.execPath, args, {
+  const child = spawn(toNamespacedPath(runtimeNode()), args, {
     cwd: spec.cwd ?? root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
     stdio: spec.stdio ?? (ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe']),

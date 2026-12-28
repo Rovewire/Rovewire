@@ -186,15 +186,14 @@ impl DesktopPlatform for Windows {
 
     fn file_identity(&self, path: &Path) -> io::Result<FileIdentity> {
         unsafe {
-            let file = handle(CreateFileW(
-                wide(path).as_ptr(),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                null_mut(),
-            ))?;
+            use std::os::windows::fs::OpenOptionsExt;
+            // Rust handles the extended-length drive and UNC forms even
+            // when long paths are disabled in the system policy.
+            let file = std::fs::OpenOptions::new()
+                .access_mode(0)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)?;
             let mut id = FILE_ID_INFO::default();
             if let Err(error) = check(GetFileInformationByHandleEx(
                 file.as_raw_handle(),

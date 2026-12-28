@@ -57,18 +57,15 @@ try {
     node "$tools\verify-portable-trusted-keys.mjs" --zip $PortableZip --public-key $pub
     if ($LASTEXITCODE) { throw 'Trusted update key verification failed' }
     [IO.Compression.ZipFile]::ExtractToDirectory($PortableZip, $payload)
-    $launcher = [Diagnostics.FileVersionInfo]::GetVersionInfo("$payload\Rovewire.exe")
-    if ($launcher.ProductVersion -cne $ReleaseVersion -or $launcher.FileVersion -cne $ReleaseVersion) {
-        throw 'Launcher version does not match the paired release'
+    foreach ($name in 'Rovewire.exe','app\RovewireWindow.exe') {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $payload $name))
+        if ($info.ProductVersion -cne $ReleaseVersion -or $info.FileVersion -cne $ReleaseVersion) {
+            throw "$name version does not match the paired release"
+        }
     }
-    $manifest = (Get-FileHash -LiteralPath "$payload\resources\build.json" -Algorithm SHA256).Hash.ToLowerInvariant()
-    $bytes = (Get-ChildItem -LiteralPath $payload -Recurse -Force -File | Measure-Object Length -Sum).Sum
-    $defines += @("--define=Payload=$payload", "--define=ManifestHash=$manifest",
-        "--define=PayloadBytes=$bytes")
+    if ($TestUpgradeChain) { . "$tools\installer-fixtures.ps1" }
     $builds = [ordered]@{}
     if ($TestUpgradeChain) {
-        # Synthetic prior installer versions exercise numeric ordering, using
-        # the same verified application files and an isolated uninstall key.
         $builds['Rovewire-Test-Previous-1'] = '0.0.0.25.1230.2'
         $builds['Rovewire-Test-Previous-2'] = '0.0.0.25.1230.10'
     }
@@ -76,7 +73,16 @@ try {
     foreach ($item in $builds.GetEnumerator()) {
         $base = $item.Key
         $version = $item.Value
-        & $compiler --quiet --no-ide-signtools "--output-dir=$OutDir" "--output-filename=$base" "--define=ReleaseVersion=$version" @defines "$PSScriptRoot\Rovewire.iss"
+        $source = $payload
+        if ($TestUpgradeChain -and $base -ne $name) {
+            $source = Join-Path $stage $base
+            [IO.Compression.ZipFile]::ExtractToDirectory($PortableZip, $source)
+            Set-TestRevision $source $base
+        }
+        $manifest = (Get-FileHash -LiteralPath "$source\resources\build.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+        $bytes = (Get-ChildItem -LiteralPath $source -Recurse -Force -File | Measure-Object Length -Sum).Sum
+        $bundle = @("--define=Payload=$source","--define=ManifestHash=$manifest","--define=PayloadBytes=$bytes")
+        & $compiler --quiet --no-ide-signtools "--output-dir=$OutDir" "--output-filename=$base" "--define=ReleaseVersion=$version" @defines @bundle "$PSScriptRoot\Rovewire.iss"
         if ($LASTEXITCODE) { throw 'Installer compilation failed' }
         $exe = Join-Path $OutDir "$base.exe"
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)

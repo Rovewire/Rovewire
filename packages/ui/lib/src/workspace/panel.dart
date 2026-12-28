@@ -66,6 +66,7 @@ bool _revoked(Object error) =>
 
 String _failure(Object error, {bool directory = false}) => switch (error) {
   ClientFailure(code: 'not_found') => directory ? '目录已移除' : '文件已移动或移除',
+  ClientFailure(code: 'path_too_long') => '路径超过文件系统上限，请选择更靠近文件的目录',
   ClientFailure(code: 'preview_unavailable') => '此文件无法预览',
   ClientFailure(code: 'invalid_request') => '暂不支持此操作',
   ClientFailure(code: 'timeout') => '读取超时，请重试',

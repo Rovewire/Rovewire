@@ -16,20 +16,20 @@ final _device = RegExp(
 /// Only protocol-relative paths are accepted. The service alone resolves
 /// roots, filters private names and verifies grants on every read.
 bool validFilePath(String path) {
-  if (path.isEmpty ||
-      path.length > 1024 ||
-      _invalid.hasMatch(path) ||
-      utf8.encode(path).length > 1024)
+  // The service applies its own filesystem's byte limit. A remote
+  // Windows volume can legitimately have 255 UTF-16 units per component.
+  if (path.isEmpty || path.length > 32760 || _invalid.hasMatch(path)) {
     return false;
+  }
   final parts = path.split('/');
-  return parts.length <= 32 &&
+  return parts.length <= 128 &&
       parts.every(
         (name) =>
             name.isNotEmpty &&
             !name.endsWith(' ') &&
             !name.endsWith('.') &&
             !_device.hasMatch(name) &&
-            utf8.encode(name).length <= 255,
+            name.length <= 255,
       );
 }
 

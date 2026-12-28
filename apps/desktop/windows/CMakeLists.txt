@@ -1,5 +1,8 @@
 # Project-level configuration.
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.15)
+# The offline shell and its C++ wrappers must not require a system-wide
+# installation of the Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(RovewireWindow LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change

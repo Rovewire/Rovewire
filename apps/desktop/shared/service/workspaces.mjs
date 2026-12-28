@@ -27,7 +27,7 @@ export function updateSettings(input, hosts) {
   const value = settings();
   if (input.path !== undefined) {
     const path = windows ? workspacePath(input.path) : input.path;
-    if (typeof path !== 'string' || !isAbsolute(path) || /[\x00-\x1f]/.test(path) || path.length > 4096) throw invalid();
+    if (typeof path !== 'string' || !isAbsolute(path) || /[\x00-\x1f]/.test(path) || path.length > (windows ? 32760 : 4096)) throw invalid();
     // Network grants require the native picker, never a development request.
     if (path.startsWith('\\\\')||path.startsWith('//')) throw invalid();
     if (windows) localCandidate(path);
@@ -115,12 +115,12 @@ const wslShare=/^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\/i;
 const ordinaryPath=input=>input.replaceAll('/','\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i,'')
   .replace(/^\\\\\?\\UNC\\/i,'\\\\');
 const comparablePath=path=>ordinaryPath(path).replace(wslShare,'\\\\wsl.localhost\\$1\\');
-const unsafePart=part=>!part || /[<>:"|?*]|[. ]$|^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(part);
+const unsafePart=part=>!part || part.length>255 || /[<>:"|?*]|[. ]$|^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(part);
 
 // Parse before doing any I/O. In particular, never let path.resolve collapse a
 // traversal, a missing share name or a device prefix into an acceptable path.
 export function workspacePath(input,win=windows) {
-  if(typeof input!=='string'||/[\0-\x1f\x7f]/.test(input)||input.length>4096)throw invalid();
+  if(typeof input!=='string'||/[\0-\x1f\x7f]/.test(input)||input.length>(win ? 32760 : 4096))throw invalid();
   if(!win){
     if(!posix.isAbsolute(input)||input.startsWith('//'))throw invalid();
     return input;

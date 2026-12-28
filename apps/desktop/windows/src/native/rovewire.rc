@@ -1,4 +1,5 @@
 1 ICON "Rovewire.ico"
+1 24 "launcher.manifest"
 
 1 VERSIONINFO
 FILEVERSION @BASE@,0

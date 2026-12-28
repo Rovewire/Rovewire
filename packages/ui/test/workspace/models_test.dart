@@ -278,9 +278,8 @@ void main() {
         'a.',
         'x\u0000',
         'a\u202e.txt',
-        '字' * 86,
-        List.filled(33, 'd').join('/'),
-        List.filled(5, 'x' * 230).join('/'),
+        '字' * 256,
+        List.filled(129, 'd').join('/'),
       ]) {
         expect(validFilePath(bad), isFalse, reason: bad);
       }
@@ -288,6 +287,8 @@ void main() {
         expect(queryError(bad), isNotNull);
       }
       expect(validFilePath('src/测试 2.md'), isTrue);
+      expect(validFilePath(List.filled(38, '层').join('/')), isTrue);
+      expect(validFilePath(List.filled(5, '字' * 230).join('/')), isTrue);
       final page = DirectoryPage.decode({
         'entries': [
           file('a/ok'),

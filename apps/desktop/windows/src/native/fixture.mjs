@@ -3,15 +3,18 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, watch, existsSync } from 'node:fs';
 import { connect } from 'node:net';
-import { basename, resolve } from 'node:path';
+import { basename, resolve, toNamespacedPath } from 'node:path';
+import { runtimeNode } from './layout.mjs';
 import assert from 'node:assert/strict';
 
 const arg = key => process.argv[process.argv.indexOf(key) + 1];
 const pipe = arg('--desktop-pipe');
 const mode = basename(process.cwd());
+const node = toNamespacedPath(runtimeNode(arg('--program-root')));
+assert.ok(existsSync(node));
 if (mode === 'early-exit') process.exit(1);
 if (mode === 'wrong-pid') {
-  spawn(process.execPath, ['-e', 'require("node:net").connect(process.argv[1])', pipe],
+  spawn(node, ['-e', 'require("node:net").connect(process.argv[1])', pipe],
     { stdio: 'ignore' });
 } else {
   assert.equal(resolve(arg('--user-data-root')), process.cwd());
@@ -20,7 +23,7 @@ if (mode === 'wrong-pid') {
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.ok(!JSON.stringify([process.argv, process.env]).includes(token));
   // Keep a descendant alive independently of the service's stdin.
-  const child = spawn(process.execPath, [
+  const child = spawn(node, [
     '-e', 'require("node:net").createServer().listen(process.argv[1])', pipe + '.descendant'
   ], { stdio: 'ignore' });
   writeFileSync('pid', String(child.pid));

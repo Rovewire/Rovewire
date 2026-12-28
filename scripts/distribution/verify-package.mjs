@@ -4,8 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { stage } from '../local-agents/stage.mjs';
-import { webAssets } from '../../apps/desktop/shared/service/web-assets.mjs';
+import { unpack } from '../local-agents/integration.mjs';
+import { modeSchema } from '../../apps/desktop/shared/service/request-validation.mjs';
 import { checkAdapterPairing } from './verify-adapter-pairing.mjs';
 import { bundledAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkCommonRuntime } from './adapter-archive.mjs';
@@ -14,24 +14,47 @@ import node from './node-windows-x64.json' with {type:'json'};
 import { runtimeForDsh } from './dsh-runtime.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
-const version = '0.0.1';
+const version = adapter.tag.slice(1);
 const manifest = 'resources/build.json';
 const launcher = 'Rovewire.exe', gateway = 'runtime/rovewire-gateway.exe', nodeExe = 'runtime/node.exe';
-const empty = ['web/assets'];
+const windowExe = 'app/RovewireWindow.exe';
+const engine = 'app/flutter_windows.dll';
+
+// The SDK output is a separate input to both assembly and verification.
+// Do not include stale plugins, debugging symbols or an old asset directory.
+function windowFiles(bundle) {
+  const assets = [
+    'AssetManifest.bin','FontManifest.json','NativeAssetsManifest.json','NOTICES.Z',
+    'fonts/MaterialIcons-Regular.otf','shaders/ink_sparkle.frag','shaders/stretch_effect.frag',
+    'packages/rovewire_ui/fonts/NotoSansSC.ttf','packages/rovewire_ui/fonts/OFL.txt',
+    'packages/rovewire_ui/licenses/lobe-icons.txt','packages/lucide_icons_flutter/assets/lucide.ttf',
+    ...[100,200,300,400,500,600].map(w =>
+      'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w'+w+'.ttf'),
+  ];
+  const required = ['RovewireWindow.exe','flutter_windows.dll','data/app.so','data/icudtl.dat',
+    ...assets.map(file=>'data/flutter_assets/'+file)];
+  assert.deepEqual(inventory(bundle).filter(name=>!name.endsWith('/')).sort(), required.sort(),
+    'Unexpected Windows release contents. Rebuild in a clean directory and review SDK changes.');
+  return new Map(required.map(name=>['app/'+name, readFileSync(join(bundle,name))]));
+}
 const MiB = 1024 * 1024;
 const digest = data => ({bytes:data.length, sha256:createHash('sha256').update(data).digest('hex')});
 const json = value => Buffer.from(JSON.stringify(value,null,2) + '\n');
 
 // Only ship runtime code. Recreate the reference from trusted inputs on verification,
 // so editing both a payload file and its manifest cannot add a file to the ZIP.
-async function reference(dir, integration) {
-  await stage(dir, integration);
-  const files = new Map();
+async function reference(dir, integration, bundle) {
+  await unpack(integration,join(dir,'service'));
+  const files = windowFiles(bundle);
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
     'lan-channel','lan-desktop','lan-discovery','lan-host','lan-index','lan-pairing','lan-trust','lan-wire',
-    'paths','request-validation','service','session-activity','session-api','session-hub','wait-for','web-assets','workspaces']) add('service/'+name+'.mjs');
-  add('service/mode-requests.json');
+    'paths','request-validation','service','session-activity','session-api','session-hub','stream-state',
+    'transfer-policy','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
+    const file = 'service/'+name+'.mjs';
+    files.set(file,readFileSync(join(root,'apps/desktop/shared',file)));
+  }
+  files.set('service/mode-requests.json',json(modeSchema()));
   const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
   const keys=keyFiles.map(file=>{
     const pem=readFileSync(file,'utf8');
@@ -44,9 +67,6 @@ async function reference(dir, integration) {
   const code=files.get(module).toString();
   assert.ok(code.includes('const trusted = [];'));
   files.set(module,Buffer.from(code.replace('const trusted = [];','const trusted = '+JSON.stringify(keys)+';')));
-  for (const [route] of webAssets()) if (route !== '/') add('web'+route);
-  add('service/workspace-access.mjs');
-  add('service/workspace-files.mjs');
   add('service/integration.json');
   add('service/common/package.json');
   for (const name of readdirSync(join(dir,'service/common/dist')).sort()) {
@@ -72,19 +92,19 @@ async function reference(dir, integration) {
   return files;
 }
 
-function imports(file, data, dumpbin) {
+function imports(file, data, dumpbin, name) {
   const pe = data.readUInt32LE(0x3c);
   assert.equal(data.readUInt32LE(pe),0x4550);
   assert.equal(data.readUInt16LE(pe+4),0x8664,'Expected x64 PE');
   const output = execFileSync(dumpbin,['/nologo','/dependents',file],{encoding:'utf8'});
-  const names = [...new Set(output.split(/\r?\n/).map(line=>line.trim().toLowerCase()).filter(line=>line.endsWith('.dll')))];
+  const names = [...new Set(output.split(/\r?\n/).map(line=>line.trim().toLowerCase()).filter(line=>/^[\w.-]+\.dll$/.test(line)))];
   assert(names.length && !/UPX[0-9]/i.test(output),'Invalid import table or packed executable');
   const system = new Set(('advapi32 bcrypt bcryptprimitives cfgmgr32 combase comctl32 comdlg32 crypt32 cryptbase '+
-    'dbghelp dnsapi gdi32 iphlpapi kernel32 kernelbase msvcrt ncrypt netapi32 normaliz ntdll '+
+    'dbghelp dnsapi dwmapi dxgi imm32 opengl32 uiautomationcore oleacc gdi32 iphlpapi kernel32 kernelbase msvcrt ncrypt netapi32 normaliz ntdll '+
     'ole32 oleaut32 powrprof propsys psapi rpcrt4 secur32 shell32 shlwapi synchronization '+
     'ucrtbase user32 userenv version winhttp winmm wintrust ws2_32 wtsapi32').split(' '));
   for (const dll of names) {
-    assert(system.has(dll.slice(0,-4)) || /^api-ms-win-(core|crt|security)-[\w-]+\.dll$/.test(dll),
+    assert((name === windowExe && dll === 'flutter_windows.dll') || system.has(dll.slice(0,-4)) || /^api-ms-win-(core|crt|security)-[\w-]+\.dll$/.test(dll),
       'Unexpected import in '+file+': '+dll);
   }
   return names;
@@ -127,14 +147,15 @@ function inventory(dir, prefix='') {
 
 const str = {type:'string'};
 const {values:args} = parseArgs({options:{
-  assemble:str,zip:str,bin:str,license:str,git:str,integration:str,dumpbin:str,development:{type:'boolean'},
+  assemble:str,app:str,zip:str,bin:str,license:str,git:str,integration:str,dumpbin:str,development:{type:'boolean'},
 }});
 assert(Boolean(args.assemble) !== Boolean(args.zip),'Specify --assemble or --zip');
 assert.match(args.git,/^[a-f0-9]{40}$/);
 assert.equal(process.versions.node,node.version);
 const scratch = mkdtempSync(join(dirname(resolve(args.zip || args.assemble)),'.verify-'));
 try {
-  const files = await reference(join(scratch,'reference'),args.integration);
+  const bundle = args.app ?? join(root,'apps/desktop/build/windows/x64/runner/Release');
+  const files = await reference(join(scratch,'reference'),args.integration,bundle);
   const program = args.assemble || join(scratch,'unpacked');
   const build = {version,git_sha:args.git,adapter_sha:adapter.commit,adapter_sha256:adapter.sha256,
     r3_contract_sha256:adapter.r3_contract_sha256,node_version:node.version,
@@ -145,7 +166,6 @@ try {
     assert.equal(actual.development_override,build.development_override,'Development/release mode mismatch');
   } else {
     mkdirSync(program);
-    for (const name of empty) mkdirSync(join(program,name),{recursive:true});
   }
   const dlls = {};
   for (const [name,source] of [[launcher,launcher],[gateway,'rovewire-gateway.exe'],
@@ -154,12 +174,11 @@ try {
     const data = readFileSync(file);
     if (name === nodeExe) assert.deepEqual(digest(data),{bytes:node.bytes,sha256:node.sha256});
     if (name === 'licenses/Node.txt') assert.deepEqual(digest(data),{bytes:node.license_bytes,sha256:node.license_sha256});
-    if (args.zip && name.endsWith('.exe')) dlls[name] = imports(file,data,args.dumpbin);
     files.set(name,data);
   }
   for (const [name,data] of files) build.files[name] = digest(data);
   files.set(manifest,json(build));
-  const paths = new Set(empty.map(name=>name+'/'));
+  const paths = new Set();
   const sizes = {};
   for (const [name,data] of files) {
     const file = join(program,name);
@@ -170,7 +189,10 @@ try {
     }
     const group = name.endsWith('.exe') ? name : name.split('/')[0];
     sizes[group] = (sizes[group] ?? 0) + data.length;
-    if (args.zip) assert.deepEqual(digest(readFileSync(file)),digest(data),name);
+    if (args.zip) {
+      assert.deepEqual(digest(readFileSync(file)),digest(data),name);
+      if (name.endsWith('.exe') || name === engine) dlls[name] = imports(file,data,args.dumpbin,name);
+    }
     else {
       mkdirSync(dirname(file),{recursive:true});
       writeFileSync(file,data,{flag:'wx'});
@@ -181,6 +203,6 @@ try {
     const zip = digest(readFileSync(args.zip));
     const unpacked = Object.values(sizes).reduce((a,b)=>a+b,0);
     console.log(JSON.stringify({zip,unpacked,sizes,dlls,files:files.size,git:args.git,development:!!args.development},null,2));
-    assert(zip.bytes <= 65*MiB && unpacked <= 160*MiB,'Over budget. Review runtime size and Rust release optimization.');
+    assert(zip.bytes <= 90*MiB && unpacked <= 220*MiB,'Over budget. Review runtime size and Rust release optimization.');
   }
 } finally { rmSync(scratch,{recursive:true,force:true}); }

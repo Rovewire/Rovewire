@@ -168,6 +168,31 @@ jobs:
           node --test 'apps/desktop/shared/service/*.test.mjs' 'packages/ui/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
           if ($LASTEXITCODE) { throw 'Node tests failed' }
 
+      - name: Prepare pinned Flutter for the shared workbench
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -cne '7ba05ddf9b7af365a5d690bd7c42718d74a17a75') {
+            throw 'Unexpected Flutter SDK revision'
+          }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          & "$sdk\bin\flutter.bat" --no-version-check precache --windows
+          if ($LASTEXITCODE) { throw 'Flutter Windows engine unavailable' }
+
+      - name: Test the shared workbench and Windows client
+        shell: pwsh
+        run: |
+          foreach ($dir in 'packages/ui','apps/desktop') {
+            Push-Location $dir
+            try {
+              flutter --no-version-check pub get --enforce-lockfile
+              if ($LASTEXITCODE) { throw "Locked dependencies failed for $dir" }
+              flutter --no-version-check test --no-pub
+              if ($LASTEXITCODE) { throw "Flutter tests failed for $dir" }
+            } finally { Pop-Location }
+          }
+
       - name: Download and verify pinned Node.js runtime
         id: node
         shell: pwsh
@@ -219,7 +244,7 @@ jobs:
           $outDir = Join-Path $env:RUNNER_TEMP ('portable-out-' + [guid]::NewGuid())
           pwsh apps/desktop/windows/packaging/portable.ps1 -Integration $env:INTEGRATION_ZIP -NodeExe (Join-Path $env:NODE_DIR 'node.exe') -NodeLicense (Join-Path $env:NODE_DIR 'LICENSE') -OutDir $outDir -Dumpbin $dumpbin
           if ($LASTEXITCODE) { throw 'Portable packaging failed' }
-          $zipPath = Join-Path $outDir 'Rovewire-0.0.1-windows-x64.zip'
+          $zipPath = Join-Path $outDir 'Rovewire-windows-x64.zip'
           if (!(Test-Path -LiteralPath $zipPath)) { throw "Expected portable archive not found: $zipPath" }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"

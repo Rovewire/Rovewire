@@ -70,9 +70,17 @@ pub(super) fn pick(method: &str) -> io::Result<Option<PathBuf>> {
             if id.is_null() {
                 return Ok(None);
             }
-            let ok = SHGetPathFromIDListW(id, buf.as_mut_ptr());
+            // Ask the shell for an allocated filesystem path. The older
+            // SHGetPathFromIDListW contract has no buffer length parameter.
+            let mut path = null_mut();
+            let hr = SHGetNameFromIDList(id, SIGDN_FILESYSPATH, &mut path);
             CoTaskMemFree(id.cast());
-            check(ok)?;
+            if hr < 0 || path.is_null() {
+                return Err(io::Error::from_raw_os_error(hr));
+            }
+            let value = string(path);
+            CoTaskMemFree(path.cast());
+            return Ok(Some(value.into()));
         } else {
             let filter = wide(if method == "picker.adapter" {
                 "Adapter ZIP\0*.zip\0"

@@ -289,7 +289,7 @@ fn staged(automatic: bool) -> io::Result<()> {
 fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     let source = std::env::var_os("ROVEWIRE_TEST_NODE").expect("node.exe path");
     let root = tempfile::tempdir()?;
-    let program = root.path().join("apps with spaces");
+    let program = long_directory(root.path()).join("apps with spaces");
     for dir in ["runtime", "resources", "app", "service"] {
         fs::create_dir_all(program.join(dir))?;
     }
@@ -297,6 +297,10 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     fs::write(
         program.join("service/main.mjs"),
         include_str!("fixture.mjs"),
+    )?;
+    fs::write(
+        program.join("service/layout.mjs"),
+        include_str!("../../../shared/service/layout.mjs"),
     )?;
     let exe = program.join("Rovewire.exe");
     fs::write(&exe, [])?;
@@ -342,15 +346,25 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     Ok(())
 }
 
+// Each component fits an ordinary volume. The full path exceeds both
+// MAX_PATH and the former 1024-byte UTF-8 discovery limit.
+fn long_directory(root: &Path) -> PathBuf {
+    (0..6).fold(root.to_owned(), |dir, i| {
+        dir.join(format!("{}-{i}", "示例 项目".repeat(16)))
+    })
+}
+
 #[test]
 fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     use rovewire_desktop_launcher::discovery::scan;
     let os = isolated()?;
     let tmp = tempfile::tempdir()?;
-    let shim = tmp.path().join("dsh.cmd");
+    let install = long_directory(tmp.path());
+    fs::create_dir_all(&install)?;
+    let shim = install.join("dsh.cmd");
     fs::write(&shim, "exit 1")?;
     assert!(scan(&os, Some(&shim)).is_empty());
-    let pkg = tmp.path().join("node_modules/@deepseek-ai/dsh");
+    let pkg = install.join("node_modules/@deepseek-ai/dsh");
     fs::create_dir_all(pkg.join("lib"))?;
     fs::write(pkg.join("lib/bin.js"), "throw Error()")?;
     fs::write(

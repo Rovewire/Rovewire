@@ -7,7 +7,7 @@ const
 var
   PreviousDir, PreviousVersion, PortableVersion, Receipt: String;
   PreviousFiles, TargetFiles, Incoming: TStringList;
-  Success, LeavePrevious: Boolean;
+  Success: Boolean;
 
 function VersionOrder(A, B: String): Integer;
 var Left, Right: TArrayOfString; I: Integer;
@@ -210,14 +210,13 @@ begin
     exit;
   end;
   PreviousFiles.Clear;
-  LeavePrevious := False;
   if (PreviousDir <> '') and not PathSame(PreviousDir, WizardDirValue) and
      DirExists(PreviousDir) and not EmptyDirectory(PreviousDir) then begin
     if not SafeProgramDir(PreviousDir) or not PlainTree(PreviousDir) or
        not ReadInventory(PreviousDir, Receipt, PreviousFiles, False) then begin
-      { The user may have moved or repurposed the old directory manually. }
-      PreviousFiles.Clear;
-      LeavePrevious := True;
+      { Do not register another launcher if ownership of this one is unknown. }
+      Result := CustomMessage('UnverifiedSource');
+      exit;
     end;
   end;
 end;
@@ -227,7 +226,7 @@ begin
   SuppressibleMsgBox(CustomMessage('Leftovers') + #13#10 + Dir, mbInformation, MB_OK, IDOK);
 end;
 
-procedure CleanOldFiles(OldDir: String; Files: TStringList; Moved: Boolean);
+procedure CleanOldFiles(OldDir: String; Files: TStringList);
 var I: Integer; Entry, Path, Name: String; Failed: Boolean;
 begin
   if Files.Count = 0 then exit;
@@ -235,7 +234,6 @@ begin
   for I := 0 to Files.Count - 1 do begin
     Entry := Files[I];
     Name := Copy(Entry, 65, MaxInt);
-    if not Moved and ContainsFile(Incoming, Name) then continue;
     Path := AddBackslash(OldDir) + Name;
     if not FileExists(Path) then continue;
     try
@@ -246,11 +244,7 @@ begin
       Failed := True;
     end;
   end;
-  if Moved then begin
-    RemoveDir(AddBackslash(OldDir) + 'web\assets');
-    RemoveDir(AddBackslash(OldDir) + 'web');
-    RemoveDir(OldDir);
-  end;
+  RemoveDir(OldDir);
   if Failed then ReportLeftovers(OldDir);
 end;
 
@@ -266,7 +260,8 @@ begin
     end;
     if not Ready then begin
       UndoPayload;
-      SuppressibleMsgBox(CustomMessage('CannotReplace'), mbError, MB_OK, IDOK);
+      if Refusal = '' then Refusal := CustomMessage('CannotReplace');
+      SuppressibleMsgBox(Refusal, mbError, MB_OK, IDOK);
       Abort;
     end;
   end;
@@ -276,11 +271,6 @@ begin
     FinishBackup(False);
     if not WizardIsTaskSelected('desktopicon') then
       RemoveShortcut(ExpandConstant('{#Desktop}\Rovewire.lnk'), PreviousDir);
-    CleanOldFiles(WizardDirValue, TargetFiles, False);
-    if LeavePrevious or ((PreviousFiles.Count > 0) and Overlaps(PreviousDir, WizardDirValue)) then
-      ReportLeftovers(PreviousDir)
-    else
-      CleanOldFiles(PreviousDir, PreviousFiles, True);
   finally
     EndMaintenance;
   end;

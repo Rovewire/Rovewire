@@ -35,6 +35,14 @@ function createDataRoot(program, data) {
   return root;
 }
 
+// On Windows Node can truncate process.execPath for deep installations.
+// Use the root validated by the launcher, never a PATH lookup.
+export function runtimeNode(programRoot = layout.programRoot) {
+  return process.platform === 'win32' && programRoot
+    ? join(programRoot, 'runtime', 'node.exe')
+    : process.execPath;
+}
+
 export function productionLayout(program, data) {
   if (!isAbsolute(program) || !isAbsolute(data)) throw Error('Absolute roots required');
   const programRoot = realpathSync(program);

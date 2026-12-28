@@ -29,7 +29,12 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    for input in [CATALOG, ICON, "src/native/rovewire.rc"] {
+    for input in [
+        CATALOG,
+        ICON,
+        "src/native/rovewire.rc",
+        "src/native/launcher.manifest",
+    ] {
         println!("cargo:rerun-if-changed={input}");
     }
     for name in ["RC", "WindowsSdkDir", "WINDRES"] {
@@ -61,12 +66,18 @@ fn main() {
         .replace("@VERSION@", version);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::copy(ICON, out.join("Rovewire.ico")).unwrap();
+    fs::copy(
+        "src/native/launcher.manifest",
+        out.join("launcher.manifest"),
+    )
+    .unwrap();
     fs::write(out.join("Rovewire.rc"), script).unwrap();
     let (mut command, object) = if env::var("CARGO_CFG_TARGET_ENV").unwrap() == "gnu" {
         let mut cmd = Command::new(env::var_os("WINDRES").unwrap_or_else(|| "windres".into()));
         cmd.args(["-O", "coff", "-i", "Rovewire.rc", "-o", "Rovewire.o"]);
         (cmd, "Rovewire.o")
     } else {
+        println!("cargo:rustc-link-arg-bin=Rovewire=/MANIFEST:NO");
         let rc = env::var_os("RC")
             .map(PathBuf::from)
             .or_else(sdk_rc)

@@ -9,7 +9,7 @@ public assets. The release body carries the download link, SHA-256 and changes.
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
 x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
-dumpbin, and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
+dumpbin, Flutter 3.50.2 and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
 build directory outside the checkout. Use an x64 developer shell and a fresh
 local Windows directory for each output. The build uses the portable
 [Inno Setup](https://jrsoftware.org/isinfo.php) 7.1.1 compiler. Its bootstrap
@@ -30,10 +30,13 @@ $integration = "D:\inputs\rovewire-integration-v$version.zip"
 $out = 'D:\build\payload'
 $dumpbin = (Get-Command dumpbin.exe).Source
 $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).ProviderPath
+flutter --no-version-check precache --windows
+Push-Location apps/desktop
+try { flutter --no-version-check pub get --enforce-lockfile } finally { Pop-Location }
 $packaging = './apps/desktop/windows/packaging'
 & "$packaging/compiler.ps1" -OutDir D:\build\compiler
 & "$packaging/portable.ps1" -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out -Dumpbin $dumpbin
-$zip = "$out\Rovewire-0.0.1-windows-x64.zip"
+$zip = "$out\Rovewire-windows-x64.zip"
 $build = @{
     PortableZip = $zip
     Integration = $integration
@@ -45,7 +48,8 @@ $build = @{
 & "$packaging/installer.ps1" @build -OutDir D:\build\release
 ```
 
-The packager statically links the CRT, stages the release and verifies the
+The packager builds the Flutter Windows client with a statically linked CRT,
+stages it alongside the Rust launcher, gateway and Node service, and verifies the
 actual ZIP before writing SHA256SUMS. The manifest covers every other file.
 SHA256SUMS covers the entire archive including the manifest. Preserve the
 trusted checksum separately. These digests do not authenticate the publisher.
@@ -63,7 +67,9 @@ to both build scripts, omit the production build and use the isolated
 
 Use a new test root for each run. These installers have a separate identity,
 shortcuts, user data and uninstall registration. The two synthetic earlier
-versions share the verified payload. They exercise consecutive upgrades and
+versions include distinct retired DLLs, Flutter assets and service modules.
+The tests check for stale files, rollback after interrupted writes and file
+locks, refusal to overwrite unknown runtime files, consecutive upgrades and
 numeric version ordering across a single-digit to double-digit build number.
 
 ```powershell
@@ -93,22 +99,19 @@ using `verify-release-install.ps1`. This last check uses real per-user folders.
 
 ## Launcher acceptance
 
-Use a non-elevated Windows x64 test account with Edge, no running Rovewire
-instance, empty settings and adapter registry, and free TCP 17860 and UDP
-17864. The launcher opens the default browser. The tests use the real
-per-user data directory and perform normal writes to logs and Gateway state.
-Only disposable application copies are modified or removed.
+Run on a fresh, disposable, non-elevated Windows x64 account. The check
+requires an unused application data folder and reserves TCP 17860 and UDP
+17864 for its port-conflict scenario. It creates an exit-on-close preference
+in that profile. It leaves the profile and final copy for inspection.
 
 ```powershell
 ./scripts/distribution/acceptance.ps1 -Zip $zip -Evidence D:\build\evidence
 ```
 
-The script launches from an empty working directory with an empty directory
-as PATH. The test runner itself uses Windows tooling. A separate Edge
-profile captures the diagnostics and exits before the reuse check. The
-process-cold time ends at the first verified status response. The warm time
-includes the wake process and a response from the original service. Neither
-measures page paint or a reboot with a cold filesystem cache.
+The script checks the native window, single-instance wake, service process
+ownership, absence of a workbench TCP listener, shutdown, missing gateway,
+port conflicts and recovery. Window visibility and log readiness are separate
+observations. Neither measures the first completed Flutter frame.
 
 The Gateway binary has two roles. One stdio bridge starts one server.
 The server PID must match gateway.lock. Both roles must exit with the

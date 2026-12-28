@@ -1,10 +1,11 @@
 // Only touch files listed in the trusted inventories. Keep original bytes
 // until the new bundle and its Windows registration have both succeeded.
 var
-  BackupDir, Destination: String;
-  Saved: TStringList;
+  BackupDir, OldBackupDir, Destination: String;
+  Saved, OldSaved: TStringList;
   Written: Integer;
-  CreatedRoot, CreatedAssets: Boolean;
+  CreatedRoot: Boolean;
+  Refusal: String;
 
 function ContainsFile(List: TStringList; Name: String): Boolean;
 var I: Integer;
@@ -23,60 +24,141 @@ begin
     Dir := ExtractFileDir(Dir);
 end;
 
-function SaveExistingFiles: Boolean;
-var I: Integer; Name, Source, Dest: String;
+{ Unknown runtime files must not silently become part of the next version.
+  Leave personal documents outside managed directories untouched. }
+function KnownRuntimeFiles(Root, Prefix: String; Files: TStringList): Boolean;
+var Entry: TFindRec; Name, Ext: String;
+begin
+  Result := True;
+  if not DirExists(Root) then exit;
+  Result := FindFirst(AddBackslash(Root) + Prefix + '*', Entry);
+  if not Result then exit;
+  try
+    repeat
+      if (Entry.Name = '.') or (Entry.Name = '..') then continue;
+      Name := Prefix + Entry.Name;
+      if (Entry.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+        Result := False
+      else if (Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
+        if (Prefix = '') and PathStartsWith(Name, '.Rovewire-backup-', True) then
+          Result := False
+        else if (Prefix <> '') or PathSame(Name, 'app') or PathSame(Name, 'service') or
+          PathSame(Name, 'runtime') or PathSame(Name, 'resources') then
+          Result := KnownRuntimeFiles(Root, Name + '\', Files);
+      end else begin
+        Ext := Lowercase(ExtractFileExt(Name));
+        if (Prefix <> '') or (Ext = '.dll') or (Ext = '.exe') then
+          Result := ContainsFile(Files, Name);
+      end;
+      if not Result then exit;
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
+end;
+
+function BackupFile(Dir, Name: String; Index: Integer): String;
+begin
+  { Flutter asset paths can already approach the Windows path limit. Keep
+    backups flat and disambiguate equal leaf names by their inventory order. }
+  Result := AddBackslash(Dir) + IntToStr(Index) + '-' + ExtractFileName(Name) + '.bak';
+end;
+
+function SaveInventory(Root: String; Files: TStringList; Replacing: Boolean;
+  var Backup: String; var List: TStringList): Boolean;
+var I: Integer; Entry, Name, Source, Dest: String;
 begin
   Result := False;
-  if not SafeProgramDir(Destination) then exit;
-  for I := 0 to Incoming.Count - 1 do begin
-    Name := Copy(Incoming[I], 65, MaxInt);
-    Source := AddBackslash(Destination) + Name;
+  if Files.Count = 0 then begin
+    Result := True;
+    exit;
+  end;
+  if not SafeProgramDir(Root) or not PlainTree(Root) then exit;
+  for I := 0 to Files.Count - 1 do begin
+    Entry := Files[I];
+    Name := Copy(Entry, 65, MaxInt);
+    Source := AddBackslash(Root) + Name;
     if not PlainPath(Source) or DirExists(Source) then exit;
     if not FileExists(Source) then continue;
-    if not ContainsFile(TargetFiles, Name) then exit;
-    if Saved = nil then begin
-      BackupDir := AddBackslash(Destination) + '.Rovewire-backup-' + ExtractFileName(ExpandConstant('{tmp}'));
-      if not CreateDir(BackupDir) then exit;
-      Saved := TStringList.Create;
+    { Repair can replace a damaged current file. Retiring a file or moving
+      the installation must never discard edits to the original. }
+    if not (Replacing and ContainsFile(Incoming, Name)) and
+       (FileDigest(Source) <> Copy(Entry, 1, 64)) then exit;
+    if List = nil then begin
+      Backup := AddBackslash(Root) + '.Rovewire-backup-' + ExtractFileName(ExpandConstant('{tmp}'));
+      if not CreateDir(Backup) then exit;
+      List := TStringList.Create;
     end;
-    Dest := AddBackslash(BackupDir) + Name;
-    if not ForceDirectories(ExtractFileDir(Dest)) or not RenameFile(Source, Dest) then begin
-      RemoveParents(Dest, BackupDir);
-      exit;
-    end;
-    Saved.Add(Incoming[I]);
+    { Both roots may be on different volumes. Keep each rename local.
+      Even an interrupted backup cannot act as a second installation. }
+    Dest := BackupFile(Backup, Name, List.Count);
+    if not RenameFile(Source, Dest) then exit;
+    List.Add(Entry);
   end;
   Result := True;
 end;
 
-procedure FinishBackup(Restore: Boolean);
-var I: Integer; Entry, Name, Source, Dest: String; Failed: Boolean;
+function SaveExistingFiles: Boolean;
+var I: Integer; Name, Source: String;
 begin
-  if Saved = nil then exit;
+  Result := False;
+  if not SafeProgramDir(Destination) then exit;
+  { Recheck the roots and receipts after acquiring the maintenance lock. }
+  if TargetError <> '' then exit;
+  if PreviousFiles.Count > 0 then begin
+    if Overlaps(PreviousDir, Destination) or not PlainTree(PreviousDir) or
+       not ReadInventory(PreviousDir, Receipt, PreviousFiles, False) then exit;
+  end;
+  if not KnownRuntimeFiles(Destination, '', TargetFiles) or
+     ((PreviousFiles.Count > 0) and not KnownRuntimeFiles(PreviousDir, '', PreviousFiles)) then begin
+    Refusal := CustomMessage('ForeignRuntime');
+    exit;
+  end;
+  for I := 0 to Incoming.Count - 1 do begin
+    Name := Copy(Incoming[I], 65, MaxInt);
+    Source := AddBackslash(Destination) + Name;
+    if not PlainPath(Source) or DirExists(Source) or
+       (FileExists(Source) and not ContainsFile(TargetFiles, Name)) then exit;
+  end;
+  if not SaveInventory(PreviousDir, PreviousFiles, False, OldBackupDir, OldSaved) then exit;
+  Result := SaveInventory(Destination, TargetFiles, True, BackupDir, Saved);
+end;
+
+procedure FinishInventory(Root, Backup: String; var List: TStringList; Restore: Boolean);
+var I: Integer; Name, Source, Dest: String; Failed: Boolean;
+begin
+  if List = nil then exit;
   Failed := False;
-  for I := Saved.Count - 1 downto 0 do begin
-    Entry := Saved[I];
-    Name := Copy(Entry, 65, MaxInt);
-    Source := AddBackslash(BackupDir) + Name;
-    Dest := AddBackslash(Destination) + Name;
+  for I := List.Count - 1 downto 0 do begin
+    Name := Copy(List[I], 65, MaxInt);
+    Source := BackupFile(Backup, Name, I);
+    Dest := AddBackslash(Root) + Name;
     try
       if not PlainPath(Source) or not PlainPath(Dest) then begin
         Failed := True;
         continue;
       end;
       if Restore then begin
-        { Never overwrite a file placed here by someone else during setup. }
         if not ForceDirectories(ExtractFileDir(Dest)) or not RenameFile(Source, Dest) then Failed := True;
-      end else if not DeleteFile(Source) then Failed := True;
-      RemoveParents(Source, BackupDir);
+      end else begin
+        if not DeleteFile(Source) then Failed := True;
+        RemoveParents(Dest, Root);
+      end;
     except
       Failed := True;
     end;
   end;
-  RemoveDir(BackupDir);
-  Saved.Free;
-  Saved := nil;
-  if Failed then SuppressibleMsgBox(CustomMessage('Recovery') + #13#10 + BackupDir, mbError, MB_OK, IDOK);
+  RemoveDir(Backup);
+  List.Free;
+  List := nil;
+  if Failed then SuppressibleMsgBox(CustomMessage('Recovery') + #13#10 + Backup, mbError, MB_OK, IDOK);
+end;
+
+procedure FinishBackup(Restore: Boolean);
+begin
+  FinishInventory(Destination, BackupDir, Saved, Restore);
+  FinishInventory(PreviousDir, OldBackupDir, OldSaved, Restore);
+  if not Restore and (PreviousFiles.Count > 0) then RemoveDir(PreviousDir);
 end;
 
 function InstallPayload: Boolean;
@@ -112,15 +194,12 @@ begin
 #endif
   end;
   WizardForm.FilenameLabel.Caption := '';
-  Dest := AddBackslash(Destination) + 'web\assets';
-  CreatedAssets := not DirExists(Dest);
-  Result := PlainPath(Dest) and ForceDirectories(Dest);
+  Result := True;
 end;
 
 procedure UndoPayload;
 var Path: String;
 begin
-  if CreatedAssets then RemoveDir(AddBackslash(Destination) + 'web\assets');
   while Written > 0 do begin
     Written := Written - 1;
     Path := AddBackslash(Destination) + Copy(Incoming[Written], 65, MaxInt);
@@ -134,6 +213,5 @@ begin
   FinishBackup(True);
   if CreatedRoot then RemoveDir(Destination);
   EndMaintenance;
-  CreatedAssets := False;
   CreatedRoot := False;
 end;

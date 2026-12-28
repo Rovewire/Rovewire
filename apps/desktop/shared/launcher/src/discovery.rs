@@ -16,6 +16,11 @@ mod shortcut;
 mod tests;
 mod windows;
 
+// Shell paths are UTF-16. A byte cap would exclude non-ASCII installations.
+fn valid_path_length(value: &str) -> bool {
+    value.encode_utf16().take(32_761).count() <= 32_760
+}
+
 const SESSION_RULES: [&str; 10] = [
     include_str!("../rules/zcode.json"),
     include_str!("../rules/kimi-code.json"),
@@ -122,7 +127,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
     ) {
         let id = rule["agent_id"].as_str().unwrap();
         let origin = source["type"].as_str().unwrap();
-        if entry.to_str().is_none_or(|s| s.len() > 1024)
+        if !entry.to_str().is_some_and(valid_path_length)
             || self.found.len() >= 256
             || !self.scope.is_file(entry)
             || package.is_some_and(|(root, _)| !self.scope.allows(root))
