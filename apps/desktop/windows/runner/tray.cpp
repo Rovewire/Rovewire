@@ -21,7 +21,11 @@ Tray::Tray(HWND owner) : restart_(RegisterWindowMessageW(L"TaskbarCreated")) {
 Tray::~Tray() { Remove(); }
 
 bool Tray::Register() {
-  if (state_ == State::registered) return true;
+  if (state_ == State::registered) {
+    // Confirm the shell still owns the icon before hiding the only window.
+    NOTIFYICONDATAW check{sizeof(check), icon_.hWnd, icon_.uID};
+    if (Shell_NotifyIconW(NIM_MODIFY, &check)) return true;
+  }
   state_ = State::unavailable;
   if (!restart_ || !icon_.hIcon || !Shell_NotifyIconW(NIM_ADD, &icon_)) {
     return false;
@@ -36,7 +40,7 @@ bool Tray::Register() {
 }
 
 bool Tray::Recreate() {
-  if (state_ != State::registered) return true;
+  if (state_ == State::absent) return true;
   Remove();
   return Register();
 }

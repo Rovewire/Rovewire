@@ -1,0 +1,16 @@
+name: rovewire_desktop
+description: Native desktop entry for Rovewire.
+publish_to: none
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.44.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  rovewire_ui:
+    path: ../../packages/ui
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

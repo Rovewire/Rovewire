@@ -63,6 +63,9 @@ int main() {
     CHECK(tray.IsRestart(RegisterWindowMessageW(L"TaskbarCreated")));
     NOTIFYICONDATAW icon{sizeof(icon), owner, 1};
     CHECK(Shell_NotifyIconW(NIM_DELETE, &icon));
+    CHECK(tray.Register());
+    CHECK(Shell_NotifyIconW(NIM_MODIFY, &icon));
+    CHECK(Shell_NotifyIconW(NIM_DELETE, &icon));
     CHECK(tray.Recreate());
     CHECK(Shell_NotifyIconW(NIM_MODIFY, &icon));
     tray.Remove();

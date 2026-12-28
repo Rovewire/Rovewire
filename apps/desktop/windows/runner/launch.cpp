@@ -42,7 +42,7 @@ bool Launch::Read() {
   DWORD used = 0, n;
   bool ok = false;
   while (used < sizeof(input.bytes)) {
-    if (!ReadFile(pipe, input.bytes + used, sizeof(input.bytes) - used, &n, nullptr)) {
+    if (!ReadFile(pipe, input.bytes + used, static_cast<DWORD>(sizeof(input.bytes)) - used, &n, nullptr)) {
       ok = GetLastError() == ERROR_BROKEN_PIPE;
       break;
     }
