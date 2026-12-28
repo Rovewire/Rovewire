@@ -97,11 +97,14 @@ the same version offers repair, and an older version cannot replace a newer
 one. Keep the file inventory readable across releases. Test migration before
 changing the manifest layout.
 
-The checks exercise the English and Chinese upgrade screens, failed
-replacement and rollback, repair, moving the program, shortcut ownership,
-reused directories and both data choices. The production build
-always keeps data on silent uninstall. Only a separate test build can inject
-an interrupted copy or request silent data removal. The workflow also installs
+The checks cover both wizard languages, repair, shortcut ownership, reused
+directories and both data choices. They simulate insufficient space before
+extraction and before replacement, move the app into a Unicode directory with
+payload paths longer than 260 characters, then interrupt a replacement there.
+The restored files must match the original archive and the registered
+installation and shortcuts must stay intact. Only a separate test build accepts
+failure injection or silent data removal. A silent production uninstall
+always keeps user data. The workflow also installs
 and removes the exact distribution EXE on a clean GitHub-hosted Windows runner
 using `verify-release-install.ps1`. This last check uses real per-user folders.
 

@@ -54,7 +54,9 @@ end;
 function FileDigest(FileName: String): String;
 begin
   Result := '';
-  if PlainPath(FileName) and FileExists(FileName) then Result := GetSHA256OfFile(FileName);
+  if not PlainPath(FileName) then exit;
+  FileName := PathConvertNormalToSuper(FileName);
+  if FileExists(FileName) then Result := GetSHA256OfFile(FileName);
 end;
 
 function ReadInventory(Dir, Digest: String; Files: TStringList; Verify: Boolean): Boolean;
@@ -78,7 +80,7 @@ begin
     if (Copy(Line, 1, 11) <> '"sha256": "') or (Length(Line) <> 76) then exit;
     Hash := Copy(Line, 12, 64);
     Path := AddBackslash(Dir) + Name;
-    if Verify and (not PlainPath(Path) or not FileExists(Path) or (GetSHA256OfFile(Path) <> Hash)) then exit;
+    if Verify and (FileDigest(Path) <> Hash) then exit;
     Files.Add(Hash + Name);
   end;
   Result := Files.Count > 0;
@@ -235,9 +237,9 @@ begin
     Entry := Files[I];
     Name := Copy(Entry, 65, MaxInt);
     Path := AddBackslash(OldDir) + Name;
-    if not FileExists(Path) then continue;
+    if not FileExists(PathConvertNormalToSuper(Path)) then continue;
     try
-      if (FileDigest(Path) = Copy(Entry, 1, 64)) and DeleteFile(Path) then
+      if (FileDigest(Path) = Copy(Entry, 1, 64)) and DeleteFile(PathConvertNormalToSuper(Path)) then
         RemoveParents(Path, OldDir)
       else Failed := True;
     except

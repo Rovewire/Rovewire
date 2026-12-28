@@ -20,7 +20,7 @@ procedure RemoveParents(Path, Root: String);
 var Dir: String;
 begin
   Dir := ExtractFileDir(Path);
-  while PathStartsWith(Dir, AddBackslash(Root), True) and RemoveDir(Dir) do
+  while PathStartsWith(Dir, AddBackslash(Root), True) and RemoveDir(PathConvertNormalToSuper(Dir)) do
     Dir := ExtractFileDir(Dir);
 end;
 
@@ -31,7 +31,7 @@ var Entry: TFindRec; Name, Ext: String;
 begin
   Result := True;
   if not DirExists(Root) then exit;
-  Result := FindFirst(AddBackslash(Root) + Prefix + '*', Entry);
+  Result := FindFirst(PathConvertNormalToSuper(AddBackslash(Root) + Prefix + '*'), Entry);
   if not Result then exit;
   try
     repeat
@@ -64,6 +64,16 @@ begin
   Result := AddBackslash(Dir) + IntToStr(Index) + '-' + ExtractFileName(Name) + '.bak';
 end;
 
+function EnsureParent(Path: String): Boolean;
+begin
+  Result := ForceDirectories(PathConvertNormalToSuper(ExtractFileDir(Path)));
+end;
+
+function MovePayloadFile(Source, Dest: String): Boolean;
+begin
+  Result := RenameFile(PathConvertNormalToSuper(Source), PathConvertNormalToSuper(Dest));
+end;
+
 function SaveInventory(Root: String; Files: TStringList; Replacing: Boolean;
   var Backup: String; var List: TStringList): Boolean;
 var I: Integer; Entry, Name, Source, Dest: String;
@@ -78,8 +88,8 @@ begin
     Entry := Files[I];
     Name := Copy(Entry, 65, MaxInt);
     Source := AddBackslash(Root) + Name;
-    if not PlainPath(Source) or DirExists(Source) then exit;
-    if not FileExists(Source) then continue;
+    if not PlainPath(Source) or DirExists(PathConvertNormalToSuper(Source)) then exit;
+    if not FileExists(PathConvertNormalToSuper(Source)) then continue;
     { Repair can replace a damaged current file. Retiring a file or moving
       the installation must never discard edits to the original. }
     if not (Replacing and ContainsFile(Incoming, Name)) and
@@ -92,7 +102,7 @@ begin
     { Both roots may be on different volumes. Keep each rename local.
       Even an interrupted backup cannot act as a second installation. }
     Dest := BackupFile(Backup, Name, List.Count);
-    if not RenameFile(Source, Dest) then exit;
+    if not MovePayloadFile(Source, Dest) then exit;
     List.Add(Entry);
   end;
   Result := True;
@@ -117,8 +127,8 @@ begin
   for I := 0 to Incoming.Count - 1 do begin
     Name := Copy(Incoming[I], 65, MaxInt);
     Source := AddBackslash(Destination) + Name;
-    if not PlainPath(Source) or DirExists(Source) or
-       (FileExists(Source) and not ContainsFile(TargetFiles, Name)) then exit;
+    if not PlainPath(Source) or DirExists(PathConvertNormalToSuper(Source)) or
+       (FileExists(PathConvertNormalToSuper(Source)) and not ContainsFile(TargetFiles, Name)) then exit;
   end;
   if not SaveInventory(PreviousDir, PreviousFiles, False, OldBackupDir, OldSaved) then exit;
   Result := SaveInventory(Destination, TargetFiles, True, BackupDir, Saved);
@@ -139,7 +149,7 @@ begin
         continue;
       end;
       if Restore then begin
-        if not ForceDirectories(ExtractFileDir(Dest)) or not RenameFile(Source, Dest) then Failed := True;
+        if not EnsureParent(Dest) or not MovePayloadFile(Source, Dest) then Failed := True;
       end else begin
         if not DeleteFile(Source) then Failed := True;
         RemoveParents(Dest, Root);
@@ -210,8 +220,11 @@ begin
     WizardForm.FilenameLabel.Update;
     Source := AddBackslash(Stage) + Name;
     Dest := AddBackslash(Destination) + Name;
-    if not PlainPath(Dest) or not ForceDirectories(ExtractFileDir(Dest)) or
-       not CopyFile(Source, Dest, True) then exit;
+    if not PlainPath(Dest) or not EnsureParent(Dest) then exit;
+    if not CopyFile(PathConvertNormalToSuper(Source), PathConvertNormalToSuper(Dest), True) then begin
+      Log('Rovewire could not copy ' + Name + ' (path length ' + IntToStr(Length(Dest)) + ')');
+      exit;
+    end;
     Written := I + 1;
     if FileDigest(Dest) <> Copy(Incoming[I], 1, 64) then exit;
     WizardForm.ProgressGauge.Position := Written;
@@ -234,7 +247,7 @@ begin
     Written := Written - 1;
     Path := AddBackslash(Destination) + Copy(Incoming[Written], 65, MaxInt);
     try
-      if (FileDigest(Path) = Copy(Incoming[Written], 1, 64)) and DeleteFile(Path) then
+      if (FileDigest(Path) = Copy(Incoming[Written], 1, 64)) and DeleteFile(PathConvertNormalToSuper(Path)) then
         RemoveParents(Path, Destination);
     except
       Log(GetExceptionMessage);

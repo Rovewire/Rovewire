@@ -55,7 +55,14 @@ $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rovewire.Test.
 if ((Test-Path -LiteralPath $Root) -or (Test-Path -LiteralPath $key)) { throw 'QA identity already in use' }
 
 $first = "$Root\应用 目录 (自选)"
+# Exercise a nested asset beyond MAX_PATH regardless of CI root and font names.
 $moved = "$Root\迁移后的安装目录"
+$archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+try {
+    $relativeMax = ($archive.Entries | Where-Object Name |
+        ForEach-Object { $_.FullName.Length } | Measure-Object -Maximum).Maximum
+} finally { $archive.Dispose() }
+while ($moved.Length + 1 + $relativeMax -lt 275) { $moved = Join-Path $moved '深层路径测试目录' }
 $default = "$Root\Programs\Rovewire"
 $legacy = "$Root\旧版便携包"
 $data = "$Root\Data\Rovewire"
@@ -356,6 +363,14 @@ try {
     [IO.File]::WriteAllText("$first\notes.txt",'preserve')
     Invoke-Setup move $Installer @("/DIR=$moved",'/MERGETASKS=desktopicon')
     Test-Registration $moved $true
+    Get-VerifiedPayloadFiles -Program $moved -Zip $Zip -Exact | Out-Null
+    $longest = $moved.Length + 1 + $relativeMax
+    $deepState = Get-InstallationState
+    Invoke-Setup deep-interrupted $Installer @('/TESTINTERRUPT=1') -Reject
+    Assert-Result (Select-String -LiteralPath "$Root\Logs\deep-interrupted.log" -SimpleMatch -Quiet -Pattern 'Rovewire QA interrupted replacement') 'Deep rollback did not reach file replacement'
+    Assert-Result ((Get-InstallationState) -ceq $deepState) 'Deep rollback changed registration or shortcuts'
+    Get-VerifiedPayloadFiles -Program $moved -Zip $Zip -Exact | Out-Null
+    Write-Host "PASS - replacement rolled back with payload paths up to $longest UTF-16 code units"
     Test-PayloadRemoved $first
     Assert-Result ([IO.File]::ReadAllText("$first\notes.txt") -ceq 'preserve') 'Migration removed unrelated files'
     Test-Data $true
