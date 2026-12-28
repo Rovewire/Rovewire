@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import http from 'node:http';
 import { createSocket } from 'node:dgram';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { openOwner } from '../../apps/desktop/shared/service/desktop-ipc.mjs';
 import { pathToFileURL } from 'node:url';
 import { stage } from './stage.mjs';
+import { siteFixture } from './fixtures/site.mjs';
 import { unpack } from './integration.mjs';
 import { here, ip } from './paths.mjs';
 
@@ -19,12 +19,81 @@ const {ROVEWIRE_ADAPTER_INTEGRATION: zip, ROVEWIRE_GATEWAY_BIN: binary} = proces
 const integration = {timeout:45000, skip:(!zip || !binary) && 'set ROVEWIRE_ADAPTER_INTEGRATION and ROVEWIRE_GATEWAY_BIN'};
 const gatewayName = process.platform === 'win32' ? 'rovewire-gateway.exe' : 'rovewire-gateway';
 const readJson = file => JSON.parse(readFileSync(file,'utf8'));
-const auth = 'X-Rovewire-Session';
 
 function scratch(t) {
   const path = mkdtempSync(join(tmpdir(),'rw-'));
   t.after(() => rmSync(path,{recursive:true,force:true}));
   return path;
+}
+
+// Act as the launcher and the Flutter window. The service always connects
+// out to the owner's pipes, including when a request lane is replenished.
+async function windowLanes(resources, data, endpoint, ticket) {
+  const servers = [], sockets = new Set();
+  const windows = process.platform === 'win32';
+  const original = process.cwd();
+  // A pipe name is a relative Unix socket on POSIX. Keep the path short
+  // even when the test fixture itself is nested deep in a CI checkout.
+  if (!windows) process.chdir(data);
+  resources.close = () => {
+    for (const socket of sockets) socket.destroy();
+    for (const server of servers) server.close();
+    if (!windows) process.chdir(original);
+  };
+  const lanes = [];
+  for (let index = 0; index < 2; index++) {
+    const server = net.createServer();
+    servers.push(server);
+    const clients = on(server,'connection');
+    server.on('connection', socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    server.listen('\\\\.\\pipe\\Rovewire.Data.'+endpoint+'.'+index);
+    await once(server,'listening');
+    lanes.push(async request => {
+      const {value:[socket]} = await clients.next();
+      socket.write(ticket+request);
+      socket.setEncoding('utf8');
+      return socket;
+    });
+  }
+  const headers = ' HTTP/1.0\r\nHost: workbench.invalid\r\nConnection: close\r\n';
+  const stream = await lanes[0]('GET /api/events'+headers+'\r\n');
+  const frames = stream[Symbol.asyncIterator]();
+  let tail = '';
+  async function take(delimiter) {
+    while (!tail.includes(delimiter)) {
+      const part = await frames.next();
+      assert.equal(part.done,false);
+      tail += part.value;
+    }
+    const end = tail.indexOf(delimiter);
+    const text = tail.slice(0,end);
+    tail = tail.slice(end+delimiter.length);
+    return text;
+  }
+  assert.match(await take('\r\n\r\n'),/^HTTP\/1\.\d 200 /);
+  async function event(name) {
+    const [line,body] = (await take('\n\n')).split('\n');
+    assert.equal(line,'event: '+name);
+    return JSON.parse(body.slice(6));
+  }
+  const hello = await event('hello');
+  async function request(route, body, expected = 200) {
+    const data = body ? JSON.stringify(body) : '';
+    const fields = body ? 'Content-Type: application/json\r\nContent-Length: '+Buffer.byteLength(data)+'\r\n' : '';
+    const socket = await lanes[1]((body ? 'POST ' : 'GET ')+route+headers+
+      'X-Rovewire-Client: '+hello.id+'\r\n'+fields+'\r\n'+data);
+    let reply = '';
+    for await (const chunk of socket) reply += chunk;
+    assert.equal(Number(reply.split(' ')[1]),expected,route);
+    assert.doesNotMatch(reply,/x-rovewire-session:/i);
+    if (expected === 200) return JSON.parse(reply.slice(reply.indexOf('\r\n\r\n')+4));
+  }
+  let status = hello;
+  while (status.gateway.state === 'starting') status = await event('status.changed');
+  return {request,status};
 }
 
 async function desktop(t, mode = 'missing') {
@@ -57,9 +126,11 @@ async function desktop(t, mode = 'missing') {
     env:{...process.env,ROVEWIRE_GATEWAY_BIN:'invalid',ROVEWIRE_GATEWAY_DATA_DIR:program,
       ROVEWIRE_CODEX_INSTALLATION:'invalid',ROVEWIRE_ADAPTER_PACKAGES:'invalid'}});
   const exited = once(child,'close');
+  const resources = {};
   let logs = '', socket;
   for (const stream of [child.stdout,child.stderr]) stream.on('data',chunk => { logs += chunk; });
   t.after(() => {
+    resources.close?.();
     socket?.destroy();
     server.close();
     if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -94,71 +165,42 @@ async function desktop(t, mode = 'missing') {
     socket.write(header.subarray(0,2));
     socket.write(Buffer.concat([header.subarray(2),bytes]));
   }
-  const protocol = 'desktop_ipc_v1';
+  const protocol = 'desktop_ipc_v2';
   const hello = await read();
   assert.ok(hello.token === token);
   delete hello.token;
   assert.deepEqual(hello,{type:'hello',protocol});
-  send({type:'hello_ack',protocol,capabilities:['service.ready','browser.open','service.shutdown']});
+  send({type:'hello_ack',protocol,capabilities:['service.ready','service.shutdown']});
   const ready = await read();
-  const url = ready.params.url;
-  assert.match(url,/^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/);
-  assert.deepEqual(ready,{type:'request',method:'service.ready',id:'1',params:{url}});
-  const origin = new URL(url).origin;
-  assert.match(await (await fetch(url)).text(),/app\.js/);
-  for (const path of ['app.js','packages/ui/state.js','packages/ui/style.css','favicon.svg'])
-    assert.equal((await fetch(url+path)).status,200);
-  const res = await fetch(url+'status');
-  const session = res.headers.get(auth);
-  assert.match(session,/^[0-9a-f]{64}$/);
-  assert.deepEqual((await res.json()).workbench,{state:'ready',url});
-  const stream = await fetch(url+'api/events',{signal:AbortSignal.timeout(30000)});
-  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
-  let tail = '';
-  async function event(name) {
-    while (!tail.includes('\n\n')) {
-      const part = await reader.read();
-      assert.equal(part.done,false);
-      tail += part.value;
-    }
-    const [line,body] = tail.split('\n');
-    tail = tail.slice(tail.indexOf('\n\n')+2);
-    assert.equal(line,'event: '+name);
-    const status = JSON.parse(body.slice(6));
-    assert.deepEqual(status.workbench,{state:'ready',url});
-    assert.deepEqual(status.agents,{});
-    assert.equal(status.gateway.protocol_revision,3);
-    return status;
-  }
-  const first = await event('hello');
-  assert.equal(first.gateway.state,'starting');
-  send({type:'error',id:'1',code:'browser_open_failed'});
-  assert.deepEqual(await read(),{type:'request',method:'browser.open',id:'2'});
-  send({type:'result',id:'2',result:{}});
-  let status;
-  do { status = await event('status.changed'); } while (status.gateway.state === 'starting');
-  await reader.cancel();
-  assert.deepEqual((await (await fetch(url+'status')).json()).gateway,status.gateway);
-  const headers = {origin,[auth]:session};
-  const post = (route, body, options = headers) => fetch(url+route,{method:'POST',headers:options,body:JSON.stringify(body)});
+  const {instance} = ready.params;
+  assert.deepEqual(ready,{type:'request',method:'service.ready',id:'1',params:{instance,revision:3}});
+  const endpoint = randomBytes(32).toString('hex'), ticket = randomBytes(32).toString('hex');
+  const window = windowLanes(resources,data,endpoint,ticket);
+  send({type:'result',id:'1',result:{instance,revision:3,endpoint,ticket}});
+  const {request,status} = await window;
+  assert.equal(status.instance,instance);
+  assert.equal(status.workbench,undefined);
+  assert.deepEqual(status.agents,{});
+  assert.deepEqual((await request('/status')).gateway,status.gateway);
+  await request('/',undefined,403);
+  await request('/api/shutdown',{},403);
   async function shutdown() {
-    assert.equal((await post('api/shutdown',{})).status,202);
-    assert.deepEqual(await read(),{type:'request',method:'service.shutdown',id:'3'});
+    const id = randomBytes(32).toString('hex');
+    send({type:'stop',id});
+    assert.deepEqual(await read(),{type:'request',method:'service.shutdown',id:'2',params:{id}});
     assert.equal(existsSync(join(data,'gateway/gateway.lock')),false);
-    const start = performance.now();
-    send({type:'result',id:'3',result:{}});
+    send({type:'result',id:'2',result:{}});
     assert.deepEqual(await exited,[0,null]);
-    assert.ok(performance.now()-start < 5000);
     logs += readFileSync(join(data,'logs/service.log'),'utf8');
-    assert.ok(!logs.includes(token) && !logs.includes(session));
+    for (const secret of [token,ticket,id]) assert.ok(!logs.includes(secret));
     assert.deepEqual(readdirSync(program,{recursive:true}),before);
     assert.deepEqual(snapshot(),initial);
     assert.equal(readJson(join(data,'config/settings.json')).schema_version,1);
   }
-  return {status,headers,post,shutdown,data,url};
+  return {status,request,shutdown,data};
 }
 
-test('missing Gateway leaves HTTP, SSE, diagnostics and authenticated shutdown available', {timeout:20000}, async t => {
+test('missing Gateway leaves window diagnostics and launcher shutdown available', {timeout:20000}, async t => {
   const {status,shutdown} = await desktop(t);
   assert.deepEqual(status.gateway,{state:'error',protocol_revision:3,error:'gateway_missing'});
   await shutdown();
@@ -179,22 +221,13 @@ test('read-only standalone bundle negotiates R3 without agents while both ports 
   udp.bind(17864,ip);
   await once(udp,'listening');
   t.after(() => udp.close());
-  const {status,url,data,post,headers,shutdown} = await desktop(t,'real');
-  assert.notEqual(new URL(url).port,'17860');
+  const {status,data,request,shutdown} = await desktop(t,'real');
   assert.equal(status.gateway.state,'ready');
-  assert.equal(readJson(join(data,'gateway/gateway.json')).bind_addr,'127.0.0.1:0');
   assert.equal(existsSync(join(data,'gateway/gateway.lock')),true);
-  const reply = await (await post('api/exchange',{method:'host_exchange',revision:3,
-    op:'host.describe',request_id:randomUUID(),target:{},body:{}})).json();
+  const reply = await request('/api/exchange',{method:'host_exchange',revision:3,
+    op:'host.describe',request_id:randomUUID(),target:{},body:{}});
   assert.deepEqual(reply.body.data.result,{hosts:[],failures:[]});
-  assert.deepEqual((await (await fetch(url+'api/catalog')).json()).workspaces,[]);
-  for (const wrong of [{origin:headers.origin},{...headers,origin:'null'},{...headers,origin:'http://127.0.0.1:17860'},
-    {[auth]:headers[auth]},{...headers,[auth]:'bogus'}])
-    assert.equal((await post('api/shutdown',{},wrong)).status,403);
-  const response = await new Promise((resolve,reject) => http.get(url+'status',
-    {headers:{Host:'127.0.0.1:17860'}},resolve).on('error',reject));
-  assert.equal(response.statusCode,403);
-  response.resume();
+  assert.deepEqual((await request('/api/catalog')).workspaces,[]);
   await shutdown();
 });
 
@@ -211,6 +244,7 @@ test('integration rejects truncated and same-length altered bytes before extract
 
 test('a draining owner can release the lock without publishing another status', {skip:process.platform === 'win32'}, async t => {
   const env = {...process.env, ROVEWIRE_LOCAL_STATE: scratch(t), ROVEWIRE_GATEWAY_BIN:'/missing', ROVEWIRE_ADAPTER_INTEGRATION:''};
+  env.ROVEWIRE_WEB_ROOT = siteFixture(env.ROVEWIRE_LOCAL_STATE);
   const invoke = action => spawnSync('../../start.sh', [action], { cwd: here, env, encoding: 'utf8', timeout: 30000 });
   assert.equal(invoke('status').status, 3);
   try {
@@ -272,6 +306,7 @@ test('development wrapper starts the shared zero-agent service with an explicit 
     const dir = scratch(t);
     const env = {PATH:process.env.PATH, ROVEWIRE_LOCAL_STATE:dir, ROVEWIRE_ADAPTER_PACKAGES:join(dir,'absent'),
       ROVEWIRE_GATEWAY_BIN:resolve(binary)};
+    env.ROVEWIRE_WEB_ROOT = siteFixture(dir);
     const runner = join(here,'run.sh');
     const child = spawn('/bin/bash',[runner,'serve','--adapter-integration',resolve(zip)],{env});
     const exited = once(child,'close');
@@ -279,6 +314,16 @@ test('development wrapper starts the shared zero-agent service with an explicit 
     const [first] = await once(child.stdout,'data');
     const url = String(first).trim();
     assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
+    assert.equal(await (await fetch(url)).text(),'index.html');
+    const statusResponse = await fetch(url+'status');
+    const session = statusResponse.headers.get('x-rovewire-session');
+    assert.match(session,/^[0-9a-f]{64}$/);
+    const origin = new URL(url).origin;
+    for (const headers of [{origin},{'X-Rovewire-Session':session},
+      {origin:'null','X-Rovewire-Session':session},{origin,'X-Rovewire-Session':'invalid'}]) {
+      assert.equal((await fetch(url+'api/shutdown',{method:'POST',headers,body:'{}'})).status,403);
+    }
+    assert.equal((await fetch(url,{headers:{origin:'null'}})).status,403);
     const events = await fetch(url+'api/events',{signal:AbortSignal.timeout(20000)});
     const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = '';
@@ -290,7 +335,8 @@ test('development wrapper starts the shared zero-agent service with an explicit 
     }
     await reader.cancel();
     const status = await (await fetch(url+'status')).json();
-    assert.equal(status.workbench.url,url);
+    assert.equal(status.workbench,undefined);
+    assert.equal(status.gateway.state,'ready');
     assert.deepEqual(status.agents,{});
     assert.equal(spawnSync('/bin/bash',[runner,'stop'],{env,timeout:20000}).status,0);
     assert.deepEqual(await exited,[0,null]);

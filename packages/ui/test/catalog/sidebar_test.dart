@@ -710,6 +710,17 @@ void main() {
       await press(tester, find.text('连接 Agent'));
       expect(h.events.last.$1, 'connections');
       h.data = CatalogData.fromJson({
+        'gateway': {'state': 'ready'},
+        'agents': <String, dynamic>{},
+      }, {});
+      await h.show(tester, compact: true);
+      expect(find.text('连接 Agent'), findsNothing);
+      expect(find.text('请在服务端配置 Agent，再刷新会话目录。'), findsOneWidget);
+      await press(tester, find.text('查看诊断'));
+      expect(h.events.last.$1, 'diagnostics');
+      await press(tester, find.byTooltip('刷新会话目录'));
+      expect(h.events.last.$1, 'refresh');
+      h.data = CatalogData.fromJson({
         ...status,
         'gateway': {'state': 'error'},
       }, {});

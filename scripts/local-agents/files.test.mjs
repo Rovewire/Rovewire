@@ -1,4 +1,3 @@
-import './test-ui.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
@@ -52,7 +51,7 @@ test('session grants use verified metadata, preserve image order and reject inva
     return mismatch ? { ...item, sha256: 'changed' } : item;
   }};
   const imageOnly = { ...entry, attachmentPolicy: { ...entry.attachmentPolicy, files: false } };
-  await assert.rejects(grantAttachments(transport, imageOnly, ['a', 'b', 'doc']), /PNG/);
+  await assert.rejects(grantAttachments(transport, imageOnly, ['a', 'b', 'doc']), {code:'unsupported_semantics'});
   await assert.rejects(grantAttachments(transport, entry, ['a', 'a']), /不同附件/);
   await assert.rejects(grantAttachments(transport, entry, [{ id: 'a' }]), /不同附件/);
   assert.deepEqual(grants, []);

@@ -59,7 +59,9 @@ export async function historyPage(call, target, range = {}) {
     if (error.code !== 'payload_too_large') throw error;
     result = await call('history.page', target, {...range, limit:1, max_bytes:SINGLE_RECORD_BYTES});
   }
-  if (!result.resync_required) {
+  if (!result || (result.resync_required !== true && !Array.isArray(result.records)))
+    throw Object.assign(Error('invalid_response'), {code:'invalid_response'});
+  if (result.resync_required !== true) {
     const records = result.records;
     const budget = records.length === 1 ? SINGLE_RECORD_BYTES : MAX_BYTES;
     if (Buffer.byteLength(JSON.stringify(records)) > budget)

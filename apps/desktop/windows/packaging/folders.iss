@@ -129,7 +129,7 @@ end;
 
 #ifndef TestRoot
 // Portable versions have no application mutex. Probe the current user's
-// persistent wake pipe without connecting to it or opening a browser tab.
+// persistent wake pipe without sending a wake request.
 type
   TTokenUser = record
     Sid: NativeUInt;

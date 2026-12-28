@@ -86,6 +86,7 @@ class _StartPageState extends State<StartPage> {
                 SessionTarget(mount).trustedBy(d.status));
     final error = d.problem;
     final waiting = !d.online && error == null;
+    final hostSetup = data.requiresHostSetup;
     return LayoutBuilder(
       builder: (ctx, box) {
         final compact = box.maxWidth < 520;
@@ -217,6 +218,8 @@ class _StartPageState extends State<StartPage> {
                           error ??
                               (waiting
                                   ? '正在连接本机服务…'
+                                  : hostSetup
+                                  ? data.notice
                                   : data.needsAgent
                                   ? '连接本机 Agent 后即可开始会话。'
                                   : '添加可用工作区后即可开始会话。'),
@@ -234,9 +237,13 @@ class _StartPageState extends State<StartPage> {
                           children: [
                             if (!waiting)
                               RwButton(
-                                label: d.online ? '打开设置' : '重试',
+                                label: !d.online
+                                    ? '重试'
+                                    : hostSetup
+                                    ? '刷新会话目录'
+                                    : '打开设置',
                                 primary: true,
-                                onPressed: d.online
+                                onPressed: d.online && !hostSetup
                                     ? widget.onSettings
                                     : d.refresh,
                               ),

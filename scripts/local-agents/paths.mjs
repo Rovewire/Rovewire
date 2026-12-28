@@ -4,8 +4,6 @@ import { dirname, resolve, extname } from 'node:path';
 
 export const here = fileURLToPath(new URL('.', import.meta.url));
 export const repoRoot = resolve(here, '../..');
-export const webAppDir = resolve(repoRoot, 'apps/web');
-export const uiPackageDir = resolve(repoRoot, 'packages/ui');
 
 export const build = process.env.ROVEWIRE_LOCAL_STATE || resolve(repoRoot, '.local-agents');
 

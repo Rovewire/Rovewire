@@ -1,17 +1,12 @@
-import './test-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createGatewayScheduler} from '../../apps/desktop/shared/service/gateway-scheduler.mjs';
 import {SessionHub, renderHistoryRecords} from '../../apps/desktop/shared/service/session-hub.mjs';
 import {grantAttachments} from '../../apps/desktop/shared/service/files.mjs';
-import {mergeLive, sendMode, sendModes} from '../../packages/ui/session-stream.js';
-import {preflightFiles} from '../../packages/ui/attachments.js';
-import {hasUserEcho} from '../../packages/ui/state.js';
-import {buildTimelineSegments} from '../../packages/ui/timeline-model.js';
-import {createHttpTransport} from '../../packages/ui/transport.js';
+import {mergeLive} from '../../apps/desktop/shared/service/stream-state.mjs';
 
-test('catalog paging preserves the original host, workspace, opaque cursor and read-only status', async t => {
+test('catalog paging preserves the original host, workspace, opaque cursor and read-only status', async () => {
   const operations = {'session.create':{enabled:true},'message.submit':{enabled:true}};
   const catalogCalls = [];
   const hub = new SessionHub({refs:{agent:'agent:local',other:'other:local'},state:{gateway:'connected'},
@@ -22,17 +17,8 @@ test('catalog paging preserves the original host, workspace, opaque cursor and r
         {workspace_id:'local+docs',native_handle:'saved',read_only:true,pending_interactions_summary:{count:0}},
       ]};
     }});
-  const signal = AbortSignal.timeout(5000);
-  t.mock.method(globalThis,'fetch',async (path,options) => {
-    assert.equal(options.method,'GET');
-    assert.equal(options.signal,signal);
-    const url = new URL(path,'http://localhost');
-    assert.equal(url.pathname,'/api/catalog');
-    const {host,workspace,page,limit} = Object.fromEntries(url.searchParams);
-    return Response.json(await hub.catalog({hostFilter:host,workspaceFilter:workspace,page,limit:Number(limit)}));
-  });
-  const data = await createHttpTransport().getCatalog({
-    host:'agent',workspace:'local+docs',page:'a/b?c&d=e',limit:50,signal,
+  const data = await hub.catalog({
+    hostFilter:'agent',workspaceFilter:'local+docs',page:'a/b?c&d=e',limit:50,
   });
   assert.deepEqual(catalogCalls,[['catalog.list',{host_ref:'agent:local'},
     {workspace_ids:['local+docs'],page:'a/b?c&d=e',limit:50}]]);
@@ -91,41 +77,6 @@ test('a stalled catalog does not serialize other hosts or reorder the visible li
   assert.deepEqual(workspaces.map(w => w.host),['a','c','d','e']);
 });
 
-test('restricted image projections retire only the matching optimistic send and keep repeated turns', () => {
-  const prompt = 'read the screenshot';
-  const send = {requestId:'new',text:prompt,cut:'10',files:['capture'],fileKinds:['image']};
-  const text = {kind:'text',text:prompt,availability:'available',truncated:false};
-  const hidden = {kind:'text',availability:'restricted',truncated:false};
-  const committed = (cursor,role,blocks) => ({cursor,kind:'message.committed',payload:{message_id:cursor,role,blocks}});
-  const user = committed('11','user',[text,hidden]);
-  const reply = committed('12','assistant',[{...text,text:'received'}]);
-  const rows = renderHistoryRecords([user,reply]);
-  assert.equal(hasUserEcho(rows,send),true);
-  assert.equal(rows[0].text,prompt+'[内容受限]');
-  assert.equal(hasUserEcho(rows,{...send,cut:'11'}),false);
-  assert.equal(hasUserEcho(rows,{...send,text:prompt+'!'}),false);
-  assert.equal(hasUserEcho(rows,{...send,fileKinds:['file']}),false);
-  assert.equal(hasUserEcho(rows,{...send,files:[],fileKinds:[]}),false);
-  assert.equal(hasUserEcho([{...rows[0],clientMessageId:'unrelated'}],send),false);
-  const pair = {...send,files:['capture','next'],fileKinds:['image','image']};
-  assert.equal(hasUserEcho(rows,pair),false);
-  assert.equal(hasUserEcho(rows,{...pair,fileKinds:['file','image']}),true);
-  const two = renderHistoryRecords([committed('11','user',[text,hidden,hidden])]);
-  assert.equal(hasUserEcho(two,pair),true);
-  const native = renderHistoryRecords([committed('11','user',[text,{kind:'image',availability:'restricted'}])]);
-  assert.equal(hasUserEcho(native,send),true);
-  for (const blocks of [
-    [text],
-    [{...text,text:prompt+'[内容受限]'}],
-    [{...text,truncated:true},hidden],
-    [text,{...hidden,availability:'unknown'}],
-    [text,hidden,{...text,text:'later'}],
-  ]) assert.equal(hasUserEcho(renderHistoryRecords([committed('11','user',blocks)]),send),false);
-  const repeated = renderHistoryRecords([user,reply,committed('13','user',user.payload.blocks),
-    committed('14','assistant',reply.payload.blocks)]);
-  assert.deepEqual(buildTimelineSegments(repeated).segments.map(s => s.type),['user','assistant','user','assistant']);
-});
-
 test('generated model restrictions block images before upload and grant without disabling files', async () => {
   const manifest = {profile_epoch:'1', content:['text','image'], limits:{transfer_bytes:8388608},
     operations:{'message.submit':{enabled:true, modes:['start'], placements:[]},
@@ -147,27 +98,23 @@ test('generated model restrictions block images before upload and grant without 
   const entry = hub.register({host_ref:'h',workspace_id:'w'},
     {binding_id:'b',session_id:'s',manifest,mode:'continue',session:{}});
   const refresh = async () => { await hub.syncSession(entry); return hub.snapshot(entry); };
-  const png = new File([Uint8Array.of(137,80,78,71,13,10,26,10)],'capture.png');
-  const text = new File(['plain'],'notes.txt');
   const off = await refresh();
   assert.equal(off.attachmentPolicy,null);
   assert.deepEqual(off.capabilities.content,['text']);
-  await assert.rejects(preflightFiles([png],off),/模型未启用图片输入/);
   await assert.rejects(hub.submitMessage('b',{requestId:'req',mode:'start',text:'hi',files:['capture']}),
     {code:'unsupported_semantics'});
   assert.deepEqual(calls,['finish']);
   manifest.content.push('file');
   const filesOnly = await refresh();
-  await preflightFiles([text],filesOnly);
-  await assert.rejects(preflightFiles([text,png],filesOnly),/模型未启用图片输入/);
+  assert.deepEqual(filesOnly.capabilities.content,['text','file']);
   localModel.imageInput = true;
-  await preflightFiles([png,text],await refresh());
+  assert.deepEqual((await refresh()).capabilities.content,['text','image','file']);
   for (const other of [{provider_id:'p',model_id:null},{provider_id:'q',model_id:'m'},{provider_id:'p',model_id:'n'}]) {
     Object.assign(model,other);
-    await assert.rejects(preflightFiles([png],await refresh()),/模型未启用图片输入/);
+    assert.deepEqual((await refresh()).capabilities.content,['text','file']);
   }
   delete hub.labels.custom.localModel;
-  await preflightFiles([png],await refresh());
+  assert.deepEqual((await refresh()).capabilities.content,['text','image','file']);
   assert.deepEqual(manifest.content,['text','image','file']);
 });
 
@@ -258,12 +205,12 @@ test('arbitrary host names have the same read-only handshake and no inferred mod
   assert.deepEqual(calls,['host.describe','catalog.list']);
   assert.equal(data.sessions[0].pendingCount,2);
   assert.equal(data.workspaces[0].canCreate,false);
-  assert.deepEqual(sendModes({running:true,submitModes:['start','follow_up','steer']}),['follow_up']);
+  assert.equal(data.sessions[0].mode,'read');
 });
 
 test('ordered live frames fail atomically on gaps and obsolete epochs', () => {
   const base = {active:true,epoch:'e',after:'0',blocks:[{block_id:'b',kind:'text',text:'a'}]};
-  const page = {epoch:'e',next:'1',frames:[{epoch:'e',index:'1',through_index:'1',kind:'content.delta',
+  const page = {epoch:'e',next:'1',frames:[{epoch:'e',index:'1',through_index:'1',kind:'content.delta',entity_id:'b',through_revision:'2',
     payload:{block_id:'b',kind:'text',text:'b'}}]};
   const next = mergeLive(base,page);
   assert.equal(next.blocks[0].text,'ab');
@@ -507,7 +454,7 @@ test('seventeenth binding retires the least recently used inactive window', () =
 test('independent tool records update an existing block without losing authorized arguments', () => {
   const block = {kind:'tool_call',tool:{call_id:'t',name:'echo',arguments:'ok',arguments_state:'available'}};
   const rows = renderHistoryRecords([{kind:'message.committed',payload:{role:'assistant',blocks:[block]}},
-    {kind:'tool.result',payload:{tool:{call_id:'t',name:'echo',output:'done',status:'completed'}}}]);
+    {kind:'tool.result',payload:{availability:'available',tool:{call_id:'t',name:'echo',output:'done',status:'completed'}}}]);
   assert.equal(rows.length,2);
   assert.equal(rows[1].arguments,'ok');
   assert.equal(rows[1].output,'done');
@@ -533,10 +480,9 @@ test('a native active turn allows steering and queueing without granting cancell
     {binding_id:'b',session_id:'s',manifest,mode:'continue',session:{}});
   await hub.syncSession(entry);
   const view=hub.snapshot(entry);
-  assert.deepEqual(sendModes(view),['queue','steer']);
+  assert.deepEqual(view.submitModes,['start','queue','steer']);
   assert.equal(view.source,'native');
-  assert.equal(sendMode(view),'steer');
-  assert.equal(sendMode(view,true),'queue');
+  assert.equal(view.runningEnterMode,'steer');
   assert.equal(view.controls.can_cancel,false);
   const input={text:'note',requestId:'r',mode:'steer',attemptId:view.activeAttemptId};
   await hub.submitMessage('b',input);
@@ -1113,15 +1059,19 @@ test('forkSession refuses read-only, incapable, missing and malformed requests w
 });
 
 test('late proposal after tool result cannot reopen execution or erase output', () => {
-  const row = (kind,tool)=>({kind,payload:{tool:{call_id:'a',...tool}}});
+  const row = (kind,tool)=>({kind,payload:{availability:'available',tool:{call_id:'a',...tool}}});
   const result=row('tool.result',{name:'tool',status:'completed',output:'ok'});
-  const proposal=row('tool.changed',{name:'write',status:'proposed',arguments:'file'});
+  const proposal=row('tool.changed',{name:'write',status:'proposed',arguments_state:'available',arguments:'file'});
   const rows=renderHistoryRecords([result,proposal,proposal]);
   assert.equal(rows.length,1);
   assert.equal(rows[0].status,'completed');
   assert.equal(rows[0].output,'ok');
   assert.equal(rows[0].name,'write');
   assert.equal(rows[0].arguments,'file');
+  const [hidden] = renderHistoryRecords([result,proposal],false);
+  assert.equal(hidden.output,undefined);
+  assert.equal(hidden.arguments,undefined);
+  assert.equal(hidden.restricted,true);
 });
 
 test('model and permission writes respect busy and read-only bindings before dispatch',async()=>{

@@ -449,13 +449,8 @@ const web = http.createServer(async (req, res) => {
     return;
   }
 
-  const asset = req.method === 'GET' && siteAsset?.(pathname);
-  if (asset) {
-    res.writeHead(200, { 'Content-Type': asset.type, ...asset.headers });
-    return res.end(asset.bytes);
-  }
-
   try {
+    if (siteAsset && req.method === 'GET' && await siteAsset(pathname,res)) return;
     if (siteAsset && req.method === 'POST' && pathname === '/api/shutdown') {
       await readJsonBody(req);
       res.once('finish', () => void stop());

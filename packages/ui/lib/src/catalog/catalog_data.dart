@@ -475,6 +475,7 @@ class CatalogData {
 
   bool get canCreate => ready && !error && !loading && !busy;
   bool get needsAgent => ready && !loading && !error && agents.isEmpty;
+  bool get requiresHostSetup => needsAgent && !managed;
   String get notice {
     if (!connected) return '连接已断开，正在重连…';
     if (starting) return '正在连接本机服务…';
@@ -482,7 +483,7 @@ class CatalogData {
     if (error) return '目录刷新失败';
     if (loading) return '正在加载会话目录…';
     if (needsAgent)
-      return managed ? '连接本机 Agent 后，即可添加工作区并开始会话。' : '连接 Agent 后即可开始会话。';
+      return managed ? '连接本机 Agent 后，即可添加工作区并开始会话。' : '请在服务端配置 Agent，再刷新会话目录。';
     return '';
   }
 }

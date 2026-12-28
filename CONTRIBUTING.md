@@ -5,8 +5,8 @@ Thank you for contributing to [Rovewire](https://github.com/Rovewire/Rovewire), 
 ## Repository layout
 
 - `crates/` — Rust core services and Gateway.
-- `packages/` — shared protocol and UI packages (`packages/ui/`).
-- `apps/web/` — browser-based workbench interface.
+- `packages/` — shared protocol packages and the Flutter workbench (`packages/ui/`).
+- `apps/web/` — self-hosted Flutter Web entry.
 - `apps/desktop/{shared,windows,macos,linux,harmonyos}/` — desktop launcher and platform shells; `apps/desktop/shared/` holds cross-platform service code.
 - `scripts/distribution/` — release packaging and verification scripts (see `scripts/distribution/README.md`).
 - `.github/workflows/` — dependency policy and other CI workflows.
@@ -27,7 +27,11 @@ Run checks relevant to your change before opening a PR:
 ```sh
 cargo fmt --all -- --check
 cargo test --locked --workspace
-node --test apps/desktop/shared/service/*.test.mjs packages/ui/*.test.mjs
+node --test apps/desktop/shared/service/*.test.mjs scripts/local-agents/*.test.mjs
+(cd packages/ui && flutter pub get --enforce-lockfile && flutter test --no-pub)
+(cd apps/desktop && flutter pub get --enforce-lockfile && flutter test --no-pub)
+./start.sh build
+ROVEWIRE_TEST_WEB_ROOT="$PWD/apps/web/build/web" node --test scripts/local-agents/flutter-site.test.mjs
 ```
 
 For the Windows x64 installer, build tools and upgrade checks, follow the [distribution guide](scripts/distribution/README.md).

@@ -1,8 +1,8 @@
-# Desktop launcher 0.0.1
+# Desktop launcher
 
 The shell resolves the bundle beside its executable and starts the bundled
 Node runtime with the absolute entry point in `service/main.mjs`. Both runtime
-executables, the service entry point and the web and resources directories
+executables, the service entry point and the Flutter window under `app/` and the resources directory
 must exist. The working directory is the user data root. The service owns
 user settings, installations and connections. Any launcher-specific state
 belongs under the user data root in launcher/config-NAME.json and has
@@ -25,7 +25,7 @@ credential or pass it to descendants. Connect from the launched Node
 process itself. The launcher checks the client PID and permits one hello
 attempt. Windows uses a separate per-user wake pipe with no payload.
 
-## desktop_ipc_v1
+## desktop_ipc_v2
 
 Each frame is a four-byte unsigned big-endian **byte count** followed by
 one UTF-8 JSON object of 1 through 1,048,576 bytes. Do not send delimiters.
@@ -34,15 +34,13 @@ The following exchange shows the JSON bodies in wire order. Replace the
 placeholder with the inherited credential.
 
 ~~~json
-{"type":"hello","protocol":"desktop_ipc_v1","token":"<credential>"}
-{"type":"hello_ack","protocol":"desktop_ipc_v1","capabilities":["service.ready","browser.open","service.shutdown","discovery.scan","picker.installation","picker.workspace","picker.adapter","adapter.install","adapter.verify"]}
-{"type":"request","id":"1","method":"service.ready","params":{"url":"http://127.0.0.1:4000/"}}
-{"type":"result","id":"1","result":{}}
-{"type":"request","id":"2","method":"browser.open"}
-{"type":"result","id":"2","result":{}}
+{"type":"hello","protocol":"desktop_ipc_v2","token":"<credential>"}
+{"type":"hello_ack","protocol":"desktop_ipc_v2","capabilities":["service.ready","service.shutdown","discovery.scan","picker.installation","picker.workspace","picker.adapter","adapter.install","adapter.verify"]}
+{"type":"request","id":"1","method":"service.ready","params":{"instance":"<uuid>","revision":3}}
+{"type":"result","id":"1","result":{"instance":"<uuid>","revision":3,"endpoint":"<pipe-id>","ticket":"<window-ticket>"}}
 {"type":"request","id":"3","method":"discovery.scan"}
 {"type":"result","id":"3","result":[]}
-{"type":"request","id":"4","method":"service.shutdown"}
+{"type":"request","id":"4","method":"service.shutdown","params":{}}
 {"type":"result","id":"4","result":{}}
 ~~~
 
@@ -60,13 +58,17 @@ Cancellation is advisory. A late cancellation racing a terminal result is ignore
 an ID, sending malformed data or failing
 authentication closes the connection and ends the owned process tree.
 
-Send service.ready once the HTTP listener is serving the workbench, within
-30 seconds of Windows process creation. Use a literal 127.0.0.1 or [::1]
-origin with an explicit nonzero port. Readiness opens the default browser.
-Later browser.open requests and secondary launches reuse that exact URL.
-If the first open returns browser_open_failed, retry with browser.open.
-After the service.shutdown response, exit within five seconds. Windows
-closes the job on all exit paths, including unexpected disconnection.
+The service supplies its instance ID in `service.ready`. The launcher
+returns the same instance and two distinct random values for the window.
+The service connects to six launcher-owned data pipes. Each starts with
+the window ticket. Lane zero carries events. The other lanes carry one
+request each and require the client ID of a live subscription. The HTTP
+parser operates on those streams without listening on a TCP port.
+
+A second launch restores the window. The launcher requests shutdown with
+a `stop` frame and a unique ID. The service releases its Gateway owner,
+then echoes that ID in the parameters of `service.shutdown`. After the
+acknowledgment the service exits. The Windows job owns the process tree.
 
 ## Native operations
 
@@ -87,13 +89,13 @@ Online installs require a signed selection from the Local Service.
 Both sources use a pinned size and SHA-256 before reading ZIP headers. Only
 the stored-entry format of this catalog is supported. Publication uses a
 fresh staging directory on the same volume. Damaged trees are quarantined.
-Do not pass paths or URLs from the browser into this channel.
+Accept file selections only from the native picker.
 
 ## Workbench integration
 
 The authenticated local service supplies connections in GET /status and
 publishes connections.changed on the existing event stream. Use the
-same-origin session header for POST /api/connections with action scan,
+active window subscription for POST /api/connections with action scan,
 add, later, ignore, restore, connect, offline, confirm or cancel. Include
 the installation id for row actions. POST /api/agents/{agent}/pick-workspace
 uses the native folder dialog and sends the entire updated grant set to
@@ -140,7 +142,7 @@ Version components are compared numerically. Replaying an old index can hide rel
 version at or below the selected version.
 
 POST /api/connections accepts check-updates and update with an agent ID or
-all. Only an explicit update requests a ZIP. The browser cannot provide release
+all. Only an explicit update requests a ZIP. The window cannot provide release
 metadata. The authenticated service passes the verified asset to adapter.install
 or adapter.verify. The launcher constructs the release path from known agent
 and version, checks length and SHA-256, validates both package manifests and

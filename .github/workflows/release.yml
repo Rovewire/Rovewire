@@ -157,7 +157,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
         run: cargo build --locked -p rovewire-gateway
 
-      - name: Run Node service, UI and script tests
+      - name: Run Node service and script tests
         shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
@@ -165,7 +165,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ROVEWIRE_GATEWAY_BIN = Join-Path $env:CARGO_TARGET_DIR 'debug/rovewire-gateway.exe'
-          node --test 'apps/desktop/shared/service/*.test.mjs' 'packages/ui/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
+          node --test 'apps/desktop/shared/service/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
           if ($LASTEXITCODE) { throw 'Node tests failed' }
 
       - name: Prepare pinned Flutter for the shared workbench
@@ -177,17 +177,27 @@ jobs:
             throw 'Unexpected Flutter SDK revision'
           }
           "$sdk\bin" >> $env:GITHUB_PATH
-          & "$sdk\bin\flutter.bat" --no-version-check precache --windows
+          & "$sdk\bin\flutter.bat" --no-version-check precache --windows --web
           if ($LASTEXITCODE) { throw 'Flutter Windows engine unavailable' }
 
-      - name: Test the shared workbench and Windows client
+      - name: Test the shared workbench, Windows client and independent Web build
         shell: pwsh
         run: |
-          foreach ($dir in 'packages/ui','apps/desktop') {
+          foreach ($dir in 'packages/ui','apps/desktop','apps/web') {
             Push-Location $dir
             try {
               flutter --no-version-check pub get --enforce-lockfile
               if ($LASTEXITCODE) { throw "Locked dependencies failed for $dir" }
+              flutter --no-version-check analyze --no-pub
+              if ($LASTEXITCODE) { throw "Flutter analysis failed for $dir" }
+              if ($dir -eq 'apps/web') {
+                flutter --no-version-check build web --release --no-pub --no-web-resources-cdn
+                if ($LASTEXITCODE) { throw 'Flutter Web build failed' }
+                $env:ROVEWIRE_TEST_WEB_ROOT = (Resolve-Path 'build/web').Path
+                node --test ../../scripts/local-agents/flutter-site.test.mjs
+                if ($LASTEXITCODE) { throw 'Flutter Web assets unavailable' }
+                continue
+              }
               flutter --no-version-check test --no-pub
               if ($LASTEXITCODE) { throw "Flutter tests failed for $dir" }
             } finally { Pop-Location }

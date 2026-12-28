@@ -338,6 +338,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   }
 
   void _new([CatalogDirectory? directory, CatalogAgent? agent]) {
+    if (data.requiresHostSetup) return _action('diagnostics');
     if (data.needsAgent) return _action('connections');
     if (!data.canCreate) return;
     if (directory == null && widget.onNew != null) return widget.onNew!();
@@ -580,6 +581,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     );
     final failed = data.connected && !data.ready && !data.starting;
     final setup = data.needsAgent || failed && data.sessions.isEmpty;
+    final diagnose = failed || data.requiresHostSetup;
     final filter = Builder(
       builder: (anchor) => RwIconButton(
         icon: LucideIcons.listFilter,
@@ -592,18 +594,18 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     );
     final create = _Command(
       label: setup
-          ? failed
+          ? diagnose
                 ? '查看诊断'
                 : '连接 Agent'
           : '新建会话',
       icon: setup
-          ? failed
+          ? diagnose
                 ? LucideIcons.activity
                 : LucideIcons.plug
           : LucideIcons.plus,
       height: height,
       active: true,
-      onTap: setup && failed
+      onTap: setup && diagnose
           ? () => _action('diagnostics')
           : data.canCreate
           ? _new

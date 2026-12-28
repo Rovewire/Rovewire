@@ -21,7 +21,7 @@ await unpack(resolve(values.integration),service);
 await writeFile(join(service,'mode-requests.json'), JSON.stringify(modeSchema()), {flag:'wx'});
 for (const name of await readdir(source)) {
   if (name.endsWith('.mjs') && !name.endsWith('.test.mjs') &&
-      !['main.mjs','web-assets.mjs'].includes(name)) {
+      name !== 'main.mjs') {
     await copyFile(join(source,name),join(service,name),constants.COPYFILE_EXCL);
   }
 }

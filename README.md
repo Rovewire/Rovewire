@@ -22,8 +22,9 @@ The original reference workflow is a remote project test run. One peer offers it
    On Windows 11, you may need **Show more options**. You can also search
    for **Rovewire** in Start and right-click it there.
 
-Rovewire opens the workbench in your default browser. To stop the local
-service before an update or removal, use **Settings → Exit Rovewire**.
+Rovewire opens a desktop window. Closing it can keep your tasks running
+in the system tray. To stop the service before updating or uninstalling,
+right-click the Rovewire tray icon and choose **Exit**.
 The next installer shows the current and new versions and remembers your
 folder. You can change it during an upgrade. Running the same version
 again repairs the installation.
@@ -32,7 +33,10 @@ To uninstall, open **Windows Settings → Apps**, find **Rovewire** and
 choose **Uninstall**. Keep local data to reuse it after reinstallation.
 If you choose to erase it, confirm the removal of local settings,
 connections, history, adapters and logs. This leaves external project
-folders, browser data and separately installed host tools alone.
+folders and separately installed host tools alone.
+
+You can also [build Flutter Web from source](scripts/local-agents/README.md#running-from-source).
+It runs separately with its own settings and drafts.
 
 ## Installing adapters
 
