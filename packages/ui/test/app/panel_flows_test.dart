@@ -879,6 +879,25 @@ void main() {
     );
   }
 
+  testWidgets(
+    'the overflow menu exposes one named button without a duplicate hint',
+    (t) async {
+      final f = _Flow(t);
+      await f.start(width: 1200);
+      await f.tap(f.row(_a));
+      final menu = find.bySemanticsLabel('更多操作');
+      expect(menu, findsOneWidget);
+      final node = t.getSemantics(menu);
+      expect(node.label, '更多操作');
+      expect(node.tooltip, isEmpty);
+      t.semantics.tap(find.semantics.byLabel('更多操作'));
+      await t.pumpAndSettle();
+      expect(find.text('会话诊断'), findsOneWidget);
+      await f.escape();
+      await f.finish();
+    },
+  );
+
   for (final (width, opener, title) in [
     (1200.0, '摘要', '摘要'),
     (1200.0, '更多操作', '文件收发箱'),

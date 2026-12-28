@@ -308,7 +308,6 @@ class AnchorMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     label: label,
-    button: true,
     child: RwAction(
       onPressed: enabled ? () => _show(context) : null,
       scale: false,

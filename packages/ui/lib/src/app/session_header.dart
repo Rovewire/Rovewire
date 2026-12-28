@@ -259,6 +259,7 @@ class SessionHeader extends StatelessWidget {
               Expanded(
                 child: Tooltip(
                   message: path,
+                  excludeFromSemantics: true,
                   child: AnchorMenu(
                     label: '会话操作',
                     choices: () => _sessionCommands(context),
@@ -340,6 +341,7 @@ class SessionHeader extends StatelessWidget {
               ],
               Tooltip(
                 message: '更多操作',
+                excludeFromSemantics: true,
                 child: AnchorMenu(
                   label: '更多操作',
                   alignRight: true,
