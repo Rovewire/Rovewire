@@ -123,6 +123,16 @@ class WorkbenchRuntime {
     await records.flush();
   }
 
+  int? _pairingFlow;
+
+  /// Cancel only the invitation that was active when the window was hidden.
+  /// The service also fences a cancel that overtakes its own start.
+  Future<void> cancelPendingPairing() async {
+    final flow = _pairingFlow;
+    if (flow == null || _closed) return;
+    await settingsAction('pairing', {'action': 'cancel', 'flow': flow});
+  }
+
   Future<Json> settingsAction(String op, Json payload) async {
     if (_closed) throw const ClientFailure('changed');
     if (op == 'preferences') {
@@ -146,21 +156,38 @@ class WorkbenchRuntime {
       _ => throw const ClientFailure('unsupported_capability'),
     };
     if (!directory.online) throw const ClientFailure('not_connected');
-    final write = !const {
-      'status',
-      'list',
-      'discover',
-      'nearby',
-    }.contains(payload['action']);
+    final pairing = endpoint == Endpoint.pairing;
+    final action = payload['action'];
+    final flow = pairing ? payload['flow'] : null;
+    if (flow is int && (action == 'invite' || action == 'discover')) {
+      _pairingFlow = flow;
+    }
+    // Inspection runs every second. Re-reading every loaded catalog page
+    // here races the status stream and postpones unrelated page requests.
+    final refresh = pairing
+        ? const {
+            'accept',
+            'grants',
+            'retry',
+            'disconnect',
+            'unpair',
+          }.contains(action)
+        : !const {'status', 'list', 'discover', 'nearby'}.contains(action);
     try {
       final reply = await directory.api.call(
         ClientRequest(endpoint, body: payload),
       );
       if (_closed) throw const ClientFailure('changed');
+      if (flow != null &&
+          flow == _pairingFlow &&
+          (action == 'cancel' || reply['peer'] != null)) {
+        _pairingFlow = null;
+      }
       return reply;
     } finally {
       // Failed or cancelled operations can still update the host directory.
-      if (!_closed && write && directory.online) unawaited(directory.refresh());
+      if (!_closed && refresh && directory.online)
+        unawaited(directory.refresh());
     }
   }
 

@@ -82,9 +82,7 @@ class _DesktopState extends State<DesktopApp> {
 
   Future<void> _cancelInvitation() async {
     try {
-      await runtime.directory.api.call(
-        ClientRequest(Endpoint.pairing, body: const {'action': 'windowHidden'}),
-      );
+      await runtime.cancelPendingPairing();
     } on ClientFailure {
       // A closed subscription also revokes its pending invitation.
     }

@@ -483,13 +483,37 @@ class SessionController extends ChangeNotifier {
     final version = _selection;
     if (old == null || !online) return;
     try {
+      bool valid() => _valid(version) && online;
+      final tag = old.rowsTag;
       final reply = await _openRequests.snapshot(
         old.key,
-        () => _valid(version) && online,
+        valid,
         opening: false,
+        rowsTag: tag,
       );
-      if (!_valid(version)) return;
-      _replace(object(reply['session']));
+      if (!valid()) return;
+      final fresh = object(reply['session']);
+      try {
+        if (fresh['rowsUnchanged'] == true &&
+            (tag.isEmpty || tag != fresh['rowsTag'])) {
+          throw const ClientFailure('missing_window');
+        }
+        _replace(fresh);
+      } on ClientFailure catch (error) {
+        if (error.code != 'missing_window' || tag.isEmpty) rethrow;
+        // A concurrent write may have replaced the referenced window.
+        // Re-read once without a tag. Never retry the write.
+        final full = await _openRequests.snapshot(
+          old.key,
+          valid,
+          opening: false,
+        );
+        if (!valid()) return;
+        final value = object(full['session']);
+        if (value['rowsUnchanged'] == true)
+          throw const ClientFailure('invalid_response');
+        _replace(value);
+      }
       if (pending && !_busy.containsKey(scope)) await reconcileWrite();
     } on ClientFailure catch (e) {
       if (!_valid(version)) return;

@@ -13,6 +13,7 @@ class SessionTarget {
       bindingInstance = string(row['bindingInstance']),
       handle = string(row['nativeHandle']),
       deviceId = string(row['deviceId']),
+      deviceInstance = string(row['deviceInstance']),
       agentId = string(row['agentId']),
       shareId = string(row['shareId']),
       readOnly = row['mode'] == 'read';
@@ -24,6 +25,7 @@ class SessionTarget {
       bindingInstance,
       handle,
       deviceId,
+      deviceInstance,
       agentId,
       shareId;
   final bool readOnly;
@@ -33,6 +35,8 @@ class SessionTarget {
       hostRef.isNotEmpty &&
       workspaceId.isNotEmpty &&
       (handle.isNotEmpty || key.isNotEmpty && sessionId.isNotEmpty);
+  // Persist the stable address only. A new catalog must re-authorize a
+  // restore. The peer process identity belongs to the live binding.
   Json get pointer => {
     'host': host,
     'hostRef': hostRef,
@@ -77,6 +81,7 @@ class SessionTarget {
 
   bool sameBinding(Json v) =>
       sameSpace(v) &&
+      (!remote || string(v['deviceInstance']) == deviceInstance) &&
       key.isNotEmpty &&
       sessionId.isNotEmpty &&
       v['key'] == key &&
@@ -105,6 +110,8 @@ class SessionTarget {
         peer['state'] != 'connected' ||
         peer['id'] != deviceId ||
         agent['deviceId'] != deviceId ||
+        (deviceInstance.isNotEmpty &&
+            agent['deviceInstance'] != deviceInstance) ||
         agent['agentId'] != agentId ||
         shareId.isEmpty ||
         agentId.isEmpty)
@@ -193,11 +200,28 @@ class SessionSnapshot {
       next['epoch'] == value['epoch'] &&
       next['mode'] == value['mode'];
 
+  static final _tag = RegExp(
+    r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+  );
+  String get rowsTag {
+    final tag = string(value['rowsTag']);
+    return target.remote && _tag.hasMatch(tag) ? tag : '';
+  }
+
   SessionSnapshot refresh(Json next) {
     if (!target.sameBinding(next)) throw const ClientFailure('changed');
     if (target.readOnly && next['mode'] != 'read')
       throw const ClientFailure('grant_denied');
     if (integer(next['generation'], -1) < generation) return this;
+    final reuse = next['rowsUnchanged'] == true;
+    if (reuse &&
+        (!sameView(next) ||
+            rowsTag.isEmpty ||
+            next['rowsTag'] != rowsTag ||
+            next['cut'] != value['cut'] ||
+            next.containsKey('rows'))) {
+      throw const ClientFailure('missing_window');
+    }
     if (!sameView(next)) return SessionSnapshot(next);
 
     // Streaming acknowledgements often carry a fresh copy of exactly the
@@ -221,6 +245,18 @@ class SessionSnapshot {
       return SessionSnapshot(data);
     }
 
+    if (reuse) {
+      // The tag covers the newest window only. Preserve the reader's earlier
+      // pages and gaps without scanning them on every streaming update.
+      final restored = {...next, 'rows': value['rows']}
+        ..remove('rowsUnchanged');
+      if (value['expandedHistory'] == true) {
+        for (final field in ['next', 'hasMore', 'expandedHistory']) {
+          restored[field] = value[field];
+        }
+      }
+      return update(restored);
+    }
     if (next['hasMore'] != true ||
         value['expandedHistory'] != true ||
         next['rows'] is! List) {

@@ -9,6 +9,7 @@ export class LanDesktop {
   #clients = new Map();
   #instance = randomUUID();
   #revision;
+  #linkEpoch = 0;
   #published;
 
   constructor(options) {
@@ -38,6 +39,7 @@ export class LanDesktop {
   }
 
   #clear(code) {
+    this.#linkEpoch++;
     this.channel.reset(code);
     this.host.reset();
   }
@@ -85,6 +87,7 @@ export class LanDesktop {
   #notify(frame) {
     if (frame.t === 'catalog.changed') return this.#refreshCatalog();
     if (frame.t === 'inventory') {
+      this.#linkEpoch++;
       if (this.index.ready) this.channel.reset('grant_denied');
       const previous = this.index.instance;
       this.index.inventory(frame.agents,frame.instance);
@@ -105,7 +108,7 @@ export class LanDesktop {
     const onlyRemote = remoteId(query.hostFilter);
     const local = onlyRemote ? Promise.resolve({hosts:{},workspaces:[],sessions:[]}) : localRead(query);
     if (!this.index.peer || query.hostFilter && !onlyRemote) return local;
-    const revision = this.#revision;
+    const epoch = this.#linkEpoch;
     const remoteQuery = {...query,hostFilter:onlyRemote ? this.index.unwrap(query.hostFilter) : ''};
     const read = async () => {
       if (!this.index.online) return;
@@ -116,8 +119,9 @@ export class LanDesktop {
       }
     };
     const [data,rows] = await Promise.all([local,read()]);
-    // A local scan may outlive a remote grant or the connection itself.
-    if (revision !== this.#revision) return data;
+    // A local scan can outlive a disconnect and reconnect to the same
+    // grants. A matching workspace list cannot validate old bindings.
+    if (epoch !== this.#linkEpoch) return data;
     const other = this.index.catalog(remoteQuery,this.index.online ? rows : undefined);
     Object.assign(data.hosts,other.hosts);
     data.workspaces.push(...other.workspaces);
@@ -131,6 +135,10 @@ export class LanDesktop {
 
   closeClient(id) {
     this.pairing.cancel(id);
+    this.#unwatch(id);
+  }
+
+  #unwatch(id) {
     const client = this.#clients.get(id);
     if (!client) return;
     this.#clients.delete(id);
@@ -144,13 +152,13 @@ export class LanDesktop {
     const previous = this.#clients.get(id);
     if (!remoteId(binding_id)) {
       this.hub.subscribe(id,body);
-      if (visible && previous) this.closeClient(id);
+      if (visible && previous) this.#unwatch(id);
       return;
     }
     if (!visible) {
       // Removing a pairing can reach the service before the browser hides
       // its old view. Teardown must never touch a newer subscription.
-      if (previous && this.index.prefix + previous.key === binding_id) this.closeClient(id);
+      if (previous && this.index.prefix + previous.key === binding_id) this.#unwatch(id);
       return;
     }
     const key = this.index.unwrap(binding_id);
@@ -166,14 +174,14 @@ export class LanDesktop {
     }
   }
 
-  async #upload(key,files) {
+  async #upload(key,files,epoch) {
     if (!Array.isArray(files) || files.length > 8 || new Set(files).size !== files.length ||
         files.some(id=>typeof id !== 'string' || !id)) throw lanError('invalid_request');
     const uploaded = [];
     const scope = this.index.scope;
     for (const id of files) {
       const file = await this.readFile(id);
-      if (this.index.scope !== scope) throw lanError('grant_denied');
+      if (epoch !== this.#linkEpoch || this.index.scope !== scope) throw lanError('grant_denied');
       const reply = await this.channel.request('upload',{key,body:{...file,requestId:id}});
       if (reply.sha256 !== file.sha256 || !reply.token) throw lanError('invalid_request');
       uploaded.push(reply.token);
@@ -189,7 +197,14 @@ export class LanDesktop {
     if (!key) body = {...body,host:this.index.unwrap(body.host)};
     if (op === 'workspace') body = {...body,hostRef:this.index.unwrap(body.hostRef)};
     if (op === 'exchange') body = {...body,target:{...body.target,binding_id:key}};
-    if (op === 'submit' && body.files?.length) body = {...body,files:await this.#upload(key,body.files)};
+    if (op === 'submit' && body.files?.length) {
+      // A local read is outside the channel's pending request set. Even a
+      // reconnect to the same peer must not resume a previous send.
+      const epoch = this.#linkEpoch;
+      const files = await this.#upload(key,body.files,epoch);
+      if (epoch !== this.#linkEpoch) throw lanError('grant_denied');
+      body = {...body,files};
+    }
     const requestId = body.requestId;
     try {
       const data = await this.channel.request(op,{key,body,stream});

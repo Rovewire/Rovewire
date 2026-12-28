@@ -142,6 +142,7 @@ class _ConversationState extends State<ConversationTimeline> {
       _fetching = false,
       _loadFailed = false;
   _Anchor? _saved, _pending;
+  String? _chosenRow;
   bool _publishBookmark = false;
   _RestorePages? _restorePages;
   Object? _motion;
@@ -211,6 +212,7 @@ class _ConversationState extends State<ConversationTimeline> {
       _publishBookmark = true;
     }
     _saved = _pending;
+    _chosenRow = _pending?.id;
     _following = _pending == null;
     if (_following) _unread = false;
     _setOrigin(_rows.byId[_pending?.id] ?? _rows.length - 1);
@@ -471,11 +473,15 @@ class _ConversationState extends State<ConversationTimeline> {
           : rect.bottom < line
           ? line - rect.bottom
           : 0.0;
-      if (distance < best) {
+      // A short located message can end above the reading line. Keep
+      // that explicit target until the reader takes over scrolling.
+      final row = element.widget.row;
+      final chosen = !_following && row.id == _chosenRow;
+      if (chosen || distance < best) {
         best = distance;
-        final row = element.widget.row;
         turn = row.turn;
         if (!_following) _saved = (id: row.id, top: rect.top);
+        if (chosen) break;
       }
     }
     final turns = _data.turns;
@@ -640,6 +646,7 @@ class _ConversationState extends State<ConversationTimeline> {
       // Flutter has transferred ownership to this gesture or wheel event.
       // A late completion from the previous drive cannot re-enable follow.
       _motion = null;
+      _chosenRow = null;
       _smoothFollow = false;
       _restorePages = null;
       _pending = null;
@@ -652,6 +659,7 @@ class _ConversationState extends State<ConversationTimeline> {
       _restorePages = null;
       _pending = null;
       _aligning = false;
+      _chosenRow = null;
       _following = n.metrics.extentAfter < 1;
       if (_following) {
         _unread = false;
@@ -669,6 +677,7 @@ class _ConversationState extends State<ConversationTimeline> {
     _publishBookmark = true;
     _pending = null;
     _following = true;
+    _chosenRow = null;
     _saved = null;
     final p = _position;
     if (p != null && p.hasContentDimensions) {
@@ -695,6 +704,7 @@ class _ConversationState extends State<ConversationTimeline> {
     _publishBookmark = true;
     final id = _rows[index].id;
     _following = false;
+    _chosenRow = id;
     _pending = (id: id, top: top);
     if (_rect(id) == null) {
       // Even a short list can span several screens when it contains images
@@ -711,6 +721,7 @@ class _ConversationState extends State<ConversationTimeline> {
   void _disclose(BuildContext button, VoidCallback change) {
     _stopFollowingMotion();
     _restorePages = null;
+    _chosenRow = null;
     final before = _bounds(button)?.top;
     _following = false;
     _pending = null;

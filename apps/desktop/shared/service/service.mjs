@@ -465,10 +465,6 @@ const web = http.createServer(async (req, res) => {
       const input = await readJsonBody(req);
       if (!lan) throw lanError('invalid_identity');
       if (!hub.clients.get(id)?.res || typeof input?.action !== 'string') throw lanError('grant_denied');
-      if (desktop && input.action === 'windowHidden') {
-        lan.pairing.cancel(id);
-        return sendJson(res,200,{status:'ok'});
-      }
       return sendJson(res,200,await lan.pairing.action(input,id));
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
@@ -645,7 +641,8 @@ const web = http.createServer(async (req, res) => {
         const param = name=>url.searchParams.get(name) || '';
         const query = op === 'history' ? {before:param('before'),through:param('through')} :
           op === 'candidates' ? {kind:param('kind') || 'file',query:param('query'),
-            ...(param('page') && {page:param('page')})} : {};
+            ...(param('page') && {page:param('page')})} :
+          remote && /^[0-9a-f-]{36}$/.test(param('rowsTag')) ? {rowsTag:param('rowsTag')} : {};
         const result = remote ? await lan.request(op,sessionKey,query,client)
           : await sessionRead(hub,sessionKey,op,query,client);
         return sendJson(res,200,result);

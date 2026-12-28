@@ -18,11 +18,14 @@ class OpenRequests {
     String key,
     bool Function() allowed, {
     bool opening = true,
+    String rowsTag = '',
   }) async {
     var last = BigInt.zero;
     while (allowed()) {
       try {
-        return await directory.api.read(key, 'snapshot');
+        return await directory.api.read(key, 'snapshot', {
+          if (rowsTag.isNotEmpty) 'rowsTag': rowsTag,
+        });
       } on ClientFailure catch (error) {
         final cursor = string(error.details['historyProgress']);
         if (!allowed() ||

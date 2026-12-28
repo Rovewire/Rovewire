@@ -76,6 +76,7 @@ class TimelineData {
         'epoch',
         'mode',
         'deviceId',
+        'deviceInstance',
         'agentId',
         'shareId',
         'nativeHandle',

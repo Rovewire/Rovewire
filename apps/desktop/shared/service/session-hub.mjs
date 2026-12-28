@@ -254,6 +254,7 @@ export class SessionHub {
   #reserved = 0;
   #titleRevision = 0;
   #refreshHosts = new Set();
+  #projections = new WeakMap();
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
@@ -666,13 +667,31 @@ export class SessionHub {
     return {rows:renderHistoryRecords(page.records, e.mode === 'continue'), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 
+  // history-window replaces a page on any committed edit. Its object
+  // identity, not the cursor, fences this one-page streaming projection.
+  // A closed subscription, different grant or oversized page never hits.
+  #rows(e) {
+    const page = e.historyWindow, epoch = e.state.profile_epoch;
+    const active = e.live?.active && e.controller && !e.controller.signal.aborted;
+    const previous = this.#projections.get(page);
+    if (active && previous && previous.key === e.key && previous.mode === e.mode &&
+        previous.epoch === epoch && previous.view === page.view_id) return previous.rows;
+    this.#projections.delete(page);
+    const rows = renderHistoryRecords(page.records,e.mode === 'continue');
+    if (active && Buffer.byteLength(JSON.stringify(rows)) <= 256 * 1024) {
+      this.#projections.set(page,{key:e.key,mode:e.mode,epoch,view:page.view_id,rows});
+    }
+    return rows;
+  }
+
   snapshot(e) {
     const s = requireState(e), m = s.capabilities, ops = m.operations, c = s.controls;
     const q = s.queue, candidateKinds = ops['input.candidates']?.enabled ? ops['input.candidates'].kinds : [];
     const h = e.historyWindow, blocks = e.live?.blocks ?? [];
     const allowed = e.mode === 'continue';
-    const rows = renderHistoryRecords(h.records, allowed);
-    if (e.live?.truncated) rows.push({kind:'gap', code:'window_limit', cursor:h.cut});
+    const history = this.#rows(e);
+    const rows = e.live?.truncated
+      ? [...history,{kind:'gap', code:'window_limit', cursor:h.cut}] : history;
     return {
       key:e.key, host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, nativeHandle:e.nativeHandle,
       sessionId:e.target.session_id, bindingId:e.key, title:e.title, mode:e.mode, persisted:e.persisted,
@@ -1115,7 +1134,11 @@ export class SessionHub {
     if ([...this.clients.values()].some(c => c.key === key)) return;
     const e = this.sessions.get(key);
     e?.controller?.abort();
-    if (e) { e.controller = null; this.#forgetPending(e); }
+    if (e) {
+      this.#projections.delete(e.historyWindow);
+      e.controller = null;
+      this.#forgetPending(e);
+    }
   }
   async #waitForLive(e, signal, wait) {
     const wake = e.wake = new AbortController();
@@ -1188,6 +1211,7 @@ export class SessionHub {
     }
   }
   close() {
+    this.#projections = new WeakMap();
     for (const e of this.sessions.values()) e.controller?.abort();
     for (const c of this.clients.values()) {
       this.event(c, 'service.stopping', {});

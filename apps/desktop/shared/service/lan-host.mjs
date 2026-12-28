@@ -144,7 +144,7 @@ export class LanHost {
       });
       try {
         this.hub.subscribe(observer.id,{visible,binding_id:key});
-        this.#observers.set(stream,observer);
+        this.#observers.set(stream,{...observer,key});
       } catch (error) { observer.close(); throw error; }
     }
     return {status:'ok'};
@@ -170,6 +170,25 @@ export class LanHost {
     }
   }
 
+  // Compare only the already authorized, client-facing projection. A cut
+  // alone cannot detect a revised tool result or a newly redacted field.
+  // Keep one opaque tag and digest per subscription, never the body.
+  #window(watch,tag,session) {
+    if (!watch || !Array.isArray(session?.rows)) return;
+    const {hostRef,workspaceId,shareId,sessionId,nativeHandle,mode,epoch,viewId,cut,next,hasMore,rows} = session;
+    if (![sessionId,epoch,viewId,mode,cut].every(value=>typeof value === 'string' && value)) return;
+    const digest = hash([hostRef,workspaceId,shareId,sessionId,nativeHandle,mode,epoch,viewId,cut,next,hasMore,rows]);
+    if (watch.digest !== digest) {
+      watch.digest = digest;
+      watch.tag = randomUUID();
+    }
+    session.rowsTag = watch.tag;
+    if (tag === watch.tag) {
+      delete session.rows;
+      session.rowsUnchanged = true;
+    }
+  }
+
   handle(op,payload,signal) {
     if (op === 'subscribe') {
       if (payload.body?.visible !== false) this.#require(this.hub.sessions.get(payload.key) ?? deny());
@@ -192,7 +211,8 @@ export class LanHost {
           this.#require(row).shareId !== row.shareId) deny();
       if (!open && this.hub.sessions.get(key) !== entry) throw lanError('stale_binding');
     };
-    const client = this.#observers.get(stream)?.id;
+    const watch = this.#observers.get(stream);
+    const client = watch?.key === key ? watch.id : undefined;
     const id = body.requestId;
     const remote = scopedId(association,scope,id ?? randomUUID());
     const input = {...body,requestId:remote};
@@ -243,6 +263,9 @@ export class LanHost {
         item.shareId = row.shareId;
       }
       this.#echoes(result,association,key);
+      if (op === 'snapshot' && client && this.#observers.get(stream) === watch) {
+        this.#window(watch,body.rowsTag,result.session);
+      }
       return translateReceipt(result,id,remote);
     } catch (error) {
       if (error.code === 'outcome_unknown') translateReceipt(error,id,remote);

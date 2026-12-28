@@ -107,6 +107,24 @@ test('an old or reordered cancel cannot close a new flow or revive an abandoned 
   assert.ok(wires.every(w=>w.stopped));
 });
 
+test('hiding a pending invitation closes consent but never drops an approved peer',async t=>{
+  const {endpoint,apply} = harness(t);
+  await act(endpoint,'invite',{flow:1});
+  const pending = await apply(1);
+  await act(endpoint,'cancel',{flow:1});
+  assert.equal((await inspect(endpoint)).pending,undefined);
+  assert.equal((await inspect(endpoint)).invite,undefined);
+  await assert.rejects(act(endpoint,'accept',{...pending,workspaces:['a']}),{code:'code_expired'});
+  await assert.rejects(act(endpoint,'invite',{flow:1}),{code:'invite_closed'});
+  assert.equal(endpoint.peer,null);
+  await act(endpoint,'invite',{flow:2});
+  const next = await apply(2);
+  await act(endpoint,'accept',{...next,workspaces:['a']});
+  await act(endpoint,'cancel',{flow:2});
+  assert.ok(endpoint.connected);
+  assert.deepEqual(endpoint.peer.workspaces,workspaces.slice(0,1));
+});
+
 test('cancelling during startup releases a late listener without starting discovery',async t=>{
   const ready = Promise.withResolvers();
   let stopped = false, browsed = false;

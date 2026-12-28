@@ -106,6 +106,7 @@ test('isolated streams require proof and a live subscription, then reconnect', {
   const checks = [
     get('/status',''),get('/status',client+client),get('/status',client+'Origin: http://workbench.invalid\r\n'),
     get('/status?extra=1'),get('/api/events',''),get('/api/catalog?q=a&q=b'),get('/api/catalog?other=1'),
+    get('/api/sessions/key/snapshot?other=1'),get('/api/sessions/key/snapshot?rowsTag=a&rowsTag=b'),
     get('/api/sessions/x%2Fy/snapshot'),get('/status').replace('1.0','1.1'),
     get('/index.html'),get('/api/shutdown'),get('/status').replace('/status','//other/status'),
     'POST /api/shutdown HTTP/1.0\r\nHost: workbench.invalid\r\nConnection: close\r\n'+
@@ -120,6 +121,7 @@ test('isolated streams require proof and a live subscription, then reconnect', {
     .map((r,i)=>exchange(i+1,r)));
   for (const response of responses) assert.match(response,/200 OK/);
   assert.ok(responses[4].includes(String(payload.length)));
+  assert.match(await exchange(1,get('/api/sessions/key/snapshot?rowsTag='+randomUUID())),/200 OK/);
   const closed = once(clients.get(id).res,'close');
   subscription.destroy();
   await closed;

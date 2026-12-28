@@ -124,6 +124,69 @@ test('disconnect turns an unanswered write into an unknown outcome, never replay
   assert.deepEqual(sent.map(row=>row.op),['submit','snapshot','snapshot']);
 });
 
+// Count serialized application frames on both sides of real loopback QUIC.
+// Synthetic history, a streaming reply and a late update at the same cut.
+async function measureSnapshots(t,h,c,call) {
+  const saved = {...h.session};
+  const rows = Array.from({length:50},(_,i)=>({cursor:String(i+1),kind:'assistant',text:'阅读记录'.repeat(64)}));
+  rows[8] = {cursor:'9',kind:'tool',output:'log line\n'.repeat(2048)};
+  Object.assign(h.session,{rows,cut:'50',hasMore:false,mode:'continue',epoch:'profile-a',viewId:'view-a'});
+  let bytes = 0;
+  const restore = [h,c].map(({app})=>{
+    const peer = app.pairing, send = peer.send;
+    peer.send = function(frame) {
+      if (frame.t === 'request' || frame.t === 'reply') bytes += Buffer.byteLength(JSON.stringify(frame));
+      return send.call(this,frame);
+    };
+    return ()=>{ peer.send = send; };
+  });
+  const sample = async conditional=>{
+    bytes = 0;
+    let prior, reused = 0;
+    for (let i = 0; i < 24; i++) {
+      h.session.generation = i+1;
+      h.session.drafts = [{text:'正在检查'.repeat(i+1)}];
+      h.session.pending = i === 10 ? [{interaction_id:'approval'}] : [];
+      h.session.rows[8].output = 'log line\n'.repeat(2048) + (i < 12 ? 'pending' : 'done');
+      const query = conditional && prior?.rowsTag ? {rowsTag:prior.rowsTag} : {};
+      const {session} = await call('snapshot',query);
+      if (session.rowsUnchanged) {
+        assert.equal(session.rowsTag,query.rowsTag);
+        assert.ok(!Object.hasOwn(session,'rows'));
+        session.rows = prior.rows;
+        reused++;
+      }
+      assert.deepEqual(session.rows,rows);
+      assert.deepEqual(session.drafts,h.session.drafts);
+      assert.deepEqual(session.pending,h.session.pending);
+      prior = session;
+    }
+    return {bytes,reused};
+  };
+  try {
+    const full = await sample(false);
+    const conditional = await sample(true);
+    t.diagnostic(JSON.stringify({frames:24,full,conditional}));
+    assert.equal(full.reused,0);
+    assert.equal(conditional.reused,22);
+    assert.ok(conditional.bytes < full.bytes / 4);
+    const {rowsTag} = (await call('snapshot')).session;
+    assert.ok(rowsTag);
+    h.session.epoch = 'profile-b';
+    const rotated = (await call('snapshot',{rowsTag})).session;
+    assert.notEqual(rotated.rowsTag,rowsTag);
+    assert.deepEqual(rotated.rows,rows);
+    h.session.mode = 'read';
+    const readOnly = (await call('snapshot',{rowsTag:rotated.rowsTag})).session;
+    assert.notEqual(readOnly.rowsTag,rotated.rowsTag);
+    assert.deepEqual(readOnly.rows,rows);
+  } finally {
+    for (const reset of restore) reset();
+    for (const field of Object.keys(h.session)) delete h.session[field];
+    Object.assign(h.session,saved);
+  }
+}
+
 test('two desktop services share only approved sessions, events, attachments and scoped receipts over QUIC',
   {skip:!gateway && 'Set ROVEWIRE_GATEWAY_BIN to test the real transport',timeout:45_000},async t=>{
     const root = mkdtempSync(join(tmpdir(),'rw-lan-desktop-'));
@@ -177,6 +240,7 @@ test('two desktop services share only approved sessions, events, attachments and
     watch.notify(key);
     assert.ok(await waitFor(()=>c.changes.some(row=>row.data.binding_id === binding),4000));
     assert.equal((await call('workspace',{hostRef:remote.hostRef})).entries[0].name,'README.md');
+    await measureSnapshots(t,h,c,call);
     const requestId = randomUUID();
     const reply = await call('submit',{requestId,text:'see note',files:[randomUUID()]});
     assert.equal(reply.result.receipt.receipt_id,requestId);
@@ -195,6 +259,24 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal((await call('lookup',{requestId:[...h.receipts.keys()][0]})).lookup.found,false);
     const read = {op:'job.list',request_id:randomUUID(),target:{binding_id:binding,session_id:'session'}};
     assert.equal((await call('exchange',read)).request_id,read.request_id);
+    const previous = Promise.withResolvers();
+    const delayed = c.app.catalog(query,()=>previous.promise);
+    Object.assign(h.session,{mode:'continue',epoch:'profile-a',viewId:'view-a',cut:'1'});
+    const {rowsTag} = (await call('snapshot')).session;
+    assert.ok(rowsTag);
+    // A local attachment read may finish on another connection to the
+    // same trusted peer. It must not initiate an upload or submit there.
+    const fileReady = Promise.withResolvers();
+    const readFile = c.app.readFile;
+    const receipts = h.receipts.size;
+    let uploads = 0;
+    const deliver = h.app.host.deliver;
+    h.app.host.deliver = (...args)=>{ uploads++; return deliver(...args); };
+    c.app.readFile = async id => {
+      await fileReady.promise;
+      return readFile(id);
+    };
+    const send = call('submit',{requestId:randomUUID(),text:'before disconnect',files:[randomUUID()]});
     await c.action('disconnect',{revision:c.app.pairing.status().peer.revision});
     const offline = await catalog();
     assert.equal(offline.sessions[0].offline,true);
@@ -213,6 +295,17 @@ test('two desktop services share only approved sessions, events, attachments and
     h.app.publish();
     assert.ok(await waitFor(()=>c.app.index.online,7500));
     assert.equal(c.app.index.agents()[remote.host].deviceInstance,remote.deviceInstance);
+    fileReady.resolve();
+    await assert.rejects(send,{code:'grant_denied'});
+    assert.equal(h.receipts.size,receipts);
+    assert.equal(uploads,0);
+    h.app.host.deliver = deliver;
+    c.app.readFile = readFile;
+    previous.resolve({hosts:{},sessions:[],workspaces:[]});
+    assert.deepEqual((await delayed).sessions,[]);
+    const reopened = (await call('snapshot',{rowsTag})).session;
+    assert.notEqual(reopened.rowsTag,rowsTag);
+    assert.equal(reopened.rows[0].clientMessageId,requestId);
     const scan = Promise.withResolvers();
     const pending = c.app.catalog(query,()=>scan.promise);
     // This second round trip completes after the remote catalog read.

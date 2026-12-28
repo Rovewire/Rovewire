@@ -98,7 +98,7 @@ export function attachWindow(server, binding, connect = path => net.connect(path
         if (path === '/status') return !url.search;
         const action = /^\/api\/sessions\/[^/]+\/(snapshot|history|candidates)$/.exec(path)?.[1];
         const fields = path === '/api/catalog' ? ['q','page','host','workspace','limit','device'] :
-          action === 'snapshot' ? [] : action === 'history' ? ['before','through'] :
+          action === 'snapshot' ? ['rowsTag'] : action === 'history' ? ['before','through'] :
           action === 'candidates' ? ['kind','query','page'] : null;
         return fields !== null && [...url.searchParams.keys()].every(key => fields.includes(key));
       }

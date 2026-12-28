@@ -65,6 +65,234 @@ void main() {
     s = desk.session;
   });
   tearDown(() => desk.dispose());
+  const tag = '11111111-2222-4333-8444-555555555555';
+  const rotated = 'aaaa1111-2222-4333-8444-555555555555';
+
+  Json remoteWindow() {
+    const peer = {
+      'deviceId': 'peer',
+      'agentId': 'pi',
+      'shareId': 'share',
+      'deviceInstance': 'service-b',
+    };
+    object(object(hub.status['agents'])['pi']).addAll({
+      ...peer,
+      'shares': [
+        {'workspaceId': 'workspace-a', 'shareId': 'share'},
+      ],
+    });
+    hub.status['lan'] = {
+      'peer': {
+        'id': 'peer',
+        'role': 'controller',
+        'state': 'connected',
+        'workspaces': [
+          {'id': 'share'},
+        ],
+      },
+    };
+    objects(hub.catalog['workspaces']).first.addAll(peer);
+    for (final row in hub.rows) {
+      row.addAll(peer);
+    }
+    return hub.snapshots['binding-a']!..addAll({
+      ...peer,
+      'rowsTag': tag,
+      'cut': '52',
+      'hasMore': true,
+      'next': '3',
+      'rows': [
+        {'cursor': '52', 'kind': 'user', 'text': '检查最后一条消息'},
+      ],
+    });
+  }
+
+  testWidgets(
+    'unchanged remote history keeps the expanded page and accepts only new live fields',
+    (t) async {
+      final full = remoteWindow();
+      await desk.run(t);
+      hub.handle = (r) => r.action == 'history'
+          ? {
+              'rows': [
+                {'cursor': '2', 'kind': 'assistant', 'text': '此前的内容'},
+              ],
+              'cut': '52',
+              'hasMore': false,
+            }
+          : null;
+      await s.older();
+      final loaded = s.current!.value['rows'];
+      expect(loaded, hasLength(2));
+      var notice = 0;
+      s.addListener(() => notice++);
+      var n = 0;
+      hub.handle = (r) {
+        if (r.action != 'snapshot') return null;
+        expect(r.query, {'rowsTag': tag});
+        return {
+          'session': {
+            ...full,
+            'generation': ++n + 2,
+            'rowsUnchanged': true,
+            'drafts': [
+              {'text': '实时回答'},
+            ],
+            'pending': [
+              {'interaction_id': 'approval'},
+            ],
+          }..remove('rows'),
+        };
+      };
+      for (var i = 0; i < 24; i++) {
+        await s.sync();
+        expect(s.current!.value['rows'], same(loaded));
+        expect(s.current!.value['hasMore'], false);
+        expect(s.current!.value['expandedHistory'], true);
+        expect(s.current!.value['rowsUnchanged'], isNull);
+        expect(objects(s.current!.value['drafts']).single['text'], '实时回答');
+        expect(
+          objects(s.current!.value['pending']).single['interaction_id'],
+          'approval',
+        );
+      }
+      expect(notice, 1);
+      expect(n, 24);
+      expect(hub.count('submit'), 0);
+      expect(store.data.values.join(), isNot(contains('此前的内容')));
+      expect(store.data.values.join(), isNot(contains(tag)));
+    },
+  );
+
+  testWidgets('missing remote window recovers with one read and no write', (
+    t,
+  ) async {
+    final full = remoteWindow();
+    await desk.run(t);
+    final queries = <Map<String, String>>[];
+    hub.handle = (r) {
+      if (r.action != 'snapshot') return null;
+      queries.add(r.query);
+      if (queries.length == 1) {
+        return {
+          'session': {
+            ...full,
+            'generation': 2,
+            'rowsTag': rotated,
+            'rowsUnchanged': true,
+          }..remove('rows'),
+        };
+      }
+      return {
+        'session': {
+          ...full,
+          'generation': 2,
+          'rowsTag': rotated,
+          'rows': [
+            {'kind': 'user', 'cursor': '52', 'text': '修订后的内容'},
+          ],
+        },
+      };
+    };
+    await s.sync();
+    expect(queries, [
+      {'rowsTag': tag},
+      {},
+    ]);
+    expect(objects(s.current!.value['rows']).single['text'], '修订后的内容');
+    expect(hub.count('submit'), 0);
+  });
+
+  test(
+    'omitted history never crosses a grant, process, view, cursor or local binding',
+    () {
+      final base = remoteWindow();
+      final snapshot = SessionSnapshot(base);
+      for (final changes in [
+        {'mode': 'read'},
+        {'epoch': '2'},
+        {'deviceInstance': 'new'},
+        {'viewId': 'next'},
+        {'cut': '53'},
+        {'shareId': 'other'},
+        {'deviceId': 'new'},
+        {'hostRef': 'other'},
+        {'sessionId': 'next'},
+        {'rowsTag': rotated},
+      ]) {
+        final fresh = {...base, ...changes, 'rowsUnchanged': true}
+          ..remove('rows');
+        expect(() => snapshot.refresh(fresh), throwsA(isA<ClientFailure>()));
+      }
+      expect(SessionSnapshot({...base}..remove('deviceId')).rowsTag, isEmpty);
+    },
+  );
+
+  test('a restarted peer cannot reuse history under the previous process', () {
+    final base = remoteWindow();
+    final active = SessionSnapshot({...base, 'generation': 20}).prepend({
+      'cut': '52',
+      'rows': [
+        {'kind': 'user', 'cursor': '1', 'text': 'previous'},
+      ],
+      'hasMore': false,
+    });
+    final originalKey = active.target.localKey(hub.status);
+    expect(active.target.trustedBy(hub.status), isTrue);
+    object(object(hub.status['agents'])['pi'])['deviceInstance'] = 'fresh';
+    final other = {...base, 'deviceInstance': 'fresh', 'rowsTag': rotated};
+    final replacement = SessionTarget(other);
+    expect(replacement.trustedBy(hub.status), isTrue);
+    expect(replacement.localKey(hub.status), originalKey);
+    expect(active.target.pointer.containsKey('deviceInstance'), isFalse);
+    expect(active.target.trustedBy(hub.status), isFalse);
+    expect(active.target.sameBinding(other), isFalse);
+    expect(active.sameView(other), isFalse);
+    for (final generation in [1, 20, 21]) {
+      expect(
+        () => active.refresh({...other, 'generation': generation}),
+        fails('changed'),
+      );
+    }
+    expect(
+      () => active.refresh({...base}..remove('deviceInstance')),
+      fails('changed'),
+    );
+  });
+
+  testWidgets('a pending history read cannot land on a restarted peer', (
+    t,
+  ) async {
+    final full = remoteWindow();
+    await desk.run(t);
+    final reply = Completer<Json>();
+    hub.handle = (r) {
+      if (r.action == 'history') return reply.future;
+      if (r.action == 'snapshot') {
+        return {
+          'session': {...full, 'deviceInstance': 'fresh', 'rowsTag': rotated},
+        };
+      }
+      return null;
+    };
+    final read = s.older();
+    await t.pump();
+    expect(s.loadingOlder, isTrue);
+    await s.sync();
+    reply.complete({
+      'cut': '52',
+      'rows': [
+        {'cursor': '2', 'kind': 'user', 'text': 'stale'},
+      ],
+      'hasMore': false,
+    });
+    await read;
+    await t.pump();
+    expect(s.current, isNull);
+    expect(hub.count('submit'), 0);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('large imports advance by reads without reopening the binding', (
     t,
   ) async {

@@ -63,6 +63,41 @@ function activeEntry() {
       capabilities:{operations,profile_epoch:'1',content:[]},pending_interactions_summary:{kinds:[],count:1}}};
 }
 
+test('active streaming projects one bounded window once and never caches live state or gaps',()=>{
+  const entry = activeEntry(), hub = new SessionHub({});
+  entry.controller = new AbortController();
+  hub.sessions.set(entry.key,entry);
+  const first = hub.snapshot(entry);
+  for (let i=0;i<24;i++) {
+    entry.live.blocks = [{text:'part '+i}];
+    const update = hub.snapshot(entry);
+    assert.equal(update.rows,first.rows);
+    assert.equal(update.drafts[0].text,'part '+i);
+  }
+  entry.live.truncated = true;
+  assert.equal(hub.snapshot(entry).rows.at(-1).kind,'gap');
+  assert.equal(hub.snapshot(entry).rows.length,first.rows.length+1);
+  entry.live.truncated = false;
+  assert.equal(hub.snapshot(entry).rows,first.rows);
+  entry.historyWindow = {...entry.historyWindow,records:[call]};
+  const replay = hub.snapshot(entry);
+  assert.notEqual(replay.rows,first.rows);
+  assert.ok(!JSON.stringify(replay.rows).includes('demo output'));
+  entry.state.profile_epoch = '2';
+  assert.notEqual(hub.snapshot(entry).rows,replay.rows);
+  entry.mode = 'read';
+  assert.ok(!JSON.stringify(hub.snapshot(entry).rows).includes('demo.txt'));
+  const prior = hub.snapshot(entry);
+  hub.unwatch(entry.key);
+  entry.controller = new AbortController();
+  assert.notEqual(hub.snapshot(entry).rows,prior.rows);
+  entry.historyWindow = {...entry.historyWindow, records:[{
+    kind:'message.committed',cursor:'3',payload:{role:'user',blocks:[{kind:'text',text:'文'.repeat(90000)}]},
+  }]};
+  assert.notEqual(hub.snapshot(entry).rows,hub.snapshot(entry).rows);
+  hub.close();
+});
+
 test('read mode removes details from live, current and older history without mutating the writer view', async () => {
   const entry = activeEntry();
   const hub = new SessionHub({call:async () => entry.historyWindow});
