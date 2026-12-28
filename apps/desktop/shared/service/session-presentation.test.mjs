@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {catalogTurnOutcome, renderHistoryRecords, SessionHub} from './session-hub.mjs';
 import {mergeLive} from './stream-state.mjs';
+import {sessionRead} from './session-api.mjs';
 import {historyProgress} from './history-window.mjs';
 
 test('only confirmed history import progress can extend an opening read', () => {
@@ -96,6 +97,88 @@ test('active streaming projects one bounded window once and never caches live st
   }]};
   assert.notEqual(hub.snapshot(entry).rows,hub.snapshot(entry).rows);
   hub.close();
+});
+
+test('local snapshots reuse only their own subscribed, unchanged, authorized projection', async t=>{
+  const e=activeEntry(), hub=new SessionHub({});
+  e.controller=new AbortController();
+  hub.sessions.set(e.key,e);
+  t.after(()=>hub.close());
+  const response=()=>({write:()=>true,end(){}});
+  const a={res:response(),key:e.key}, b={res:response(),key:e.key};
+  hub.clients.set('a',a);
+  hub.clients.set('b',b);
+  const read=async (id,rowsTag)=>{
+    hub.clients.get(id).frame=true;
+    return (await sessionRead(hub,e.key,'snapshot',{rowsTag},id)).session;
+  };
+  e.running=true;
+  const one=await read('a');
+  assert.ok(one.rowsTag && one.rows.length);
+  assert.equal(one.rowsScope,'local');
+  e.live.blocks=[{text:'next'}];
+  const next=await read('a',one.rowsTag);
+  assert.ok(next.rowsUnchanged && !('rows' in next));
+  assert.equal(next.drafts[0].text,'next');
+  const other=await read('b',one.rowsTag);
+  assert.ok(other.rows && other.rowsTag!==one.rowsTag);
+  const observer=hub.addObserver(()=>{});
+  hub.clients.get(observer.id).key=e.key;
+  const remote=await read(observer.id,one.rowsTag);
+  assert.ok(remote.rows && !remote.rowsTag && !remote.rowsScope);
+  e.historyWindow={...e.historyWindow,records:[call]};
+  const edited=await read('a',one.rowsTag);
+  assert.ok(edited.rows && edited.rowsTag!==one.rowsTag);
+  assert.ok(!JSON.stringify(edited).includes('demo output'));
+  e.mode='read';
+  const scoped=await read('a',edited.rowsTag);
+  assert.ok(scoped.rows && scoped.rowsTag!==edited.rowsTag);
+  assert.ok(!JSON.stringify(scoped).includes('demo.txt'));
+  e.live.truncated=true;
+  const partial=await read('a',scoped.rowsTag);
+  assert.equal(partial.rows.at(-1).kind,'gap');
+  assert.ok(!partial.rowsTag);
+  e.live.truncated=false;
+  hub.subscribe('a',{visible:false,binding_id:e.key});
+  hub.subscribe('a',{visible:true,binding_id:e.key});
+  assert.ok((await read('a',scoped.rowsTag)).rows);
+  hub.syncSession=async()=>{e.live=null};
+  const done=await read('a');
+  a.frame=false;
+  const idle=(await sessionRead(hub,e.key,'snapshot',{rowsTag:done.rowsTag},'a')).session;
+  assert.ok(idle.rows && !idle.rowsTag);
+});
+
+test('text is published on arrival and durable reads follow boundaries and elapsed time',async t=>{
+  let now=0, i=0;
+  t.mock.method(performance,'now',()=>now);
+  const stop=new AbortController(), seen=[], reads=[];
+  const e=activeEntry();
+  Object.assign(e,{features:new Set(['live.pull']),running:true,controller:stop,generation:0,
+    live:{epoch:'live',after:'0',active:true,blocks:[],turn_id:'t',attempt_id:'a'}});
+  const hub=new SessionHub({call:async(op,target,range)=>{
+    assert.equal(op,'live.pull');
+    assert.equal(range.after,String(i));
+    now=i*10;
+    if(++i===125)return {rebaseline_required:true,reason:'turn_ended'};
+    const id=String(i), kind=i===1?'content.started':i===77?'content.completed':'content.delta';
+    return {epoch:'live',next:id,has_more:false,frames:[{epoch:'live',turn_id:'t',attempt_id:'a',
+      index:id,through_index:id,kind,entity_id:'b',through_revision:id,
+      payload:{block_id:'b',kind:'text',text:i===77?'correction':'字',revision:id}}]};
+  }});
+  hub.hint=entry=>{
+    if(entry.live) seen.push(entry.live.blocks[0].text);
+    else stop.abort();
+  };
+  hub.syncSession=async()=>{reads.push(i);if(!e.live)e.running=false};
+  await hub.watch(e,stop.signal);
+  assert.equal(seen.length,124);
+  assert.equal(e.generation,124);
+  assert.equal(seen[0],'字');
+  assert.equal(seen[75],'字'.repeat(76));
+  assert.equal(seen[76],'correction');
+  assert.equal(seen.at(-1),'correction'+'字'.repeat(47));
+  assert.deepEqual(reads,[1,51,77,125]);
 });
 
 test('read mode removes details from live, current and older history without mutating the writer view', async () => {

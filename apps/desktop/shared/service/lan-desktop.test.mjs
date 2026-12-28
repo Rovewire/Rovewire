@@ -192,8 +192,8 @@ test('two desktop services share only approved sessions, events, attachments and
     const root = mkdtempSync(join(tmpdir(),'rw-lan-desktop-'));
     const discoveryPort = randomInt(49000,52000);
     const services = [];
-    t.after(()=>{
-      for (const app of services) app.stop();
+    t.after(async()=>{
+      await Promise.all(services.map(app => app.stop()));
       rmSync(root,{recursive:true,force:true});
     });
     const start = name=>{

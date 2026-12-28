@@ -68,6 +68,76 @@ void main() {
   const tag = '11111111-2222-4333-8444-555555555555';
   const rotated = 'aaaa1111-2222-4333-8444-555555555555';
 
+  testWidgets(
+    'local stream reuses its own rows and applies every draft and final correction',
+    (t) async {
+      final full = hub.snapshots['binding-a']!
+        ..addAll({
+          'rowsTag': tag,
+          'rowsScope': 'local',
+          'cut': '9',
+          'rows': [
+            {'cursor': '9', 'text': 'before'},
+          ],
+        });
+      await desk.run(t);
+      final original = s.current!.value['rows'];
+      var sequence = s.current!.generation;
+      hub.handle = (r) {
+        if (r.action != 'snapshot') return null;
+        expect(r.query, {'rowsTag': tag});
+        return {
+          'session': {
+            ...full,
+            'generation': ++sequence,
+            'rowsUnchanged': true,
+            'drafts': [
+              {'kind': 'text', 'text': '文$sequence'},
+            ],
+          }..remove('rows'),
+        };
+      };
+      for (var i = 0; i < 40; i++) {
+        await s.sync();
+        expect(s.current!.value['rows'], same(original));
+        expect(
+          objects(s.current!.value['drafts']).single['text'],
+          '文$sequence',
+        );
+      }
+      final current = s.current!;
+      expect(
+        current.refresh({...full, 'generation': sequence - 1}),
+        same(current),
+      );
+      expect(
+        () => current.refresh(
+          {...current.value, 'rowsUnchanged': true}
+            ..remove('rows')
+            ..remove('rowsScope'),
+        ),
+        fails('missing_window'),
+      );
+      hub.handle = (r) => r.action == 'snapshot'
+          ? {
+              'session':
+                  {
+                      ...full,
+                      'generation': ++sequence,
+                      'rows': [
+                        {'cursor': '9', 'text': 'corrected'},
+                      ],
+                    }
+                    ..remove('rowsTag')
+                    ..remove('rowsScope'),
+            }
+          : null;
+      await s.sync();
+      expect(objects(s.current!.value['rows']).single['text'], 'corrected');
+      expect(s.current!.rowsTag, isEmpty);
+    },
+  );
+
   Json remoteWindow() {
     const peer = {
       'deviceId': 'peer',

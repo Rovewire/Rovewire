@@ -68,6 +68,29 @@ test('attachments enforce manifest, MIME, running and byte ceilings before issui
   reject(Array(9).fill({...file,bytes:1}),'invalid_request');
 });
 
+test('live byte limit stays exact across UTF-8, JSON escaping, replacements and split pairs',()=>{
+  let cut={active:true,epoch:'stream',after:'8',turn_id:'t',attempt_id:'a',
+    blocks:[{kind:'text',block_id:'b',text:'A',revision:'8'}]};
+  const append=(base,text,kind='content.delta')=>{
+    const next=String(Number(base.after)+1);
+    return mergeLive(base,{epoch:base.epoch,next,frames:[{
+      epoch:base.epoch,turn_id:'t',attempt_id:'a',through_revision:next,
+      kind,entity_id:'b',index:next,through_index:next,
+      payload:{block_id:'b',kind:'text',text,revision:next},
+    }]});
+  };
+  for (const chunk of ['中文','\n"\\','👩🏽‍💻','\ud83d','\udc33','\u0000']) cut=append(cut,chunk);
+  assert.ok(cut.blocks[0].text.includes('🐳'));
+  for(const kind of ['content.delta','content.completed']) {
+    const base=append(cut,'begin',kind);
+    const size=Buffer.byteLength(JSON.stringify(append(base,'')));
+    const exact=append(base,'z'.repeat(524288-size));
+    assert.equal(Buffer.byteLength(JSON.stringify(exact)),524288);
+    assert.equal(append(exact,'z'),null);
+    assert.equal(append(base,'z'.repeat(524289-size)),null);
+  }
+});
+
 test('a live cut is applied atomically across very large indices or requests rebaseline', () => {
   const after='9007199254740992',next=String(BigInt(after)+1n);
   const base={active:true,epoch:'one',turn_id:'t',attempt_id:'a',after,blocks:[

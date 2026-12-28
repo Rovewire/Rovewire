@@ -3,7 +3,13 @@ part of 'conversation.dart';
 double _codeSize(RwTokens t) => math.max(12, t.bodySize - 2.5);
 
 extension _Messages on _ConversationState {
-  Widget _content(BuildContext context, _Row row, bool narrow, bool short) {
+  Widget _content(
+    BuildContext context,
+    _Row row,
+    bool narrow,
+    bool short,
+    String Function() currentText,
+  ) {
     final item = row.item, t = context.rw;
     final match = _hit?.id == row.id;
     final query = match ? _query.text : '';
@@ -118,7 +124,7 @@ extension _Messages on _ConversationState {
         );
         if (item.text.isEmpty) return message;
         return _MessageActions(
-          text: item.text,
+          text: currentText,
           user: user,
           onQuote: _quote,
           onCopy: config.onCopy == null ? null : _copyText,
@@ -296,7 +302,7 @@ class _MessageActions extends StatefulWidget {
     required this.onCopy,
     required this.onQuote,
   });
-  final String text;
+  final String Function() text;
   final bool user;
   final Future<void> Function(String)? onCopy;
   final ValueChanged<String> onQuote;
@@ -345,8 +351,8 @@ class _MessageActionsState extends State<_MessageActions> {
                         children: [
                           if (widget.onCopy != null)
                             _Copy(
-                              text: widget.text,
-                              copy: widget.onCopy!,
+                              text: widget.text(),
+                              copy: (_) => widget.onCopy!(widget.text()),
                               label: '复制消息',
                             ),
                           RwIconButton(
@@ -354,7 +360,7 @@ class _MessageActionsState extends State<_MessageActions> {
                             tooltip: '引用消息',
                             extent: 26,
                             size: 14,
-                            onPressed: () => widget.onQuote(widget.text),
+                            onPressed: () => widget.onQuote(widget.text()),
                           ),
                         ],
                       ),

@@ -501,7 +501,8 @@ List<TimelineItem> _live(
             'live:reply:${id.isEmpty ? start : id}',
             '',
             body,
-            streaming: true,
+            // Only the last live prose can still be the writing edge.
+            streaming: i == parts.length - 1,
           ),
         );
       }

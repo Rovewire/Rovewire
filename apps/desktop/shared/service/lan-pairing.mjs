@@ -27,6 +27,7 @@ function selection(ids, choices) {
 // confers permission: the persistent role was chosen during initial consent.
 export class LanPairing {
   #links = new Map();
+  #workers = new Map();
   #found = new Map();
   #flows = new Map();
   #revision = randomUUID();
@@ -99,6 +100,10 @@ export class LanPairing {
     const {host, gateway, root, profile} = this;
     const wire = await this.wireFactory({
       host, gateway, root, profile, port:0,
+      track:(shutdown,closed) => {
+        this.#workers.set(shutdown,closed);
+        closed.then(() => this.#workers.delete(shutdown));
+      },
       opened:info => this.#register(info,false),
       message:(link,data) => this.#message(link,data),
       closed:link => this.#closed(link),
@@ -553,6 +558,8 @@ export class LanPairing {
     this.retry.stop();
     this.#endInteraction();
     this.#idleAfterStop();
+    for (const shutdown of this.#workers.keys()) shutdown();
+    return Promise.all(this.#workers.values());
   }
 
   #idleAfterStop() {

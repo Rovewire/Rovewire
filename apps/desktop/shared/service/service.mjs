@@ -346,7 +346,7 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
-  lan?.stop();
+  const lanClosed = lan?.stop();
   scheduler.close();
   state.ready = false;
   hub.close();
@@ -365,6 +365,7 @@ async function stop() {
     await Promise.all([...children.values()].map((child) => once(child, 'close')));
   }
   if (siteAsset) web.closeAllConnections();
+  await lanClosed;
   log('stopped');
   if (desktop && !desktop.socket.destroyed) {
     try { await desktop.shutdown(); }
@@ -642,7 +643,7 @@ const web = http.createServer(async (req, res) => {
         const query = op === 'history' ? {before:param('before'),through:param('through')} :
           op === 'candidates' ? {kind:param('kind') || 'file',query:param('query'),
             ...(param('page') && {page:param('page')})} :
-          remote && /^[0-9a-f-]{36}$/.test(param('rowsTag')) ? {rowsTag:param('rowsTag')} : {};
+          /^[0-9a-f-]{36}$/.test(param('rowsTag')) ? {rowsTag:param('rowsTag')} : {};
         const result = remote ? await lan.request(op,sessionKey,query,client)
           : await sessionRead(hub,sessionKey,op,query,client);
         return sendJson(res,200,result);

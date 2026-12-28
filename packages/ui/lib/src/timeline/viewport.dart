@@ -968,9 +968,12 @@ class _MountedState extends State<_Mounted> {
     final signature =
         item is TimelineMessage && item.media.isEmpty && item.queueId == null
         ? (
-            item.text,
-            item.streaming,
-            row.block,
+            row.block ?? item.text,
+            item.user,
+            item.streaming && row.last,
+            row.last,
+            row.index > 0 ? row.doc?.blocks[row.index - 1].kind : null,
+            !row.last ? row.doc?.blocks[row.index + 1].kind : null,
             widget.narrow,
             widget.short,
             owner.config.onCopy != null,
@@ -979,7 +982,9 @@ class _MountedState extends State<_Mounted> {
         : null;
     if (signature == null || signature != _signature) {
       _signature = signature;
-      _body = owner._content(context, row, widget.narrow, widget.short);
+      _body = owner._content(context, row, widget.narrow, widget.short, () {
+        return (widget.row.item as TimelineMessage).text;
+      });
     }
     return Padding(padding: widget.padding, child: _body);
   }

@@ -151,20 +151,13 @@ class _RichBlock extends StatelessWidget {
   }
 
   Widget _body(String text, RwTokens t, TextStyle style, {bool caret = false}) {
-    final children = _inline(block.inlineNodes ?? doc.inline(text), t).toList();
-    if (caret)
-      children.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Container(
-            margin: const EdgeInsets.only(left: 2),
-            height: t.bodySize * .95,
-            width: 2,
-            color: t.accentBright,
-          ),
-        ),
-      );
-    return Text.rich(TextSpan(style: style, children: children));
+    final span = TextSpan(
+      style: style,
+      children: _inline(block.inlineNodes ?? doc.inline(text), t).toList(),
+    );
+    return caret && text.isNotEmpty
+        ? _StreamTail(span, background: t.l0)
+        : Text.rich(span);
   }
 
   Widget _table(RwTokens t, ReadingBlock b) {
@@ -231,6 +224,22 @@ class _RichBlock extends StatelessWidget {
     );
   }
 
+  Widget _codeText(RwTokens t, ReadingBlock b) {
+    final span = TextSpan(
+      style: TextStyle(
+        fontFamily: t.mono,
+        fontSize: _codeSize(t),
+        height: 1.55,
+        color: t.text,
+        fontFamilyFallback: RwTokens.fallback,
+      ),
+      children: _syntax(b.text, t, query),
+    );
+    return streaming && !b.closed && b.text.isNotEmpty
+        ? _StreamTail(span, background: t.code, wrap: false)
+        : Text.rich(span, softWrap: false);
+  }
+
   Widget _code(RwTokens t, ReadingBlock b) {
     return _Surface(
       t: t,
@@ -283,19 +292,7 @@ class _RichBlock extends StatelessWidget {
               13,
               b.last ? 11 : 0,
             ),
-            child: Text.rich(
-              softWrap: false,
-              TextSpan(
-                style: TextStyle(
-                  fontFamily: t.mono,
-                  fontSize: _codeSize(t),
-                  height: 1.55,
-                  color: t.text,
-                  fontFamilyFallback: RwTokens.fallback,
-                ),
-                children: _syntax(b.text, t, query),
-              ),
-            ),
+            child: _codeText(t, b),
           ),
         ],
       ),
@@ -353,7 +350,7 @@ class _RichBlock extends StatelessWidget {
                       )
                     : Text(b.marker, style: style),
               ),
-              Expanded(child: _body(b.text, t, style)),
+              Expanded(child: _body(b.text, t, style, caret: streaming)),
             ],
           ),
         );

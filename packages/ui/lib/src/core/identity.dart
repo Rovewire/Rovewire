@@ -205,7 +205,11 @@ class SessionSnapshot {
   );
   String get rowsTag {
     final tag = string(value['rowsTag']);
-    return target.remote && _tag.hasMatch(tag) ? tag : '';
+    final local =
+        value['rowsScope'] == 'local' &&
+        target.deviceInstance.isEmpty &&
+        target.shareId.isEmpty;
+    return (target.remote || local) && _tag.hasMatch(tag) ? tag : '';
   }
 
   SessionSnapshot refresh(Json next) {
@@ -218,6 +222,7 @@ class SessionSnapshot {
         (!sameView(next) ||
             rowsTag.isEmpty ||
             next['rowsTag'] != rowsTag ||
+            next['rowsScope'] != value['rowsScope'] ||
             next['cut'] != value['cut'] ||
             next.containsKey('rows'))) {
       throw const ClientFailure('missing_window');

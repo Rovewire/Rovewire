@@ -539,7 +539,7 @@ export class SessionHub {
   }
   restore(key) { return this.requireSession(key); }
 
-  async readSnapshot(key, clientId) {
+  async readSnapshot(key, clientId, tag) {
     const e = this.requireSession(key);
     const client = this.clients.get(clientId);
     // Only a subscriber consuming its own live notification may use the
@@ -547,7 +547,25 @@ export class SessionHub {
     if (client?.key === key && client.frame && e.running && e.live?.active) {
       client.frame = false;
     } else await this.syncSession(e);
-    return this.snapshot(e);
+    const snapshot = this.snapshot(e);
+    // Local subscribers can compare the immutable history projection itself.
+    // A LAN observer separately tags its grant-filtered rows after translation.
+    if (client?.res && client.key === key && this.clients.get(clientId) === client &&
+        this.sessions.get(key) === e) {
+      if (this.#projections.get(e.historyWindow)?.rows !== snapshot.rows) {
+        client.window = null;
+      } else {
+        if (client.window?.rows.deref() !== snapshot.rows)
+          client.window = {rows:new WeakRef(snapshot.rows),tag:randomUUID()};
+        snapshot.rowsScope = 'local';
+        snapshot.rowsTag = client.window.tag;
+        if (tag === client.window.tag) {
+          delete snapshot.rows;
+          snapshot.rowsUnchanged = true;
+        }
+      }
+    }
+    return snapshot;
   }
 
   async syncSession(e) {
@@ -864,6 +882,7 @@ export class SessionHub {
       if ((turn_id && base.turn_id !== turn_id) ||
           (active_attempt_id && base.attempt_id !== active_attempt_id)) return;
       e.live = base;
+      e.generation++;
       if (e.features.has('live.pull')) e.wake?.abort();
       this.hint(e);
     } finally {
@@ -1123,7 +1142,10 @@ export class SessionHub {
     const prev = client.key;
     if (!payload.visible && prev !== e.key) return;
     client.key = payload.visible ? e.key : null;
-    if (client.key !== prev) client.frame = false;
+    if (client.key !== prev) {
+      client.frame = false;
+      client.window = null;
+    }
     this.unwatch(prev);
     if (client.key && !e.controller) {
       e.controller = new AbortController();
@@ -1155,6 +1177,7 @@ export class SessionHub {
   }
   async watch(e, signal) {
     let backoff = 150;
+    let nextRefresh = 0, boundary = false;
     let lastActivity = e.lastActivity;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
       e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
@@ -1172,9 +1195,19 @@ export class SessionHub {
           if (base !== e.live) continue;
           e.live = mergeLive(base, page);
           if (e.live && page.frames.length) {
+            // A concurrent action can return an older draft between two
+            // durable reads. Give each delivered cut its own ordering fence.
+            e.generation++;
             this.hint(e);
-            // Do not serialize successive frames behind the history read.
-            if (!page.has_more && !e.flight) {
+            // Forward text immediately. State and durable history reads can
+            // enumerate an entire native thread, so keep them off the token
+            // clock. Reconcile block boundaries without waiting for a timer.
+            const now = performance.now();
+            boundary ||= page.frames.some(frame =>
+              frame.kind !== 'content.delta' && frame.kind !== 'usage.updated');
+            if (!page.has_more && !e.flight && (boundary || now >= nextRefresh)) {
+              boundary = false;
+              nextRefresh = now + 500;
               void this.syncSession(e).then(() => {
                 if (!signal.aborted && signature() !== before) this.hint(e);
               }).catch(() => {});

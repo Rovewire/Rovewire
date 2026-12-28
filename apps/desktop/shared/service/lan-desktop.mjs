@@ -228,7 +228,8 @@ export class LanDesktop {
 
   stop() {
     clearImmediate(this.refresh);
-    this.pairing.stop();
+    const closed = this.pairing.stop();
     this.#detached();
+    return closed;
   }
 }

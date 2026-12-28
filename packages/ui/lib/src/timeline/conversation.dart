@@ -13,6 +13,7 @@ import 'markdown.dart';
 import 'model.dart';
 
 part 'messages.dart';
+part 'stream_tail.dart';
 part 'rich_text.dart';
 part 'process.dart';
 part 'change_card.dart';

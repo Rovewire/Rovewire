@@ -248,12 +248,29 @@ test('exhaustion still restores a lost incoming listener without starting any ne
   assert.equal(dials,5);
 });
 
+test('stop waits for every LAN worker even after its wire was retired',async t=>{
+  const closed=Promise.withResolvers();
+  const {endpoint}=harness(t,{async wireFactory(events) {
+    const shutdown=()=>events.lost();
+    events.track(shutdown,closed.promise);
+    return {shutdown,port:41000,qr:async()=>['1']};
+  }});
+  await act(endpoint,'invite',{flow:1});
+  await act(endpoint,'cancel',{flow:1});
+  const stopped=endpoint.stop();
+  try {
+    const nextTurn = new Promise(resolve=>setImmediate(()=>resolve('waiting')));
+    assert.equal(await Promise.race([stopped,nextTurn]),'waiting');
+  } finally { closed.resolve(); }
+  await stopped;
+});
+
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(),'rw-lan-pair-'));
   const endpoints = new Set(), discoveryPort = randomInt(44000, 49000);
   let time = Date.now();
-  t.after(() => {
-    for (const endpoint of endpoints) endpoint.stop();
+  t.after(async () => {
+    await Promise.all([...endpoints].map(endpoint => endpoint.stop()));
     rmSync(dir,{recursive:true,force:true});
   });
   function launch(key,name) {
@@ -308,9 +325,7 @@ test('discover, rotate, verify both proofs, approve scopes and reconnect persist
   await act(host,'grants',{revision:host.status().peer.revision,workspaces:['b']});
   await until(()=>client.peer.workspaces[0].id === 'b','new grants propagated');
   await assert.rejects(act(client,'grants',{revision:client.status().peer.revision,workspaces:['a']}),{code:'invalid_request'});
-  other.stop();
-  host.stop();
-  client.stop();
+  await Promise.all([other.stop(),host.stop(),client.stop()]);
   const restarted = launch('host','书房电脑'), laptop = launch('client','Laptop');
   await until(()=>restarted.connected && laptop.connected,'simultaneous automatic reconnect');
   assert.equal(restarted.local.id,id);
