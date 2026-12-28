@@ -12,6 +12,7 @@ import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
 import { runtimeForDsh } from './dsh-runtime.mjs';
+import { verifyDesktopVersions } from './desktop-version.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
 const version = adapter.tag.slice(1);
@@ -164,9 +165,12 @@ try {
     extract(resolve(args.zip),program);
     const actual = JSON.parse(readFileSync(join(program,manifest)));
     assert.equal(actual.development_override,build.development_override,'Development/release mode mismatch');
-  } else {
-    mkdirSync(program);
+    assert.equal(actual.version,version,'Unexpected desktop manifest version');
   }
+  verifyDesktopVersions(version,
+    args.zip ? join(program,launcher) : join(args.bin,launcher),
+    args.zip ? join(program,windowExe) : join(bundle,'RovewireWindow.exe'));
+  if (!args.zip) mkdirSync(program);
   const dlls = {};
   for (const [name,source] of [[launcher,launcher],[gateway,'rovewire-gateway.exe'],
     [nodeExe,process.execPath],['licenses/Node.txt',args.license]]) {

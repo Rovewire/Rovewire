@@ -5,6 +5,11 @@ The intermediate ZIP is an internal input to the installer and the launcher
 tests. Keep it, the test installers and the workflow metadata out of the
 public assets. The release body carries the download link, SHA-256 and changes.
 
+Assembly and ZIP verification check the Windows file and product versions of
+both Rovewire.exe and RovewireWindow.exe against the full release version.
+After updating the adapter lock and catalog, rebuild both executables before
+packaging. A matching base version alone cannot identify the release.
+
 ## Build locally
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
