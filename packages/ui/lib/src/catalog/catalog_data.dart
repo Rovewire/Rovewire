@@ -483,7 +483,7 @@ class CatalogData {
     if (error) return '目录刷新失败';
     if (loading) return '正在加载会话目录…';
     if (needsAgent)
-      return managed ? '连接本机 Agent 后，即可添加工作区并开始会话。' : '请在服务端配置 Agent，再刷新会话目录。';
+      return managed ? '连接本机 Agent 后，即可添加工作区并开始会话。' : '暂无可用的 Agent。';
     return '';
   }
 }

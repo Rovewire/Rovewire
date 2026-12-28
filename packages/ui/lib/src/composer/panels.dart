@@ -32,9 +32,27 @@ class ComposerAnchor extends StatefulWidget {
 }
 
 class _ComposerAnchorState extends State<ComposerAnchor> {
-  // Keep a stable anchor even when there is no menu. Changing the active
-  // query needs just one render pass and never re-parents the text field.
-  final portal = OverlayPortalController()..show();
+  // Keep the anchor mounted, but don't leave an empty full-screen overlay
+  // above the editor. On Web, dismissing a tooltip can otherwise reorder
+  // the editor's semantics node and blur the active textarea.
+  final portal = OverlayPortalController();
+
+  bool get _hasPanel => widget.panel != null || _leaving != null;
+
+  OverlayPortalController _syncPortal() {
+    if (portal.isShowing != _hasPanel) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || portal.isShowing == _hasPanel) return;
+        if (_hasPanel) {
+          portal.show();
+        } else {
+          portal.hide();
+        }
+      });
+    }
+    return portal;
+  }
+
   final group = Object();
   ({PopupKind kind, Widget panel})? _leaving;
   bool _reduced = false;
@@ -64,7 +82,7 @@ class _ComposerAnchorState extends State<ComposerAnchor> {
 
   @override
   Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
-    controller: portal,
+    controller: _syncPortal(),
     overlayChildBuilder: (context, info) {
       final kind = widget.kind ?? _leaving?.kind;
       final content = widget.panel ?? _leaving?.panel;

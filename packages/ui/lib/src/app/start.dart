@@ -219,7 +219,7 @@ class _StartPageState extends State<StartPage> {
                               (waiting
                                   ? '正在连接本机服务…'
                                   : hostSetup
-                                  ? data.notice
+                                  ? '请在服务端配置 Agent，再刷新会话目录。'
                                   : data.needsAgent
                                   ? '连接本机 Agent 后即可开始会话。'
                                   : '添加可用工作区后即可开始会话。'),

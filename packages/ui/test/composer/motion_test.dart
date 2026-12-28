@@ -28,6 +28,15 @@ void main() {
       await h.render();
       final timing = tester.element(h.box).rw;
       final frame = tester.getRect(h.box);
+      final anchor = find
+          .descendant(
+            of: find.byType(ComposerAnchor),
+            matching: find.byType(OverlayPortal),
+          )
+          .first;
+      bool hasOverlay() =>
+          tester.widget<OverlayPortal>(anchor).controller.isShowing;
+      expect(hasOverlay(), isFalse);
       await tester.showKeyboard(h.input);
       Future<void> edit(String text) async {
         tester.testTextInput.updateEditingValue(
@@ -41,6 +50,7 @@ void main() {
       }
 
       await edit('@a');
+      expect(hasOverlay(), isTrue);
       final menuSize = tester.getSize(reveal);
       final first = tester.state(reveal);
       expect(opacity(tester), 0);
@@ -67,6 +77,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       expect(reveal, findsNothing);
+      expect(hasOverlay(), isFalse);
       expect(h.controller.text, '@ac ');
       expect(h.focus.hasFocus, isTrue);
       expect(h.writes, isEmpty);
