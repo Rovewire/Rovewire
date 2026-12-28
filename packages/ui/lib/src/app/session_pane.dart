@@ -432,9 +432,32 @@ class SessionPaneState extends State<SessionPane> {
     }
   }
 
+  TimelineData _transcript(String label) {
+    // Keep the previous view inert during hand-off. Never project another
+    // session's data into the outgoing selection.
+    if (_active) {
+      final current = s.current!;
+      if (!current.sameContent(_projected) ||
+          _projectedTasks != _tasks.value ||
+          _timeline?.agentLabel != label) {
+        _timeline = TimelineData.fromSnapshot(
+          current.value,
+          instance: runtime.directory.instance,
+          bindingReady: true,
+          agentLabel: label,
+          previous: _timeline,
+          backgroundTasks: _tasks.value,
+        );
+        _projected = current;
+        _projectedTasks = _tasks.value;
+      }
+    }
+    return _timeline!;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([s, _tasks, runtime.files]),
+    listenable: Listenable.merge([s.controlChanges, _tasks, runtime.files]),
     builder: (context, _) {
       if (!_active) return canHold ? _surface! : const SizedBox.shrink();
       final session = s.current!, v = session.value, d = runtime.directory;
@@ -449,19 +472,7 @@ class SessionPaneState extends State<SessionPane> {
           ? selected.displayTitle
           : session.title;
       final label = agent?.label ?? session.target.host;
-      if (!session.sameContent(_projected) || _projectedTasks != _tasks.value) {
-        _timeline = TimelineData.fromSnapshot(
-          v,
-          instance: d.instance,
-          bindingReady: s.online,
-          agentLabel: label,
-          previous: _timeline,
-          backgroundTasks: _tasks.value,
-        );
-        _composer = ComposerData.fromSnapshot(v);
-        _projected = session;
-        _projectedTasks = _tasks.value;
-      }
+      _composer = ComposerData.fromSnapshot(v);
       final access = space['canBrowseFiles'] == true;
       final binding = _composer.binding;
       final copies = s.outgoing;
@@ -574,54 +585,58 @@ class SessionPaneState extends State<SessionPane> {
                         child: TickerMode(
                           enabled: _inspection == null,
                           child: RepaintBoundary(
-                            child: ConversationTimeline(
-                              data: _timeline!,
-                              outgoing: copies.isEmpty
-                                  ? null
-                                  : _Outgoing(
-                                      copies: copies,
-                                      onCopy:
-                                          runtime.platform.writeClipboard ==
-                                              null
-                                          ? null
-                                          : (value) async {
-                                              if (!_active) return;
-                                              try {
-                                                await runtime
-                                                    .platform
-                                                    .writeClipboard!(value);
-                                              } catch (e) {
-                                                if (_active) widget.onError(e);
-                                              }
-                                            },
-                                    ),
-                              controller: _scroll,
-                              timelineController: _reader,
-                              onBookmarkChanged: _savePosition,
-                              onOlder: s.older,
-                              onSeekHistory: s.seekHistory,
-                              onContinueHistory: s.continueHistory,
-                              loadingOlder: s.loadingOlder,
-                              onChanges: (action, body) => _action('changes', {
-                                'action': action,
-                                ...body,
-                              }),
-                              onMedia: _preview,
-                              onLink: _link,
-                              onCopy: runtime.platform.writeClipboard,
-                              onQuote: _quote,
-                              onSwitchModel:
-                                  _composer.canSwitchModel &&
-                                      s.writable &&
-                                      !s.busy
-                                  ? () => _composerKey.currentState
-                                        ?.openModelPicker(
-                                          expectedBinding: binding,
-                                        )
-                                  : null,
-                              onRemoveSteer: s.writable && !s.busy
-                                  ? _removeSteer
-                                  : null,
+                            child: ListenableBuilder(
+                              listenable: s,
+                              builder: (_, _) => ConversationTimeline(
+                                data: _transcript(label),
+                                outgoing: copies.isEmpty
+                                    ? null
+                                    : _Outgoing(
+                                        copies: copies,
+                                        onCopy:
+                                            runtime.platform.writeClipboard ==
+                                                null
+                                            ? null
+                                            : (value) async {
+                                                if (!_active) return;
+                                                try {
+                                                  await runtime
+                                                      .platform
+                                                      .writeClipboard!(value);
+                                                } catch (e) {
+                                                  if (_active)
+                                                    widget.onError(e);
+                                                }
+                                              },
+                                      ),
+                                controller: _scroll,
+                                timelineController: _reader,
+                                onBookmarkChanged: _savePosition,
+                                onOlder: s.older,
+                                onSeekHistory: s.seekHistory,
+                                onContinueHistory: s.continueHistory,
+                                loadingOlder: s.loadingOlder,
+                                onChanges: (action, body) => _action(
+                                  'changes',
+                                  {'action': action, ...body},
+                                ),
+                                onMedia: _preview,
+                                onLink: _link,
+                                onCopy: runtime.platform.writeClipboard,
+                                onQuote: _quote,
+                                onSwitchModel:
+                                    _composer.canSwitchModel &&
+                                        s.writable &&
+                                        !s.busy
+                                    ? () => _composerKey.currentState
+                                          ?.openModelPicker(
+                                            expectedBinding: binding,
+                                          )
+                                    : null,
+                                onRemoveSteer: s.writable && !s.busy
+                                    ? _removeSteer
+                                    : null,
+                              ),
                             ),
                           ),
                         ),

@@ -103,8 +103,14 @@ class SessionController extends ChangeNotifier {
       directory.allowed(current!.target, write: true);
   int get selection => _selection;
   bool _valid(int revision) => !_closed && revision == _selection;
-  void _notify() {
-    if (!_closed) notifyListeners();
+  // The timeline and service observers still receive every update.
+  final _controls = ValueNotifier<int>(0);
+  Listenable get controlChanges => _controls;
+
+  void _notify({bool transcriptOnly = false}) {
+    if (_closed) return;
+    if (!transcriptOnly) _controls.value++;
+    notifyListeners();
   }
 
   void clearMessage() {
@@ -475,7 +481,7 @@ class SessionController extends ChangeNotifier {
     current = next;
     if (next.sameContent(old)) return;
     if (!next.sameView(old.value) || !next.writable) attachments.clear();
-    _notify();
+    _notify(transcriptOnly: next.onlyDraftsChanged(old));
   }
 
   Future<void> sync() async {
@@ -609,6 +615,7 @@ class SessionController extends ChangeNotifier {
     directory.onReconciled = null;
     refresh.reset();
     subscriptions.reset();
+    _controls.dispose();
     selected.dispose();
     historyProgress.dispose();
     super.dispose();

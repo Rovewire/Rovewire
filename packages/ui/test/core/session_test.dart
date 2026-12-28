@@ -234,6 +234,61 @@ void main() {
     },
   );
 
+  test('only draft and cursor changes can skip rebuilding the controls', () {
+    final previous = SessionSnapshot({
+      ...hub.snapshots['binding-a']!,
+      'running': true,
+      'live': {'epoch': 'turn-a', 'after': '1'},
+      'drafts': [
+        {'kind': 'text', 'text': '一'},
+      ],
+    });
+    SessionSnapshot next([Json changes = const {}]) => previous.refresh({
+      ...previous.value,
+      'generation': previous.generation + 1,
+      'live': {'epoch': 'turn-a', 'after': '2'},
+      'drafts': [
+        {'kind': 'text', 'text': '一二'},
+      ],
+      ...changes,
+    });
+    expect(next().onlyDraftsChanged(previous), isTrue);
+    for (final changes in <Json>[
+      {'mode': 'read'},
+      {'running': false},
+      {
+        'permissions': {'current': 'ask'},
+      },
+      {
+        'summary': {'count': 1},
+      },
+      {'activeAttemptId': 'another-attempt'},
+      {
+        'live': {'epoch': 'turn-b', 'after': '2'},
+      },
+      {
+        'live': {'epoch': 'turn-a', 'after': '2', 'extra': true},
+      },
+      {
+        'liveTools': [
+          {'callId': 'test', 'status': 'running'},
+        ],
+      },
+      {
+        'rows': [
+          {'cursor': '1', 'text': '修订'},
+        ],
+      },
+      {'futureField': true},
+    ]) {
+      expect(
+        next(changes).onlyDraftsChanged(previous),
+        isFalse,
+        reason: changes.keys.first,
+      );
+    }
+  });
+
   testWidgets('missing remote window recovers with one read and no write', (
     t,
   ) async {

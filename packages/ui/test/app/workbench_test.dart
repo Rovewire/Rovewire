@@ -63,6 +63,79 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('draft ticks leave the header and the focused input mounted', (
+    t,
+  ) async {
+    await run(t);
+    await open(t);
+    await t.enterText(input(), '没发完的草稿');
+    await t.pumpAndSettle();
+    final edit = t.widget<EditableText>(input());
+    final s = runtime.sessions;
+    Future<void> tick(int n, {Json changes = const {}}) async {
+      hub.snapshots['binding-a'] = {
+        ...s.current!.value,
+        'generation': s.current!.generation + 1,
+        'running': true,
+        'live': {'epoch': 'epoch', 'after': '$n'},
+        'drafts': [
+          {'kind': 'text', 'block_id': 'a', 'text': '实时正文$n'},
+        ],
+        ...changes,
+      };
+      await s.sync();
+      await t.pump(const Duration(milliseconds: 16));
+    }
+
+    await tick(1);
+    final header = t.widget<SessionHeader>(find.byType(SessionHeader));
+    final composer = t.widget<ConversationComposer>(
+      find.byType(ConversationComposer),
+    );
+    final prior = t.widget<ConversationTimeline>(
+      find.byType(ConversationTimeline),
+    );
+    for (var i = 2; i <= 32; i++) {
+      await tick(i);
+      expect(t.widget<SessionHeader>(find.byType(SessionHeader)), same(header));
+      expect(
+        t.widget<ConversationComposer>(find.byType(ConversationComposer)),
+        same(composer),
+      );
+      expect(
+        t
+            .widget<ConversationTimeline>(find.byType(ConversationTimeline))
+            .data
+            .live
+            .whereType<TimelineMessage>()
+            .last
+            .text,
+        '实时正文$i',
+      );
+    }
+    expect(
+      t
+          .widget<ConversationTimeline>(find.byType(ConversationTimeline))
+          .data
+          .history,
+      same(prior.data.history),
+    );
+    expect(edit.controller.text, '没发完的草稿');
+    expect(edit.focusNode.hasFocus, isTrue);
+    await tick(33, changes: {'title': '变更后的标题'});
+    expect(t.widget<SessionHeader>(find.byType(SessionHeader)).title, '变更后的标题');
+    await tick(34, changes: {'running': false, 'drafts': []});
+    expect(
+      t
+          .widget<ConversationTimeline>(find.byType(ConversationTimeline))
+          .data
+          .live
+          .whereType<TimelineMessage>(),
+      isEmpty,
+    );
+    await end(t);
+  });
+
   testWidgets('a switch commits the new title and body in a single frame', (
     t,
   ) async {

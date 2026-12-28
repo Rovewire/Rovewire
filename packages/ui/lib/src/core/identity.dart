@@ -178,6 +178,31 @@ class SessionSnapshot {
   final Object _content;
   bool sameContent(SessionSnapshot? other) =>
       identical(_content, other?._content);
+  // Drafts and their cursor are local to the transcript. Unknown fields,
+  // tools, grants and attempt changes must also update the surrounding UI.
+  bool onlyDraftsChanged(SessionSnapshot old) {
+    if (!running ||
+        !old.running ||
+        !identical(value['rows'], old.value['rows']) ||
+        value.length != old.value.length)
+      return false;
+    for (final key in value.keys) {
+      if (!old.value.containsKey(key)) return false;
+      if (key == 'generation' || key == 'drafts') continue;
+      if (key == 'live') {
+        final a = value[key], b = old.value[key];
+        if (a is Json &&
+            b is Json &&
+            a['epoch'] == b['epoch'] &&
+            a.keys.every((k) => k == 'epoch' || k == 'after') &&
+            b.keys.every((k) => k == 'epoch' || k == 'after'))
+          continue;
+      }
+      if (!_sameJson(value[key], old.value[key])) return false;
+    }
+    return true;
+  }
+
   String get key => target.key;
   int get generation => integer(value['generation']);
   String get title => string(value['title'], '新会话');
@@ -237,6 +262,11 @@ class SessionSnapshot {
           data['next'] == value['next'] &&
           _sameJson(value['rows'], data['rows'])) {
         final latest = {...data, 'rows': value['rows']};
+        // The stream cursor usually moves on every cut. Avoid a second
+        // full comparison before checking which surfaces need repainting.
+        if (!_sameJson(value['live'], latest['live'])) {
+          return SessionSnapshot(latest);
+        }
         final number = latest['generation'];
         if (number is int && number != generation) {
           if (_sameJson(value, {...latest, 'generation': generation})) {
