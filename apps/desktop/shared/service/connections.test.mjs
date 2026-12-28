@@ -22,6 +22,8 @@ const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
 const {SessionHub}=await import('./session-hub.mjs');
 const {settings}=await import('./workspaces.mjs');
 const builtinVersion=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
+const [major,minor,patch]=builtinVersion.split('.').map(Number);
+const newerVersion=[major,minor,patch+1,26,1225,1].join('.');
 test.after(()=>rmSync(root,{recursive:true,force:true}));
 
 test('single selection, scoped hot grants, failed B, busy cancellation and crash recovery',async()=>{
@@ -29,8 +31,8 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
     entry_path:process.execPath,kind:'native',presence:'present'}));
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
-    pi:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
-    dsh:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
+    pi:{version:newerVersion,size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
+    dsh:{version:newerVersion,size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   const trust=manager=>{
     manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -46,7 +48,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
       if (method==='adapter.verify'&&!downloaded) throw Object.assign(Error(),{code:'not_installed'});
       if (method==='adapter.install') {
         if (!params.offline) {
-          assert.equal(params.asset.version,'0.0.2.26.1225.1');
+          assert.equal(params.asset.version,newerVersion);
           assert.equal(params.asset.sha256,(params.agent_id==='pi'?'c':'b').repeat(64));
         }
         progress({received:4,total:8});
@@ -106,7 +108,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   assert.equal(slots.dsh.chat_ready,true);
   downloaded=false;
   await act('connect','c');
-  assert.equal(manager.connections.pi.adapter_version,'0.0.2.26.1225.1');
+  assert.equal(manager.connections.pi.adapter_version,newerVersion);
   const receipt=manager.read('update-pi',null);
   assert.equal(receipt.current.payload,payload);
   assert.equal(receipt.previous,null);
@@ -136,7 +138,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   trust(manager);
   await act('check-updates');
   await act('update','dsh');
-  assert.equal(manager.updates.current('dsh'),'0.0.2.26.1225.1');
+  assert.equal(manager.updates.current('dsh'),newerVersion);
   assert.equal(slots.dsh,before);
   assert.equal(manager.connections.dsh.adapter_version,builtinVersion);
   assert.deepEqual(manager.directories,grants);
@@ -146,7 +148,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   manager=new ManagedConnections(options);
   manager.updates=new AdapterUpdates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
   await manager.recover();
-  assert.equal(manager.connections.dsh.adapter_version,'0.0.2.26.1225.1');
+  assert.equal(manager.connections.dsh.adapter_version,newerVersion);
   assert.deepEqual(manager.directories,grants);
   assert.equal(slots.dsh.installation_id,'a');
   assert.equal(slots.dsh.chat_ready,true);
@@ -2015,7 +2017,7 @@ test('the first offline install verifies a signed sibling index before selection
   const f=managedFixture(t,['kimi-code']);
   const {manager}=f;
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
-  const asset={version:'0.0.2.26.1225.1',notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
+  const asset={version:newerVersion,notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{'kimi-code':asset}});
   const signature=sign(null,Buffer.from(payload),privateKey).toString('base64');
   const envelope={payload,signature};
@@ -2032,6 +2034,10 @@ test('the first offline install verifies a signed sibling index before selection
     }
   };
   await manager.scan();
+  await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
+  const stale=JSON.stringify({format:'rovewire-windows-x64-r3-v1',
+    adapters:{'kimi-code':{...asset,version:'0.0.0.26.1225.1'}}});
+  index={payload:stale,signature:sign(null,Buffer.from(stale),privateKey).toString('base64')};
   await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
   assert.equal(installs,0);
   assert.equal(f.launches.length,0);
