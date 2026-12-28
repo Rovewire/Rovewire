@@ -529,6 +529,43 @@ void main() {
     },
   );
 
+  testWidgets(
+    'reasoning-only menus preserve a new native ID and refresh the directory on reopen',
+    (tester) async {
+      const level = 'custom-Deep-v2';
+      Json state(String value) => session(
+        operations: {
+          'model.select': {'enabled': false},
+        },
+        patch: {'thinkingLevel': value},
+      );
+      final h = Harness(tester, snapshot: state('medium'));
+      var levels = ['medium', level];
+      h.handler = (op, body) async => body['action'] == 'catalog'
+          ? {
+              'result': {
+                'model': atlas,
+                'current': h.raw['thinkingLevel'],
+                'efforts': levels,
+              },
+            }
+          : {...accepted, 'snapshot': state(level)};
+      await h.render();
+      await h.tap(model);
+      await h.click(level);
+      expect(h.writes.single.op, 'reasoning');
+      expect(h.writes.single.body['effort'], level);
+      expect(h.writes.single.body['scope'], 'session');
+      h.raw = state(level);
+      levels = [level, 'custom-Light-v3'];
+      await h.render();
+      await h.tap(find.byTooltip('模型 · Atlas 3 · 思考 $level'));
+      expect(find.text('中'), findsNothing);
+      expect(find.text('custom-Light-v3'), findsOneWidget);
+      expect(h.writes, hasLength(1));
+    },
+  );
+
   testWidgets('reasoning-only grants cannot select another model', (
     tester,
   ) async {

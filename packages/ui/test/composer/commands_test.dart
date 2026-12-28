@@ -10,6 +10,69 @@ import 'harness.dart';
 
 void main() {
   testWidgets(
+    'a cold command directory differs from an empty one and recovers on reopen',
+    (t) async {
+      final h = Harness(t);
+      var ready = false;
+      h.handler = (op, body) async {
+        if (op != 'candidates') return accepted;
+        if (!ready) throw const FormatException('directory unavailable');
+        return {'supported': true, 'candidates': []};
+      };
+      await h.render();
+      await h.type('/');
+      expect(find.text('命令目录暂时不可用，请重新输入 /。'), findsOneWidget);
+      expect(find.text('当前 Agent 暂无可用命令。'), findsNothing);
+      await h.type('/review local');
+      await h.tap(h.send);
+      expect(h.controller.text, '/review local');
+      expect(h.writes, isEmpty);
+
+      ready = true;
+      await h.type('');
+      await h.type('/');
+      expect(find.text('当前 Agent 暂无可用命令。'), findsOneWidget);
+      expect(find.text('命令目录暂时不可用，请重新输入 /。'), findsNothing);
+      expect(h.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'an unknown slash keeps its arguments without dispatching a similar command or chat',
+    (t) async {
+      final h = Harness(t);
+      h.handler = (op, body) async => op == 'candidates'
+          ? {
+              'supported': true,
+              'candidates': [
+                {'id': '/review'},
+                {'id': 'review-all'},
+              ],
+            }
+          : accepted;
+      await h.render();
+      const draft = '/reviews 仅审查变更';
+      await h.type(draft);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(h.controller.text, draft);
+      expect(h.writes, isEmpty);
+      await h.tap(h.send);
+      expect(h.controller.text, draft);
+      expect(h.writes, isEmpty);
+      expect(find.text('当前 Agent 未提供此命令，草稿已保留。'), findsOneWidget);
+
+      await h.type('/review 仅审查变更');
+      await h.tap(h.send);
+      expect(h.writes.single.op, 'command');
+      expect(h.writes.single.body, {
+        'commandId': '/review',
+        'arguments': '仅审查变更',
+      });
+    },
+  );
+
+  testWidgets(
     'native commands read every page once, filter locally and wrap to a distant row',
     (t) async {
       final h = Harness(t)
