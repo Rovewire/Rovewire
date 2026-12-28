@@ -7,6 +7,7 @@ import 'package:rovewire_ui/src/core/drafts.dart';
 import 'package:rovewire_ui/src/core/identity.dart';
 import 'package:rovewire_ui/src/core/json.dart';
 import 'package:rovewire_ui/src/core/pending.dart';
+import 'package:rovewire_ui/src/core/refresh.dart';
 import 'package:rovewire_ui/src/core/session.dart';
 import 'package:rovewire_ui/src/core/storage.dart';
 import '../support/hub.dart';
@@ -841,6 +842,46 @@ void main() {
       expect(hub.count('submit'), 2);
     },
   );
+  testWidgets(
+    'start between paints, combine same-frame hints and discard stale work',
+    (t) async {
+      final held = Completer<void>();
+      var calls = 0;
+      final queue = SnapshotRefresh(() async {
+        if (++calls == 3) await held.future;
+      });
+      queue.request();
+      expect(calls, 1);
+      await t.idle();
+      for (var n = 0; n < 300; n++) {
+        queue.request();
+      }
+      expect(calls, 1);
+      await t.pump(const Duration(milliseconds: 8));
+      expect(calls, 2);
+      t.binding.scheduleFrame();
+      await t.pump(const Duration(milliseconds: 8));
+      queue.request();
+      expect(calls, 3);
+      queue.request();
+      await t.pump(const Duration(milliseconds: 8));
+      expect(calls, 3);
+      queue.reset();
+      queue.request();
+      expect(calls, 4);
+      held.complete();
+      await t.idle();
+      queue.request();
+      queue.visibility(false);
+      await t.pump(const Duration(milliseconds: 8));
+      expect(calls, 4);
+      queue.visibility(true);
+      expect(calls, 5);
+      await t.idle();
+      queue.reset();
+    },
+  );
+
   testWidgets(
     'a busy stream has one in-flight read plus one trailing read; a hidden view does no painting',
     (t) async {

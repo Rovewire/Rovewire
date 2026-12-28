@@ -7,17 +7,21 @@ class SnapshotRefresh {
   SnapshotRefresh(this.fetch);
   final Future<void> Function() fetch;
   int? _frame;
+  Duration? _lastStarted;
   int _generation = 0;
   bool _running = false, _dirty = false, _visible = true;
   void request({bool immediate = false}) {
     _dirty = true;
     if (!_visible || _running || _frame != null) return;
     final generation = _generation;
-    if (immediate) {
+    // Dispatch the first hint between paints immediately. An extra frame
+    // before starting the transport also delays painting the response.
+    final scheduler = SchedulerBinding.instance;
+    if (immediate || _lastStarted != scheduler.currentSystemFrameTimeStamp) {
       unawaited(_read(generation));
       return;
     }
-    _frame = SchedulerBinding.instance.scheduleFrameCallback((_) {
+    _frame = scheduler.scheduleFrameCallback((_) {
       _frame = null;
       unawaited(_read(generation));
     });
@@ -26,6 +30,7 @@ class SnapshotRefresh {
   Future<void> _read(int generation) async {
     if (generation != _generation || !_visible) return;
     _dirty = false;
+    _lastStarted = SchedulerBinding.instance.currentSystemFrameTimeStamp;
     _running = true;
     try {
       await fetch();
@@ -47,6 +52,7 @@ class SnapshotRefresh {
     _generation++;
     if (_frame != null)
       SchedulerBinding.instance.cancelFrameCallbackWithId(_frame!);
+    _lastStarted = null;
     _dirty = _running = false;
     _frame = null;
   }
