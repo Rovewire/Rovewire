@@ -66,6 +66,13 @@ test('a built release includes the self-hosted renderer and local fonts',
     const get = await server(t,process.env.ROVEWIRE_TEST_WEB_ROOT);
     assert.match(await (await get('/')).text(),/src="flutter_bootstrap.js"/);
     assert.match(await (await get('/flutter_bootstrap.js')).text(),/canvasKitBaseUrl:\s*["']canvaskit\//);
+    const manifest = await (await get('/assets/FontManifest.json')).json();
+    const emoji = manifest.find(font => font.family === 'Noto Color Emoji');
+    assert.ok(emoji?.fonts.some(font => font.asset === 'fonts/Noto-COLRv1.ttf'));
+    for (const font of manifest.flatMap(entry => entry.fonts)) {
+      assert.ok(webFiles.includes('assets/'+font.asset),font.asset);
+    }
+    assert.match(await (await get('/assets/fonts/NotoEmoji_LICENSE.txt')).text(),/SIL Open Font License/);
     for (const name of webFiles) {
       const res = await get('/'+name);
       assert.equal(res.status,200,name);

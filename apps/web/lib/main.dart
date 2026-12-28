@@ -13,6 +13,9 @@ void main() {
     yield LicenseEntryWithLineBreaks([
       'Roboto',
     ], await rootBundle.loadString('fonts/Roboto_LICENSE.txt'));
+    yield LicenseEntryWithLineBreaks([
+      'Noto Color Emoji',
+    ], await rootBundle.loadString('fonts/NotoEmoji_LICENSE.txt'));
   });
   runApp(
     RovewireApp(

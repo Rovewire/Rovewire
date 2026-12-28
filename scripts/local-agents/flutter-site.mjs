@@ -14,6 +14,7 @@ export const webFiles = Object.freeze([
   'assets/AssetManifest.bin.json', 'assets/AssetManifest.bin', 'assets/FontManifest.json',
   'assets/NOTICES', 'assets/shaders/ink_sparkle.frag', 'assets/shaders/stretch_effect.frag',
   'assets/fonts/MaterialIcons-Regular.otf', 'assets/fonts/Roboto-Regular.ttf',
+  'assets/fonts/Noto-COLRv1.ttf', 'assets/fonts/NotoEmoji_LICENSE.txt',
   'assets/fonts/Roboto_LICENSE.txt', ui+'fonts/NotoSansSC.ttf', ui+'fonts/OFL.txt',
   ui+'licenses/lobe-icons.txt', lucide+'lucide.ttf',
   ...[100,200,300,400,500,600].map(w => lucide+'build_font/LucideVariable-w'+w+'.ttf'),

@@ -221,6 +221,7 @@ class RwTokens {
     'Noto Sans SC',
     'packages/rovewire_ui/RovewireSans',
     'RovewireSans',
+    'Noto Color Emoji',
     'sans-serif',
   ];
   double get menuRow => 32 + density + math.max(0, bodySize - 15);
