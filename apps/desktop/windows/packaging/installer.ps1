@@ -29,7 +29,7 @@ if (($DevelopmentOverride -or $TestUpgradeChain) -and !$TestRoot) { throw 'Test 
 if ((& $compiler --version) -cne '7.1.1' -or $LASTEXITCODE) { throw 'Use the pinned Inno Setup 7.1.1 compiler' }
 $defines = @("--define=BrandDir=$root\assets\brand\kit\02-Icon-sizes")
 $product = 'Rovewire'
-$name = "Rovewire-$ReleaseVersion-windows-amd64-setup"
+$installerBase = "Rovewire-$ReleaseVersion-windows-amd64-setup"
 if ($TestRoot) {
     $TestRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestRoot)
     if ($TestRoot -notmatch '^[A-Za-z]:\\' -or $TestRoot -match '[{}";]' -or (Test-Path -LiteralPath $TestRoot) -or
@@ -38,7 +38,7 @@ if ($TestRoot) {
     }
     $id = $Matches[1]
     $defines += @("--define=TestRoot=$TestRoot", "--define=TestId=$id")
-    $name = 'Rovewire-Test-Setup'
+    $installerBase = 'Rovewire-Test-Setup'
     $product = "Rovewire Installer Test $id"
 }
 
@@ -69,12 +69,12 @@ try {
         $builds['Rovewire-Test-Previous-1'] = '0.0.0.25.1230.2'
         $builds['Rovewire-Test-Previous-2'] = '0.0.0.25.1230.10'
     }
-    $builds[$name] = $ReleaseVersion
+    $builds[$installerBase] = $ReleaseVersion
     foreach ($item in $builds.GetEnumerator()) {
         $base = $item.Key
         $version = $item.Value
         $source = $payload
-        if ($TestUpgradeChain -and $base -ne $name) {
+        if ($TestUpgradeChain -and $base -ne $installerBase) {
             $source = Join-Path $stage $base
             [IO.Compression.ZipFile]::ExtractToDirectory($PortableZip, $source)
             Set-TestRevision $source $base
