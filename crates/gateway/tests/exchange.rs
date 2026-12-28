@@ -99,6 +99,16 @@ async fn r3_on_paired_link_scopes_bindings_and_never_replays_admission() {
                                 json!({"found":false})
                             }
                         }
+                        "history.page" => {
+                            assert_eq!(x["route"]["native_window"], 4);
+                            let pos = if x["body"]["before"] == "2005480" {
+                                "2005479"
+                            } else {
+                                "2005480"
+                            };
+                            json!({"checkpoint":{"window_revision":4,"head":"2005480","extent":"3000000","first":pos,"source":"f".repeat(64)},
+                            "records":[{"key":pos,"kind":"message.committed","entity_id":"m","payload":{"message_id":"m","role":"assistant","blocks":[]}}],"has_more":true})
+                        }
                         "sync.snapshot" | "sync.pull" => {
                             json!({"checkpoint":"first","records":[{"key":"k","kind":"message.committed","entity_id":"m","payload":{"message_id":"m","role":"assistant","blocks":[]}}],"has_more":false})
                         }
@@ -246,6 +256,24 @@ async fn r3_on_paired_link_scopes_bindings_and_never_replays_admission() {
     .unwrap()
     .unwrap();
     let r = &read["result"];
+    let target = json!({"binding_id":r["binding_id"],"session_id":r["session_id"]});
+    let page = request(101, "history.page", target.clone(), json!({"limit":1}))
+        .await
+        .unwrap()
+        .unwrap();
+    let first = &page["result"];
+    assert_eq!(first["next"], "2005480");
+    assert!(first.get("checkpoint").is_none());
+    let before = request(
+        102,
+        "history.page",
+        target,
+        json!({"limit":1,"view_id":first["view_id"],"through":first["cut"],"before":first["next"]}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(before["result"]["records"][0]["cursor"], "2005479");
     assert_eq!(
         request(
             7,

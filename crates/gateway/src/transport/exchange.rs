@@ -1236,8 +1236,9 @@ impl Route<'_> {
         }
         let _guard = Pull(self.rt, b.view.clone());
         if x.op != "sync.ack"
-            && x.body.get("page").is_none()
-            && x.body.get("through").is_none()
+            && x.body["page"]
+                .as_str()
+                .is_none_or(|p| p.split('.').next() == Some(b.view.as_str()))
             && x.body.get("view_id").is_none_or(|v| v == &b.view)
         {
             // Keep the checkpoint durable across short foreground reads. Never
@@ -1247,10 +1248,27 @@ impl Route<'_> {
                 .rt
                 .db(move |j| Ok((j.checkpoint(&item)?, j.tail(&item)?)))
                 .await?;
+            let fixed = x.body.get("page").is_some() || x.body.get("through").is_some();
+            if fixed && prior["window_revision"] != 4 {
+                let (body, op) = (x.body.clone(), x.op.clone());
+                return self
+                    .rt
+                    .db(move |j| j.page(&b, &op, &body))
+                    .await
+                    .map(|p| x.reply(Ok(p)));
+            }
             let start = tail;
             let started = Instant::now();
             let mut stalled = 0;
             loop {
+                // Negotiate only on an empty view. An existing journal may be
+                // the only surviving copy of records and keeps its old cursor.
+                let window = (prior.is_null() && tail == 0) || prior["window_revision"] == 4;
+                if window {
+                    local["route"]["native_window"] = json!(4);
+                } else if let Some(route) = local["route"].as_object_mut() {
+                    route.remove("native_window");
+                }
                 local["route"]["checkpoint"] = prior.clone();
                 local["route"]["import"] = json!(true);
                 self.current(&b.host, conn)?;
@@ -1283,20 +1301,28 @@ impl Route<'_> {
                 }
                 let more = r["has_more"].as_bool().ok_or("adaptation_incomplete")?;
                 let next = r["checkpoint"].take();
-                if more && next == prior {
-                    return Err("stale_cursor");
-                }
                 let Value::Array(mut records) = r["records"].take() else {
                     return Err("adaptation_incomplete");
                 };
                 if records.len() > 256 || next.is_null() {
                     return Err("adaptation_incomplete");
                 }
-                if !more && records.is_empty() && next == prior {
-                    break;
-                }
                 if !show_tools {
                     records.iter_mut().for_each(restrict_tool_details);
+                }
+                if window && next["window_revision"] == 4 {
+                    let (body, op) = (x.body.clone(), x.op.clone());
+                    return self
+                        .rt
+                        .db(move |j| j.native_page(&b, &op, &body, &prior, &next, &records))
+                        .await
+                        .map(|page| x.reply(Ok(page)));
+                }
+                if prior["window_revision"] == 4 || (more && next == prior) {
+                    return Err("stale_cursor");
+                }
+                if !more && records.is_empty() && next == prior {
+                    break;
                 }
                 let item = b.clone();
                 let (cursor, pos) = self

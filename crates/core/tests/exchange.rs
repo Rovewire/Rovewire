@@ -19,6 +19,179 @@ fn row(n: usize) -> Value {
     json!({"key":n.to_string(),"kind":"message.committed","entity_id":format!("m{n}"),"payload":{"message_id":format!("m{n}"),"role":"assistant","blocks":[{"kind":"text","block_id":"p","order":"0","revision":"1","availability":"available","truncated":false,"text":"hello"}]}})
 }
 
+fn edge(head: usize, first: usize) -> Value {
+    json!({"window_revision":4,"head":head.to_string(),"extent":head.to_string(),"first":first.to_string(),"source":sha256_hex(head.to_string().as_bytes()),"private":"discard"})
+}
+
+#[test]
+fn native_tail_keeps_only_a_checkpoint_and_survives_restart() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+    let b = binding();
+    let j = Journal::open(&path).unwrap();
+    let n = 2_005_480;
+    let rows = [row(n - 1), row(n)];
+    let result = j
+        .native_page(
+            &b,
+            "history.page",
+            &json!({}),
+            &Value::Null,
+            &edge(n, n - 1),
+            &rows,
+        )
+        .unwrap();
+    assert_eq!(result["head"], "2005480");
+    assert_eq!(result["next"], "2005479");
+    assert_eq!(result["records"][1]["cursor"], "2005480");
+    assert!(result.get("checkpoint").is_none());
+    drop(j);
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = sql
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(sql);
+    let mut j = Journal::open(&path).unwrap();
+    let prior = j.checkpoint(&b).unwrap();
+    assert!(prior.get("private").is_none());
+    assert_eq!(j.tail(&b), Ok(n as i64));
+    let again = j
+        .native_page(
+            &b,
+            "history.page",
+            &json!({"through":result["cut"]}),
+            &prior,
+            &edge(n + 1, n - 1),
+            &rows,
+        )
+        .unwrap();
+    assert_eq!(again["records"], result["records"]);
+    assert_eq!(again["head"], "2005481");
+    assert_eq!(again["cut"], "2005480");
+    assert_eq!(
+        j.native_page(
+            &b,
+            "history.page",
+            &json!({}),
+            &prior,
+            &edge(n, n - 1),
+            &rows
+        ),
+        Err("stale_cursor")
+    );
+    let current = j.checkpoint(&b).unwrap();
+    assert_eq!(
+        j.ingest(&b, &current, &json!("old"), &rows),
+        Err("stale_cursor")
+    );
+    assert_eq!(
+        j.page(&b, "sync.ack", &json!({"cursor":"1"})),
+        Err("stale_cursor")
+    );
+    drop(j);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn native_boundaries_budget_and_contiguous_delivery_are_enforced() {
+    let j = Journal::open(Path::new(":memory:")).unwrap();
+    let b = binding();
+    let read = |body: Value, next: Value, rows: &[Value]| {
+        j.native_page(&b, "history.page", &body, &Value::Null, &next, rows)
+    };
+    assert_eq!(
+        read(json!({}), edge(4, 2), &[row(3), row(4)]),
+        Err("adaptation_incomplete")
+    );
+    assert_eq!(
+        read(json!({}), edge(4, 5), &[]),
+        Err("adaptation_incomplete")
+    );
+    assert_eq!(
+        read(json!({}), edge(4, 3), &[row(3), row(3)]),
+        Err("integrity_failure")
+    );
+    assert_eq!(
+        read(json!({"max_bytes":5}), edge(4, 4), &[row(4)]),
+        Err("payload_too_large")
+    );
+    assert_eq!(
+        read(json!({"view_id":"alien"}), edge(4, 4), &[row(4)]),
+        Err("stale_cursor")
+    );
+    assert!(j.checkpoint(&b).unwrap().is_null());
+    let snap = j
+        .native_page(
+            &b,
+            "sync.snapshot",
+            &json!({}),
+            &Value::Null,
+            &edge(4, 1),
+            &[row(1), row(2)],
+        )
+        .unwrap();
+    let prior = j.checkpoint(&b).unwrap();
+    let size = snap["records"][0].to_string().len() + 2;
+    let older = j
+        .native_page(
+            &b,
+            "history.page",
+            &json!({"before":"3","max_bytes":size}),
+            &prior,
+            &edge(4, 1),
+            &[row(1), row(2)],
+        )
+        .unwrap();
+    assert_eq!(older["records"], json!([snap["records"][1]]));
+    assert_eq!(older["next"], "2");
+    let next = j
+        .native_page(
+            &b,
+            "sync.snapshot",
+            &json!({"page":snap["next"]}),
+            &prior,
+            &edge(5, 3),
+            &[row(3), row(4)],
+        )
+        .unwrap();
+    assert_eq!(next["snapshot_cursor"], "4");
+    assert_eq!(next["has_more"], false);
+    let now = j.checkpoint(&b).unwrap();
+    let tail = j
+        .native_page(
+            &b,
+            "sync.pull",
+            &json!({"after":"4"}),
+            &now,
+            &edge(5, 5),
+            &[row(5)],
+        )
+        .unwrap();
+    assert_eq!(tail["latest_cursor"], "5");
+    assert_eq!(
+        j.page(&b, "sync.ack", &json!({"cursor":"5"})).unwrap()["acknowledged"],
+        "5"
+    );
+    assert_eq!(
+        j.native_page(
+            &b,
+            "sync.pull",
+            &json!({"after":"5"}),
+            &now,
+            &edge(5, 6),
+            &[]
+        )
+        .unwrap()["events"],
+        json!([])
+    );
+    let mut changed = edge(5, 5);
+    changed["source"] = json!("f".repeat(64));
+    assert_eq!(
+        j.native_page(&b, "history.page", &json!({}), &now, &changed, &[row(5)]),
+        Err("stale_cursor")
+    );
+}
+
 #[test]
 fn a_failed_reply_preserves_only_the_intent_after_reopen() {
     let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));

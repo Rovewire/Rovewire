@@ -27,6 +27,40 @@ fn parse(s: impl AsRef<str>) -> Result<Value> {
     serde_json::from_str(s.as_ref()).map_err(|_| "integrity_failure")
 }
 
+fn durable_event(b: &Binding, v: &Value, pos: i64, id: String, observed: i64) -> Result<Value> {
+    let kind = v["kind"].as_str().ok_or("adaptation_incomplete")?;
+    if !v["payload"].is_object() || !v["entity_id"].is_string() {
+        return Err("adaptation_incomplete");
+    }
+    let mut event = json!({"view_id":b.view,"session_id":b.session,"event_id":id,"cursor":pos.to_string(),"version":1,
+        "occurred_at":decimal(&v["occurred_at"]).unwrap_or(observed).to_string(),"kind":kind,"entity_id":v["entity_id"],
+        "entity_revision":decimal(&v["entity_revision"]).unwrap_or(1).to_string(),"payload":v["payload"]});
+    if kind == "projection.changed" {
+        // A filtered native sequence would disclose hidden events.
+        event["payload"]["revision"] = json!(pos.to_string());
+        event["entity_revision"] = json!(pos.to_string());
+    }
+    event["time_source"] = json!("host");
+    if v.get("occurred_at").is_none() {
+        event["time_source"] = json!("executor");
+    }
+    for k in [
+        "task_id",
+        "attempt_id",
+        "step_id",
+        "causes",
+        "extensions",
+        "required",
+    ] {
+        if let Some(field) = v.get(k) {
+            event[k] = field.clone();
+        }
+    }
+    rovewire_protocol::exchange::durable(&event)?;
+
+    Ok(event)
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Binding {
     pub session: String,
@@ -42,6 +76,14 @@ pub struct Binding {
     pub policy: String,
     pub profile_epoch: String,
 }
+struct Window<'a> {
+    head: i64,
+    first: i64,
+    observed: i64,
+    records: &'a [Value],
+    token: Option<Value>,
+}
+
 impl Binding {
     pub fn new(
         host: &str,
@@ -362,6 +404,10 @@ impl Journal {
             .map(|v| v.unwrap_or(Value::Null))
     }
     pub fn tail(&self, b: &Binding) -> Result<i64> {
+        let token = self.checkpoint(b)?;
+        if token["window_revision"] == 4 {
+            return decimal(&token["head"]).ok_or("integrity_failure");
+        }
         self.0
             .query_row(
                 "SELECT coalesce(max(pos),0) FROM events WHERE view=?",
@@ -378,7 +424,10 @@ impl Journal {
         records: &[Value],
     ) -> Result<i64> {
         self.current(b)?;
-        if self.checkpoint(b)? != *previous {
+        if previous["window_revision"] == 4
+            || next["window_revision"] == 4
+            || self.checkpoint(b)? != *previous
+        {
             return Err("stale_cursor");
         }
         let mut pos = self.tail(b)?;
@@ -403,36 +452,8 @@ impl Journal {
                     }
                     continue;
                 }
-                let kind = v["kind"].as_str().ok_or("adaptation_incomplete")?;
-                if !v["payload"].is_object() || !v["entity_id"].is_string() {
-                    return Err("adaptation_incomplete");
-                }
+                let event = durable_event(b, v, pos + 1, uid(), now())?;
                 pos += 1;
-                let mut event = json!({"view_id":b.view,"session_id":b.session,"event_id":uid(),"cursor":pos.to_string(),"version":1,
-        "occurred_at":decimal(&v["occurred_at"]).unwrap_or_else(now).to_string(),"kind":kind,"entity_id":v["entity_id"],
-        "entity_revision":decimal(&v["entity_revision"]).unwrap_or(1).to_string(),"payload":v["payload"]});
-                if kind == "projection.changed" {
-                    // A filtered native sequence would disclose hidden events.
-                    event["payload"]["revision"] = json!(pos.to_string());
-                    event["entity_revision"] = json!(pos.to_string());
-                }
-                event["time_source"] = json!("host");
-                if v.get("occurred_at").is_none() {
-                    event["time_source"] = json!("executor");
-                }
-                for k in [
-                    "task_id",
-                    "attempt_id",
-                    "step_id",
-                    "causes",
-                    "extensions",
-                    "required",
-                ] {
-                    if let Some(field) = v.get(k) {
-                        event[k] = field.clone();
-                    }
-                }
-                rovewire_protocol::exchange::durable(&event)?;
                 insert
                     .execute(params![b.view, pos, ingress, digest, event.to_string()])
                     .map_err(db)?;
@@ -458,9 +479,77 @@ impl Journal {
         }
         Ok(())
     }
+    /// Read a contiguous slice from a replayable host. Only the source
+    /// checkpoint and delivery watermarks belong in the gateway database.
+    pub fn native_page(
+        &self,
+        b: &Binding,
+        op: &str,
+        body: &Value,
+        previous: &Value,
+        next: &Value,
+        records: &[Value],
+    ) -> Result<Value> {
+        if self.checkpoint(b)? != *previous
+            || (!previous.is_null() && previous["window_revision"] != 4)
+        {
+            return Err("stale_cursor");
+        }
+        if !matches!(op, "history.page" | "sync.pull" | "sync.snapshot")
+            || next["window_revision"] != 4
+            || !next["source"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err("adaptation_incomplete");
+        }
+        let number = |key: &str| {
+            decimal(&next[key])
+                .filter(|n| *n <= 9_007_199_254_740_991)
+                .ok_or("adaptation_incomplete")
+        };
+        let (head, extent, first) = (number("head")?, number("extent")?, number("first")?);
+        if !previous.is_null() {
+            let prior = decimal(&previous["extent"]).ok_or("integrity_failure")?;
+            let tail = decimal(&previous["head"]).ok_or("integrity_failure")?;
+            if extent < prior
+                || head < tail
+                || (extent == prior && (head != tail || next["source"] != previous["source"]))
+            {
+                return Err("stale_cursor");
+            }
+        }
+        // Keep the fallback time stable across repeated reads when a host
+        // does not expose native timestamps. Never persist arbitrary fields.
+        let observed = decimal(&previous["observed_at"]).unwrap_or_else(now);
+        let token = json!({"window_revision":4,"head":head.to_string(),"extent":extent.to_string(),
+            "source":next["source"],"observed_at":observed.to_string()});
+        let window = Window {
+            head,
+            first,
+            observed,
+            records,
+            token: (&token != previous).then_some(token),
+        };
+        self.read_page(b, op, body, Some(window))
+    }
+
     pub fn page(&self, b: &Binding, op: &str, body: &Value) -> Result<Value> {
+        self.read_page(b, op, body, None)
+    }
+
+    fn read_page(
+        &self,
+        b: &Binding,
+        op: &str,
+        body: &Value,
+        window: Option<Window<'_>>,
+    ) -> Result<Value> {
         self.current(b)?;
-        let tail = self.tail(b)?;
+        let tail = match &window {
+            Some(w) => w.head,
+            None => self.tail(b)?,
+        };
         let view = &b.view;
         let requested = body["view_id"]
             .as_str()
@@ -519,28 +608,68 @@ impl Journal {
             return Err("stale_cursor");
         }
         let ceiling = decimal(&body["before"]).unwrap_or(cut + 1);
-        if ceiling > cut + 1 || ceiling == 0 {
+        if ceiling > cut + 1 || ceiling <= after || limit < 1 {
             return Err("stale_cursor");
         }
-        let mut stmt=self.0.prepare(if reverse{"SELECT pos,data FROM events WHERE view=? AND pos>? AND pos<? ORDER BY pos DESC LIMIT ?"}else{"SELECT pos,data FROM events WHERE view=? AND pos>? AND pos<? ORDER BY pos LIMIT ?"}).map_err(db)?;
-        let mut rows = stmt
-            .query(params![view, after, ceiling, limit])
-            .map_err(db)?;
         let mut items = Vec::new();
         let mut used = 2;
         let mut last = if reverse { ceiling } else { after };
-        while let Some(row) = rows.next().map_err(db)? {
-            // Borrow the text until the next SQLite step, including rows outside the budget.
-            let encoded = row.get_ref(1).map_err(db)?.as_str().map_err(db)?;
-            used += encoded.len() + usize::from(!items.is_empty());
-            if used > bytes {
-                if items.is_empty() {
-                    return Err("payload_too_large");
-                }
-                break;
+        let mut fits = |len: usize, empty: bool| -> Result<bool> {
+            used += len + usize::from(!empty);
+            if used > bytes && empty {
+                return Err("payload_too_large");
             }
-            items.push(parse(encoded)?);
-            last = row.get(0).map_err(db)?;
+            Ok(used <= bytes)
+        };
+        if let Some(w) = window {
+            let count = w.records.len() as i64;
+            let available = ceiling - after - 1;
+            if count > limit.min(available)
+                || (count == 0 && available != 0)
+                || w.first != if reverse { ceiling - count } else { after + 1 }
+            {
+                return Err("adaptation_incomplete");
+            }
+            let mut keys = std::collections::HashSet::new();
+            for i in 0..count {
+                let offset = if reverse { count - 1 - i } else { i };
+                let row = &w.records[offset as usize];
+                let key = row["key"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("adaptation_incomplete")?;
+                if !keys.insert(key) {
+                    return Err("integrity_failure");
+                }
+                let pos = w.first + offset;
+                let id = sha256_hex(json!([view, pos, key]).to_string().as_bytes());
+                let event = durable_event(b, row, pos, id, w.observed)?;
+                if !fits(event.to_string().len(), items.is_empty())? {
+                    break;
+                }
+                items.push(event);
+                last = pos;
+            }
+            if let Some(token) = w.token {
+                self.0.execute("INSERT INTO progress(view,token) VALUES(?,?) ON CONFLICT(view) DO UPDATE SET token=excluded.token",params![view,token.to_string()]).map_err(db)?;
+            }
+        } else {
+            if self.checkpoint(b)?["window_revision"] == 4 {
+                return Err("stale_cursor");
+            }
+            let mut stmt=self.0.prepare(if reverse{"SELECT pos,data FROM events WHERE view=? AND pos>? AND pos<? ORDER BY pos DESC LIMIT ?"}else{"SELECT pos,data FROM events WHERE view=? AND pos>? AND pos<? ORDER BY pos LIMIT ?"}).map_err(db)?;
+            let mut rows = stmt
+                .query(params![view, after, ceiling, limit])
+                .map_err(db)?;
+            while let Some(row) = rows.next().map_err(db)? {
+                // Borrow the text until the next SQLite step, including rows outside the budget.
+                let encoded = row.get_ref(1).map_err(db)?.as_str().map_err(db)?;
+                if !fits(encoded.len(), items.is_empty())? {
+                    break;
+                }
+                items.push(parse(encoded)?);
+                last = row.get(0).map_err(db)?;
+            }
         }
         let more = if reverse { last > 1 } else { last < cut };
         if reverse {
