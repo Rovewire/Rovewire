@@ -61,9 +61,11 @@ class _Command extends StatelessWidget {
     this.active = false,
     this.alignLeft = false,
     this.tooltip,
+    this.status,
   });
   final String label;
   final String? tooltip;
+  final String? status;
   final VoidCallback? onTap;
   final IconData? icon, trailing;
   final double height;
@@ -91,6 +93,7 @@ class _Command extends StatelessWidget {
               SizedBox(width: alignLeft ? 9 : 6),
             ],
             Flexible(
+              fit: status == null ? FlexFit.loose : FlexFit.tight,
               child: Text(
                 label,
                 maxLines: 1,
@@ -101,6 +104,19 @@ class _Command extends StatelessWidget {
                 ),
               ),
             ),
+            if (status case final message?) ...[
+              const SizedBox(width: 4),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  message,
+                  maxLines: 1,
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: t.muted, fontSize: t.captionSize),
+                ),
+              ),
+            ],
             if (trailing != null) ...[
               const SizedBox(width: 4),
               Icon(trailing, size: 14),

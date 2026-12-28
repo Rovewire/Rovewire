@@ -844,21 +844,16 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                   : compact
                   ? 43
                   : math.max(34, t.uiSize + 22 + t.density),
+              status: data.ready
+                  ? null
+                  : data.starting
+                  ? '正在连接'
+                  : data.connected
+                  ? '服务异常'
+                  : '正在重连',
               onTap: () => _action('settings'),
             ),
           ),
-          if (!data.connected || !data.ready)
-            Flexible(
-              child: Text(
-                data.starting
-                    ? '正在连接'
-                    : !data.connected
-                    ? '正在重连'
-                    : '服务异常',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: t.muted, fontSize: t.captionSize),
-              ),
-            ),
           Builder(
             builder: (anchor) => RwIconButton(
               icon: LucideIcons.chevronUp,

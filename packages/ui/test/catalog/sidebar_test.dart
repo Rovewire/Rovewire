@@ -78,6 +78,50 @@ Future<void> press(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('connection messages keep both footer targets fixed', (t) async {
+    final h = Harness();
+    final settings = find.ancestor(
+      of: find.text('设置'),
+      matching: find.byType(RwAction),
+    );
+    final quick = find.byTooltip('快捷设置');
+    for (final width in [268.0, 224.0, 390.0]) {
+      Future<void> show() => h.show(
+        t,
+        width: width,
+        compact: width == 390,
+        scale: width == 224 ? 1.25 : 1,
+      );
+      h.data = CatalogData.fromJson(status, catalog());
+      await show();
+      final target = t.getRect(settings);
+      final shortcut = t.getRect(quick);
+      for (final (gateway, connected, message) in [
+        ('ready', false, '正在重连'),
+        ('starting', true, '正在连接'),
+        ('error', true, '服务异常'),
+      ]) {
+        h.data = CatalogData.fromJson(
+          {
+            ...status,
+            'gateway': {'state': gateway},
+          },
+          catalog(),
+          connected: connected,
+        );
+        await show();
+        expect(t.getRect(quick), shortcut);
+        expect(t.getRect(settings), target);
+        final label = t.getRect(find.text(message));
+        expect(label.left, greaterThan(t.getRect(find.text('设置')).right));
+        expect(label.right, lessThanOrEqualTo(target.right));
+        await press(t, find.text(message));
+        expect(h.events.removeLast().$1, 'settings');
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+
   testWidgets('busy ring keeps turning until a confirmed terminal turn', (
     t,
   ) async {
