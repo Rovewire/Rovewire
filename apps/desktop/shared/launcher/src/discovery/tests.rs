@@ -1263,7 +1263,11 @@ fn dsh_discovery_requires_a_paired_rule_and_an_owned_entry() {
     assert!(find(&rule, &pkg).is_empty());
     rule["platforms"][0]["identity"]["engines"]["node_by_version"] =
         json!({"0.3.0-rc.4":"^24.22.3 || >=26.13.1", "0.3.0-rc.5":"^24.22.3 || >=26.13.1"});
-    for version in ["0.3.0-rc.4", "0.3.0-rc.5"] {
+    pkg["version"] = json!("0.4.0-rc.1");
+    assert!(find(&rule, &pkg).is_empty());
+    rule["platforms"][0]["identity"]["engines"]["node_by_version"]["0.4.0-rc.1"] =
+        json!("^24.22.3 || >=26.13.1");
+    for version in ["0.3.0-rc.4", "0.3.0-rc.5", "0.4.0-rc.1"] {
         pkg["version"] = json!(version);
         let rows = find(&rule, &pkg);
         assert_eq!(rows.len(), 1);
