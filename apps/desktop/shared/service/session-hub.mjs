@@ -2,7 +2,7 @@ import { mergeLive } from './stream-state.mjs';
 import { attachmentPolicy } from './transfer-policy.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import { readHistoryWindow } from './history-window.mjs';
+import { historyPage, readHistoryWindow } from './history-window.mjs';
 import { navigationTitle, sessionActivity } from './session-activity.mjs';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -59,7 +59,7 @@ const toolRow = (b, allowed) => ({
   output: allowed && b.availability === 'available' ? b.tool.output : undefined,
   availability: allowed ? b.availability : 'restricted',
   restricted: !allowed || b.availability === 'restricted',
-  ...(allowed && Number.isSafeInteger(b.tool.exit_code) && {exitCode:b.tool.exit_code}),
+  ...(allowed && b.availability === 'available' && Number.isSafeInteger(b.tool.exit_code) && {exitCode:b.tool.exit_code}),
   ...(b.order != null && {order:b.order}),
   durationMs: b.tool.duration_ms, truncated: b.truncated,
 });
@@ -82,7 +82,7 @@ function mergeTool(prior, next) {
     prior.argumentsState = next.argumentsState = 'restricted';
   }
   if (next.restricted || prior.restricted) {
-    prior.output = next.output = undefined;
+    prior.output = next.output = prior.exitCode = next.exitCode = undefined;
     prior.availability = next.availability = 'restricted';
     prior.restricted = next.restricted = true;
   }
@@ -596,11 +596,18 @@ export class SessionHub {
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
-    if (e.state && e.state.profile_epoch !== state.profile_epoch) this.#refreshHosts.add(e.hostRef);
+    if (e.state && e.state.profile_epoch !== state.profile_epoch) {
+      this.#refreshHosts.add(e.hostRef);
+      // An empty sync delta cannot revoke the previous page. Drop it before
+      // awaiting the new grant's read, including when that read fails.
+      e.historyWindow = {records:[], cut:'0'};
+      e.live = e.liveRead = e.modelCheck = null;
+      e.presets = e.presetRead = undefined;
+      this.#forgetPending(e);
+    }
     const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
     if (historyWindow.resync_required) fail('stale_cursor');
-    if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
     const canStream = running && features.has('live.baseline');
     const changedAttempt = state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
       state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
@@ -651,9 +658,11 @@ export class SessionHub {
 
   async historyOlder(key, {before, through}) {
     const e = this.requireSession(key);
-    const {view_id} = e.historyWindow ?? fail('session_busy');
-    const page = await this.call('history.page', e.target, {before, through, view_id, limit:50});
-    if (page.view_id !== view_id || view_id !== e.historyWindow.view_id) fail('stale_cursor');
+    const view_id = e.historyWindow?.view_id ?? fail('session_busy');
+    const epoch = e.state?.profile_epoch;
+    const page = await historyPage(this.call, e.target, {before, through, view_id});
+    if (this.sessions.get(key) !== e || page.view_id !== view_id || view_id !== e.historyWindow?.view_id ||
+        epoch !== e.state?.profile_epoch) fail('stale_cursor');
     return {rows:renderHistoryRecords(page.records, e.mode === 'continue'), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 

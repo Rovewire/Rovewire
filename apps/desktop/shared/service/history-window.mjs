@@ -35,6 +35,27 @@ function append(page, delta, view, session) {
   return { ...page, records, cut: delta.latest_cursor, has_more: first !== '1', next: first === '1' ? null : first };
 }
 
+// Common admits a native record up to 1 MiB. Gateway adds journal metadata.
+// Keep normal pages small and retry a refused read once, for one record only.
+// Cursors and the grant-bound target are identical on both reads.
+const SINGLE_RECORD_BYTES = 2 * 1024 * 1024;
+export async function historyPage(call, target, range = {}) {
+  let result;
+  try {
+    result = await call('history.page', target, {...range, limit:LIMIT});
+  } catch (error) {
+    if (error.code !== 'payload_too_large') throw error;
+    result = await call('history.page', target, {...range, limit:1, max_bytes:SINGLE_RECORD_BYTES});
+  }
+  if (!result.resync_required) {
+    const records = result.records;
+    const budget = records.length === 1 ? SINGLE_RECORD_BYTES : MAX_BYTES;
+    if (Buffer.byteLength(JSON.stringify(records)) > budget)
+      throw Object.assign(Error('payload_too_large'), {code:'payload_too_large'});
+  }
+  return result;
+}
+
 export async function readHistoryWindow(entry, call) {
   const page = entry.historyWindow;
   const view = page?.view_id ?? page?.records?.at(-1)?.view_id;
@@ -47,5 +68,5 @@ export async function readHistoryWindow(entry, call) {
       if (!['cursor_expired', 'history_reverted', 'stale_cursor', 'unsupported_capability', 'payload_too_large'].includes(error.code)) throw error;
     }
   }
-  return call('history.page', entry.target, { limit: LIMIT });
+  return historyPage(call, entry.target);
 }

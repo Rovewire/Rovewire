@@ -18,7 +18,7 @@ class _History {
   final int length;
   final bool running, partial;
   final List<TimelineStep> commands;
-  final String tools;
+  final Map<String, Json> tools;
   final Set<String> persisted, thoughts;
   late final List<TimelineTurn> turns = _turns(items);
   final ({String id, int length}) latest;
@@ -65,11 +65,12 @@ bool _sameCommands(List<TimelineStep> a, List<TimelineStep> b) {
   return true;
 }
 
-typedef _ToolIndex = ({
-  Map<String, Json> byId,
-  List<Json> anonymous,
-  String signature,
-});
+typedef _ToolIndex = ({Map<String, Json> byId, List<Json> anonymous});
+
+// Tool arguments and completed output may be large. Never serialize them
+// on each text delta just to decide whether the committed history is reusable.
+bool _sameTools(Map<String, Json> a, Map<String, Json> b) =>
+    a.length == b.length && a.keys.every((key) => mapEquals(a[key], b[key]));
 
 /// Only explicit visibility grants can expose live data. A progress update
 /// never replaces a persisted tool's arguments or its terminal result.
@@ -86,7 +87,12 @@ _ToolIndex _indexTools(List<Json> tools) {
         tool['status'],
       ], _terminal(tool) ? 'unknown' : 'running'),
       'durationMs': tool['durationMs'] ?? tool['duration_ms'],
-      if (tool['is_secret'] != true) ...{
+      if (tool['is_secret'] == true) ...{
+        'argumentsState': 'restricted',
+        'availability': 'restricted',
+      } else ...{
+        if (tool['availability'] == 'restricted' || tool['restricted'] == true)
+          'availability': 'restricted',
         'argumentsState': tool['argumentsState'],
         if (tool['argumentsState'] == 'available')
           'arguments': tool['arguments'],
@@ -95,16 +101,17 @@ _ToolIndex _indexTools(List<Json> tools) {
             _readable(tool)) ...{
           'availability': 'available',
           'output': tool['output'],
+          if (tool['exitCode'] is int) 'exitCode': tool['exitCode'],
         },
       },
     };
     if (id.isEmpty) {
       anonymous.add(meta);
-    } else if (!_terminal(byId[id] ?? const {})) {
-      byId[id] = meta;
+    } else {
+      byId.update(id, (prior) => _mergeTool(prior, meta), ifAbsent: () => meta);
     }
   }
-  return (byId: byId, anonymous: anonymous, signature: jsonEncode(byId));
+  return (byId: byId, anonymous: anonymous);
 }
 
 Json _mergeTool(Json prior, Json row) {
@@ -131,6 +138,8 @@ Json _mergeTool(Json prior, Json row) {
         : input['argumentsState'] ??
               (input['restricted'] == true ? 'restricted' : null),
     if (hidden(row) || hidden(prior)) ...{
+      'output': null,
+      'exitCode': null,
       'availability': 'restricted',
       'restricted': true,
     },
@@ -258,14 +267,10 @@ _History _project(
     if (id.isEmpty || !emitted.add(id)) return;
     final row = calls[id], progress = tools.byId[id];
     if (row != null || progress != null) {
-      steps.add(
-        _tool(
-          row ?? progress ?? {'callId': id},
-          'id:$id',
-          progress,
-          live: row == null,
-        ),
-      );
+      final visible = row != null && progress != null
+          ? _mergeTool(row, progress)
+          : row ?? progress!;
+      steps.add(_tool(visible, 'id:$id', progress, live: row == null));
     }
   }
 
@@ -409,7 +414,7 @@ _History _project(
     List.unmodifiable(items),
     raw,
     running,
-    tools.signature,
+    tools.byId,
     commands,
     lastActivity,
     emitted,

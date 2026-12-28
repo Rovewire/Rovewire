@@ -7,6 +7,63 @@ TimelineData project(List<Json> rows, [Json extra = const {}]) =>
 
 void main() {
   test(
+    'late visibility changes update cached calls without restoring filtered details',
+    () {
+      final raw = <Json>[
+        {
+          'kind': 'tool',
+          'cursor': '41',
+          'callId': 't',
+          'name': 'read',
+          'status': 'running',
+          'argumentsState': 'available',
+          'arguments': 'demo.txt',
+        },
+      ];
+      const end = {
+        'callId': 't',
+        'status': 'completed',
+        'availability': 'available',
+        'output': 'demo output',
+        'durationMs': 56,
+        'exitCode': 7,
+      };
+      TimelineData next(List<Json> live, [TimelineData? previous]) =>
+          TimelineData.fromSnapshot({
+            'key': 's',
+            'rows': raw,
+            'liveTools': live,
+          }, previous: previous);
+      final first = next([end]);
+      TimelineStep step(TimelineData d) =>
+          (d.history.single as TimelineGroup).steps.single;
+      expect(step(first).argsFormatted, contains('demo.txt'));
+      expect(step(first).output, 'demo output');
+      expect(step(first).note, contains('退出码 7'));
+      expect(step(first).durationMs, 56);
+      expect(
+        next([
+          {...end},
+        ], first).history,
+        same(first.history),
+      );
+      final filtered = next([
+        end,
+        {
+          'callId': 't',
+          'status': 'running',
+          'argumentsState': 'restricted',
+          'availability': 'restricted',
+        },
+        end,
+      ], first);
+      expect(step(filtered).argsRestricted, isTrue);
+      expect(step(filtered).outputRestricted, isTrue);
+      expect(step(filtered).searchable.join(), isNot(contains('demo')));
+      expect(step(filtered).note, isEmpty);
+    },
+  );
+  test(
     'unfinished tools cannot publish a provisional result, even via search',
     () {
       for (final status in [

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:crypto/crypto.dart' show sha256;
 import '../core/json.dart';
 
@@ -106,7 +107,7 @@ class TimelineData {
         identical(raw, old.source?.target) &&
         old.length == raw.length &&
         old.running == running &&
-        old.tools == tools.signature &&
+        _sameTools(old.tools, tools.byId) &&
         _sameCommands(old.commands, commands);
     final history = reusable
         ? old

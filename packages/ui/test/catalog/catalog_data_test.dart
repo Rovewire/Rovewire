@@ -10,6 +10,44 @@ List<String> keys(CatalogProjection view) => [
 ];
 
 void main() {
+  test('a transport failure marks only runs affected by the disconnect', () {
+    final data = catalog(
+      rows: [
+        session('just-started'),
+        session('in-flight', running: true),
+        session('stopped')..['turnOutcome'] = 'interrupted',
+        session('idle'),
+      ],
+    );
+    CatalogData disconnected({required bool error}) => CatalogData.fromJson(
+      status,
+      data,
+      connected: false,
+      error: error,
+      disconnectedRun: 'just-started',
+    );
+    final affected = disconnected(error: true).sessions;
+    expect(
+      affected.where((s) => s.signal == SessionSignal.failed).map((s) => s.key),
+      unorderedEquals(['just-started', 'in-flight']),
+    );
+    expect(affected.firstWhere((s) => s.key == 'just-started').status, '连接异常');
+    expect(
+      disconnected(
+        error: false,
+      ).sessions.every((s) => s.signal == SessionSignal.none),
+      isTrue,
+    );
+    final restored = CatalogData.fromJson(status, data);
+    expect(
+      restored.sessions.firstWhere((s) => s.key == 'in-flight').signal,
+      SessionSignal.running,
+    );
+    expect(
+      restored.sessions.firstWhere((s) => s.key == 'stopped').signal,
+      SessionSignal.completed,
+    );
+  });
   test(
     'no blue signal from a tool result, an idle gap, or an active attempt',
     () {

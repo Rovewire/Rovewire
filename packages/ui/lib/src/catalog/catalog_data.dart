@@ -210,6 +210,7 @@ class CatalogData {
     Json status,
     Json catalog, {
     this.activeKey,
+    String? disconnectedRun,
     Map<String, Json> snapshots = const {},
     Set<String> draftKeys = const {},
     Set<String> unreadKeys = const {},
@@ -371,6 +372,16 @@ class CatalogData {
           (mode == 'read' && row['catalogState'] == 'busy');
       final readOnly = offline || external || mode == 'read';
       final running = !offline && (live ?? row)['running'] == true;
+      final lostRun =
+          row['running'] == true ||
+          key.isNotEmpty &&
+              (key == disconnectedRun ||
+                  key == activeKey && cached?['running'] == true);
+      final connectionError =
+          lostRun &&
+          (gateway == 'error' ||
+              agent.failed ||
+              !connected && error && !loading);
       final marked = key.isNotEmpty && (cached == null || exact);
       final title = string(row['title']).trim();
       final fallback = exact ? string(cached['title']).trim() : '';
@@ -417,7 +428,7 @@ class CatalogData {
                 queue > 0 ||
                 marked && unfinishedKeys.contains(key)),
         outcome: offline
-            ? (agent.failed || key == activeKey && error && !loading)
+            ? connectionError
                   ? 'failed'
                   : ''
             : outcome,

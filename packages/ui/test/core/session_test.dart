@@ -230,6 +230,20 @@ void main() {
     },
   );
   testWidgets(
+    'invalidation drops the snapshot but remembers which run lost its connection',
+    (t) async {
+      hub.snapshots['binding-a']!['running'] = true;
+      await desk.run(t);
+      expect(s.current!.running, isTrue);
+      desk.directory.onInvalidated!();
+      expect(s.current, isNull);
+      expect(s.disconnectedRun, 'binding-a');
+      s.leave();
+      expect(s.disconnectedRun, isNull);
+    },
+  );
+
+  testWidgets(
     'a disconnected host loses read and edit immediately; reconnect rechecks the catalog',
     (t) async {
       await desk.run(t);
@@ -521,6 +535,66 @@ void main() {
       }
       final malformed = copy()..['rows'] = null;
       expect(() => initial.refresh(malformed), fails('invalid_response'));
+    },
+  );
+  testWidgets(
+    'a reopened tool-heavy turn reaches the prompt across pages without a second submit',
+    (t) async {
+      final all = <Json>[
+        {'cursor': '1', 'kind': 'user', 'text': '复查当前文件'},
+        for (int i = 2; i <= 115; i++)
+          {
+            'cursor': '$i',
+            'kind': 'tool',
+            'callId': 'read-$i',
+            'name': 'read',
+            'status': 'completed',
+          },
+        {'cursor': '116', 'kind': 'assistant', 'text': '复查完成'},
+        {
+          'cursor': '117',
+          'kind': 'turn',
+          'turnId': 'turn',
+          'status': 'completed',
+        },
+      ];
+      final original = hub.snapshots['binding-a']!;
+      original.addAll({
+        'cut': '117',
+        'rows': all.sublist(67),
+        'hasMore': true,
+        'next': '68',
+      });
+      final requested = <String>[];
+      hub.handle = (r) {
+        if (r.action != 'history') return null;
+        expect(r.key, 'binding-a');
+        expect(r.query['through'], '117');
+        requested.add(r.query['before']!);
+        final end = int.parse(requested.last) - 1;
+        final start = (end - 50).clamp(0, end);
+        return {
+          'cut': '117',
+          'rows': all.sublist(start, end),
+          'hasMore': start > 0,
+          if (start > 0) 'next': '${start + 1}',
+        };
+      };
+      await desk.run(t);
+      await s.open(hub.rows[1]);
+      await s.open(hub.rows.first);
+      expect(
+        objects(s.current!.value['rows']).any((r) => r['kind'] == 'user'),
+        isFalse,
+      );
+      await s.older();
+      await s.sync();
+      await s.older();
+      await s.sync();
+      expect(requested, ['68', '18']);
+      expect(s.current!.value['rows'], all);
+      expect(s.current!.value['hasMore'], isFalse);
+      expect(hub.count('submit'), 0);
     },
   );
   test(

@@ -748,6 +748,38 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
 }
 
 #[tokio::test]
+async fn one_large_history_event_can_be_read_without_advancing_or_repeating_it() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "large-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let refused = h
+        .exchange(3, "history.page", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "payload_too_large");
+    let page = h
+        .read(
+            4,
+            "history.page",
+            &target,
+            json!({"limit":1, "max_bytes":2097152}),
+        )
+        .await;
+    assert_eq!(page["cut"], "1");
+    assert_eq!(page["has_more"], false);
+    let blocks = page["records"][0]["payload"]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 15);
+    assert_eq!(blocks[5]["text"].as_str().unwrap().len(), 60000);
+    assert_eq!(
+        blocks[14]["tool"]["arguments"].as_str().unwrap().len(),
+        30000
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
     let mut h = Harness::start().await;
     let writer = h.grant(true);

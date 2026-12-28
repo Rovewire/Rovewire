@@ -94,6 +94,7 @@ class WorkbenchRuntime {
       d.status,
       d.catalog,
       activeKey: s.selected.value,
+      disconnectedRun: s.disconnectedRun,
       snapshots: {if (active != null && s.online) active.key: active.value},
       draftKeys: drafts,
       unfinishedKeys: unfinished,

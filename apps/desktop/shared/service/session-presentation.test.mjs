@@ -85,6 +85,66 @@ test('view reset invalidates live baseline, in-flight reads and pending controls
   ready.resolve({active:false});
 });
 
+test('grant rotation discards the previous page even when view, cut and session match', async () => {
+  const e = activeEntry(), pending = Promise.withResolvers(), held = Promise.withResolvers();
+  const calls = [];
+  const hub = new SessionHub({call:async (op,target,body) => {
+    calls.push(op);
+    if (op === 'state.read') return {...e.state, state:'idle', profile_epoch:'2', controls:{},
+      capabilities:{...e.state.capabilities, profile_epoch:'2'}};
+    if (op === 'history.page' && body.before) return held.promise;
+    if (op === 'history.page') return pending.promise;
+    assert.fail(op);
+  }});
+  hub.sessions.set(e.key,e);
+  const older = hub.historyOlder(e.key, {before:'2',through:'3'});
+  const reading = hub.read(e);
+  await Promise.resolve();
+  assert.ok(!JSON.stringify(hub.snapshot(e)).includes('demo'));
+  pending.resolve({records:[],view_id:'old',cut:'3'});
+  await reading;
+  held.resolve({records:[call],view_id:'old',cut:'3'});
+  await assert.rejects(older, {code:'stale_cursor'});
+  assert.deepEqual(calls,['history.page','state.read','history.page']);
+  assert.ok(!JSON.stringify(hub.snapshot(e)).includes('demo'));
+});
+
+test('an oversized tool message can be opened directly and reached across a history cut', async () => {
+  const e = activeEntry();
+  e.state = {...e.state, state:'idle', controls:{}};
+  delete e.historyWindow;
+  const blocks = Array.from({length:6},(_,i)=>({kind:'text',block_id:'b'+i,
+    text:'测'.repeat(20000),availability:'available'}));
+  for (let i=0;i<9;i++) blocks.push({kind:'tool_execution',availability:'available',tool:{
+    ...tool, call_id:'r'+i, arguments:'x'.repeat(30000), status:'completed',phase:'end'}});
+  const message = {cursor:'2',kind:'message.committed',
+    payload:{role:'assistant',message_id:'answer',blocks}};
+  const size = Buffer.byteLength(JSON.stringify(message));
+  assert.ok(size > 524288 && size < 1048576);
+  const reads = [];
+  const hub = new SessionHub({call:async (op,target,body) => {
+    if (op === 'state.read') return e.state;
+    assert.equal(op,'history.page');
+    assert.equal(target,e.target);
+    reads.push(body);
+    if ((body.max_bytes ?? 524288) < size)
+      throw Object.assign(Error(),{code:'payload_too_large'});
+    assert.equal(body.limit,1);
+    return {view_id:'old',cut:body.through ?? '2',has_more:true,next:'2',records:[message]};
+  }});
+  hub.sessions.set(e.key,e);
+  await hub.read(e);
+  const rows = hub.snapshot(e).rows;
+  assert.equal(rows[0].text.length,120000);
+  assert.equal(rows.filter(row => row.kind==='tool').length,9);
+  const older = await hub.historyOlder(e.key,{before:'3',through:'3'});
+  assert.deepEqual(older.rows,rows);
+  assert.equal(older.next,'2');
+  assert.equal(older.cut,'3');
+  assert.equal(reads.length,4);
+  assert.deepEqual(reads[3],{...reads[2],limit:1,max_bytes:2097152});
+});
+
 test('usage notifications consume their index but cannot replace content',()=>{
   const base={active:true,epoch:'e',turn_id:'t',attempt_id:'a',after:'0',blocks:[{block_id:'b',text:'ok'}]};
   const frame={epoch:'e',turn_id:'t',attempt_id:'a',kind:'usage.updated',index:'1',through_index:'1',payload:{}};
@@ -115,8 +175,10 @@ test('only a confirmed terminal turn may color the bound session in an idle cata
     {state:{queue:{items:[{}]}}},{historyWindow:{records:[turn,{...turn,kind:'tool.result'}]}},
     {historyWindow:{records:[{...turn,turn_id:'b'}]}}])
     assert.equal(catalogTurnOutcome({...entry,...changed},item),undefined);
-  turn.payload.status = 'failed';
-  assert.equal(catalogTurnOutcome(entry,item),'failed');
+  for (const status of ['interrupted','failed','unknown']) {
+    turn.payload.status = status;
+    assert.equal(catalogTurnOutcome(entry,item),status);
+  }
 });
 
 test('a restricted block cannot conceal adjacent public summaries or leak its own text', () => {

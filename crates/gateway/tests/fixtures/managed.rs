@@ -50,8 +50,10 @@ pub(super) fn serve() {
     let profile = profile(launch["host_ref"].as_str().unwrap(), scenario == "legacy");
     let broken = Arc::new(AtomicBool::new(scenario == "wrong-reply"));
     let flag = broken.clone();
+    let large = scenario == "large-history";
     std::thread::spawn(move || {
         let mut session = json!({
+            "large_history":large,
             "mode":{"revision":"m1","mode_id":"plan","source":"effective"},
             "model":{"revision":"r1","provider_id":"fake","model_id":"small","source":"effective",
                 "thinking_level":null,"reasoning_effort":null},
@@ -230,6 +232,22 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         "history.page" => {
             let records = if x["route"]["checkpoint"] == "1" {
                 json!([])
+            } else if session["large_history"] == true {
+                let mut blocks = Vec::new();
+                for i in 0..6 {
+                    blocks.push(json!({"block_id":format!("text-{i}"),"order":i.to_string(),
+                        "kind":"text","revision":"1","availability":"available",
+                        "truncated":false,"text":"测".repeat(20000)}));
+                }
+                for i in 6..15 {
+                    blocks.push(json!({"block_id":format!("call-{i}"),"order":i.to_string(),
+                        "kind":"tool_execution","revision":"1","availability":"available",
+                        "truncated":false,"tool":{"call_id":format!("tool-{i}"),"name":"read",
+                            "phase":"end","status":"completed","arguments_state":"available",
+                            "arguments":"x".repeat(30000)}}));
+                }
+                json!([{"key":"large","entity_id":"large","kind":"message.committed",
+                    "payload":{"message_id":"large","role":"assistant","blocks":blocks}}])
             } else {
                 json!([{"key":"call","kind":"tool.execution","entity_id":"call","payload":{
                     "block_id":"call","order":"0","revision":"1","kind":"tool_execution",

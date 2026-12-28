@@ -74,6 +74,10 @@ class SessionController extends ChangeNotifier {
       _restored = false;
   String? message;
   Json? _restore;
+  // The selected snapshot is discarded immediately on disconnect. Keep only
+  // the binding that was executing, until the next verified selection.
+  String? get disconnectedRun =>
+      _restore?['wasRunning'] == true ? string(_restore?['boundKey']) : null;
   int _selection = 0, recoveryRevision = 0;
   final _busy = <String, String>{};
   final _checking = <String>{};
@@ -122,6 +126,7 @@ class SessionController extends ChangeNotifier {
     if (old != null)
       _restore = {
         ...(activeTarget ?? old.target).pointer,
+        if (old.running) 'wasRunning': true,
         if (scope != null) 'scope': recordKey('scope', scope!),
       };
     _reset();
