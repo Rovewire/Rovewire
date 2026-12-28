@@ -161,16 +161,46 @@ begin
   if not Restore and (PreviousFiles.Count > 0) then RemoveDir(PreviousDir);
 end;
 
+{ The staging folder may share a volume with the program. Check again after
+  extraction, before renaming any existing files. A new installation folder
+  may not exist yet, so use its nearest existing parent. }
+function HasPayloadSpace(Dir, Phase, MessageKey: String): Boolean;
+var Parent: String; Available, Capacity: Int64;
+begin
+  Result := False;
+  while not DirExists(Dir) do begin
+    Parent := ExtractFileDir(Dir);
+    if (Parent = '') or (Parent = Dir) then exit;
+    Dir := Parent;
+  end;
+  if not GetSpaceOnDisk64(Dir, Available, Capacity) then begin
+    Log('Cannot measure disk space for ' + Phase);
+    Refusal := CustomMessage('SpaceUnknown');
+    exit;
+  end;
+#ifdef TestRoot
+  if ExpandConstant('{param:TESTLOWSPACE|}') = Phase then
+    Available := {#PayloadBytes} - 1;
+#endif
+  Result := Available >= {#PayloadBytes};
+  if not Result then begin
+    Log('Rovewire insufficient disk space for ' + Phase);
+    Refusal := CustomMessage(MessageKey);
+  end;
+end;
+
 function InstallPayload: Boolean;
 var Stage, Name, Source, Dest: String; Count, I: Integer;
 begin
   Result := False;
   WizardForm.StatusLabel.Caption := CustomMessage('Preparing');
   WizardForm.StatusLabel.Update;
+  if not HasPayloadSpace(ExpandConstant('{tmp}'), 'staging', 'StagingSpace') then exit;
   Stage := ExpandConstant('{tmp}\payload');
   Count := ExtractTemporaryFiles('{tmp}\payload\*');
   if not ReadInventory(Stage, '{#ManifestHash}', Incoming, True) or (Count <> Incoming.Count) then exit;
   Destination := WizardDirValue;
+  if not HasPayloadSpace(Destination, 'destination', 'DestinationSpace') then exit;
   if not BeginMaintenance or not SaveExistingFiles then exit;
   CreatedRoot := not DirExists(Destination);
   WizardForm.ProgressGauge.Max := Incoming.Count;

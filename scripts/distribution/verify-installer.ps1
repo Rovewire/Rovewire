@@ -282,9 +282,12 @@ try {
         $mode = if ($move) {'relocate'} else {'replace'}
         $argsForCase = @('/MERGETASKS=!desktopicon')
         if ($move) { $argsForCase += "/DIR=$moved" }
-        foreach ($leaf in ($locks + @('interrupted'))) {
+        foreach ($leaf in ($locks + @('staging','destination','interrupted'))) {
             $label = $mode + '-' + [IO.Path]::GetFileName($leaf)
-            if ($leaf -ne 'interrupted') {
+            if ($leaf -in 'staging','destination') {
+                Invoke-Setup $label $Installer ($argsForCase + "/TESTLOWSPACE=$leaf") -Reject
+                Assert-Result (Select-String -LiteralPath "$Root\Logs\$label.log" -SimpleMatch -Quiet -Pattern "Rovewire insufficient disk space for $leaf") 'Did not exercise the low disk space check'
+            } elseif ($leaf -ne 'interrupted') {
                 $locked = [IO.File]::Open((Join-Path $first $leaf),'Open','Read','None')
                 try { Invoke-Setup $label $Installer $argsForCase -Reject }
                 finally { $locked.Dispose() }

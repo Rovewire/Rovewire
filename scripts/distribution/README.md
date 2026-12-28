@@ -73,6 +73,9 @@ to both build scripts, omit the production build and use the isolated
 Use a new test root for each run. These installers have a separate identity,
 shortcuts, user data and uninstall registration. The two synthetic earlier
 versions include distinct retired DLLs, Flutter assets and service modules.
+The installer checks temporary space before extraction and checks the destination
+again after extraction, before moving existing files. The isolated tests simulate
+both shortages during replacement and relocation without filling a disk.
 The tests check for stale files, rollback after interrupted writes and file
 locks, refusal to overwrite unknown runtime files, consecutive upgrades and
 numeric version ordering across a single-digit to double-digit build number.
