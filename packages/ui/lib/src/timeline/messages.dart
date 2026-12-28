@@ -171,6 +171,15 @@ extension _Messages on _ConversationState {
           ],
         );
       case TimelineNotice():
+        if (item.id == 'history-gap') {
+          return Center(
+            child: RwButton(
+              label: config.loadingOlder ? '正在加载后续记录…' : '加载后续记录',
+              compact: true,
+              onPressed: config.loadingOlder ? null : config.onContinueHistory,
+            ),
+          );
+        }
         if (item.id == 'older') {
           final loading = _fetching || config.loadingOlder;
           return Center(

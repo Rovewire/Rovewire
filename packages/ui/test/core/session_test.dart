@@ -65,6 +65,88 @@ void main() {
     s = desk.session;
   });
   tearDown(() => desk.dispose());
+  testWidgets('large imports advance by reads without reopening the binding', (
+    t,
+  ) async {
+    await desk.directory.connect();
+    await t.pump();
+    var pages = 0;
+    final seen = <String>[];
+    s.historyProgress.addListener(() {
+      final cursor = s.historyProgress.value;
+      if (cursor != null) seen.add(cursor);
+    });
+    hub.handle = (r) {
+      if (r.action == 'snapshot' && ++pages <= 244) {
+        throw ClientFailure(
+          'backpressure',
+          details: {'historyProgress': '${pages * 8192}'},
+        );
+      }
+      return null;
+    };
+    await s.open(hub.rows.first);
+    await t.pump();
+    expect(seen.length, 244);
+    expect(seen.last, '1998848');
+    expect(s.historyProgress.value, isNull);
+    expect(s.current?.key, 'binding-a');
+    expect(hub.requests.where((r) => r.endpoint == Endpoint.bind), isEmpty);
+  });
+  testWidgets('stalled imports stop and do not publish a prefix', (t) async {
+    await desk.directory.connect();
+    await t.pump();
+    var reads = 0;
+    hub.handle = (r) {
+      if (r.action == 'snapshot' && ++reads <= 3) {
+        throw const ClientFailure(
+          'backpressure',
+          details: {'historyProgress': '8192'},
+        );
+      }
+      return null;
+    };
+    await s.open(hub.rows.first);
+    expect(reads, 2);
+    expect(s.selecting, false);
+    expect(s.current, isNull);
+    expect(s.message, isNotNull);
+  });
+  testWidgets('switch away from a blocked import ignores late progress', (
+    t,
+  ) async {
+    await desk.directory.connect();
+    await t.pump();
+    var reads = 0;
+    final next = Completer<Json>();
+    hub.handle = (r) {
+      if (r.action == 'snapshot' && r.key == 'binding-a') {
+        if (++reads == 1)
+          throw const ClientFailure(
+            'backpressure',
+            details: {'historyProgress': '8192'},
+          );
+        return next.future;
+      }
+      return null;
+    };
+    final opening = s.open(hub.rows.first);
+    await t.pump();
+    expect(s.historyProgress.value, '8192');
+    await s.open(hub.rows.last);
+    next.completeError(
+      const ClientFailure(
+        'backpressure',
+        details: {'historyProgress': '16384'},
+      ),
+    );
+    await opening;
+    await t.pump();
+    expect(reads, 2);
+    expect(s.historyProgress.value, isNull);
+    expect(s.current?.key, 'binding-b');
+    expect(s.message, isNull);
+  });
   testWidgets(
     'registration read begins before paint and coalesces live hints',
     (t) async {
@@ -595,6 +677,61 @@ void main() {
       expect(s.current!.value['rows'], all);
       expect(s.current!.value['hasMore'], isFalse);
       expect(hub.count('submit'), 0);
+    },
+  );
+  testWidgets(
+    'seek across a huge journal, continue through a byte cut and close the gap',
+    (t) async {
+      const tail = 2005480;
+      Json record(int i) => {
+        'cursor': '$i',
+        'kind': 'user',
+        'messageId': 'u$i',
+        'text': 'test',
+      };
+      hub.snapshots['binding-a'] = {
+        ...hub.snapshots['binding-a']!,
+        'cut': '$tail',
+        'hasMore': true,
+        'next': '${tail - 49}',
+        'rows': [for (var i = tail - 49; i <= tail; i++) record(i)],
+      };
+      await desk.run(t);
+      final requests = <int>[];
+      hub.handle = (r) {
+        if (r.action != 'history') return null;
+        expect(r.query['through'], '$tail');
+        final end = int.parse(r.query['before']!);
+        requests.add(end);
+        final first = end - (requests.length == 2 ? 1 : 50);
+        return {
+          'rows': [for (var i = first; i < end; i++) record(i)],
+          'cut': '$tail',
+          'hasMore': true,
+          'next': '$first',
+        };
+      };
+      await s.seekHistory('32');
+      expect(requests, [57]);
+      final early = objects(s.current!.value['rows']);
+      expect(early[50]['kind'], 'historyGap');
+      expect(early.first['cursor'], '7');
+      expect(early.last['cursor'], '$tail');
+      await s.continueHistory();
+      expect(requests, [57, 107, 82]);
+      expect(objects(s.current!.value['rows'])[74]['cursor'], '81');
+      await s.sync();
+      expect(objects(s.current!.value['rows'])[75]['kind'], 'historyGap');
+      await s.open(hub.rows.last);
+      await s.open(hub.rows.first);
+      await s.seekHistory('${tail - 137}');
+      await s.continueHistory();
+      await s.continueHistory();
+      final filled = objects(s.current!.value['rows']);
+      expect(filled.any((r) => r['kind'] == 'historyGap'), isFalse);
+      expect(filled.map((r) => r['cursor']), [
+        for (var i = tail - 162; i <= tail; i++) '$i',
+      ]);
     },
   );
   test(

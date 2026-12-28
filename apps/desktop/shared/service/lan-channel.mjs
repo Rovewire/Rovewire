@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lanError } from './lan-trust.mjs';
+import { historyProgress } from './history-window.mjs';
 
 const readOnly = new Set(['catalog','snapshot','history','candidates','workspace','exchange','lookup',
   'subscribe','upload','models','modes','permissions','reasoning','changes']);
@@ -12,6 +13,8 @@ const maxRequests = 24;
 function failure(error) {
   const code = safeCode(error?.code);
   const result = {code};
+  const progress = historyProgress(error);
+  if (progress) result.historyProgress = progress;
   if (['none','unknown','admitted','applied'].includes(error?.effect)) result.effect = error.effect;
   if (code === 'outcome_unknown' && error.stage === 'refresh') {
     result.stage = 'refresh';
@@ -59,7 +62,11 @@ export class LanChannel {
       if (!waiter) return;
       if (!frame.error) return waiter.resolve(frame.result);
       const error = failure(frame.error);
-      if (error.stage) error.cause = lanError(safeCode(frame.error.refreshCode));
+      if (error.stage) {
+        error.cause = lanError(safeCode(frame.error.refreshCode));
+        const progress = historyProgress({code:error.cause.code, historyProgress:frame.error.historyProgress});
+        if (progress) error.cause.historyProgress = progress;
+      }
       return waiter.reject(Object.assign(lanError(error.code),error));
     }
     if (t !== 'request' || !isRequest(id) || typeof op !== 'string' || !payload ||

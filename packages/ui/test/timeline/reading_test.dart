@@ -55,7 +55,29 @@ void main() {
       final local = LocalRecords(_Store());
       final editors = EditorRecords(local);
       final record = await editors.open('stable');
-      final mark = _target(transcript(50), offset: -18.25);
+      final mark = {
+        ..._target(transcript(50), offset: -18.25),
+        'position': '9007199254740995',
+      };
+      for (final invalid in [
+        '0',
+        '01',
+        '-1',
+        '12.5',
+        '12345678901234567890',
+        'text',
+        123,
+        null,
+      ]) {
+        expect(
+          readingBookmark({...mark, 'position': invalid}),
+          isNot(contains('position')),
+        );
+      }
+      expect(
+        readingBookmark({...mark}..remove('view')),
+        isNot(contains('position')),
+      );
       editors.rememberBookmark(record, {
         ...mark,
         'term': 'ignored',
@@ -73,6 +95,7 @@ void main() {
           'follow',
           'readingView',
           'readingTail',
+          'readingPosition',
         ]),
       );
       expect(first.toString(), isNot(contains('ignored')));
@@ -293,6 +316,38 @@ void main() {
     },
   );
 
+  testWidgets('a bound bookmark seeks to the distant row in one read', (
+    tester,
+  ) async {
+    final pane = Pane();
+    final all = transcript(50);
+    final recent = transcript(25, from: 1002715);
+    final seek = Completer<void>();
+    final cursors = <String>[];
+    pane.seek = (cursor) {
+      cursors.add(cursor);
+      return seek.future;
+    };
+    pane.load = () async => fail('a direct seek should not walk older pages');
+    pane.reader.restoreBookmark({..._target(all), 'position': '19'});
+    await pane.show(tester, _window(recent, before: '2005431'));
+    expect(cursors, ['19']);
+    seek.complete();
+    await tester.pump();
+    expect(pane.reader.following, isFalse);
+    await pane.show(
+      tester,
+      _window([
+        ...all,
+        {'kind': 'historyGap', 'cursor': '101', 'until': '2005431'},
+        ...recent,
+      ]),
+    );
+    expect(pane.reader.following, isFalse);
+    expect(text('question-9'), findsOneWidget);
+    expect(pane.reader.readBookmark()['position'], '19');
+    expect(cursors, ['19']);
+  });
   testWidgets(
     'pager stops on failure, unchanged cursor and the eighth attempt',
     (tester) async {

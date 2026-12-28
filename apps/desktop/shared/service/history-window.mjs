@@ -4,6 +4,18 @@ const LIMIT = 50;
 const MAX_BYTES = 524288;
 const cursor = value => typeof value === 'string' && /^(0|[1-9]\d{0,19})$/.test(value);
 
+// A committed cursor is the only reason to continue an opening read. Never
+// forward arbitrary native diagnostics or treat slot pressure as progress.
+export function historyProgress(error) {
+  if (error?.code === 'outcome_unknown' && error.stage === 'refresh') error = error.cause;
+  if (error?.code !== 'backpressure') return;
+  if (typeof error.historyProgress === 'string' && /^[1-9]\d{0,18}$/.test(error.historyProgress))
+    return error.historyProgress;
+  if (error.stage !== 'observation' || error.effect !== 'none' || error.retryable !== true ||
+      typeof error.native_code !== 'string') return;
+  return /^history_import:([1-9]\d{0,18})$/.exec(error.native_code)?.[1];
+}
+
 function append(page, delta, view, session) {
   if (delta.reset_required || delta.resync_required || (delta.view_id && delta.view_id !== view) ||
       delta.has_more !== false || !Array.isArray(delta.events) || !Array.isArray(page.records) ||

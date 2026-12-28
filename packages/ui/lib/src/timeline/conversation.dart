@@ -74,6 +74,8 @@ class ConversationTimeline extends StatefulWidget {
     required this.data,
     required this.controller,
     required this.onOlder,
+    this.onSeekHistory,
+    this.onContinueHistory,
     required this.onChanges,
     required this.onMedia,
     required this.onLink,
@@ -94,6 +96,8 @@ class ConversationTimeline extends StatefulWidget {
   final TimelineController? timelineController;
   final ValueChanged<Json>? onBookmarkChanged;
   final Future<void> Function() onOlder;
+  final Future<void> Function(String cursor)? onSeekHistory;
+  final Future<void> Function()? onContinueHistory;
 
   /// Calls summary with {seq} and diff with {seq, index}. The caller binds
   /// the session and adds the action to the changes request.

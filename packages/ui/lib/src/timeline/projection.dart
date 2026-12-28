@@ -298,7 +298,10 @@ _History _project(
     final cursor = string(row['cursor']), kind = string(row['kind']);
     final id = string(row['messageId']);
     final fallback = cursor.isEmpty ? 'index:$i' : 'cursor:$cursor';
-    if (kind == 'tool') {
+    if (kind == 'historyGap') {
+      flush(settled: true);
+      items.add(const TimelineNotice('history-gap', '', ''));
+    } else if (kind == 'tool') {
       final callId = string(row['callId']);
       if (callId.isEmpty) {
         steps.add(_tool(row, unique(fallback), null));

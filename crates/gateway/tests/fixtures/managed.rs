@@ -51,9 +51,11 @@ pub(super) fn serve() {
     let broken = Arc::new(AtomicBool::new(scenario == "wrong-reply"));
     let flag = broken.clone();
     let large = scenario == "large-history";
+    let long = scenario == "long-history";
+    let stalled = scenario == "stalled-history";
     std::thread::spawn(move || {
         let mut session = json!({
-            "large_history":large,
+            "large_history":large,"long_history":long,"stalled_history":stalled,
             "mode":{"revision":"m1","mode_id":"plan","source":"effective"},
             "model":{"revision":"r1","provider_id":"fake","model_id":"small","source":"effective",
                 "thinking_level":null,"reasoning_effort":null},
@@ -229,6 +231,26 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         "session.rename" => json!({"receipt":receipt, "title":x["body"]["title"]}),
         "session.archive" => json!({"receipt":receipt, "archived":x["body"]["archived"]}),
         "context.compact" => json!({"receipt":receipt}),
+        "history.page" if session["stalled_history"] == true => {
+            let previous = x["route"]["checkpoint"].as_u64().unwrap_or(0);
+            json!({"checkpoint":previous+1, "records":[], "has_more":true})
+        }
+        "history.page" if session["long_history"] == true => {
+            let previous = x["route"]["checkpoint"].as_u64().unwrap_or(0);
+            if previous >= 196 {
+                json!({"checkpoint":196,"records":[],"has_more":false})
+            } else {
+                let page = previous + 1;
+                let records = (0..50)
+                    .map(|n| {
+                        let id = format!("turn-{page}-{n}");
+                        json!({"key":id,"kind":"turn.changed","entity_id":id,
+                        "payload":{"turn_id":id,"status":"completed"}})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"checkpoint":page,"has_more":page<196,"records":records})
+            }
+        }
         "history.page" => {
             let records = if x["route"]["checkpoint"] == "1" {
                 json!([])

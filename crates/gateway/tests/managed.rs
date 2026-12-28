@@ -748,6 +748,72 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
 }
 
 #[tokio::test]
+async fn long_history_finishes_the_whole_cut_and_reopens_once() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "long-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let mut last = 0;
+    let mut id = 3;
+    let page = loop {
+        id += 1;
+        match h
+            .exchange(
+                id,
+                "history.page",
+                &target,
+                json!({"limit":50}),
+                Value::Null,
+            )
+            .await
+        {
+            Ok(page) => break page,
+            Err(error) => {
+                assert_eq!(error["code"], "backpressure");
+                assert_eq!(error["stage"], "observation");
+                assert_eq!(error["effect"], "none");
+                assert_eq!(error["retryable"], true);
+                let pos = error["native_code"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("history_import:")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                assert!(pos > last && pos < 9800);
+                last = pos;
+            }
+        }
+    };
+    assert!(last > 0);
+    assert_eq!(page["cut"], "9800");
+    assert_eq!(page["records"][0]["cursor"], "9751");
+    assert_eq!(page["records"][49]["cursor"], "9800");
+    let again = h
+        .read(id + 1, "history.page", &target, json!({"limit":50}))
+        .await;
+    assert_eq!(page, again);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn moving_a_checkpoint_without_new_records_cannot_request_continuation() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "stalled-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let err = h
+        .exchange(3, "history.page", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(err["code"], "backpressure");
+    assert!(err.get("native_code").is_none());
+    h.close().await;
+}
+
+#[tokio::test]
 async fn one_large_history_event_can_be_read_without_advancing_or_repeating_it() {
     let mut h = Harness::start().await;
     let writer = h.grant(true);

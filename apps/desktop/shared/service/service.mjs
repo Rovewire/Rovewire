@@ -3,6 +3,7 @@ import { LanDesktop } from './lan-desktop.mjs';
 import { remoteId } from './lan-index.mjs';
 import { lanError } from './lan-trust.mjs';
 import { sessionAction, sessionRead } from './session-api.mjs';
+import { historyProgress } from './history-window.mjs';
 import { sessionActivity } from './session-activity.mjs';
 import http from 'node:http';
 import net from 'node:net';
@@ -81,7 +82,7 @@ async function dispatch(op, target, body, request_id, if_match) {
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
     return (await hostExchange(req)).result;
   } catch (err) {
-    log(op, code(err));
+    if (!historyProgress(err)) log(op, code(err));
     throw err;
   }
 }
@@ -521,6 +522,7 @@ const web = http.createServer(async (req, res) => {
       : 422;
     return sendJson(res, httpStatus, {
       status:'error', code:errCode, effect:err.effect, message:errCode,
+      historyProgress:historyProgress(err),
       ...(errCode === 'outcome_unknown' && {
         requestId:err.requestId,
         ...(err.stage === 'refresh' && {stage:'refresh', refreshCode:code(err.cause), confirmed:err.confirmed}),

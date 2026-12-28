@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'channel.dart';
 import 'directory.dart';
 import 'drafts.dart';
+import 'history.dart';
 import 'identity.dart';
 import 'json.dart';
 import 'open_request.dart';
@@ -49,7 +50,11 @@ class SessionController extends ChangeNotifier {
   final DirectoryController directory;
   final EditorRecords editors;
   final WriteJournal journal;
-  late final _openRequests = OpenRequests(directory);
+  final historyProgress = ValueNotifier<String?>(null);
+  late final _openRequests = OpenRequests(
+    directory,
+    onProgress: (value) => historyProgress.value = value,
+  );
   late final SubscriptionQueue subscriptions;
   late final SnapshotRefresh refresh;
   ClientApi get api => directory.api;
@@ -139,6 +144,7 @@ class SessionController extends ChangeNotifier {
     _selection++;
     activeTarget = _opening = _departing = null;
     selecting = loadingOlder = false;
+    historyProgress.value = null;
     selected.value = null;
     current = null;
     editor = null;
@@ -235,6 +241,7 @@ class SessionController extends ChangeNotifier {
     attachments.clear();
     message = null;
     selected.value = null;
+    historyProgress.value = null;
     selecting = true;
     _restore = null;
     _restored = true;
@@ -291,7 +298,11 @@ class SessionController extends ChangeNotifier {
           target.readOnly || !directory.allowed(target, write: true);
       late final Json result;
       if (target.key.isNotEmpty && target.sessionId.isNotEmpty) {
-        final read = api.read(target.key, 'snapshot');
+        final read = _openRequests.snapshot(
+          target.key,
+          () =>
+              _valid(version) && directory.online && directory.allowed(target),
+        );
         if (!restore && expected == null && _canResume(target)) {
           await Future.wait<void>([
             read.then<void>((value) => result = value),
@@ -404,6 +415,7 @@ class SessionController extends ChangeNotifier {
       directory.forgetBinding(stale);
     }
     selecting = false;
+    historyProgress.value = null;
     message = error is ClientFailure
         ? (error.unknown ? '打开结果待核对，请先刷新会话列表。' : error.message)
         : '无法打开会话，请重试。';
@@ -438,6 +450,7 @@ class SessionController extends ChangeNotifier {
     if (_recent.length > 16) _recent.remove(_recent.keys.first);
     current = next;
     selecting = false;
+    historyProgress.value = null;
     selected.value = next.key;
     _notify();
     unawaited(
@@ -470,7 +483,11 @@ class SessionController extends ChangeNotifier {
     final version = _selection;
     if (old == null || !online) return;
     try {
-      final reply = await api.read(old.key, 'snapshot');
+      final reply = await _openRequests.snapshot(
+        old.key,
+        () => _valid(version) && online,
+        opening: false,
+      );
       if (!_valid(version)) return;
       _replace(object(reply['session']));
       if (pending && !_busy.containsKey(scope)) await reconcileWrite();
@@ -483,22 +500,47 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> older() async {
+  Future<void> older() => _history();
+  Future<void> seekHistory(String position) => _history(position: position);
+  Future<void> continueHistory() => _history(fill: true);
+
+  Future<void> _history({String? position, bool fill = false}) async {
     final old = current, version = _selection;
-    if (!online || old == null || loadingOlder || old.value['hasMore'] != true)
+    if (!online ||
+        old == null ||
+        loadingOlder ||
+        (!fill && old.value['hasMore'] != true))
       return;
     loadingOlder = true;
     _notify();
     try {
-      final page = await api.read(old.key, 'history', {
-        'before': string(old.value['next']),
-        'through': string(old.value['cut']),
-      });
-      if (!_valid(version) ||
-          !old.sameView(current!.value) ||
-          current!.value['next'] != old.value['next'])
+      bool valid() =>
+          _valid(version) &&
+          online &&
+          old.sameView(current!.value) &&
+          current!.value['next'] == old.value['next'] &&
+          current!.value['cut'] == old.value['cut'];
+      Future<Json> read(String before) async {
+        if (!valid()) throw const ClientFailure('changed');
+        return api.read(old.key, 'history', {
+          'before': before,
+          'through': string(old.value['cut']),
+        });
+      }
+
+      final window = HistoryWindow(old, read);
+      final result = fill
+          ? await window.continueFromGap()
+          : position != null
+          ? await window.seek(position)
+          : old.prepend(await read(string(old.value['next'])));
+      if (!valid() || !identical(current!.value['rows'], old.value['rows']))
         return;
-      current = current!.prepend(page);
+      current = SessionSnapshot({
+        ...current!.value,
+        for (final field in ['rows', 'next', 'hasMore', 'expandedHistory'])
+          field: result.value[field],
+      });
     } on ClientFailure catch (e) {
       if (!_valid(version)) return;
       if (e.revoked) leave();
@@ -544,6 +586,7 @@ class SessionController extends ChangeNotifier {
     refresh.reset();
     subscriptions.reset();
     selected.dispose();
+    historyProgress.dispose();
     super.dispose();
   }
 }

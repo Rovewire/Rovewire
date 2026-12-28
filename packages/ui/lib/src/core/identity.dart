@@ -235,10 +235,18 @@ class SessionSnapshot {
         oldCut < floor ||
         oldCut > newCut)
       return SessionSnapshot(next);
-    final prior = objects(value['rows']).where((v) {
-      final cursor = BigInt.tryParse(string(v['cursor']));
-      return cursor != null && cursor < floor;
-    });
+    final prior = objects(value['rows'])
+        .where((v) {
+          final cursor = BigInt.tryParse(string(v['cursor']));
+          return cursor != null && cursor < floor;
+        })
+        .map((row) {
+          if (row['kind'] == 'historyGap' &&
+              (BigInt.tryParse(string(row['until'])) ?? floor) > floor) {
+            return {...row, 'until': floor.toString()};
+          }
+          return row;
+        });
     if (prior.isEmpty) return update(next);
     return update({
       ...next,

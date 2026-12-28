@@ -8,7 +8,9 @@ import 'channel.dart';
 
 final _readingStamp = RegExp(r'^[0-9a-f]{64}$');
 
-/// Only a stable row, its viewport offset and two opaque position markers
+final _journalPosition = RegExp(r'^[1-9]\d{0,18}$');
+
+/// Only a stable row, its viewport offset, cursor and two opaque position markers
 /// may accompany an unread flag. Never persist arbitrary caller fields.
 Json readingBookmark(Json value) {
   final id = value['id'], offset = value['offset'];
@@ -33,6 +35,8 @@ Json readingBookmark(Json value) {
     'offset': offset.toDouble(),
     if (value['unread'] == true) 'unread': true,
     if (view.isNotEmpty) 'view': view,
+    if (view.isNotEmpty && _journalPosition.hasMatch(string(value['position'])))
+      'position': value['position'],
     if (tail.isNotEmpty) 'tail': tail,
   };
 }
@@ -50,13 +54,14 @@ class EditorRecord {
       unread = stored['unread'] == true,
       readingView = string(stored['readingView']),
       readingTail = string(stored['readingTail']),
+      readingPosition = string(stored['readingPosition']),
       follow = stored['follow'] != false;
   final String scope;
   String text;
   int cursor;
   double offset;
   bool follow, unread;
-  String anchor, readingView, readingTail;
+  String anchor, readingView, readingTail, readingPosition;
   Json get bookmark => readingBookmark({
     'v': 1,
     'follow': follow,
@@ -65,6 +70,7 @@ class EditorRecord {
     'unread': unread,
     if (readingView.isNotEmpty) 'view': readingView,
     if (readingTail.isNotEmpty) 'tail': readingTail,
+    if (readingPosition.isNotEmpty) 'position': readingPosition,
   });
   int revision = 0;
   int savedRevision = 0;
@@ -79,6 +85,9 @@ class EditorRecord {
       if (unread) 'unread': true,
       if (_readingStamp.hasMatch(readingView)) 'readingView': readingView,
       if (_readingStamp.hasMatch(readingTail)) 'readingTail': readingTail,
+      if (_readingStamp.hasMatch(readingView) &&
+          _journalPosition.hasMatch(readingPosition))
+        'readingPosition': readingPosition,
     },
   };
 }
@@ -142,6 +151,7 @@ class EditorRecords {
       unread: value['unread'] == true,
       readingView: string(value['view']),
       readingTail: string(value['tail']),
+      readingPosition: string(value['position']),
     );
   }
 
@@ -153,6 +163,7 @@ class EditorRecords {
     bool unread = false,
     String readingView = '',
     String readingTail = '',
+    String readingPosition = '',
   }) {
     if (!offset.isFinite ||
         _disposed ||
@@ -162,7 +173,8 @@ class EditorRecords {
             anchor == record.anchor &&
             unread == record.unread &&
             readingView == record.readingView &&
-            readingTail == record.readingTail)
+            readingTail == record.readingTail &&
+            readingPosition == record.readingPosition)
       return;
     record.offset = offset;
     record.anchor = anchor;
@@ -170,6 +182,7 @@ class EditorRecords {
     record.unread = unread;
     record.readingView = readingView;
     record.readingTail = readingTail;
+    record.readingPosition = readingPosition;
     _mark(record);
   }
 

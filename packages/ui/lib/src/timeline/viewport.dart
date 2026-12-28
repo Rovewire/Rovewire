@@ -7,15 +7,18 @@ typedef _Anchor = ({String id, double top});
 /// One restore attempt owns a bounded sequence of older-page requests.
 /// A new gesture, pane or view invalidates the whole sequence.
 class _RestorePages {
+  _RestorePages([this.position]);
+  final String? position;
   static const limit = 8;
   final visited = <String>{};
-  bool busy = false, failed = false;
+  bool busy = false, failed = false, awaitingLayout = false;
 }
 
 typedef _Bookmark = ({
   bool follow,
   bool unread,
   _Anchor? anchor,
+  String? position,
   String last,
   int length,
 });
@@ -152,8 +155,15 @@ class _ConversationState extends State<ConversationTimeline> {
         (_restorePages != null ||
             (_rows.byId[anchor.id] ?? _rows.history.length) <
                 _rows.history.length) &&
-        anchor.id != 'older') {
+        anchor.id != 'older' &&
+        anchor.id != 'history-gap') {
+      final index = _rows.byId[anchor.id];
+      final item = index == null ? null : _rows[index].item;
+      final position = item is TimelineGroup
+          ? item.steps.first.cursor
+          : item?.cursor ?? _restorePages?.position;
       return readingBookmark({
+        if (position != null) 'position': position,
         'v': 1,
         'follow': false,
         'id': anchor.id,
@@ -166,7 +176,7 @@ class _ConversationState extends State<ConversationTimeline> {
     return const {'v': 1, 'follow': true};
   }
 
-  void _takeBookmark() {
+  void _takeBookmark([String? position]) {
     _restorePages = null;
     _publishBookmark = false;
     final staged = _commands._staged;
@@ -174,6 +184,9 @@ class _ConversationState extends State<ConversationTimeline> {
     if (staged != null) {
       final same =
           staged['view'] == null || staged['view'] == _data.bookmarkView;
+      position = staged['view'] == _data.bookmarkView
+          ? staged['position'] as String?
+          : null;
       _pending = staged['follow'] == false && same
           ? (id: staged['id'] as String, top: staged['offset'] as double)
           : null;
@@ -189,7 +202,7 @@ class _ConversationState extends State<ConversationTimeline> {
         index == null &&
         _data.hasMore &&
         _pending!.id != 'older') {
-      _restorePages = _RestorePages();
+      _restorePages = _RestorePages(position);
     } else if (_pending != null &&
         (index == null ||
             index >= _rows.history.length ||
@@ -211,6 +224,17 @@ class _ConversationState extends State<ConversationTimeline> {
     final cursor = _data.before.isNotEmpty
         ? _data.before
         : _data.history.firstOrNull?.id ?? '';
+    // A completed seek can schedule a frame before its parent publishes the
+    // new snapshot. Give that frame a chance to lay out, without reading twice.
+    if (_data.hasMore &&
+        !pages.failed &&
+        pages.visited.contains(cursor) &&
+        !pages.awaitingLayout) {
+      pages.awaitingLayout = true;
+      _schedule();
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return;
+    }
     if (!_data.hasMore ||
         pages.failed ||
         pages.visited.length >= _RestorePages.limit ||
@@ -219,13 +243,25 @@ class _ConversationState extends State<ConversationTimeline> {
       _bottom(immediate: true);
       return;
     }
+    pages.awaitingLayout = false;
     pages.busy = true;
     unawaited(_readAnchorPage(pages));
   }
 
   Future<void> _readAnchorPage(_RestorePages pages) async {
     try {
-      await widget.onOlder();
+      final seek = widget.onSeekHistory;
+      final target = BigInt.tryParse(pages.position ?? '');
+      final before = BigInt.tryParse(_data.before);
+      if (seek != null &&
+          pages.visited.length == 1 &&
+          target != null &&
+          before != null &&
+          before - target > BigInt.from(50)) {
+        await seek(pages.position!);
+      } else {
+        await widget.onOlder();
+      }
     } catch (_) {
       pages.failed = true;
     } finally {
@@ -285,7 +321,7 @@ class _ConversationState extends State<ConversationTimeline> {
     _lastId = bookmark?.last ?? '';
     _lastLength = bookmark?.length ?? 0;
     _unread = bookmark?.unread ?? false;
-    _takeBookmark();
+    _takeBookmark(bookmark?.position);
     _tail();
     _schedule();
   }
@@ -313,6 +349,7 @@ class _ConversationState extends State<ConversationTimeline> {
       follow: _following,
       unread: _unread,
       anchor: _pending ?? _saved,
+      position: controller._last['position'] as String?,
       last: _lastId,
       length: _lastLength,
     );

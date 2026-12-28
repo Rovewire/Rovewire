@@ -27,10 +27,12 @@ class SessionSurface extends StatelessWidget {
   const SessionSurface({
     super.key,
     required this.holding,
+    this.progress,
     required this.revision,
     required this.child,
   });
   final bool holding;
+  final ValueNotifier<String?>? progress;
   final int revision;
   final Widget child;
 
@@ -74,14 +76,15 @@ class SessionSurface extends StatelessWidget {
           ),
         ),
         if (holding)
-          const Positioned(top: 55, left: 0, right: 0, child: _SwitchHint()),
+          Positioned(top: 55, left: 0, right: 0, child: _SwitchHint(progress)),
       ],
     );
   }
 }
 
 class _SwitchHint extends StatefulWidget {
-  const _SwitchHint();
+  const _SwitchHint(this.progress);
+  final ValueNotifier<String?>? progress;
   @override
   State<_SwitchHint> createState() => _SwitchHintState();
 }
@@ -118,9 +121,15 @@ class _SwitchHintState extends State<_SwitchHint> {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: t.border),
           ),
-          child: Text(
-            '正在切换会话…',
-            style: TextStyle(fontSize: t.captionSize, color: t.secondary),
+          child: ListenableBuilder(
+            listenable: Listenable.merge([widget.progress]),
+            builder: (context, _) {
+              final cursor = widget.progress?.value;
+              return Text(
+                cursor == null ? '正在切换会话…' : '正在载入历史 · 已读取 $cursor 条',
+                style: TextStyle(fontSize: t.captionSize, color: t.secondary),
+              );
+            },
           ),
         ),
       ),
@@ -590,6 +599,8 @@ class SessionPaneState extends State<SessionPane> {
                               timelineController: _reader,
                               onBookmarkChanged: _savePosition,
                               onOlder: s.older,
+                              onSeekHistory: s.seekHistory,
+                              onContinueHistory: s.continueHistory,
                               loadingOlder: s.loadingOlder,
                               onChanges: (action, body) => _action('changes', {
                                 'action': action,

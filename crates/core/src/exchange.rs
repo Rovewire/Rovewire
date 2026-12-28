@@ -383,58 +383,60 @@ impl Journal {
         }
         let mut pos = self.tail(b)?;
         let tx = self.0.transaction().map_err(db)?;
-        for v in records {
-            let ingress = v["key"].as_str().ok_or("adaptation_incomplete")?;
-            let digest = sha256_hex(v.to_string().as_bytes());
-            let prior: Option<String> = tx
-                .query_row(
-                    "SELECT digest FROM events WHERE view=? AND ingress=?",
-                    [&b.view, ingress],
-                    |r| r.get(0),
-                )
-                .optional()
+        {
+            let mut find = tx
+                .prepare("SELECT digest FROM events WHERE view=? AND ingress=?")
                 .map_err(db)?;
-            if let Some(d) = prior {
-                if d != digest {
-                    return Err("integrity_failure");
+            let mut insert = tx
+                .prepare("INSERT INTO events VALUES(?,?,?,?,?)")
+                .map_err(db)?;
+            for v in records {
+                let ingress = v["key"].as_str().ok_or("adaptation_incomplete")?;
+                let digest = sha256_hex(v.to_string().as_bytes());
+                let prior: Option<String> = find
+                    .query_row([&b.view, ingress], |r| r.get(0))
+                    .optional()
+                    .map_err(db)?;
+                if let Some(d) = prior {
+                    if d != digest {
+                        return Err("integrity_failure");
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let kind = v["kind"].as_str().ok_or("adaptation_incomplete")?;
-            if !v["payload"].is_object() || !v["entity_id"].is_string() {
-                return Err("adaptation_incomplete");
-            }
-            pos += 1;
-            let mut event = json!({"view_id":b.view,"session_id":b.session,"event_id":uid(),"cursor":pos.to_string(),"version":1,
+                let kind = v["kind"].as_str().ok_or("adaptation_incomplete")?;
+                if !v["payload"].is_object() || !v["entity_id"].is_string() {
+                    return Err("adaptation_incomplete");
+                }
+                pos += 1;
+                let mut event = json!({"view_id":b.view,"session_id":b.session,"event_id":uid(),"cursor":pos.to_string(),"version":1,
         "occurred_at":decimal(&v["occurred_at"]).unwrap_or_else(now).to_string(),"kind":kind,"entity_id":v["entity_id"],
         "entity_revision":decimal(&v["entity_revision"]).unwrap_or(1).to_string(),"payload":v["payload"]});
-            if kind == "projection.changed" {
-                // A filtered native sequence would disclose hidden events.
-                event["payload"]["revision"] = json!(pos.to_string());
-                event["entity_revision"] = json!(pos.to_string());
-            }
-            event["time_source"] = json!("host");
-            if v.get("occurred_at").is_none() {
-                event["time_source"] = json!("executor");
-            }
-            for k in [
-                "task_id",
-                "attempt_id",
-                "step_id",
-                "causes",
-                "extensions",
-                "required",
-            ] {
-                if let Some(field) = v.get(k) {
-                    event[k] = field.clone();
+                if kind == "projection.changed" {
+                    // A filtered native sequence would disclose hidden events.
+                    event["payload"]["revision"] = json!(pos.to_string());
+                    event["entity_revision"] = json!(pos.to_string());
                 }
+                event["time_source"] = json!("host");
+                if v.get("occurred_at").is_none() {
+                    event["time_source"] = json!("executor");
+                }
+                for k in [
+                    "task_id",
+                    "attempt_id",
+                    "step_id",
+                    "causes",
+                    "extensions",
+                    "required",
+                ] {
+                    if let Some(field) = v.get(k) {
+                        event[k] = field.clone();
+                    }
+                }
+                rovewire_protocol::exchange::durable(&event)?;
+                insert
+                    .execute(params![b.view, pos, ingress, digest, event.to_string()])
+                    .map_err(db)?;
             }
-            rovewire_protocol::exchange::durable(&event)?;
-            tx.execute(
-                "INSERT INTO events VALUES(?,?,?,?,?)",
-                params![b.view, pos, ingress, digest, event.to_string()],
-            )
-            .map_err(db)?;
         }
         tx.execute("INSERT INTO progress(view,token) VALUES(?,?) ON CONFLICT(view) DO UPDATE SET token=excluded.token",params![b.view,next.to_string()]).map_err(db)?;
         tx.commit().map_err(db)?;

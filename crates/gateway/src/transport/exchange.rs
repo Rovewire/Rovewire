@@ -1240,14 +1240,21 @@ impl Route<'_> {
             && x.body.get("through").is_none()
             && x.body.get("view_id").is_none_or(|v| v == &b.view)
         {
-            // Import the entire fixed native cut before serving its latest page.
-            for batch in 0..128 {
-                let item = b.clone();
-                let prior = self.rt.db(move |j| j.checkpoint(&item)).await?;
+            // Keep the checkpoint durable across short foreground reads. Never
+            // present a partially imported prefix as the newest history page.
+            let item = b.clone();
+            let (mut prior, mut tail) = self
+                .rt
+                .db(move |j| Ok((j.checkpoint(&item)?, j.tail(&item)?)))
+                .await?;
+            let start = tail;
+            let started = Instant::now();
+            let mut stalled = 0;
+            loop {
                 local["route"]["checkpoint"] = prior.clone();
                 local["route"]["import"] = json!(true);
                 self.current(&b.host, conn)?;
-                let v = conn
+                let mut v = conn
                     .exchange(self.link.conn.remote_id(), local.clone())
                     .await
                     .map_err(code)?;
@@ -1256,40 +1263,67 @@ impl Route<'_> {
                     return Err("adaptation_incomplete");
                 }
                 if v.get("error").is_some() && x.matches(&v) {
+                    // Only the journal can attest to committed import progress.
+                    if v["error"]["native_code"]
+                        .as_str()
+                        .is_some_and(|c| c.starts_with("history_import:"))
+                    {
+                        return Err("adaptation_incomplete");
+                    }
                     return Ok(v);
                 }
-                let r = &v["result"];
+                let r = v
+                    .get_mut("result")
+                    .filter(|r| r.is_object())
+                    .ok_or("adaptation_incomplete")?;
                 if r["resync_required"] == true {
                     let (peer, reason) = (self.link.requester.clone(), s(r, "reason"));
                     let next = self.rt.db(move |j| j.reset(&peer, &b, &reason)).await?;
                     return Ok(x.reply(Ok(json!({"resync_required":true,"reason":r["reason"],"view_id":next.view,"head":r["head"],"restart":"history.page"}))));
                 }
-                if r["has_more"] == true && r["checkpoint"] == prior {
+                let more = r["has_more"].as_bool().ok_or("adaptation_incomplete")?;
+                let next = r["checkpoint"].take();
+                if more && next == prior {
                     return Err("stale_cursor");
                 }
-                let next = r["checkpoint"].clone();
-                let mut records = r["records"]
-                    .as_array()
-                    .filter(|a| a.len() <= 256)
-                    .ok_or("adaptation_incomplete")?
-                    .clone();
+                let Value::Array(mut records) = r["records"].take() else {
+                    return Err("adaptation_incomplete");
+                };
+                if records.len() > 256 || next.is_null() {
+                    return Err("adaptation_incomplete");
+                }
+                if !more && records.is_empty() && next == prior {
+                    break;
+                }
                 if !show_tools {
                     records.iter_mut().for_each(restrict_tool_details);
                 }
-                if next.is_null() {
-                    return Err("adaptation_incomplete");
-                }
                 let item = b.clone();
-                self.rt
-                    .db(move |j| j.ingest(&item, &prior, &next, &records))
+                let (cursor, pos) = self
+                    .rt
+                    .db(move |j| {
+                        let pos = j.ingest(&item, &prior, &next, &records)?;
+                        Ok((next, pos))
+                    })
                     .await?;
-
-                if r["has_more"] != true {
+                if !more {
                     break;
                 }
-                if batch == 127 {
+                stalled = if pos > tail { 0 } else { stalled + 1 };
+                if stalled >= 128 {
                     return Err("backpressure");
                 }
+                if matches!(x.op.as_str(), "history.page" | "sync.pull")
+                    && pos > tail
+                    && (pos - start >= 8192 || started.elapsed() >= Duration::from_secs(3))
+                {
+                    let mut pending = x.reply(Err("backpressure"));
+                    pending["error"]["stage"] = json!("observation");
+                    pending["error"]["native_code"] = json!(format!("history_import:{pos}"));
+                    return Ok(pending);
+                }
+                prior = cursor;
+                tail = pos;
             }
         }
         let (body, op) = (x.body.clone(), x.op.clone());

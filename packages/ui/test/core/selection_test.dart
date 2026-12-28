@@ -41,6 +41,40 @@ void main() {
     }, 422);
   }
 
+  testWidgets('first import resumes the confirmed binding with reads only', (
+    t,
+  ) async {
+    await desk.run(t);
+    final target = hub.rows[1]
+      ..remove('boundKey')
+      ..remove('sessionId');
+    var admissions = 0, partials = 0;
+    hub.handle = (request) {
+      if (request.endpoint == Endpoint.bind) {
+        admissions++;
+        target.addAll({'boundKey': 'binding-b', 'sessionId': 'session-b'});
+        throw failedFirstRead(request);
+      }
+      if (request.key == 'binding-b' &&
+          request.action == 'snapshot' &&
+          partials < 3) {
+        partials++;
+        throw ClientFailure.response({
+          'code': 'backpressure',
+          'effect': 'none',
+          'historyProgress': '${8192 * partials}',
+        }, 422);
+      }
+      return null;
+    };
+    await desk.session.open(target);
+    await t.pump();
+    expect(desk.session.current?.key, 'binding-b');
+    expect(partials, 3);
+    expect(admissions, 1);
+    expect(desk.session.message, isNull);
+  });
+
   testWidgets(
     'explicit bind after an unavailable first read retains its identity',
     (t) async {

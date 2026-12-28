@@ -2,6 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {catalogTurnOutcome, renderHistoryRecords, SessionHub} from './session-hub.mjs';
 import {mergeLive} from './stream-state.mjs';
+import {historyProgress} from './history-window.mjs';
+
+test('only confirmed history import progress can extend an opening read', () => {
+  const hint = {code:'backpressure', stage:'observation', effect:'none', retryable:true,
+    native_code:'history_import:2005480'};
+  assert.equal(historyProgress(hint), '2005480');
+  assert.equal(historyProgress({code:'outcome_unknown',stage:'refresh',cause:hint}), '2005480');
+  assert.equal(historyProgress({code:'backpressure',historyProgress:'2005480'}),'2005480');
+  for (const invalid of [{stage:'admission'}, {code:'grant_denied'}, {effect:'unknown'}, {retryable:false},
+    {native_code:'history_import:0'}, {native_code:'history_import:12 abc'}, {native_code:'history_import:01'},
+    {native_code:'history_import:12345678901234567890'}, {native_code:null}]) {
+    assert.equal(historyProgress({...hint,...invalid}),undefined);
+  }
+});
 
 const tool = {call_id:'r',name:'read',phase:'start',status:'running',
   arguments_state:'available',arguments:'demo.txt'};

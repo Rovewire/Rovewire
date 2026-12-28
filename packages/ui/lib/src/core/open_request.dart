@@ -9,7 +9,36 @@ import 'json.dart';
 /// Save the request identity only. Recovery reads are safe to run immediately.
 /// A second admission attempt requires another user action for the same target.
 class OpenRequests {
-  OpenRequests(this.directory);
+  OpenRequests(this.directory, {this.onProgress});
+  final void Function(String cursor)? onProgress;
+
+  // Only a verified, advancing journal cursor may extend an opening read.
+  // Each slice is a GET on the original binding. Never replay admission.
+  Future<Json> snapshot(
+    String key,
+    bool Function() allowed, {
+    bool opening = true,
+  }) async {
+    var last = BigInt.zero;
+    while (allowed()) {
+      try {
+        return await directory.api.read(key, 'snapshot');
+      } on ClientFailure catch (error) {
+        final cursor = string(error.details['historyProgress']);
+        if (!allowed() ||
+            error.code != 'backpressure' ||
+            error.unknown ||
+            !RegExp(r'^[1-9]\d{0,18}$').hasMatch(cursor))
+          rethrow;
+        final pos = BigInt.parse(cursor);
+        if (pos <= last) rethrow;
+        last = pos;
+        if (opening) onProgress?.call(cursor);
+      }
+    }
+    throw const ClientFailure('changed');
+  }
+
   final DirectoryController directory;
   final _unresolved = <String, String>{};
   final _reading = <String, Future<Json>>{};
@@ -138,7 +167,7 @@ class OpenRequests {
     if (rows.length != 1) return null;
     final found = SessionTarget(rows.single);
     if (found.key.isEmpty || found.sessionId.isEmpty) return null;
-    final result = await directory.api.read(found.key, 'snapshot');
+    final result = await this.snapshot(found.key, allowed);
     final snapshot = object(result['session']);
     if (!allowed() ||
         !found.sameBinding(snapshot) ||

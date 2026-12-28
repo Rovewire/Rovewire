@@ -441,6 +441,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     if (holding || active != null && s.online) {
       return SessionSurface(
         holding: holding,
+        progress: s.historyProgress,
         revision: _lastSelection,
         child: SessionPane(
           key: _pane,
@@ -484,9 +485,12 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         Expanded(
           child: s.selecting
               ? Center(
-                  child: Text(
-                    '正在打开会话…',
-                    style: TextStyle(color: context.rw.secondary),
+                  child: ValueListenableBuilder<String?>(
+                    valueListenable: s.historyProgress,
+                    builder: (context, cursor, _) => Text(
+                      cursor == null ? '正在打开会话…' : '正在载入历史 · 已读取 $cursor 条',
+                      style: TextStyle(color: context.rw.secondary),
+                    ),
                   ),
                 )
               : StartPage(

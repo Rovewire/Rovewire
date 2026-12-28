@@ -116,6 +116,7 @@ class Pane {
   TimelineData? previous;
   ValueChanged<Json>? onSave;
   Future<void> Function() load = () async {};
+  Future<void> Function(String)? seek;
   Future<Json> Function(String, Json) fetch = changes;
   Future<void> show(
     WidgetTester tester,
@@ -173,6 +174,7 @@ class Pane {
                       copies.add(text);
                     },
                     onOlder: load,
+                    onSeekHistory: seek,
                   ),
                 ),
               ],
@@ -368,9 +370,14 @@ void main() {
           'offset',
           'view',
           'tail',
+          'position',
           'unread',
         ]),
       );
+      final anchor = pane.previous!.history.firstWhere(
+        (item) => item.id == record['id'],
+      );
+      expect(record['position'], anchor.cursor);
       expect(record['unread'], isTrue);
       expect(record.toString(), isNot(contains('question')));
       await pane.show(tester, session(sample, key: 'other'));
