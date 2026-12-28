@@ -39,6 +39,11 @@ function sameModelState(a,b) {
     sameModel(a.model,b.model) && a.model.thinking_level === b.model.thinking_level &&
     a.model.reasoning_effort === b.model.reasoning_effort;
 }
+// A native client can change the effective model without advancing history.
+// Acknowledged permissions and execution modes are independent of that model.
+function supersededModel(previous, current, requested) {
+  return previous && current && requested && !sameModel(previous,current) && !sameModel(requested,current);
+}
 function pendingSettings(previous, op, body) {
   const settings = {...previous};
   if (op === 'model.select' || op === 'reasoning.select') {
@@ -588,6 +593,16 @@ export class SessionHub {
     e.pendingRequest = null;
   }
 
+  #resetDirectories(e) {
+    // A grant or history view can change while a read or selection is in
+    // flight, even if the replacement has the same head and model IDs.
+    e.directoryEpoch = (e.directoryEpoch ?? 0) + 1;
+    e.modelCheck = e.intent = null;
+    e.presets = e.presetRead = undefined;
+    e.changes?.clear();
+    this.#forgetPending(e);
+  }
+
   async #readPending(e, follow = false) {
     // Native questions can be withdrawn or replaced without changing their
     // count or kind. Never reuse a previous card after a failed refresh.
@@ -620,9 +635,8 @@ export class SessionHub {
       // An empty sync delta cannot revoke the previous page. Drop it before
       // awaiting the new grant's read, including when that read fails.
       e.historyWindow = {records:[], cut:'0'};
-      e.live = e.liveRead = e.modelCheck = null;
-      e.presets = e.presetRead = undefined;
-      this.#forgetPending(e);
+      e.live = e.liveRead = null;
+      this.#resetDirectories(e);
     }
     const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
     const historyWindow = await readHistoryWindow({...e, features}, this.call);
@@ -633,15 +647,15 @@ export class SessionHub {
     // Read-only observers may have no attempt IDs. In that case never carry
     // uncommitted output across a state change without a new baseline.
     const viewChanged = e.historyWindow != null && historyWindow.view_id !== e.historyWindow.view_id;
-    if (viewChanged) {
-      e.modelCheck = e.intent = null;
-      this.#forgetPending(e);
-    }
+    if (viewChanged) this.#resetDirectories(e);
     if (!canStream || viewChanged || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
       e.live = e.liveRead = null;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
+    } else if (supersededModel(e.state?.model, state.model, e.intent?.settings.model)) {
+      const {model,effort,...settings} = e.intent.settings;
+      e.intent = Object.keys(settings).length ? {...e.intent,settings} : null;
     }
     if ((!e.claiming && (!state.pending_interactions_summary.count || !state.controls.can_respond)) ||
         changedAttempt) {
@@ -751,7 +765,8 @@ export class SessionHub {
   }
 
   async #commit(e, op, body, id, match) {
-    const {head, profile_epoch:epoch} = requireState(e);
+    const {head, profile_epoch:epoch, model} = requireState(e);
+    const directoryEpoch = e.directoryEpoch;
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
@@ -765,7 +780,8 @@ export class SessionHub {
       e.pending = [];
     }
     if (result.receipt?.state === 'accepted' && op.endsWith('.select') &&
-        e.state.head === head && e.state.profile_epoch === epoch) {
+        e.directoryEpoch === directoryEpoch && e.state.head === head && e.state.profile_epoch === epoch &&
+        !supersededModel(model, e.state.model, body.provider_id ? body : null)) {
       // Some hosts apply the selected settings together on the next turn.
       // Preserve their observed state and track only acknowledged choices.
       e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
@@ -857,6 +873,7 @@ export class SessionHub {
   }
   async inputCandidates(key, {kind, query, page}) {
     const e = this.requireSession(key);
+    const {directoryEpoch, mode} = e;
     const available = () => {
       const f = requireState(e).capabilities.operations['input.candidates'];
       return f?.enabled && f.kinds.includes(kind);
@@ -864,6 +881,7 @@ export class SessionHub {
     if (!available()) return {supported:false, candidates:[]};
     const result = await this.call('input.candidates', e.target, {kind, query, ...(page && {page})});
     if (this.sessions.get(key) !== e || !available()) fail('stale_binding');
+    if (directoryEpoch !== e.directoryEpoch || mode !== e.mode) fail('stale_revision');
     if (result.has_more && (!result.next || result.next === page)) fail('stale_cursor');
     return {supported:true, candidates:result.items,
       ...(result.has_more && {hasMore:true, next:result.next})};
@@ -948,7 +966,7 @@ export class SessionHub {
     });
   }
 
-  async reasoningCatalog(e) {
+  async #reasoningCatalog(e, checkCurrent) {
     const state = requireState(e), active = state.model;
     const pending = e.intent?.settings;
     const model = pending?.model ?? active;
@@ -957,6 +975,7 @@ export class SessionHub {
     let page;
     do {
       const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
+      checkCurrent();
       const selected = data.models.find(item => sameModel(item, model));
       if (selected) {
         this.#observeModelRevision(e,state);
@@ -975,6 +994,13 @@ export class SessionHub {
 
   async directory(key, op, body = {}) {
     const e = this.requireSession(key), s = requireState(e);
+    const {directoryEpoch, mode, intent} = e;
+    const checkCurrent = () => {
+      if (this.sessions.get(key) !== e || mode !== e.mode || directoryEpoch !== e.directoryEpoch ||
+          s.profile_epoch !== e.state?.profile_epoch) fail('stale_revision');
+      if ((op === 'reasoning' || op === 'models') &&
+          (intent !== e.intent || (s !== e.state && !sameModelState(e.state,s)))) fail('stale_revision');
+    };
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
         if (e.claiming) fail('session_busy');
@@ -1013,6 +1039,7 @@ export class SessionHub {
       const turn_id = String(body.seq);
       if (body.action === 'summary') {
         const data = await this.call('changes.summary', e.target, {turn_id});
+        checkCurrent();
         if (e.changes.size >= 8) e.changes.delete(e.changes.keys().next().value);
         e.changes.set(turn_id, data);
         return {result:{value:{...data, data}}};
@@ -1021,13 +1048,18 @@ export class SessionHub {
       const file_id = summary?.files[body.index]?.file_id;
       if (!file_id) fail('invalid_request');
       const data = await this.call('changes.diff', e.target, {turn_id, file_id, change_id:summary.change_id});
+      checkCurrent();
+      if (e.changes.get(turn_id)?.change_id !== summary.change_id) fail('stale_revision');
       return {result:{value:{...data, data}}};
     }
     if (body.action !== undefined && !['catalog', 'list', 'select'].includes(body.action)) fail('invalid_request');
     if (op === 'modes') {
       if (!e.features.has('mode.list')) fail('unsupported_capability');
       if (body.action !== 'select') {
-        return {result:await this.call('mode.list', e.target, body.page ? {page:body.page} : {})};
+        const result = await this.call('mode.list', e.target, body.page ? {page:body.page} : {});
+        checkCurrent();
+        if (s.mode?.revision !== e.state.mode?.revision) fail('stale_revision');
+        return {result};
       }
       if (e.running) fail('session_busy');
       if (!s.mode || !e.features.has('mode.select')) fail('unsupported_capability');
@@ -1058,27 +1090,31 @@ export class SessionHub {
         input = {provider_id, model_id};
         if (name === 'reasoning') {
           if (!validId(body.effort)) fail('invalid_request');
+          if (!sameModel(e.intent?.settings?.model ?? s.model, input)) fail('stale_revision');
           // Pi accepts a thinking level even before the first level is set.
           input[e.host === 'pi' || s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
         }
         const check = e.modelCheck;
         if (check?.state.model.revision === entity_revision && sameModelState(s,check.state)) {
           const checked = await check.revision;
-          if (this.sessions.get(key) !== e || !sameModelState(e.state,s) ||
-              ![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
+          checkCurrent();
+          if (![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
           entity_revision = checked ?? entity_revision;
         }
       }
       return this.write(e, name+'.select', {scope,...input}, body.requestId, {entity_revision});
     }
-    if (op === 'reasoning') return {result:await this.reasoningCatalog(e)};
+    if (op === 'reasoning') return {result:await this.#reasoningCatalog(e, checkCurrent)};
     if (op === 'models') {
       const data = await this.call('model.list', e.target, body.page ? {page:body.page} : {});
+      checkCurrent();
       if (!body.page) this.#observeModelRevision(e,s);
       return {result:{...data, models:data.models.map(m =>
         ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
     }
     const data = await this.#loadPresets(e);
+    checkCurrent();
+    if (s.permissions?.revision !== e.state.permissions?.revision) fail('stale_revision');
     return {result:{value:permissionView(data.current, data.items)}};
   }
 

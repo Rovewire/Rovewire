@@ -241,6 +241,128 @@ test('grant rotation discards the previous page even when view, cut and session 
   assert.ok(!JSON.stringify(hub.snapshot(e)).includes('demo'));
 });
 
+test('a view reset discards cached changes and rejects late summaries and diffs', async () => {
+  const e = activeEntry();
+  e.changes = new Map([['a',{change_id:'v1',files:[{file_id:'one'}]}]]);
+  const diff = Promise.withResolvers(), summary = Promise.withResolvers();
+  const hub = new SessionHub({call:async op => {
+    if (op === 'changes.summary') return summary.promise;
+    if (op === 'changes.diff') return diff.promise;
+    if (op === 'state.read') return {...e.state, state:'idle', controls:{}};
+    if (op === 'sync.pull') return {resync_required:true};
+    if (op === 'history.page') return {records:[], cut:'0', view_id:'new'};
+    assert.fail(op);
+  }});
+  hub.sessions.set(e.key,e);
+  const oldDiff = hub.directory(e.key,'changes',{seq:'a',index:0});
+  const oldSummary = hub.directory(e.key,'changes',{seq:'b',action:'summary'});
+  await hub.read(e);
+  diff.resolve({patch:'old'});
+  summary.resolve({change_id:'old',files:[{file_id:'two'}]});
+  await Promise.all([oldSummary,oldDiff].map(result => assert.rejects(result,{code:'stale_revision'})));
+  assert.equal(e.changes.size,0);
+});
+
+test('a rotated grant clears pending settings and changes before the replacement history can fail', async () => {
+  const e = activeEntry();
+  e.intent = {head:e.state.head,epoch:e.state.profile_epoch,settings:{effort:'old'}};
+  e.changes = new Map([['a',{change_id:'old'}]]);
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return {...e.state,profile_epoch:'new',
+      capabilities:{...e.state.capabilities,profile_epoch:'new'}};
+    if (op === 'history.page') throw Error('offline');
+    assert.fail(op);
+  }});
+  hub.sessions.set(e.key,e);
+  await assert.rejects(hub.read(e), /offline/);
+  assert.equal(hub.snapshot(e).pendingSettings,undefined);
+  assert.equal(e.changes.size,0);
+});
+
+test('delayed reasoning pages cannot supply levels for a different provider or pending model', async () => {
+  for (const pending of [false,true]) {
+    const e = activeEntry();
+    e.features.add('model.list');
+    const initial = {provider_id:'a',model_id:'same',revision:'v1'};
+    e.state.model = initial;
+    const held = Promise.withResolvers();
+    let calls = 0;
+    const hub = new SessionHub({call:async op => {
+      assert.equal(op,'model.list');
+      if (++calls === 1) return held.promise;
+      return {models:[{...initial,efforts:['obsolete']}],has_more:false};
+    }});
+    hub.sessions.set(e.key,e);
+    const before = hub.directory(e.key,'reasoning');
+    const replacement = {...initial,provider_id:'b'};
+    if (pending) e.intent = {settings:{model:replacement}};
+    else e.state = {...e.state,model:replacement};
+    held.resolve({models:[],has_more:true,next:'old'});
+    await assert.rejects(before,{code:'stale_revision'});
+    assert.equal(calls,1);
+  }
+});
+
+test('an external provider change retires only the deferred model and effort', async () => {
+  const e = activeEntry();
+  e.state.model = {provider_id:'old',model_id:'m',revision:'1'};
+  e.intent = {head:e.state.head,epoch:e.state.profile_epoch,settings:{
+    model:{provider_id:'old',model_id:'m'},effort:'custom-native',presetId:'read',modeId:'review',
+  }};
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return {...e.state,state:'idle',controls:{},
+      model:{provider_id:'new',model_id:'m',revision:'2'}};
+    if (op === 'sync.pull') return {resync_required:true};
+    if (op === 'history.page') return {records:[],view_id:'old',cut:'3'};
+    assert.fail(op);
+  }});
+  hub.sessions.set(e.key,e);
+  await hub.read(e);
+  assert.deepEqual(hub.snapshot(e).pendingSettings,{presetId:'read',modeId:'review'});
+});
+
+test('an obsolete effort cannot be applied to a different active model', async () => {
+  const e = activeEntry();
+  e.state.model = {provider_id:'new',model_id:'m',revision:'v2'};
+  e.state.capabilities.operations['reasoning.select'] = {enabled:true,scopes:['session']};
+  const hub = new SessionHub({});
+  hub.sessions.set(e.key,e);
+  let writes = 0;
+  hub.write = () => { writes++; };
+  await assert.rejects(hub.directory(e.key,'reasoning',{action:'select',requestId:'r',confirm:true,
+    model:{provider_id:'previous',model_id:'m'},effort:'high'}),{code:'stale_revision'});
+  assert.equal(writes,0);
+});
+
+test('a reset invalidates in-flight candidates, modes, models and a delayed selection precondition', async () => {
+  const e = activeEntry();
+  Object.assign(e.state,{state:'idle',controls:{},model:{provider_id:'native',model_id:'m',revision:'01'}});
+  Object.assign(e.state.capabilities.operations,{
+    'input.candidates':{enabled:true,kinds:['command']},'mode.list':{enabled:true},
+    'model.list':{enabled:true},'model.select':{enabled:true,scopes:['session']},
+  });
+  for (const op of ['mode.list','model.list','model.select']) e.features.add(op);
+  const gate = Promise.withResolvers();
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return e.state;
+    if (op === 'sync.pull') return {resync_required:true};
+    if (op === 'history.page') return {records:[],cut:'0',view_id:'next'};
+    if (['input.candidates','mode.list','model.list'].includes(op)) return gate.promise;
+    assert.fail(op);
+  }});
+  hub.sessions.set(e.key,e);
+  e.modelCheck = {state:e.state,revision:gate.promise.then(() => '01')};
+  const reads = [
+    hub.inputCandidates(e.key,{kind:'command',query:'',page:'old'}),
+    hub.directory(e.key,'modes'),
+    hub.directory(e.key,'models'),
+    hub.directory(e.key,'models',{action:'select',requestId:'id',confirm:true,model:e.state.model}),
+  ];
+  await hub.read(e);
+  gate.resolve({models:[],items:[],has_more:false});
+  await Promise.all(reads.map(p => assert.rejects(p,{code:'stale_revision'})));
+});
+
 test('an oversized tool message can be opened directly and reached across a history cut', async () => {
   const e = activeEntry();
   e.state = {...e.state, state:'idle', controls:{}};
