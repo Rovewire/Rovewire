@@ -83,11 +83,13 @@ impl OwnedAdapter {
     pub(super) async fn shutdown(&mut self, notify: bool, deadline: Instant) {
         // No subsequent command can consume a late reply. Send the normal stop
         // frame when possible, then signal EOF without waiting for an ACK.
-        if notify
-            && let Some(input) = &mut self.process.stdin
-        {
+        if notify && let Some(input) = &mut self.process.stdin {
             let send_by = deadline.min(Instant::now() + Duration::from_secs(1));
-            let _ = timeout_at(send_by, crate::wire::write_frame(input, br#"{"op":"stop"}"#)).await;
+            let _ = timeout_at(
+                send_by,
+                crate::wire::write_frame(input, br#"{"op":"stop"}"#),
+            )
+            .await;
         }
         if !matches!(timeout_at(deadline, self.wait_draining()).await, Ok(Ok(()))) {
             self.release_tree();
@@ -125,7 +127,9 @@ mod tests {
     #[test]
     #[ignore = "private subprocess for the managed adapter lifetime tests"]
     fn adapter_fixture() {
-        let Ok(role) = std::env::var(ROLE) else { return };
+        let Ok(role) = std::env::var(ROLE) else {
+            return;
+        };
         let mut input = std::io::stdin().lock();
         if role != "leaf" {
             // Like launch.mjs, wait for the owner before creating descendants.
@@ -169,7 +173,9 @@ mod tests {
             } else {
                 br#"{"stopped":true}"#
             };
-            output.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+            output
+                .write_all(&(reply.len() as u32).to_be_bytes())
+                .unwrap();
             output.write_all(reply).unwrap();
             output.flush().unwrap();
         }
@@ -180,7 +186,9 @@ mod tests {
             // A late inventory reply can exceed the pipe's buffer.
             let roots = vec![r#"{"path":"/project","count":1}"#; 28_000].join(",");
             let frame = format!(r#"{{"roots":[{roots}]}}"#);
-            output.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
+            output
+                .write_all(&(frame.len() as u32).to_be_bytes())
+                .unwrap();
             output.write_all(frame.as_bytes()).unwrap();
             output.flush().unwrap();
         }
@@ -193,11 +201,9 @@ mod tests {
         input.write_all(&[1]).await.unwrap();
         // Skip the test harness banner. Only the active fixture emits NUL.
         let out = process.stdout.as_mut().unwrap();
-        timeout(LIMIT, async {
-            while out.read_u8().await.unwrap() != 0 {}
-        })
-        .await
-        .unwrap();
+        timeout(LIMIT, async { while out.read_u8().await.unwrap() != 0 {} })
+            .await
+            .unwrap();
         adapter
     }
 
@@ -311,7 +317,10 @@ mod tests {
             .await
             .unwrap();
         // Waiting here signals EOF and guarantees exit wins the reply race.
-        let status = timeout(LIMIT, adapter.process.wait()).await.unwrap().unwrap();
+        let status = timeout(LIMIT, adapter.process.wait())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(status.success());
         assert_eq!(
             timeout(LIMIT, read_reply(&mut adapter)).await.unwrap(),
