@@ -50,6 +50,32 @@ Json _target(List<Json> rows, {String id = 'user:id:u9', double offset = 12}) {
 
 void main() {
   testWidgets(
+    'a reply during lazy tail layout does not save a reading position',
+    (t) async {
+      final pane = Pane();
+      final rows = transcript(6);
+      // The longer opening answers make the initial extent estimate too high.
+      for (final item in rows.take(7)) {
+        if (item['kind'] == 'assistant') item['text'] = 'line\n' * 5;
+      }
+      await pane.show(t, _window(rows), reduced: false, settle: false);
+      await t.pump(const Duration(milliseconds: 16));
+      await t.pump(const Duration(milliseconds: 70));
+      await pane.show(
+        t,
+        _window([...rows, ...transcript(3, from: 6)]),
+        reduced: false,
+      );
+      expect(pane.reader.following, isTrue);
+      expect(pane.reader.unread, isFalse);
+      expect(pane.reader.readBookmark(), {'v': 1, 'follow': true});
+      expect(pane.scroll.position.extentAfter, lessThan(1));
+      expect(text('answer-8'), findsOneWidget);
+      expect(pane.saved.where((v) => v['follow'] == false), isEmpty);
+    },
+  );
+
+  testWidgets(
     'position fields round trip on their own without persisting extra fields',
     (tester) async {
       final local = LocalRecords(_Store());
