@@ -152,6 +152,25 @@ test('command.invoke needs a matching turn-starting command, never an immediate 
   assert.deepEqual(notes,[[]]);
 });
 
+test('a completed Pi slash command needs a matching new terminal, not just an applied setting',async t=>{
+  const {write,publish,notes} = fixture(t,'pi');
+  const command = (requestId,extra) => write('command',{requestId,commandId:'review'},
+    {...applied(requestId),...extra},{command_id:'review'});
+  await command('settings',{});
+  await command('unrelated',{turn_id:'external',attempt_id:'external'});
+  await command('partial',{turn_id:'partial'});
+  publish(turn('settings'),turn('external'),turn('partial'));
+  assert.deepEqual(notes,[]);
+  await command('review',{turn_id:'review',attempt_id:'review'});
+  assert.deepEqual(notes,[]);
+  publish(turn('review','completed',{attempt_id:'other'}));
+  assert.deepEqual(notes,[]);
+  publish(turn('review','completed',{attempt_id:'review'}));
+  await command('review',{turn_id:'review',attempt_id:'review'});
+  publish(turn('review','completed',{attempt_id:'review'}));
+  assert.deepEqual(notes,[[]]);
+});
+
 test('steering and interaction replies join their turn, including replies without receipt turn IDs', async t => {
   const {e,write,publish,notes,submit} = fixture(t);
   await submit('start','one');

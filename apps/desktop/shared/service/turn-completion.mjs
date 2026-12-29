@@ -236,7 +236,11 @@ export function createTurnCompletion({hub, notify}) {
     if (work.op === 'submit' && (r.client_message_id !== work.id ||
         !accepted && !(r.state === 'queued' && r.effect === 'admitted'))) return;
     if (work.op === 'command') {
-      if (!accepted || !id(work.command) || !id(r.turn_id)) return;
+      // Pi can finish a command before returning. Its adapter only tags a
+      // newly proven native turn. Immediate settings have no such identity.
+      const piTurn = e.host === 'pi' && r.state === 'completed' && r.effect === 'applied' &&
+        r.turn_id === work.id && r.attempt_id === work.id;
+      if ((!accepted && !piTurn) || !id(work.command) || !id(r.turn_id)) return;
       if (result.command_id !== work.command && !(result.found && result.command_id == null)) return;
     }
     if (work.op === 'respond' && !accepted && !(r.state === 'completed' && r.effect === 'applied')) return;
