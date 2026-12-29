@@ -101,6 +101,10 @@ test('draft verification fails closed on extra remote assets, tag changes, wrong
     english + '## 简体中文' + chinese.replace(entry.sha256, '0'.repeat(64)),
     english + '## 简体中文' + chinese.replace('Rovewire ' + version, 'Rovewire 0.0.1'),
     notes.replace('index.json', 'wrong.json'), notes.replace('### 提交分类统计', ''),
+    notes.replace('Unknown publisher', ''), notes.replace('未知发布者', ''),
+    notes.replace('gh attestation verify', 'omitted'),
+    english + '## 简体中文' + chinese.replace('--custom-trusted-root', '--invalid'),
+    notes.replace('保持 Windows 系统保护开启', ''),
   ]) {
     assert.throws(() => verifyDraft(manifest, broken, { ...draft, body: broken }), /bilingual release notes/);
   }

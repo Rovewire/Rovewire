@@ -33,19 +33,57 @@ test('isReleaseTag matches desktop release tags and excludes adapter tags', () =
   assert.equal(isReleaseTag(''), false);
 });
 
-test('CLI writes a bilingual body with the same installer, SHA-256, upgrade and offline guidance', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'release-notes-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const version = '0.0.1.26.1225.1';
+function installerManifest(version) {
   const name = `Rovewire-${version}-windows-amd64-setup.exe`;
   const repository = 'Rovewire/Rovewire';
   const url = `https://github.com/${repository}/releases/download/v${version}/${name}`;
   const sha256 = 'cd'.repeat(32);
-  const manifest = {
+  return {
     repository, release_version: version, adapter_version: version,
     packages: [{ name, kind: 'desktop-installer', version, release_tag: 'v' + version, url, sha256,
       bundled_adapters: Object.fromEntries(AGENT_IDS.map(id => [id, version])) }],
   };
+}
+
+test('Windows notes identify the unsigned installer and use the official release for both checks', () => {
+  for (const version of ['0.0.2.26.1229.1', '1.2.3.27.0101.2']) {
+    const manifest = installerManifest(version);
+    const { name, sha256 } = manifest.packages[0];
+    const notes = buildReleaseNotes({ manifest, commits: [] });
+    const [en, zh] = notes.split('\n\n## 简体中文\n\n');
+    assert.match(en, /Unknown publisher/);
+    assert.match(en, /no Authenticode publisher signature/);
+    assert.match(en, /Download only from/);
+    assert.match(en, /Adapter updates still require a signed index/);
+    assert.match(en, /Keep Windows protections enabled/);
+    assert.match(en, /Do not run/);
+    assert.match(zh, /未知发布者/);
+    assert.match(zh, /未使用 Authenticode 进行发布者签名/);
+    assert.match(zh, /请仅从/);
+    assert.match(zh, /适配器更新仍须验证索引签名/);
+    assert.match(zh, /保持 Windows 系统保护开启/);
+    assert.match(zh, /请勿运行/);
+    for (const section of [en, zh]) {
+      for (const instruction of [
+        'Authenticode', `https://github.com/Rovewire/Rovewire/releases/tag/v${version}`,
+        `(Get-FileHash -LiteralPath '${name}' -Algorithm SHA256).Hash -eq '${sha256}'`,
+        `gh attestation download '${name}' -R Rovewire/Rovewire`,
+        'gh attestation trusted-root > trusted-root.jsonl',
+        `gh attestation verify '${name}' -R Rovewire/Rovewire --bundle 'sha256-${sha256}.jsonl' --custom-trusted-root trusted-root.jsonl`,
+      ]) assert.ok(section.includes(instruction), instruction);
+    }
+    manifest.repository = 'example/mirror';
+    manifest.packages[0].url = manifest.packages[0].url.replace('Rovewire/Rovewire', manifest.repository);
+    assert.throws(() => buildReleaseNotes({ manifest, commits: [] }), /official/);
+  }
+});
+
+test('CLI writes a bilingual body with the same installer, SHA-256, upgrade and offline guidance', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-notes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const version = '0.0.1.26.1225.1';
+  const manifest = installerManifest(version);
+  const [{ name, url, sha256 }] = manifest.packages;
   const input = join(dir, 'commits.json');
   writeFileSync(input, JSON.stringify(commits));
   writeFileSync(join(dir, 'release-manifest.json'), JSON.stringify(manifest));
