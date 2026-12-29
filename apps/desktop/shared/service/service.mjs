@@ -118,7 +118,7 @@ function startLan(options) {
       exchange:(input,verify)=>{
         if (!validRequest?.(input)) throw lanError('invalid_request');
         const {method,revision,...request} = input;
-        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request, revision); },input.body);
+        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request, revision); },input.body,{target:input.target});
       },
     });
     lan.pairing.start();
@@ -585,7 +585,7 @@ const web = http.createServer(async (req, res) => {
           // A binding or a workspace grant may have changed during admission.
           requireTarget();
           return hostExchange(request, revision);
-        }, x.body);
+        }, x.body, {target:x.target});
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});

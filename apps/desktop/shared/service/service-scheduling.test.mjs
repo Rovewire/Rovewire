@@ -392,3 +392,52 @@ test('raw long polls share the subscription limit without blocking an interactiv
   await finish([...polls, choice, next]);
   assert.equal(sent, true);
 });
+
+test('a binding reads its history and checkpoint in order without blocking other work', async t => {
+  const {scheduler, started, read, cancel, finish} = fixture(t);
+  const first = scheduler.call('history.page', binding, {page:'older'});
+  const pull = scheduler.call('sync.pull', binding, {after:'31'});
+  const ack = scheduler.call('sync.ack', binding, {after:'33'});
+  const raw = Promise.withResolvers();
+  const snapshot = scheduler.run('sync.snapshot', () => {
+    started.push(raw);
+    return raw.promise;
+  }, {}, {target:binding});
+  const other = scheduler.call('sync.pull', {...binding, binding_id:'other'});
+  const foreground = read();
+  const pause = cancel('in-flight');
+  assert.deepEqual(started.map(x => x.op), ['history.page', 'sync.pull', 'state.read', 'attempt.cancel']);
+  started[0].resolve('page');
+  assert.equal(await first, 'page');
+  assert.equal(started[4].op, 'sync.pull');
+  assert.equal(started[4].body.after, '31');
+  started[4].reject(busy);
+  await assert.rejects(pull, busy);
+  assert.equal(started[5].op, 'sync.ack');
+  assert.equal(started.length, 6);
+  started[5].resolve();
+  await ack;
+  assert.equal(started[6], raw);
+  await finish([snapshot, other, foreground, pause]);
+});
+
+test('an abandoned page does not consume its cursor or free the active checkpoint', async t => {
+  const {scheduler, started, advance, finish} = fixture(t);
+  const active = new AbortController(), pending = new AbortController();
+  const pull = scheduler.call('sync.pull', binding, {}, 'a', undefined, active.signal);
+  const page = scheduler.call('history.page', binding, {page:'next'}, 'b', undefined, pending.signal);
+  const expired = scheduler.call('sync.ack', binding);
+  assert.equal(started.length, 1);
+  pending.abort();
+  active.abort();
+  await assert.rejects(page, {code:'aborted'});
+  advance(5000);
+  await assert.rejects(expired, busy);
+  const retry = scheduler.call('history.page', binding, {page:'next'}, 'c');
+  assert.equal(started.length, 1);
+  started[0].resolve();
+  await pull;
+  assert.equal(started.length, 2);
+  assert.equal(started[1].id, 'c');
+  await finish([retry]);
+});
