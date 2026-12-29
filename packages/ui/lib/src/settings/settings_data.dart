@@ -12,6 +12,11 @@ const groupings = {
   'agent-workspace': 'Agent → 工作区 → 会话',
 };
 const closeBehaviors = {'ask': '每次询问', 'tray': '收进托盘', 'exit': '直接退出'};
+const agentCompletionNotifications = {
+  'always': '经常通知',
+  'unfocused': '仅非焦点通知',
+  'never': '不通知',
+};
 
 /// A single projection of authorized status and device-local preferences.
 /// Raw gateway responses and session content never reach the controls.
@@ -60,6 +65,12 @@ class SettingsData {
        closeBehavior = closeBehaviors.containsKey(preferences['closeBehavior'])
            ? string(preferences['closeBehavior'])
            : 'ask',
+       agentCompletionNotification =
+           agentCompletionNotifications.containsKey(
+             preferences['agentCompletionNotification'],
+           )
+           ? string(preferences['agentCompletionNotification'])
+           : 'unfocused',
        zoom = _zoom(preferences['zoom']);
 
   final String instance,
@@ -69,6 +80,7 @@ class SettingsData {
       model,
       grouping,
       closeBehavior,
+      agentCompletionNotification,
       channelLabel,
       deliveryStatus;
   final bool ready,

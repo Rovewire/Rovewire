@@ -135,6 +135,24 @@ List<SettingsPageInfo> pagesFor(
       app: true,
     ),
     _appearance,
+    if (desktop)
+      const SettingsPageInfo(
+        'notifications',
+        '消息与通知',
+        '选择何时在这台电脑上接收提醒。',
+        LucideIcons.bell,
+        {
+          '桌面通知': [
+            SettingSpec(
+              'agentCompletionNotification',
+              'Agent 工作完成',
+              '选择“经常通知”时，无论窗口是否有焦点都会提醒。',
+              '仅非焦点通知 不通知 任务完成',
+            ),
+          ],
+        },
+        app: true,
+      ),
     SettingsPageInfo(
       'shortcuts',
       '快捷键',

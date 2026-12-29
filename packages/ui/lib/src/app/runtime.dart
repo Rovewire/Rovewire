@@ -141,6 +141,7 @@ class WorkbenchRuntime {
         'appearance',
         'zoom',
         'closeBehavior',
+        'agentCompletionNotification',
         'savedTheme',
         'grouping',
       };

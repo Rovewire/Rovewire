@@ -454,6 +454,12 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
         data.closeBehavior,
         _saving ? null : (value) => _save({'closeBehavior': value}),
       ),
+      'agentCompletionNotification' => Choice(
+        row.label,
+        agentCompletionNotifications,
+        data.agentCompletionNotification,
+        _saving ? null : (value) => _save({row.id: value}),
+      ),
       'files' => QuietButton(
         '${data.files.length} 个文件',
         () => _open('files'),
@@ -496,7 +502,8 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
       row.label,
       row.note,
       control,
-      narrowStack: row.id == 'grouping',
+      narrowStack:
+          row.id == 'grouping' || row.id == 'agentCompletionNotification',
     );
   }
 
