@@ -6,8 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { unpack } from '../local-agents/integration.mjs';
 import { modeSchema } from '../../apps/desktop/shared/service/request-validation.mjs';
-import { checkAdapterPairing } from './verify-adapter-pairing.mjs';
-import { bundledAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
+import { packagedAdapters } from './packaged-adapters.mjs';
+import { SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkCommonRuntime } from './adapter-archive.mjs';
 import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
 import node from './node-windows-x64.json' with {type:'json'};
@@ -45,25 +45,33 @@ const json = value => Buffer.from(JSON.stringify(value,null,2) + '\n');
 // Only ship runtime code. Recreate the reference from trusted inputs on verification,
 // so editing both a payload file and its manifest cannot add a file to the ZIP.
 async function reference(dir, integration, bundle) {
-  await unpack(integration,join(dir,'service'));
+  mkdirSync(dir);
+  const snapshot = join(dir,'downloads');
+  const keyFiles = JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
+  const keys = keyFiles.map(file => {
+    const pem = readFileSync(file,'utf8');
+    assert.ok(pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'));
+    const key = createPublicKey(pem);
+    assert.equal(key.asymmetricKeyType,'ed25519');
+    return key.export({format:'pem',type:'spki'});
+  });
+  // Rebuild the same reference for --zip. Neither the ZIP's index nor its
+  // build manifest can select an adapter, a version or a signing key.
+  const shared = join(root,'apps/desktop/shared');
+  const publicKey = readFileSync(join(shared,'update-public-keys/adapter-index-public.pem'));
+  const catalog = readFileSync(join(shared,'launcher/rules/catalog.json'),'utf8').replaceAll('\r\n','\n');
+  const {ids, files:adapters} = packagedAdapters({integration, lock:adapter, catalog, publicKey, keys, snapshot});
+  await unpack(join(snapshot,adapter.asset),join(dir,'service'));
   const files = windowFiles(bundle);
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
     'lan-channel','lan-desktop','lan-discovery','lan-host','lan-index','lan-pairing','lan-trust','lan-wire',
     'paths','request-validation','service','session-activity','session-api','session-hub','stream-state',
-    'transfer-policy','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
+    'transfer-policy','turn-completion','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
     const file = 'service/'+name+'.mjs';
-    files.set(file,readFileSync(join(root,'apps/desktop/shared',file)));
+    files.set(file,readFileSync(join(shared,file)));
   }
   files.set('service/mode-requests.json',json(modeSchema()));
-  const keyFiles=JSON.parse(process.env.ROVEWIRE_UPDATE_PUBLIC_KEYS || '[]');
-  const keys=keyFiles.map(file=>{
-    const pem=readFileSync(file,'utf8');
-    assert.ok(pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'));
-    const key=createPublicKey(pem);
-    assert.equal(key.asymmetricKeyType,'ed25519');
-    return key.export({format:'pem',type:'spki'});
-  });
   const module='service/adapter-updates.mjs';
   const code=files.get(module).toString();
   assert.ok(code.includes('const trusted = [];'));
@@ -76,20 +84,19 @@ async function reference(dir, integration, bundle) {
   add('licenses/Common-Apache-2.0.txt','service/licenses/Apache-2.0.txt');
   files.set('licenses/Rovewire-Apache-2.0.txt',readFileSync(join(root,'LICENSES/Apache-2.0.txt')));
   files.set('licenses/qrcodegen-MIT.txt',readFileSync(join(root,'LICENSES/qrcodegen-MIT.txt')));
-  const catalog = JSON.parse(readFileSync(join(dir, 'service/catalog.json')));
-  checkAdapterPairing({lock: adapter, catalog});
-  const ids = bundledAgentIds(catalog.adapters);
   if (ids.some(id => SESSION_HOST_IDS.includes(id))) checkCommonRuntime(files, 'service/common');
   const discovery = readdirSync(join(dir, 'service/discovery')).sort();
   assert.deepEqual(discovery, ids.map(id => id + '.json').sort(), 'Discovery files must match the catalog');
   for (const id of ['catalog', ...ids]) {
     const name = (id==='catalog' ? '' : 'discovery/') + id + '.json';
     const source = readFileSync(join(dir,'service',name));
-    const rule = readFileSync(join(root,'apps/desktop/shared/launcher/rules',id+'.json'),'utf8');
-    assert.equal(source.toString(),rule.replaceAll('\r\n','\n'),'Frozen rule mismatch: '+id);
+    const rule = id === 'catalog' ? catalog :
+      readFileSync(join(shared,'launcher/rules',id+'.json'),'utf8').replaceAll('\r\n','\n');
+    assert.equal(source.toString(),rule,'Frozen rule mismatch: '+id);
     if (id === 'dsh') assert.deepEqual(node, runtimeForDsh(JSON.parse(rule)), 'Unpaired DSH runtime');
     files.set('resources/'+name,source);
   }
+  for (const [name, bytes] of adapters) files.set(name, bytes);
   return files;
 }
 
@@ -114,11 +121,16 @@ function imports(file, data, dumpbin, name) {
 function extract(zip, dest) {
   // ZipFile checks destination containment. Reject duplicates, ADS and NTFS aliases
   // before extraction and cap expansion even when the package manifest lies.
-  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',String.raw`
+  // Hash the same open archive that is inspected and extracted.
+  const result = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',String.raw`
     $ErrorActionPreference='Stop'
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $z=[IO.Compression.ZipFile]::OpenRead($env:CHECK_ZIP)
+    Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
+    $stream=[IO.File]::OpenRead($env:CHECK_ZIP)
     try {
+      $length=$stream.Length
+      $digest=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+      $stream.Position=0
+      $z=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read)
       $seen=@{}
       $bytes=0L
       foreach($entry in $z.Entries) {
@@ -129,8 +141,13 @@ function extract(zip, dest) {
         $seen[$name]=$true
       }
       [IO.Compression.ZipFileExtensions]::ExtractToDirectory($z,$env:CHECK_DIR)
-    } finally { $z.Dispose() }
-  `], {env:{...process.env,CHECK_ZIP:zip,CHECK_DIR:dest}});
+      @{bytes=$length;sha256=$digest} | ConvertTo-Json -Compress
+    } finally {
+      if ($z) { $z.Dispose() }
+      $stream.Dispose()
+    }
+  `], {encoding:'utf8',env:{...process.env,CHECK_ZIP:zip,CHECK_DIR:dest}});
+  return JSON.parse(result);
 }
 
 function inventory(dir, prefix='') {
@@ -161,8 +178,9 @@ try {
   const build = {version,git_sha:args.git,adapter_sha:adapter.commit,adapter_sha256:adapter.sha256,
     r3_contract_sha256:adapter.r3_contract_sha256,node_version:node.version,
     development_override:!!args.development,files:{}};
+  let zip;
   if (args.zip) {
-    extract(resolve(args.zip),program);
+    zip = extract(resolve(args.zip),program);
     const actual = JSON.parse(readFileSync(join(program,manifest)));
     assert.equal(actual.development_override,build.development_override,'Development/release mode mismatch');
     assert.equal(actual.version,version,'Unexpected desktop manifest version');
@@ -195,7 +213,7 @@ try {
     const group = name.endsWith('.exe') ? name : name.split('/')[0];
     sizes[group] = (sizes[group] ?? 0) + data.length;
     if (args.zip) {
-      assert.deepEqual(digest(readFileSync(file)),digest(data),name);
+      assert.ok(readFileSync(file).equals(data),'Package file differs from reference: '+name);
       if (name.endsWith('.exe') || name === engine) dlls[name] = imports(file,data,args.dumpbin,name);
     }
     else {
@@ -205,7 +223,6 @@ try {
   }
   assert.deepEqual(inventory(program).sort(),[...paths].sort(),'Unexpected or missing paths');
   if (args.zip) {
-    const zip = digest(readFileSync(args.zip));
     const unpacked = Object.values(sizes).reduce((a,b)=>a+b,0);
     console.log(JSON.stringify({zip,unpacked,sizes,dlls,files:files.size,git:args.git,development:!!args.development},null,2));
     assert(zip.bytes <= 90*MiB && unpacked <= 220*MiB,'Over budget. Review runtime size and Rust release optimization.');
