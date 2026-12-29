@@ -192,6 +192,18 @@ begin
     (FileExists(Link) and not ShortcutFor(Link, PreviousDir) and not ShortcutFor(Link, WizardDirValue));
 end;
 
+{ Re-evaluate even an initially empty previous directory after staging. A
+  program or unrelated files may have appeared while Setup was extracting. }
+function ReadPreviousInventory(Required: Boolean): Boolean;
+begin
+  PreviousFiles.Clear;
+  Result := not Required;
+  if (PreviousDir = '') or PathSame(PreviousDir, WizardDirValue) or
+     not DirExists(PreviousDir) or EmptyDirectory(PreviousDir) then exit;
+  Result := SafeProgramDir(PreviousDir) and not Overlaps(PreviousDir, WizardDirValue) and
+    PlainTree(PreviousDir) and ReadInventory(PreviousDir, Receipt, PreviousFiles, False);
+end;
+
 #include "rollback.iss"
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -211,16 +223,7 @@ begin
     Result := CustomMessage('LinkConflict');
     exit;
   end;
-  PreviousFiles.Clear;
-  if (PreviousDir <> '') and not PathSame(PreviousDir, WizardDirValue) and
-     DirExists(PreviousDir) and not EmptyDirectory(PreviousDir) then begin
-    if not SafeProgramDir(PreviousDir) or not PlainTree(PreviousDir) or
-       not ReadInventory(PreviousDir, Receipt, PreviousFiles, False) then begin
-      { Do not register another launcher if ownership of this one is unknown. }
-      Result := CustomMessage('UnverifiedSource');
-      exit;
-    end;
-  end;
+  if not ReadPreviousInventory(False) then Result := CustomMessage('UnverifiedSource');
 end;
 
 procedure ReportLeftovers(Dir: String);

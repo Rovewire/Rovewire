@@ -43,11 +43,13 @@ begin
         if (Prefix = '') and PathStartsWith(Name, '.Rovewire-backup-', True) then
           Result := False
         else if (Prefix <> '') or PathSame(Name, 'app') or PathSame(Name, 'service') or
+          PathSame(Name, 'node_modules') or
           PathSame(Name, 'runtime') or PathSame(Name, 'resources') then
           Result := KnownRuntimeFiles(Root, Name + '\', Files);
       end else begin
         Ext := Lowercase(ExtractFileExt(Name));
-        if (Prefix <> '') or (Ext = '.dll') or (Ext = '.exe') then
+        if (Prefix <> '') or (Ext = '.dll') or (Ext = '.exe') or
+          (Ext = '.node') or PathSame(Name, 'package.json') then
           Result := ContainsFile(Files, Name);
       end;
       if not Result then exit;
@@ -74,6 +76,15 @@ begin
   Result := RenameFile(PathConvertNormalToSuper(Source), PathConvertNormalToSuper(Dest));
 end;
 
+function OpenBackup(Root: String; var Backup: String; var List: TStringList): Boolean;
+begin
+  Result := List <> nil;
+  if Result then exit;
+  Backup := AddBackslash(Root) + '.Rovewire-backup-' + ExtractFileName(ExpandConstant('{tmp}'));
+  Result := CreateDir(PathConvertNormalToSuper(Backup));
+  if Result then List := TStringList.Create;
+end;
+
 function SaveInventory(Root: String; Files: TStringList; Replacing: Boolean;
   var Backup: String; var List: TStringList): Boolean;
 var I: Integer; Entry, Name, Source, Dest: String;
@@ -94,11 +105,7 @@ begin
       the installation must never discard edits to the original. }
     if not (Replacing and ContainsFile(Incoming, Name)) and
        (FileDigest(Source) <> Copy(Entry, 1, 64)) then exit;
-    if List = nil then begin
-      Backup := AddBackslash(Root) + '.Rovewire-backup-' + ExtractFileName(ExpandConstant('{tmp}'));
-      if not CreateDir(Backup) then exit;
-      List := TStringList.Create;
-    end;
+    if not OpenBackup(Root, Backup, List) then exit;
     { Both roots may be on different volumes. Keep each rename local.
       Even an interrupted backup cannot act as a second installation. }
     Dest := BackupFile(Backup, Name, List.Count);
@@ -109,15 +116,17 @@ begin
 end;
 
 function SaveExistingFiles: Boolean;
-var I: Integer; Name, Source: String;
+var I: Integer; Name, Source: String; HadTarget: Boolean;
 begin
   Result := False;
   if not SafeProgramDir(Destination) then exit;
   { Recheck the roots and receipts after acquiring the maintenance lock. }
+  HadTarget := TargetFiles.Count > 0;
   if TargetError <> '' then exit;
-  if PreviousFiles.Count > 0 then begin
-    if Overlaps(PreviousDir, Destination) or not PlainTree(PreviousDir) or
-       not ReadInventory(PreviousDir, Receipt, PreviousFiles, False) then exit;
+  if HadTarget and (TargetFiles.Count = 0) then exit;
+  if not ReadPreviousInventory(PreviousFiles.Count > 0) then begin
+    Refusal := CustomMessage('UnverifiedSource');
+    exit;
   end;
   if not KnownRuntimeFiles(Destination, '', TargetFiles) or
      ((PreviousFiles.Count > 0) and not KnownRuntimeFiles(PreviousDir, '', PreviousFiles)) then begin
@@ -151,14 +160,14 @@ begin
       if Restore then begin
         if not EnsureParent(Dest) or not MovePayloadFile(Source, Dest) then Failed := True;
       end else begin
-        if not DeleteFile(Source) then Failed := True;
+        if not DeleteFile(PathConvertNormalToSuper(Source)) then Failed := True;
         RemoveParents(Dest, Root);
       end;
     except
       Failed := True;
     end;
   end;
-  RemoveDir(Backup);
+  if not RemoveDir(PathConvertNormalToSuper(Backup)) then Failed := True;
   List.Free;
   List := nil;
   if Failed then SuppressibleMsgBox(CustomMessage('Recovery') + #13#10 + Backup, mbError, MB_OK, IDOK);
@@ -171,11 +180,18 @@ begin
   if not Restore and (PreviousFiles.Count > 0) then RemoveDir(PreviousDir);
 end;
 
-{ The staging folder may share a volume with the program. Check again after
-  extraction, before renaming any existing files. A new installation folder
-  may not exist yet, so use its nearest existing parent. }
-function HasPayloadSpace(Dir, Phase, MessageKey: String): Boolean;
-var Parent: String; Available, Capacity: Int64;
+{ Canonical resolves the nearest existing ancestor, even for a new folder.
+  Compare volume GUIDs so aliases of the same drive share one space budget. }
+function PayloadVolume(Dir: String): String;
+var Path: String;
+begin
+  Result := '';
+  Path := Canonical(Dir);
+  if PathStartsWith(Path, '\\?\Volume{', True) then Result := Copy(Path, 1, Pos('}', Path));
+end;
+
+function HasPayloadSpace(Dir, Phase, MessageKey: String; Required: Int64): Boolean;
+var Parent: String; Available, Capacity, MissingMiB: Int64;
 begin
   Result := False;
   while not DirExists(Dir) do begin
@@ -189,30 +205,75 @@ begin
     exit;
   end;
 #ifdef TestRoot
+  { Enough for a bare copy, but too little for the reserve. }
   if ExpandConstant('{param:TESTLOWSPACE|}') = Phase then
-    Available := {#PayloadBytes} - 1;
+    Available := {#PayloadBytes};
 #endif
-  Result := Available >= {#PayloadBytes};
+  Result := Available >= Required;
   if not Result then begin
-    Log('Rovewire insufficient disk space for ' + Phase);
-    Refusal := CustomMessage(MessageKey);
+    Log('Rovewire insufficient disk space for ' + Phase + ' (missing bytes ' +
+      IntToStr(Required - Available) + ')');
+    MissingMiB := (Required - Available + 1048575) div 1048576;
+    Refusal := FmtMessage(CustomMessage(MessageKey), [IntToStr(MissingMiB)]);
+  end;
+end;
+
+{ Copy on the destination volume before publishing a name. A failed or
+  truncated copy must never occupy the path needed to restore its predecessor. }
+function PublishFile(Source, Dest, Name, Digest: String): Boolean;
+var Pending: String;
+begin
+  Result := False;
+  Pending := AddBackslash(BackupDir) + 'incoming.tmp';
+  if not PlainPath(Pending) or not PlainPath(Dest) then exit;
+  if not CopyFile(PathConvertNormalToSuper(Source), PathConvertNormalToSuper(Pending), True) then begin
+    Log('Rovewire could not copy ' + Name + ' (path length ' + IntToStr(Length(Dest)) + ')');
+    exit;
+  end;
+  try
+#ifdef TestRoot
+    if PathSame(Name, 'service\main.mjs') and (ExpandConstant('{param:TESTINTERRUPT|0}') = 'copy') then begin
+      if not SaveStringToFile(PathConvertNormalToSuper(Pending), 'incomplete', False) then exit;
+      Log('Rovewire QA truncated pending copy');
+    end;
+#endif
+    if FileDigest(Pending) <> Digest then exit;
+    if not PlainPath(Dest) or not EnsureParent(Dest) or not PlainPath(Dest) then exit;
+    Result := MovePayloadFile(Pending, Dest);
+  finally
+    if not Result and PlainPath(Pending) then DeleteFile(PathConvertNormalToSuper(Pending));
   end;
 end;
 
 function InstallPayload: Boolean;
-var Stage, Name, Source, Dest: String; Count, I: Integer;
+var Stage, Name, Source, Dest, TempVolume, TargetVolume: String;
+  Count, I: Integer; Peak, Reserve: Int64;
 begin
   Result := False;
   WizardForm.StatusLabel.Caption := CustomMessage('Preparing');
   WizardForm.StatusLabel.Update;
-  if not HasPayloadSpace(ExpandConstant('{tmp}'), 'staging', 'StagingSpace') then exit;
+  Destination := WizardDirValue;
+  TempVolume := PayloadVolume(ExpandConstant('{tmp}'));
+  TargetVolume := PayloadVolume(Destination);
+  if (TempVolume = '') or (TargetVolume = '') then begin
+    Refusal := CustomMessage('SpaceUnknown');
+    exit;
+  end;
+  { Old files already occupy their volumes and move by rename. Reserve 20%
+    beyond the new bytes, including both copies if staging shares a volume. }
+  Peak := {#PayloadBytes};
+  if PathSame(TempVolume, TargetVolume) then Peak := Peak + {#PayloadBytes};
+  Reserve := (Peak + 4) div 5;
+  if not HasPayloadSpace(ExpandConstant('{tmp}'), 'staging', 'StagingSpace', Peak + Reserve) then exit;
   Stage := ExpandConstant('{tmp}\payload');
   Count := ExtractTemporaryFiles('{tmp}\payload\*');
   if not ReadInventory(Stage, '{#ManifestHash}', Incoming, True) or (Count <> Incoming.Count) then exit;
-  Destination := WizardDirValue;
-  if not HasPayloadSpace(Destination, 'destination', 'DestinationSpace') then exit;
+  { Extraction is now reflected in free space. Recheck before any rename. }
+  if not HasPayloadSpace(Destination, 'destination', 'DestinationSpace', {#PayloadBytes} + Reserve) then exit;
   if not BeginMaintenance or not SaveExistingFiles then exit;
   CreatedRoot := not DirExists(Destination);
+  if CreatedRoot and not ForceDirectories(PathConvertNormalToSuper(Destination)) then exit;
+  if not OpenBackup(Destination, BackupDir, Saved) then exit;
   WizardForm.ProgressGauge.Max := Incoming.Count;
   for I := 0 to Incoming.Count - 1 do begin
     Name := Copy(Incoming[I], 65, MaxInt);
@@ -220,11 +281,7 @@ begin
     WizardForm.FilenameLabel.Update;
     Source := AddBackslash(Stage) + Name;
     Dest := AddBackslash(Destination) + Name;
-    if not PlainPath(Dest) or not EnsureParent(Dest) then exit;
-    if not CopyFile(PathConvertNormalToSuper(Source), PathConvertNormalToSuper(Dest), True) then begin
-      Log('Rovewire could not copy ' + Name + ' (path length ' + IntToStr(Length(Dest)) + ')');
-      exit;
-    end;
+    if not PublishFile(Source, Dest, Name, Copy(Incoming[I], 1, 64)) then exit;
     Written := I + 1;
     if FileDigest(Dest) <> Copy(Incoming[I], 1, 64) then exit;
     WizardForm.ProgressGauge.Position := Written;
