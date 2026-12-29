@@ -18,7 +18,11 @@ class ExitImpact {
       final raw = await runtime.directory.api.status().timeout(
         const Duration(seconds: 2),
       );
-      impact = object(raw['exitImpact']);
+      // A restarting gateway can report zero before its hosts are restored.
+      // Treat that interval as unknown even when the user saved direct exit.
+      if (raw['ready'] == true && object(raw['gateway'])['state'] == 'ready') {
+        impact = object(raw['exitImpact']);
+      }
     } catch (_) {
       // A missing report must never be interpreted as an idle host.
     }

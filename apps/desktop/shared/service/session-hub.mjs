@@ -334,7 +334,8 @@ export class SessionHub {
     }
     return {
       instance, ready:ready === true, model:typeof model === 'string' ? model : undefined,
-      gateway:gateway && {state:gateway.state,protocol_revision:gateway.protocol_revision,error:gateway.error},
+      gateway:gateway && {state:gateway.state,protocol_revision:gateway.protocol_revision,error:gateway.error,
+        ...(gateway.retryable && {retryable:true})},
       connections, lan:lan?.error ? {error:lan.error} : undefined,
       agents:hosts, hosts, environment:'本机 · ' + process.platform,
       failures:(this.failures ?? []).map(({host_ref,code})=>({host_ref,code})),

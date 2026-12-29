@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { openOwner } from '../../apps/desktop/shared/service/desktop-ipc.mjs';
 import { pathToFileURL } from 'node:url';
 import { stage } from './stage.mjs';
+import { waitFor } from '../../apps/desktop/shared/service/wait-for.mjs';
 import { siteFixture } from './fixtures/site.mjs';
 import { unpack } from './integration.mjs';
 import { here, ip } from './paths.mjs';
@@ -96,14 +97,16 @@ async function windowLanes(resources, data, endpoint, ticket) {
   return {request,status};
 }
 
-async function desktop(t, mode = 'missing', managed = false) {
-  const dir = mkdtempSync(join(tmpdir(),'rw-'));
+async function desktop(t, mode = 'missing', managed = false, fault = false, previous) {
+  const dir = previous?.dir ?? mkdtempSync(join(tmpdir(),'rw-'));
   const data = join(dir,'user data');
   const program = join(dir,'bundle');
-  await stage(program, mode === 'real' ? zip : undefined);
-  const executable = join(program,'runtime',gatewayName);
-  if (mode === 'real') copyFileSync(binary,executable);
-  if (mode === 'broken') writeFileSync(executable,'invalid binary',{mode:0o600});
+  if (!previous) {
+    await stage(program, mode === 'real' ? zip : undefined);
+    const executable = join(program,'runtime',gatewayName);
+    if (mode === 'real') copyFileSync(binary,executable);
+    if (mode === 'broken') writeFileSync(executable,'invalid binary',{mode:0o600});
+  }
   const dirs = [program, ...readdirSync(program,{recursive:true}).map(f => join(program,f)).filter(f => statSync(f).isDirectory())];
   if (process.platform !== 'win32') {
     for (const path of dirs) chmodSync(path,0o555);
@@ -115,14 +118,18 @@ async function desktop(t, mode = 'missing', managed = false) {
     return [size,mtimeMs];
   });
   const initial = snapshot();
-  const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\rw-' + randomUUID() : join(dir,'launcher.sock');
+  const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\rw-' + randomUUID() : join(dir,previous?'reopen.sock':'launcher.sock');
   const server = net.createServer();
   server.listen(pipe);
   await once(server,'listening');
   const connected = once(server,'connection');
   const token = randomBytes(32).toString('hex');
-  const child = spawn(process.execPath,[join(program,'service/main.mjs'),'--program-root',program,
+  const fixture = new URL('./fixtures/gateway-exit.mjs',import.meta.url);
+  if (fault==='first') fixture.searchParams.set('first','1');
+  const preload = fault ? ['--import',fixture.href] : [];
+  const child = spawn(process.execPath,[...preload,join(program,'service/main.mjs'),'--program-root',program,
     '--user-data-root',data,'--desktop-pipe',pipe,'--auth-fd','0'],{cwd:program,windowsHide:true,
+    ...(fault && {stdio:['pipe','pipe','pipe','ipc']}),
     env:{...process.env,ROVEWIRE_GATEWAY_BIN:'invalid',ROVEWIRE_GATEWAY_DATA_DIR:program,
       ROVEWIRE_CODEX_INSTALLATION:'invalid',ROVEWIRE_ADAPTER_PACKAGES:'invalid'}});
   const exited = once(child,'close');
@@ -134,6 +141,7 @@ async function desktop(t, mode = 'missing', managed = false) {
     socket?.destroy();
     server.close();
     if (child.exitCode === null && child.signalCode === null) child.kill();
+    if (previous) return;
     if (process.platform !== 'win32') for (const path of dirs) chmodSync(path,0o755);
     rmSync(dir,{recursive:true,force:true});
   });
@@ -191,21 +199,33 @@ async function desktop(t, mode = 'missing', managed = false) {
   assert.deepEqual((await request('/status')).gateway,status.gateway);
   await request('/',undefined,403);
   await request('/api/shutdown',{},403);
-  async function shutdown() {
+  async function shutdown(interrupted) {
     const id = randomBytes(32).toString('hex');
     send({type:'stop',id});
     const shutdownFrame = await read();
     assert.deepEqual(shutdownFrame,{type:'request',method:'service.shutdown',id:managed?'3':'2',params:{id}});
-    assert.equal(existsSync(join(data,'gateway/gateway.lock')),false);
+    const lock = join(data,'gateway/gateway.lock');
+    // A hard exit can leave only the interrupted child's status record.
+    // The OS guard is separate. Prove ownership can be reacquired on reopen.
+    if (interrupted && existsSync(lock)) assert.equal(readJson(lock).pid,interrupted.pid);
+    else assert.equal(existsSync(lock),false);
     send({type:'result',id:shutdownFrame.id,result:{}});
     assert.deepEqual(await exited,[0,null]);
+    // Restore the POSIX pipe root before a second launch with the same data.
+    resources.close();
+    resources.close=undefined;
     logs += readFileSync(join(data,'logs/service.log'),'utf8');
     for (const secret of [token,ticket,id]) assert.ok(!logs.includes(secret));
     assert.deepEqual(readdirSync(program,{recursive:true}),before);
     assert.deepEqual(snapshot(),initial);
     assert.equal(readJson(join(data,'config/settings.json')).schema_version,1);
   }
-  return {status,request,shutdown,data,servicePid:child.pid};
+  async function probe(role) {
+    const response = once(child,'message',{signal:AbortSignal.timeout(5000)});
+    child.send(role);
+    return (await response)[0];
+  }
+  return {dir,status,request,shutdown,data,interrupt:probe,inventory:()=>probe('inventory'),servicePid:child.pid};
 }
 
 test('missing Gateway leaves window diagnostics and launcher shutdown available', {timeout:20000}, async t => {
@@ -257,6 +277,83 @@ test('desktop discovery uses the same managed Gateway from onboarding through sh
   assert.deepEqual((await request('/api/catalog')).workspaces,[]);
   assert.deepEqual(readFileSync(lock),first);
   await shutdown();
+});
+
+for (const role of ['bridge','owner']) {
+  test('managed desktop recovers after losing only its '+role, integration, async t=>{
+    const {status,request,shutdown,data,interrupt,inventory} = await desktop(t,'real',true,true);
+    const original = await inventory();
+    const lock = join(data,'gateway/gateway.lock');
+    assert.equal(status.gateway.state,'ready');
+    const first = readJson(lock);
+    const before = performance.now();
+    const child = await interrupt(role);
+    assert.equal(child.role,role);
+    assert.equal(child.pid===first.pid,role==='owner');
+    const restored = await waitFor(async()=>{
+      const current = await request('/status');
+      assert.equal(current.instance,status.instance);
+      if (!current.ready || current.gateway.state!=='ready') return false;
+      const live=await inventory();
+      if (!live.bridge || live.bridge===original.bridge || !live.owner) return false;
+      if (role==='owner' && (!existsSync(lock) || readJson(lock).pid===first.pid)) return false;
+      return (await request('/api/catalog')).sessions.length===0;
+    },12000);
+    assert.ok(restored,'the private service did not restore the gateway');
+    assert.equal(first.pid===readJson(lock).pid,role==='bridge');
+    assert.deepEqual((await request('/api/catalog')).workspaces,[]);
+    assert.deepEqual((await request('/api/connections',{action:'scan'})).connections.installations,[]);
+    t.diagnostic('service retained, gateway ready in '+Math.round(performance.now()-before)+' ms');
+    await shutdown();
+  });
+}
+
+test('managed desktop bounds repeated bridge exits and accepts a new retry budget', integration, async t=>{
+  const {status,request,shutdown,interrupt,inventory}=await desktop(t,'real',true,true);
+  const {owner}=await inventory();
+  async function attached(previous) {
+    return waitFor(async()=>{
+      const live=await inventory();
+      assert.equal(live.owner,owner);
+      return live.bridge && live.bridge!==previous && (await request('/status')).ready;
+    },12000);
+  }
+  for (let n=0;n<4;n++) assert.ok(await attached((await interrupt('bridge')).pid));
+  const last=await interrupt('bridge');
+  assert.ok(await waitFor(async()=>(await request('/status')).gateway.retryable,5000));
+  assert.deepEqual(await inventory(),{owner});
+  await request('/api/connections',{action:'retry-gateway',instance:status.instance});
+  assert.ok(await attached(last.pid));
+  await shutdown();
+});
+
+test('managed desktop recovers a failed initial handshake only on an explicit retry', integration, async t=>{
+  const {status,request,shutdown}=await desktop(t,'real',true,'first');
+  assert.equal(status.gateway.state,'error');
+  assert.equal(status.gateway.retryable,true);
+  assert.equal((await request('/status')).exitImpact,undefined);
+  const retry={action:'retry-gateway',instance:status.instance};
+  await request('/api/connections',{...retry,instance:randomUUID()},409);
+  assert.equal((await request('/status')).gateway.state,'error');
+  await request('/api/connections',retry);
+  assert.ok(await waitFor(async()=>(await request('/status')).ready,12000));
+  assert.equal((await request('/status')).gateway.retryable,undefined);
+  assert.ok(await waitFor(async()=>(await request('/status')).exitImpact?.activeTasks===0,5000));
+  assert.deepEqual((await request('/api/catalog')).workspaces,[]);
+  await shutdown();
+});
+
+test('managed desktop shutdown wins over an interrupted gateway',integration,async t=>{
+  const first=await desktop(t,'real',true,true);
+  const interrupted=await first.interrupt('owner');
+  await first.shutdown(interrupted);
+  const next=await desktop(t,'real',true,false,first);
+  assert.equal(next.data,first.data);
+  assert.notEqual(next.status.instance,first.status.instance);
+  assert.equal(next.status.gateway.state,'ready');
+  assert.notEqual(readJson(join(next.data,'gateway/gateway.lock')).pid,interrupted.pid);
+  assert.deepEqual((await next.request('/api/catalog')).workspaces,[]);
+  await next.shutdown();
 });
 
 test('integration rejects truncated and same-length altered bytes before extraction', {skip:!zip}, async t => {

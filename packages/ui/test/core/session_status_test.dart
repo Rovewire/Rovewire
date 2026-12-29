@@ -7,6 +7,34 @@ import '../support/hub.dart';
 import 'session_test.dart' show Desk, fails;
 
 void main() {
+  testWidgets('only manual retry reopens the current desktop gateway', (
+    t,
+  ) async {
+    final hub = Hub();
+    final directory = DirectoryController(ClientApi(hub));
+    addTearDown(directory.dispose);
+    final gateway = hub.status['gateway'];
+    hub.status['gateway'] = {'state': 'error', 'retryable': true};
+    hub.handle = (request) {
+      if (request.endpoint != Endpoint.connections) return null;
+      expect(request.body, {
+        'action': 'retry-gateway',
+        'instance': hub.status['instance'],
+      });
+      hub.status['gateway'] = gateway;
+      return <String, dynamic>{};
+    };
+    await directory.connect();
+    await t.pump();
+    await t.pump(const Duration(seconds: 2));
+    expect(directory.problem, isNotNull);
+    expect(hub.requests.every((r) => r.isRead), isTrue);
+    await Future.wait([directory.retry(), directory.retry()]);
+    await t.pump();
+    expect(directory.online, isTrue);
+    expect(hub.requests.where((r) => !r.isRead), hasLength(1));
+  });
+
   for (final revision in [3, 4]) {
     for (final compact in [false, true]) {
       testWidgets('R$revision event handshake, compact = $compact', (t) async {

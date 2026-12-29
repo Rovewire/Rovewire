@@ -484,6 +484,20 @@ export class ManagedConnections {
     },15000);
     this.monitor.unref();
   }
+  // Control capabilities belong to a specific process. Drain old work before
+  // re-registering the committed selections under a replacement owner.
+  get ownerBusy() {
+    return !!(this.recovering || this.revoking || this.updating || this.directoryRefresh ||
+      this.jobs.size || this.grantTasks.size || this.updates.jobs.size);
+  }
+  resetAfterOwnerExit() {
+    clearTimeout(this.monitor);
+    this.monitor=undefined;
+    for (const agent of this.live.keys()) this.retire(agent);
+    this.pendingReleases.clear();
+    this.restarted.clear();
+    this.changed(true);
+  }
   retire(agent) {
     this.live.delete(agent);
     this.liveRows.delete(agent);

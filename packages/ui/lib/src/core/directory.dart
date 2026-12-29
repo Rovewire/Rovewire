@@ -169,6 +169,31 @@ class DirectoryController extends ChangeNotifier {
     }
   }
 
+  /// Only an explicit retry may ask the local host to start another gateway.
+  /// Status polling must never send a command.
+  Future<void> retry() async {
+    if (_disposed) return;
+    if (phase == ConnectionPhase.checking &&
+        object(status['gateway'])['retryable'] == true) {
+      if (problem == null) return;
+      final link = _link;
+      problem = null;
+      notifyListeners();
+      try {
+        await api.call(
+          ClientRequest(
+            Endpoint.connections,
+            body: {'action': 'retry-gateway', 'instance': instance},
+          ),
+        );
+      } on ClientFailure {
+        // A concurrent recovery can already have replaced this instance.
+      }
+      if (!_alive(link)) return;
+    }
+    await refresh();
+  }
+
   /// A request made during a read waits for the trailing status and catalog,
   /// including publication to listeners. On failure or disconnection the
   /// wait ends as well. Callers must recheck online state and their grant.

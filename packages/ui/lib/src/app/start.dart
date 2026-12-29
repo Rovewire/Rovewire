@@ -245,7 +245,7 @@ class _StartPageState extends State<StartPage> {
                                 primary: true,
                                 onPressed: d.online && !hostSetup
                                     ? widget.onSettings
-                                    : d.refresh,
+                                    : d.retry,
                               ),
                             RwButton(
                               label: '连接诊断',
