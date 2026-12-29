@@ -805,9 +805,11 @@ class _ConversationState extends State<ConversationTimeline> {
             key: ValueKey(_revision),
             controller: widget.controller,
             primary: false,
-            physics: _data.hasMore
-                ? const AlwaysScrollableScrollPhysics()
-                : null,
+            physics: HistoryScrollPhysics(
+              parent: _data.hasMore
+                  ? const AlwaysScrollableScrollPhysics()
+                  : null,
+            ),
             center: ValueKey((false, _seam)),
             anchor: _fromEnd ? 1 : 0,
             // A scrollbar drag can cross dozens of screens per frame.

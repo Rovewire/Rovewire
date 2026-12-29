@@ -1,6 +1,38 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+/// A jump to the estimated end can reveal shorter rows in the next layout.
+/// Clamp that idle jump before Flutter starts a spring. A spring would be
+/// reported as scrolling and could leave the reader behind the next reply.
+class HistoryScrollPhysics extends ScrollPhysics {
+  const HistoryScrollPhysics({super.parent});
+
+  @override
+  HistoryScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      HistoryScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    if (!isScrolling &&
+        velocity == 0 &&
+        newPosition.pixels == oldPosition.maxScrollExtent &&
+        newPosition.pixels > newPosition.maxScrollExtent) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+  }
+}
+
 /// The conversation uses a sliver on either side of its reading anchor.
 class HistorySliver extends SliverList {
   const HistorySliver({super.key, required super.delegate});
