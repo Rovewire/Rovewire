@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:crypto/crypto.dart' show sha256;
 import '../core/json.dart';
+import '../core/transcript.dart';
 
 part 'projection.dart';
 part 'steps.dart';
@@ -12,6 +13,7 @@ String _marker(List<Object> parts) =>
 /// The service owns ordering, authorization and subscription lifetimes.
 class TimelineData {
   TimelineData._(
+    this._scope,
     this.view,
     this.access,
     this.agentLabel,
@@ -22,14 +24,16 @@ class TimelineData {
     this.bookmarkView,
     this.canDiff,
     this.canRemoveSteer,
+    this._restrictions,
     this._history,
     this.live,
   );
 
-  final String view, access, agentLabel, emptyMessage;
+  final String _scope, view, access, agentLabel, emptyMessage;
   final String before, bookmarkView;
   final bool bindingReady;
   final bool hasMore, canDiff, canRemoveSteer;
+  final TranscriptRestrictions _restrictions;
   final _History _history;
   List<TimelineItem> get history => _history.items;
   List<TimelineTurn> get turns => _history.turns;
@@ -63,26 +67,20 @@ class TimelineData {
     TimelineData? previous,
     Json? backgroundTasks,
   }) {
-    final view = identity([
-      instance,
-      for (final key in const [
-        'host',
-        'hostRef',
-        'workspaceId',
-        'key',
-        'bindingId',
-        'sessionId',
-        'viewId',
-        'epoch',
-        'mode',
-        'deviceId',
-        'deviceInstance',
-        'agentId',
-        'shareId',
-        'nativeHandle',
-      ])
-        string(session[key]),
-    ]);
+    bindingReady = bindingReady && session['offline'] != true;
+    if (!bindingReady) {
+      session = {
+        ...session,
+        'running': false,
+        'rows': const <Json>[],
+        'drafts': const [],
+        'liveTools': const [],
+        'commands': const [],
+        'queue': const [],
+      };
+    }
+    final scope = transcriptScope(session, instance);
+    final view = '$scope/${Uri.encodeComponent(string(session['mode']))}';
     final operations = object(object(session['capabilities'])['operations']);
     final features = strings(session['features']);
     bool enabled(String key) {
@@ -97,11 +95,24 @@ class TimelineData {
       features,
       operations,
     ]);
+    final prior = previous?.access == access ? previous : null;
+    final old = prior?._history;
+    final withdrawals = previous != null && previous._scope == scope
+        ? previous._restrictions
+        : const TranscriptRestrictions();
+    final (filtered, restrictions) = withdrawals.apply(
+      session,
+      reuseRows: old != null && identical(session['rows'], old.source?.target),
+    );
+    session = filtered;
     final raw = session['rows'];
     final running = session['running'] == true;
-    final tools = _indexTools(objects(session['liveTools']));
+    final tools = _indexTools([
+      for (final draft in objects(session['drafts']))
+        if (draft['kind'] == 'tool' || draft['kind'] == 'tool_call') draft,
+      ...objects(session['liveTools']),
+    ]);
     final commands = _commands(objects(session['commands']));
-    final old = previous?.access == access ? previous?._history : null;
     final reusable =
         old != null &&
         raw is List &&
@@ -134,6 +145,7 @@ class TimelineData {
         ? '暂无消息，当前无法发送。'
         : '对话已就绪，输入内容即可开始交流。';
     return TimelineData._(
+      scope,
       view,
       access,
       agentLabel ?? string(session['host']),
@@ -150,6 +162,7 @@ class TimelineData {
             ]),
       enabled('changes.diff'),
       enabled('queue.update') && session['mode'] != 'read',
+      restrictions,
       history,
       List.unmodifiable(live),
     );

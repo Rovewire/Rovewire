@@ -10,6 +10,7 @@ import 'open_request.dart';
 import 'pending.dart';
 import 'refresh.dart';
 import 'storage.dart';
+import 'transcript.dart';
 
 part 'session_actions.dart';
 
@@ -35,7 +36,9 @@ class SessionController extends ChangeNotifier {
     directory.onInvalidated = _invalidate;
     directory.onReconciled = () => unawaited(_reconcile());
     directory.onChanged = (key) {
-      if (key.isNotEmpty && key == current?.key) refresh.request();
+      if (key.isEmpty) return;
+      if (key == current?.key) refresh.request();
+      if (key == _opening?.key) _confirmSnapshot = true;
     };
     subscriptions = SubscriptionQueue((key, visible) async {
       await api.call(
@@ -62,7 +65,32 @@ class SessionController extends ChangeNotifier {
   SessionSnapshot? current;
   SessionTarget? _opening, _departing;
   SessionTarget? activeTarget;
+  bool get replacingBinding => _opening?.key == _departing?.key;
   final _recent = <String, SessionTarget>{};
+  // A reconnect may replay a pre-withdrawal baseline. Keep only removed
+  // field identities for recent views, never a snapshot or its contents.
+  final _withdrawals = <String, TranscriptRestrictions>{};
+
+  String _withdrawalKey(SessionSnapshot s, String local, String instance) =>
+      recordKey('view', identity([local, transcriptScope(s.value, instance)]));
+
+  void _rememberWithdrawals() {
+    final s = current, key = scope, owner = activeTarget;
+    if (s == null || key == null || owner == null || s.restrictions.isEmpty)
+      return;
+    final id = _withdrawalKey(s, key, owner.bindingInstance);
+    _withdrawals.remove(id);
+    _withdrawals[id] = s.restrictions;
+    if (_withdrawals.length > 16) _withdrawals.remove(_withdrawals.keys.first);
+  }
+
+  SessionSnapshot _restoreWithdrawals(SessionSnapshot s, String local) {
+    if (_withdrawals.isEmpty) return s;
+    final id = _withdrawalKey(s, local, directory.instance);
+    final prior = _withdrawals[id];
+    return prior == null ? s : SessionSnapshot(s.value, restrictions: prior);
+  }
+
   String localKeyFor(Json row) {
     final target = SessionTarget(row);
     final known = _recent[target.key];
@@ -84,6 +112,9 @@ class SessionController extends ChangeNotifier {
   String? get disconnectedRun =>
       _restore?['wasRunning'] == true ? string(_restore?['boundKey']) : null;
   int _selection = 0, recoveryRevision = 0;
+  // A view can change and then return to the same identifiers between
+  // starting a read and publishing it. Compare its lifetime as well.
+  int _viewRevision = 0, _snapshotRead = 0;
   final _busy = <String, String>{};
   final _checking = <String>{};
   final selected = ValueNotifier<String?>(null);
@@ -147,6 +178,7 @@ class SessionController extends ChangeNotifier {
   }
 
   void _reset() {
+    _rememberWithdrawals();
     _selection++;
     activeTarget = _opening = _departing = null;
     selecting = loadingOlder = false;
@@ -181,9 +213,17 @@ class SessionController extends ChangeNotifier {
         _notify();
       } else {
         final row = directory.rowFor(target);
-        if (row != null &&
-            (row['mode'] == 'read' && !target.readOnly ||
-                row['boundKey'] != null && row['boundKey'] != target.key)) {
+        if (!target.readOnly && !directory.allowed(target, write: true)) {
+          // Drop the writable surface before awaiting a new authorized page.
+          if (row == null || string(row['boundKey']).isEmpty) {
+            leave();
+          } else {
+            await open(row, restore: true);
+          }
+        } else if (row != null &&
+            row['boundKey'] != null &&
+            (row['boundKey'] != target.key ||
+                row['sessionId'] != target.sessionId)) {
           await open(row, restore: true);
         } else {
           refresh.request();
@@ -237,8 +277,12 @@ class SessionController extends ChangeNotifier {
     await open(row, restore: true, expected: target);
   }
 
-  int _begin(SessionTarget target) {
+  bool _confirmSnapshot = true;
+
+  int _begin(SessionTarget target, {bool subscribed = false}) {
+    _rememberWithdrawals();
     _selection++;
+    _confirmSnapshot = !subscribed;
     _departing = current?.target ?? _departing;
     _opening = target;
     activeTarget = null;
@@ -293,15 +337,15 @@ class SessionController extends ChangeNotifier {
       _notify();
       return;
     }
+    final readOnly = !directory.allowed(target, write: true);
     if (!restore &&
         current != null &&
         target.sameBinding(current!.value) &&
+        current!.target.readOnly == readOnly &&
         online)
       return;
     final version = _begin(target);
     try {
-      final readOnly =
-          target.readOnly || !directory.allowed(target, write: true);
       late final Json result;
       if (target.key.isNotEmpty && target.sessionId.isNotEmpty) {
         final read = _openRequests.snapshot(
@@ -347,7 +391,12 @@ class SessionController extends ChangeNotifier {
         );
       }
       if (!_valid(version)) return;
-      final next = SessionSnapshot(object(result['session']));
+      final incoming = object(result['session']);
+      final next = SessionSnapshot(
+        readOnly && incoming['mode'] == 'continue'
+            ? {...incoming, 'mode': 'read'}
+            : incoming,
+      );
       if (!target.matches(next.value) ||
           expected != null && !expected.matches(next.value) ||
           (target.key.isNotEmpty && !target.sameBinding(next.value)) ||
@@ -440,8 +489,18 @@ class SessionController extends ChangeNotifier {
       if (!subscriptions.owns(next.key)) _watch(version, next.target),
     ], eagerError: true);
     if (!_valid(version)) return;
+    final opening = _opening;
+    if (opening != null && opening.key.isNotEmpty) {
+      final row = directory.rowFor(opening);
+      if (row == null ||
+          row['boundKey'] != opening.key ||
+          row['sessionId'] != opening.sessionId) {
+        throw const ClientFailure('changed');
+      }
+    }
     if (!subscriptions.owns(next.key) ||
         !directory.allowed(next.target) ||
+        !next.target.readOnly && !directory.allowed(next.target, write: true) ||
         local != next.target.localKey(directory.status)) {
       throw const ClientFailure('grant_denied');
     }
@@ -454,7 +513,7 @@ class SessionController extends ChangeNotifier {
     _recent.remove(next.key);
     _recent[next.key] = activeTarget!;
     if (_recent.length > 16) _recent.remove(_recent.keys.first);
-    current = next;
+    current = _restoreWithdrawals(next, local);
     selecting = false;
     historyProgress.value = null;
     selected.value = next.key;
@@ -467,29 +526,93 @@ class SessionController extends ChangeNotifier {
           })
           .catchError((Object _) {}),
     );
-    // Close the gap between the first snapshot and stream registration.
-    // Start the read before the next paint. Live hints remain frame-limited.
-    refresh.request(immediate: true);
+    // A baseline on an existing subscription only needs a second read
+    // if a change arrived while the old view was detached.
+    if (_confirmSnapshot) refresh.request(immediate: true);
     if (pending) unawaited(reconcileWrite());
   }
 
   void _replace(Json fresh) {
     final old = current;
     if (old == null || !online) return;
-    final next = old.refresh(fresh);
+    final readOnly = !directory.allowed(old.target, write: true);
+    final next = old.refresh(
+      readOnly && fresh['mode'] == 'continue'
+          ? {...fresh, 'mode': 'read'}
+          : fresh,
+    );
     if (identical(next, old)) return;
-    current = next;
-    if (next.sameContent(old)) return;
-    if (!next.sameView(old.value) || !next.writable) attachments.clear();
+    if (!next.sameView(old.value)) {
+      _rememberWithdrawals();
+      current = _restoreWithdrawals(next, scope!);
+      _viewRevision++;
+      loadingOlder = false;
+      attachments.clear();
+      if (next.target.readOnly != old.target.readOnly) {
+        activeTarget = SessionTarget({
+          ...next.target.pointer,
+          'bindingInstance': directory.instance,
+        });
+        _recent.remove(old.key);
+      }
+    } else {
+      current = next;
+      if (next.sameContent(old)) return;
+      if (!next.writable) attachments.clear();
+    }
     _notify(transcriptOnly: next.onlyDraftsChanged(old));
   }
 
+  // The service discarded this view. Detach before awaiting the new page,
+  // even if the binding and history cut are unchanged. Retry only the GET.
+  Future<void> _readBaseline(SessionSnapshot old, {Json? expected}) async {
+    // The saved pointer deliberately omits the peer's process identity.
+    final target = SessionTarget({
+      ...old.value,
+      'bindingInstance': directory.instance,
+    });
+    final version = _begin(target, subscribed: subscriptions.owns(old.key));
+    try {
+      final full = await _openRequests.snapshot(
+        old.key,
+        () => _valid(version) && directory.allowed(target),
+        opening: false,
+      );
+      if (!_valid(version)) return;
+      final value = object(full['session']);
+      final limited =
+          target.readOnly || !directory.allowed(target, write: true);
+      final next = SessionSnapshot(
+        limited && value['mode'] == 'continue'
+            ? {...value, 'mode': 'read'}
+            : value,
+      );
+      if (value['rowsUnchanged'] == true ||
+          !target.sameBinding(value) ||
+          limited && !next.target.readOnly ||
+          expected != null && !next.sameView(expected)) {
+        throw const ClientFailure('changed');
+      }
+      await _install(version, next);
+    } catch (error) {
+      _openError(version, error);
+    }
+  }
+
+  bool _expiredView(ClientFailure error) =>
+      error.code == 'stale_cursor' || error.code == 'cursor_expired';
+
   Future<void> sync() async {
     final old = current;
-    final version = _selection;
+    final version = _selection, view = _viewRevision;
     if (old == null || !online) return;
+    final read = ++_snapshotRead;
+    bool valid() =>
+        _valid(version) &&
+        view == _viewRevision &&
+        read == _snapshotRead &&
+        online;
     try {
-      bool valid() => _valid(version) && online;
       final tag = old.rowsTag;
       final reply = await _openRequests.snapshot(
         old.key,
@@ -507,6 +630,12 @@ class SessionController extends ChangeNotifier {
         _replace(fresh);
       } on ClientFailure catch (error) {
         if (error.code != 'missing_window' || tag.isEmpty) rethrow;
+        if (!old.sameView(fresh)) {
+          if (!old.target.sameBinding(fresh))
+            throw const ClientFailure('changed');
+          await _readBaseline(old, expected: fresh);
+          return;
+        }
         // A concurrent write may have replaced the referenced window.
         // Re-read once without a tag. Never retry the write.
         final full = await _openRequests.snapshot(
@@ -522,7 +651,11 @@ class SessionController extends ChangeNotifier {
       }
       if (pending && !_busy.containsKey(scope)) await reconcileWrite();
     } on ClientFailure catch (e) {
-      if (!_valid(version)) return;
+      if (!valid()) return;
+      if (_expiredView(e)) {
+        await _readBaseline(old);
+        return;
+      }
       if (e.code == 'stale_binding') directory.forgetBinding(old.target);
       if (e.revoked || e.code == 'changed') leave();
       message = e.message;
@@ -535,7 +668,7 @@ class SessionController extends ChangeNotifier {
   Future<void> continueHistory() => _history(fill: true);
 
   Future<void> _history({String? position, bool fill = false}) async {
-    final old = current, version = _selection;
+    final old = current, version = _selection, view = _viewRevision;
     if (!online ||
         old == null ||
         loadingOlder ||
@@ -543,19 +676,27 @@ class SessionController extends ChangeNotifier {
       return;
     loadingOlder = true;
     _notify();
+    bool ownsRead() => _valid(version) && view == _viewRevision;
+    bool valid() =>
+        ownsRead() &&
+        online &&
+        old.sameView(current!.value) &&
+        current!.value['next'] == old.value['next'] &&
+        current!.value['cut'] == old.value['cut'] &&
+        identical(current!.value['rows'], old.value['rows']);
     try {
-      bool valid() =>
-          _valid(version) &&
-          online &&
-          old.sameView(current!.value) &&
-          current!.value['next'] == old.value['next'] &&
-          current!.value['cut'] == old.value['cut'];
       Future<Json> read(String before) async {
         if (!valid()) throw const ClientFailure('changed');
-        return api.read(old.key, 'history', {
-          'before': before,
-          'through': string(old.value['cut']),
-        });
+        try {
+          return await api.read(old.key, 'history', {
+            'before': before,
+            'through': string(old.value['cut']),
+          });
+        } on ClientFailure catch (error) {
+          // A locally rejected seek does not invalidate the service view.
+          if (valid() && _expiredView(error)) await _readBaseline(old);
+          rethrow;
+        }
       }
 
       final window = HistoryWindow(old, read);
@@ -564,20 +705,17 @@ class SessionController extends ChangeNotifier {
           : position != null
           ? await window.seek(position)
           : old.prepend(await read(string(old.value['next'])));
-      if (!valid() || !identical(current!.value['rows'], old.value['rows']))
-        return;
-      current = SessionSnapshot({
-        ...current!.value,
-        for (final field in ['rows', 'next', 'hasMore', 'expandedHistory'])
-          field: result.value[field],
-      });
+      if (!valid()) return;
+      current = identical(current, old)
+          ? result
+          : current!.withHistory(result.value);
     } on ClientFailure catch (e) {
-      if (!_valid(version)) return;
+      if (!valid()) return;
       if (e.revoked) leave();
       message = e.message;
       if (e.code == 'stale_cursor') refresh.request();
     } finally {
-      if (_valid(version)) {
+      if (ownsRead()) {
         loadingOlder = false;
         _notify();
       }

@@ -138,9 +138,14 @@ extension SessionActions on SessionController {
   }
 
   Future<Json> action(String op, Json payload, {required int version}) async {
-    final s = current, draft = editor;
+    final s = current, draft = editor, view = _viewRevision;
     if (!_valid(version) || s == null || draft == null || !online)
       throw const ClientFailure('changed');
+    bool currentView() =>
+        _valid(version) &&
+        view == _viewRevision &&
+        online &&
+        s.sameView(current!.value);
     if (op == 'fork') {
       if (busy ||
           !await create(s.target.host, s.target.workspaceId, source: s)) {
@@ -154,16 +159,21 @@ extension SessionActions on SessionController {
         op == 'workspace' ||
         sessionSelectors.containsKey(op) &&
             const {'catalog', 'list'}.contains(payload['action'])) {
-      final reply = op == 'candidates'
-          ? await api.read(s.key, op, {
-              'kind': string(payload['kind']),
-              'query': string(payload['query']),
-              if (payload['page'] is String) 'page': string(payload['page']),
-            })
-          : await api.action(s.key, op, payload);
-      if (!_valid(version) || !online || !s.sameView(current!.value))
-        throw const ClientFailure('changed');
-      return reply;
+      try {
+        final reply = op == 'candidates'
+            ? await api.read(s.key, op, {
+                'kind': string(payload['kind']),
+                'query': string(payload['query']),
+                if (payload['page'] is String) 'page': string(payload['page']),
+              })
+            : await api.action(s.key, op, payload);
+        if (!currentView()) throw const ClientFailure('changed');
+        return reply;
+      } on ClientFailure catch (error) {
+        if (!currentView()) throw const ClientFailure('changed');
+        if (error.revoked) leave();
+        rethrow;
+      }
     }
     if (!writable) throw const ClientFailure('grant_denied');
     if (busy)
@@ -201,12 +211,12 @@ extension SessionActions on SessionController {
         final result = await api.action(s.key, op, {
           'requestId': newRequestId(),
         });
-        if (!_valid(version) || !online) throw const ClientFailure('changed');
+        if (!currentView()) throw const ClientFailure('changed');
         _replace(object(result['snapshot']));
         return result;
       }
       await editors.flush();
-      if (!_valid(version) || !writable) throw const ClientFailure('changed');
+      if (!currentView() || !writable) throw const ClientFailure('changed');
       entry = await journal.begin(
         channelKey,
         instance,
@@ -229,13 +239,13 @@ extension SessionActions on SessionController {
       if (!_valid(version) ||
           !writable ||
           instance != directory.instance ||
-          !s.sameView(current!.value) ||
           reply?.background != true &&
               s.value['head'] != current!.value['head'] ||
           op == 'submit' && text.isNotEmpty && draft.text != text) {
         throw const ClientFailure('changed');
       }
-      if (_checkIntent(current!, op, payload, attachments) != reply ||
+      if (!currentView() ||
+          _checkIntent(current!, op, payload, attachments) != reply ||
           !entry.matchesView(channelKey, current!)) {
         throw const ClientFailure('stale_revision');
       }
@@ -261,15 +271,14 @@ extension SessionActions on SessionController {
         final confirmed = SessionSnapshot(snapshot);
         if (!entry.matchesView(channelKey, confirmed) ||
             _valid(version) &&
-                online &&
-                !entry.matchesView(channelKey, current!)) {
+                (!currentView() || !entry.matchesView(channelKey, current!))) {
           throw const ClientFailure('outcome_unknown', unknown: true);
         }
         await _settle(draft, entry, outcome, confirmed);
       } on ClientFailure {
         throw const ClientFailure('outcome_unknown', unknown: true);
       }
-      if (_valid(version) && online) {
+      if (currentView()) {
         if (op == 'submit' && outcome != Outcome.rejected) {
           attachments.removeWhere(entry.sentAttachment);
         }
@@ -310,7 +319,7 @@ extension SessionActions on SessionController {
           await journal.finish(channelKey, entry);
         }
       }
-      if (_valid(version)) {
+      if (_valid(version) && view == _viewRevision) {
         if (e.revoked) leave();
         message = unknown
             ? const ClientFailure('outcome_unknown').message
@@ -329,6 +338,8 @@ extension SessionActions on SessionController {
 
   Future<void> reconcileWrite() async {
     final s = current, draft = editor, version = _selection;
+    final view = _viewRevision;
+    bool currentView() => _valid(version) && view == _viewRevision && online;
     if (s == null || draft == null || !online || _busy.containsKey(draft.scope))
       return;
     final key = draft.scope;
@@ -344,14 +355,14 @@ extension SessionActions on SessionController {
         final value = await api.action(s.key, 'lookup', {
           'requestId': entry.id,
         });
-        if (!_valid(version) ||
-            !online ||
+        if (!currentView() ||
             !entry.same(directory.instance, current!.target) ||
             !s.target.sameBinding(object(value['snapshot'])))
           return;
         final checked = SessionSnapshot(object(value['snapshot']));
         _replace(checked.value);
-        if (!entry.matchesView(key, checked) ||
+        if (!currentView() ||
+            !entry.matchesView(key, checked) ||
             !entry.matchesView(key, current!)) {
           return;
         }
@@ -364,7 +375,7 @@ extension SessionActions on SessionController {
         return;
       }
       await _settle(draft, entry, outcome, current!);
-      if (!_valid(version)) return;
+      if (!currentView()) return;
       if (outcome != Outcome.rejected && entry.operation == 'submit') {
         attachments.removeWhere(entry.sentAttachment);
       }
@@ -376,7 +387,7 @@ extension SessionActions on SessionController {
         _ => '已核对，操作已被接收。',
       };
     } on ClientFailure catch (e) {
-      if (!_valid(version)) return;
+      if (!currentView()) return;
       if (e.revoked) leave();
       message = e.revoked ? e.message : '暂时无法核对结果，请勿重复提交。';
     } finally {

@@ -26,7 +26,7 @@ class HistoryWindow {
   Future<Json> _range(BigInt end) async {
     final page = await read(end.toString());
     final start = _floor(page);
-    if (page['cut'] != source.value['cut'] ||
+    if (!source.acceptsPage(page) ||
         page['rows'] is! List ||
         page['hasMore'] is! bool ||
         start >= end ||
@@ -62,8 +62,7 @@ class HistoryWindow {
       end = target + BigInt.one;
       page = await _range(end);
     }
-    return SessionSnapshot({
-      ...source.value,
+    return source.withHistory({
       'rows': [
         ...objects(page['rows']),
         if (end < ceiling) _gap(end, ceiling),
@@ -93,7 +92,7 @@ class HistoryWindow {
       end = first + ((end - first) >> 1);
       page = await _range(end);
     }
-    return SessionSnapshot({
+    return source.withHistory({
       ...source.value,
       'rows': [
         ...rows.take(index),

@@ -15,22 +15,16 @@ class BackgroundTasks extends ValueNotifier<Json?> {
   }
   final SessionController session;
   Timer? _next;
-  Object? _owner, _turn;
+  Object? _owner;
   bool _closed = false, _visible = true;
   int _epoch = 0;
   bool _agents = false, _jobs = false;
-  int? _inflight;
   void visibility(bool visible) {
     if (_visible == visible) return;
     _visible = visible;
     _update();
   }
 
-  Object _signature(SessionSnapshot s) => (
-    s.running,
-    object(s.value['controls'])['turn_id'],
-    s.value['activeAttemptId'],
-  );
   void _update() {
     if (_closed) return;
     final s = session.current;
@@ -47,24 +41,23 @@ class BackgroundTasks extends ValueNotifier<Json?> {
             s.value['viewId'],
             s.value['mode'],
             object(s.value['permissions'])['current'],
+            s.running,
+            object(s.value['controls'])['turn_id'],
+            s.value['activeAttemptId'] ??
+                object(s.value['controls'])['active_attempt_id'],
             agents,
             jobs,
           );
-    if (owner != _owner) {
-      _epoch++;
-      _next?.cancel();
-      _agents = agents;
-      _jobs = jobs;
-      _owner = owner;
-      _turn = null;
-      value = null;
+    if (owner == _owner) return;
+    final epoch = ++_epoch;
+    _next?.cancel();
+    _agents = agents;
+    _jobs = jobs;
+    _owner = owner;
+    value = null;
+    if (owner != null && s != null && _valid(epoch)) {
+      unawaited(_read(s, epoch));
     }
-    if (owner == null ||
-        s == null ||
-        _inflight == _epoch ||
-        _signature(s) == _turn)
-      return;
-    unawaited(_read(s, _epoch));
   }
 
   bool _valid(int epoch) =>
@@ -144,19 +137,12 @@ class BackgroundTasks extends ValueNotifier<Json?> {
   }
 
   Future<void> _read(SessionSnapshot s, int epoch) async {
-    _inflight = epoch;
     _next?.cancel();
-    _turn = _signature(s);
     final empty = (<Json>[], false);
     final agents = _agents ? await _list(s, epoch, true) : empty;
     if (!_valid(epoch)) return;
     final jobs = _jobs ? await _list(s, epoch, false) : empty;
     if (!_valid(epoch)) return;
-    _inflight = null;
-    if (_turn != _signature(session.current!)) {
-      _update();
-      return;
-    }
     final next = agents.$1.isEmpty && jobs.$1.isEmpty
         ? null
         : <String, dynamic>{

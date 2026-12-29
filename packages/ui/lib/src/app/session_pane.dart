@@ -187,10 +187,12 @@ class SessionPaneState extends State<SessionPane> {
     final directory = runtime.directory;
     return mounted &&
         s.selecting &&
+        !s.replacingBinding &&
         target != null &&
         _surface != null &&
-        directory.allowed(target) &&
+        directory.allowed(target, write: !target.readOnly) &&
         target.localKey(directory.status) == _draft.scope &&
+        directory.rowFor(target)?['sessionId'] == target.sessionId &&
         directory.rowFor(target)?['boundKey'] == target.key;
   }
 

@@ -77,9 +77,11 @@ bool _sameTools(Map<String, Json> a, Map<String, Json> b) =>
 _ToolIndex _indexTools(List<Json> tools) {
   final byId = <String, Json>{}, anonymous = <Json>[];
   for (final tool in tools) {
-    final id = _first([tool['callId'], tool['call_id']]);
+    final id = toolId(tool);
     final meta = <String, dynamic>{
-      'callId': id,
+      'callId': _first([tool['callId'], tool['call_id']]),
+      'identity': id,
+      if (tool['revision'] != null) 'revision': tool['revision'],
       'name': string(tool['name']),
       'phase': string(tool['phase']),
       if (tool['order'] != null) 'order': tool['order'],
@@ -114,21 +116,35 @@ _ToolIndex _indexTools(List<Json> tools) {
   return (byId: byId, anonymous: anonymous);
 }
 
-Json _mergeTool(Json prior, Json row) {
-  final result = _terminal(prior) && !_terminal(row) ? prior : row;
+Json _mergeTool(Json prior, Json row, {bool live = false}) {
+  BigInt? revision(Json item) =>
+      item['revision'] == null ? null : BigInt.tryParse('${item['revision']}');
+  final before = revision(prior), after = revision(row);
+  final stale = before != null && after != null && after < before;
+  final committed =
+      live &&
+      _terminal(prior) &&
+      (before == null || after == null || after <= before);
+  final result = stale || committed || _terminal(prior) && !_terminal(row)
+      ? prior
+      : row;
   final hiddenInput =
       prior['argumentsState'] == 'restricted' ||
       row['argumentsState'] == 'restricted';
   bool hidden(Json v) =>
       v['availability'] == 'restricted' || v['restricted'] == true;
   final input =
-      row['arguments'] == null &&
-          row['argumentsState'] != 'restricted' &&
-          row['restricted'] != true
+      (stale || committed) && prior['arguments'] != null ||
+          row['arguments'] == null
       ? prior
       : row;
   return {
     ...result,
+    if (prior['cursor'] != null) 'cursor': prior['cursor'],
+    if (stale || after == null && before != null)
+      'revision': prior['revision']
+    else if (after != null)
+      'revision': row['revision'],
     'name': prior['name'] == 'tool'
         ? row['name'] ?? prior['name']
         : prior['name'] ?? row['name'],
@@ -215,7 +231,7 @@ _History _project(
   for (final (index, row) in rows.indexed) {
     final kind = string(row['kind']);
     if (kind == 'tool') {
-      final id = string(row['callId']);
+      final id = toolId(row);
       if (id.isNotEmpty)
         calls.update(
           id,
@@ -234,18 +250,23 @@ _History _project(
         }
         revisions[key] = index;
       }
-      if (kind == 'assistant') {
-        linked.addAll(strings(row['toolCalls']));
-        for (final b in objects(row['blocks'])) {
-          if (b['kind'] == 'tool') linked.add(string(b['callId']));
-        }
-      }
     } else if (kind == 'turn') {
       latest['turn:${row['turnId']}'] = index;
     } else if (kind == 'event' && row['eventKey'] == 'workspace.changes') {
       final seq = _seq(row);
       latest['changes:$seq'] = index;
       (updated[seq] ??= []).add(string(row['cursor']));
+    }
+  }
+
+  // Only the winning revision owns a tool's inline position.
+  for (final (i, row) in rows.indexed) {
+    if (row['kind'] != 'assistant') continue;
+    final id = string(row['messageId']);
+    if (id.isNotEmpty && revisions[('assistant', id)] != i) continue;
+    linked.addAll(strings(row['toolCalls']).map((id) => transcriptId(row, id)));
+    for (final b in objects(row['blocks'])) {
+      if (b['kind'] == 'tool') linked.add(toolId(b, row));
     }
   }
 
@@ -268,7 +289,7 @@ _History _project(
     final row = calls[id], progress = tools.byId[id];
     if (row != null || progress != null) {
       final visible = row != null && progress != null
-          ? _mergeTool(row, progress)
+          ? _mergeTool(row, progress, live: true)
           : row ?? progress!;
       steps.add(_tool(visible, 'id:$id', progress, live: row == null));
     }
@@ -302,7 +323,7 @@ _History _project(
       flush(settled: true);
       items.add(const TimelineNotice('history-gap', '', ''));
     } else if (kind == 'tool') {
-      final callId = string(row['callId']);
+      final callId = toolId(row);
       if (callId.isEmpty) {
         steps.add(_tool(row, unique(fallback), null));
       } else if (!linked.contains(callId)) {
@@ -370,7 +391,7 @@ _History _project(
         for (int j = 0; j < blocks.length; j++) {
           final b = blocks[j], part = '$key/$j';
           if (b['kind'] == 'tool') {
-            call(string(b['callId']));
+            call(toolId(b, row));
           } else if (inline(b)) {
             reply(part, cursor, '', [TimelineMedia._from(b, mediaAllowed)]);
           } else if (b['kind'] == 'reasoning') {
@@ -383,7 +404,7 @@ _History _project(
                   : !_readable(b)
                   ? 'restricted'
                   : b['availability'] ?? row['reasoningState'],
-              string(b['blockId']),
+              blockId(b, row),
             );
           } else if (b['kind'] == 'text') {
             // A fence or a significant space can straddle adjacent blocks.
@@ -403,7 +424,7 @@ _History _project(
         if (media.isNotEmpty) reply('$key/media', cursor, '', media);
       }
       for (final id in strings(row['toolCalls'])) {
-        call(id);
+        call(transcriptId(row, id));
       }
     }
   }
@@ -429,19 +450,12 @@ _History _project(
 List<TimelineItem> _live(
   Json session,
   _History history,
-  _ToolIndex tools,
+  _ToolIndex progress,
   Json? tasks,
   bool Function(String) enabled,
 ) {
   final live = <TimelineItem>[];
   final drafts = objects(session['drafts']);
-  final progress = tools.byId.isEmpty && tools.anonymous.isEmpty
-      ? _indexTools(
-          drafts
-              .where((b) => b['kind'] == 'tool' || b['kind'] == 'tool_call')
-              .toList(),
-        )
-      : tools;
   // R3 splits tools from text in the snapshot. Restore the native sequence
   // before grouping adjacent text, keeping distinct items even if summaries repeat.
   final parts = <Json>[
@@ -470,7 +484,7 @@ List<TimelineItem> _live(
   for (var i = 0; i < parts.length; i++) {
     final block = parts[i];
     partial = partial || block['truncated'] == true;
-    final id = string(block['block_id']);
+    final id = blockId(block);
     if (block['kind'] == 'thinking' || block['kind'] == 'reasoning') {
       final value = string(block['text']).trim();
       if (history.thoughts.contains(id.isEmpty ? 'text:$value' : 'block:$id'))
@@ -507,7 +521,7 @@ List<TimelineItem> _live(
         );
       }
     } else {
-      final call = string(block['callId']);
+      final call = string(block['identity']);
       if (history.persisted.contains(call)) continue;
       live.add(
         TimelineGroup([

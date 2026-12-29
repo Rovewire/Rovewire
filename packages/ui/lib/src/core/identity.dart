@@ -1,5 +1,6 @@
 import 'json.dart';
 import 'channel.dart';
+import 'transcript.dart';
 
 /// Stable application identities are distinct from the transient subscription,
 /// which is scoped to one service instance and one binding.
@@ -150,7 +151,15 @@ class SessionTarget {
 }
 
 class SessionSnapshot {
-  SessionSnapshot(this.value)
+  factory SessionSnapshot(
+    Json data, {
+    TranscriptRestrictions restrictions = const TranscriptRestrictions(),
+  }) {
+    final (value, next) = restrictions.apply(data);
+    return SessionSnapshot._(value, next);
+  }
+
+  SessionSnapshot._(this.value, this.restrictions)
     : target = SessionTarget(value),
       _content = Object() {
     if (!target.valid ||
@@ -171,9 +180,11 @@ class SessionSnapshot {
   SessionSnapshot._advance(SessionSnapshot old, int generation)
     : value = {...old.value, 'generation': generation},
       target = old.target,
+      restrictions = old.restrictions,
       _content = old._content;
 
   final Json value;
+  final TranscriptRestrictions restrictions;
   final SessionTarget target;
   final Object _content;
   bool sameContent(SessionSnapshot? other) =>
@@ -223,7 +234,23 @@ class SessionSnapshot {
       target.sameBinding(next) &&
       next['viewId'] == value['viewId'] &&
       next['epoch'] == value['epoch'] &&
+      object(next['permissions'])['current'] ==
+          object(value['permissions'])['current'] &&
       next['mode'] == value['mode'];
+
+  bool _olderStream(Json next) {
+    final before = object(value['live']), after = object(next['live']);
+    if (string(before['epoch']).isEmpty ||
+        before['epoch'] != after['epoch'] ||
+        value['activeAttemptId'] != next['activeAttemptId'] ||
+        object(value['controls'])['turn_id'] !=
+            object(next['controls'])['turn_id']) {
+      return false;
+    }
+    final from = BigInt.tryParse(string(before['after']));
+    final to = BigInt.tryParse(string(after['after']));
+    return from != null && to != null && to < from;
+  }
 
   static final _tag = RegExp(
     r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
@@ -239,9 +266,9 @@ class SessionSnapshot {
 
   SessionSnapshot refresh(Json next) {
     if (!target.sameBinding(next)) throw const ClientFailure('changed');
+    if (integer(next['generation'], -1) < generation) return this;
     if (target.readOnly && next['mode'] != 'read')
       throw const ClientFailure('grant_denied');
-    if (integer(next['generation'], -1) < generation) return this;
     final reuse = next['rowsUnchanged'] == true;
     if (reuse &&
         (!sameView(next) ||
@@ -252,12 +279,26 @@ class SessionSnapshot {
             next.containsKey('rows'))) {
       throw const ClientFailure('missing_window');
     }
-    if (!sameView(next)) return SessionSnapshot(next);
+    if (!sameView(next)) {
+      final sameHistory =
+          next['viewId'] == value['viewId'] && next['epoch'] == value['epoch'];
+      return SessionSnapshot(
+        next,
+        restrictions: sameHistory
+            ? restrictions
+            : const TranscriptRestrictions(),
+      );
+    }
+    if (_olderStream(next)) return this;
 
     // Streaming acknowledgements often carry a fresh copy of exactly the
     // same history. Keep its identity for the timeline projection, but never
     // reuse live fields or rely on a cursor alone to detect edited rows.
-    SessionSnapshot update(Json data) {
+    SessionSnapshot update(Json incoming) {
+      final (data, visibility) = restrictions.apply(
+        incoming,
+        reuseRows: identical(incoming['rows'], value['rows']),
+      );
       if (data['cut'] == value['cut'] &&
           data['next'] == value['next'] &&
           _sameJson(value['rows'], data['rows'])) {
@@ -265,7 +306,7 @@ class SessionSnapshot {
         // The stream cursor usually moves on every cut. Avoid a second
         // full comparison before checking which surfaces need repainting.
         if (!_sameJson(value['live'], latest['live'])) {
-          return SessionSnapshot(latest);
+          return SessionSnapshot._(latest, visibility);
         }
         final number = latest['generation'];
         if (number is int && number != generation) {
@@ -275,9 +316,9 @@ class SessionSnapshot {
         } else if (_sameJson(value, latest)) {
           return this;
         }
-        return SessionSnapshot(latest);
+        return SessionSnapshot._(latest, visibility);
       }
-      return SessionSnapshot(data);
+      return SessionSnapshot._(data, visibility);
     }
 
     if (reuse) {
@@ -305,7 +346,7 @@ class SessionSnapshot {
         newCut == null ||
         oldCut < floor ||
         oldCut > newCut)
-      return SessionSnapshot(next);
+      return update(next);
     final prior = objects(value['rows'])
         .where((v) {
           final cursor = BigInt.tryParse(string(v['cursor']));
@@ -328,23 +369,58 @@ class SessionSnapshot {
     });
   }
 
+  SessionSnapshot withHistory(Json window) => SessionSnapshot({
+    ...value,
+    for (final field in ['rows', 'next', 'hasMore', 'expandedHistory'])
+      field: window[field],
+  }, restrictions: restrictions);
+
+  // R3 pages only echo a cut. Never ignore an explicit scope supplied by a
+  // newer service, even if two views happen to share that cut.
+  bool acceptsPage(Json page) =>
+      page['cut'] == value['cut'] &&
+      const [
+        'key',
+        'bindingId',
+        'sessionId',
+        'epoch',
+        'viewId',
+        'mode',
+        'host',
+        'hostRef',
+        'workspaceId',
+        'deviceId',
+        'deviceInstance',
+        'shareId',
+        'agentId',
+        'nativeHandle',
+      ].every(
+        (field) => !page.containsKey(field) || page[field] == value[field],
+      );
+
   SessionSnapshot prepend(Json page) {
-    if (page['cut'] != value['cut'] ||
+    if (!acceptsPage(page) ||
         page['rows'] is! List ||
+        page['hasMore'] is! bool ||
         (page['hasMore'] == true &&
             (page['next'] == value['next'] || string(page['next']).isEmpty))) {
       throw const ClientFailure('stale_cursor');
     }
     final first = BigInt.tryParse(string(value['next']));
+    final floor = page['hasMore'] == true
+        ? BigInt.tryParse(string(page['next']))
+        : BigInt.one;
     final rows = objects(page['rows']);
     if (first == null ||
+        floor == null ||
+        floor < BigInt.one ||
+        floor >= first ||
         rows.any((row) {
           final cursor = BigInt.tryParse(string(row['cursor']));
-          return cursor == null || cursor >= first;
+          return cursor == null || cursor < floor || cursor >= first;
         }))
       throw const ClientFailure('stale_cursor');
-    return SessionSnapshot({
-      ...value,
+    return withHistory({
       'rows': [...rows, ...objects(value['rows'])],
       'next': page['next'],
       'hasMore': page['hasMore'] == true,
