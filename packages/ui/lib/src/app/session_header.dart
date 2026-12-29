@@ -169,13 +169,88 @@ class SessionHeader extends StatelessWidget {
   }
 
   @override
+  Widget build(BuildContext context) => _SessionHeaderLayout(
+    title: title,
+    agent: agent,
+    host: host,
+    directory: directory,
+    compact: compact,
+    navigation: navigation,
+    actions: this,
+  );
+
+  List<MenuChoice> _sessionCommands(BuildContext context) => [
+    choice('在会话中查找', onSearch, icon: LucideIcons.search),
+    if (session.writable && !session.running)
+      for (final command in const [
+        ('rename', 'session.rename', '重命名', LucideIcons.pencil),
+        ('archive', 'session.archive', '归档会话', LucideIcons.archive),
+        ('resume', 'session.resume', '继续对话', LucideIcons.play),
+      ])
+        if (session.supports(command.$2))
+          choice(
+            command.$3,
+            () => _manage(context, command.$1, command.$3),
+            icon: command.$4,
+          ),
+  ];
+}
+
+class _SummaryMark extends CustomPainter {
+  const _SummaryMark(this.ink);
+  final Color ink;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 20);
+    final line = Paint()
+      ..color = ink
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    for (final y in const [5.6, 14.4]) {
+      canvas.drawCircle(Offset(4.5, y), 2.35, line);
+      canvas.drawLine(Offset(10.2, y), Offset(17.8, y), line);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_SummaryMark old) => ink != old.ink;
+}
+
+/// Catalog labels are safe to show before the binding exists. Only the
+/// installed session supplies controls and enables the title menu.
+class _SessionHeaderLayout extends StatelessWidget {
+  const _SessionHeaderLayout({
+    required this.title,
+    required this.agent,
+    required this.host,
+    required this.directory,
+    required this.compact,
+    this.navigation,
+    this.actions,
+  });
+  final String title, agent, host, directory;
+  final bool compact;
+  final Widget? navigation;
+  final SessionHeader? actions;
+
+  @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final t = context.rw;
       final small = box.maxWidth < 520;
       final tiny = box.maxWidth < 350;
       final short = box.maxWidth < 280;
-      final source = string(object(session.value['forkedFrom'])['title']);
+      final controls = actions;
+      final panelOpen = controls?.panelOpen ?? false;
+      final summaryDocked = controls?.summaryDocked ?? false;
+      final status = controls?.status ?? '';
+      final source = string(
+        object(controls?.session.value['forkedFrom'])['title'],
+      );
       final path =
           '$host / $directory / $title${source.isEmpty ? '' : ' · 派生自 $source'}';
       final viewport = MediaQuery.sizeOf(context);
@@ -239,6 +314,42 @@ class SessionHeader extends StatelessWidget {
           fontSize: dense ? t.captionSize : math.max(12, t.bodySize - 2),
         ),
       );
+      final breadcrumb = LayoutBuilder(
+        builder: (context, slot) => Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            if (slot.maxWidth >= 150)
+              for (final label in [host, directory]) ...[
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: slot.maxWidth * .24),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: part,
+                  ),
+                ),
+                SizedBox(width: space),
+                slash,
+                SizedBox(width: space),
+              ],
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: t.text,
+                  fontWeight: FontWeight.w500,
+                  height: 1.55,
+                  fontSize: small ? t.uiSize : t.bodySize + 1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
       return SizedBox(
         height: height,
         child: Padding(
@@ -260,48 +371,13 @@ class SessionHeader extends StatelessWidget {
                 child: Tooltip(
                   message: path,
                   excludeFromSemantics: true,
-                  child: AnchorMenu(
-                    label: '会话操作',
-                    choices: () => _sessionCommands(context),
-                    child: LayoutBuilder(
-                      builder: (context, slot) => Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          if (slot.maxWidth >= 150)
-                            for (final label in [host, directory]) ...[
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: slot.maxWidth * .24,
-                                ),
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: part,
-                                ),
-                              ),
-                              SizedBox(width: space),
-                              slash,
-                              SizedBox(width: space),
-                            ],
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: t.text,
-                                fontWeight: FontWeight.w500,
-                                height: 1.55,
-                                fontSize: small ? t.uiSize : t.bodySize + 1,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                  child: controls == null
+                      ? breadcrumb
+                      : AnchorMenu(
+                          label: '会话操作',
+                          choices: () => controls._sessionCommands(context),
+                          child: breadcrumb,
+                        ),
                 ),
               ),
               SizedBox(width: beforeActions),
@@ -339,62 +415,84 @@ class SessionHeader extends StatelessWidget {
                 ),
                 SizedBox(width: gap),
               ],
-              Tooltip(
-                message: '更多操作',
-                excludeFromSemantics: true,
-                child: AnchorMenu(
-                  label: '更多操作',
-                  alignRight: true,
-                  width: 184,
-                  choices: () => [
-                    choice(
-                      '文件收发箱',
-                      () => onInspect('files'),
-                      icon: LucideIcons.file,
-                    ),
-                    choice(
-                      '会话诊断',
-                      () => onInspect('session'),
-                      icon: LucideIcons.activity,
-                    ),
-                    choice('打开设置', onSettings, icon: LucideIcons.settings2),
-                    if (tiny)
+              if (controls == null) ...[
+                for (final icon in [
+                  LucideIcons.ellipsis,
+                  if (!tiny) LucideIcons.list,
+                  if (!short) LucideIcons.panelRight,
+                ]) ...[
+                  if (icon != LucideIcons.ellipsis) SizedBox(width: gap),
+                  SizedBox.square(
+                    dimension: icon == LucideIcons.ellipsis ? extent : 32,
+                    child: Icon(icon, size: 18, color: t.muted),
+                  ),
+                ],
+              ] else ...[
+                Tooltip(
+                  message: '更多操作',
+                  excludeFromSemantics: true,
+                  child: AnchorMenu(
+                    label: '更多操作',
+                    alignRight: true,
+                    width: 184,
+                    choices: () => [
                       choice(
-                        summaryOpen ? '关闭摘要' : '摘要',
-                        onTasks,
-                        icon: LucideIcons.list,
+                        '文件收发箱',
+                        () => controls.onInspect('files'),
+                        icon: LucideIcons.file,
                       ),
-                    if (short)
-                      choice('工作面板', onFiles, icon: LucideIcons.panelRight),
-                  ],
-                  child: SizedBox.square(
-                    dimension: extent,
-                    child: Icon(
-                      LucideIcons.ellipsis,
-                      size: 18,
-                      color: t.secondary,
+                      choice(
+                        '会话诊断',
+                        () => controls.onInspect('session'),
+                        icon: LucideIcons.activity,
+                      ),
+                      choice(
+                        '打开设置',
+                        controls.onSettings,
+                        icon: LucideIcons.settings2,
+                      ),
+                      if (tiny)
+                        choice(
+                          controls.summaryOpen ? '关闭摘要' : '摘要',
+                          controls.onTasks,
+                          icon: LucideIcons.list,
+                        ),
+                      if (short)
+                        choice(
+                          '工作面板',
+                          controls.onFiles,
+                          icon: LucideIcons.panelRight,
+                        ),
+                    ],
+                    child: SizedBox.square(
+                      dimension: extent,
+                      child: Icon(
+                        LucideIcons.ellipsis,
+                        size: 18,
+                        color: t.secondary,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (!tiny && !summaryDocked) ...[
-                SizedBox(width: gap),
-                _SummaryButton(
-                  selected: summaryOpen,
-                  onTap: onTasks,
-                  focusNode: summaryFocus,
-                  group: panelGroup,
-                ),
-              ],
-              if (!panelOpen && !summaryDocked && !short) ...[
-                SizedBox(width: gap),
-                RwIconButton(
-                  icon: LucideIcons.panelRight,
-                  tooltip: '工作面板',
-                  extent: 32,
-                  size: 18,
-                  onPressed: onFiles,
-                ),
+                if (!tiny && !summaryDocked) ...[
+                  SizedBox(width: gap),
+                  _SummaryButton(
+                    selected: controls.summaryOpen,
+                    onTap: controls.onTasks,
+                    focusNode: controls.summaryFocus,
+                    group: controls.panelGroup,
+                  ),
+                ],
+                if (!panelOpen && !summaryDocked && !short) ...[
+                  SizedBox(width: gap),
+                  RwIconButton(
+                    icon: LucideIcons.panelRight,
+                    tooltip: '工作面板',
+                    extent: 32,
+                    size: 18,
+                    onPressed: controls.onFiles,
+                  ),
+                ],
               ],
             ],
           ),
@@ -402,44 +500,4 @@ class SessionHeader extends StatelessWidget {
       );
     },
   );
-
-  List<MenuChoice> _sessionCommands(BuildContext context) => [
-    choice('在会话中查找', onSearch, icon: LucideIcons.search),
-    if (session.writable && !session.running)
-      for (final command in const [
-        ('rename', 'session.rename', '重命名', LucideIcons.pencil),
-        ('archive', 'session.archive', '归档会话', LucideIcons.archive),
-        ('resume', 'session.resume', '继续对话', LucideIcons.play),
-      ])
-        if (session.supports(command.$2))
-          choice(
-            command.$3,
-            () => _manage(context, command.$1, command.$3),
-            icon: command.$4,
-          ),
-  ];
-}
-
-class _SummaryMark extends CustomPainter {
-  const _SummaryMark(this.ink);
-  final Color ink;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 20);
-    final line = Paint()
-      ..color = ink
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round;
-    for (final y in const [5.6, 14.4]) {
-      canvas.drawCircle(Offset(4.5, y), 2.35, line);
-      canvas.drawLine(Offset(10.2, y), Offset(17.8, y), line);
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_SummaryMark old) => ink != old.ink;
 }

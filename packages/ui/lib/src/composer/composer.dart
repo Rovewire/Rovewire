@@ -6,6 +6,7 @@ import 'editor.dart' show ComposerEditorState;
 
 export 'attachments.dart' show AttachmentPolicy, ComposerAttachment;
 export 'composer_data.dart' show ComposerData;
+export 'dock.dart' show PendingComposer;
 
 /// The caller binds actions, drafts and attachment grants to this exact session.
 /// It assigns request IDs, installs readbacks and resolves uncertain receipts.

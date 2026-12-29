@@ -65,6 +65,7 @@ class SessionController extends ChangeNotifier {
   SessionSnapshot? current;
   SessionTarget? _opening, _departing;
   SessionTarget? activeTarget;
+  SessionTarget? get openingTarget => selecting ? _opening : null;
   bool get replacingBinding => _opening?.key == _departing?.key;
   final _recent = <String, SessionTarget>{};
   // A reconnect may replay a pre-withdrawal baseline. Keep only removed
@@ -663,11 +664,16 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> older() => _history();
+  Future<void> older({bool reportFailure = false}) =>
+      _history(reportFailure: reportFailure);
   Future<void> seekHistory(String position) => _history(position: position);
   Future<void> continueHistory() => _history(fill: true);
 
-  Future<void> _history({String? position, bool fill = false}) async {
+  Future<void> _history({
+    String? position,
+    bool fill = false,
+    bool reportFailure = false,
+  }) async {
     final old = current, version = _selection, view = _viewRevision;
     if (!online ||
         old == null ||
@@ -712,8 +718,10 @@ class SessionController extends ChangeNotifier {
     } on ClientFailure catch (e) {
       if (!valid()) return;
       if (e.revoked) leave();
-      message = e.message;
       if (e.code == 'stale_cursor') refresh.request();
+      // The timeline owns the inline retry. Keep stale selections silent.
+      if (reportFailure && !e.revoked) rethrow;
+      message = e.message;
     } finally {
       if (ownsRead()) {
         loadingOlder = false;

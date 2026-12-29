@@ -88,7 +88,15 @@ extension _Navigation on _WorkbenchState {
     });
   }
 
+  void _leaveOpeningPane() {
+    if (!s.selecting) return;
+    // Back during a read must not reopen the pane on a late response.
+    ++_action;
+    s.leave();
+  }
+
   void _toggle({bool fromButton = false}) {
+    if (_narrow && !_list) _leaveOpeningPane();
     final focus = FocusManager.instance.primaryFocus;
     final fromSidebar =
         focus?.context?.findAncestorWidgetOfExactType<CatalogSidebar>() != null;
@@ -116,6 +124,7 @@ extension _Navigation on _WorkbenchState {
     // left column on a wide screen must not consume a right-pane action.
     if (_narrow) {
       if (_pane.currentState?.closeTool() == true) return;
+      _leaveOpeningPane();
       _modify(() => _list = true);
     } else {
       _modify(() => _hidden = false);
@@ -133,13 +142,16 @@ extension _Navigation on _WorkbenchState {
         _notice = null;
       });
     final work = s.open(row);
+    final opening = _narrow && _list && s.selecting;
+    if (opening) _modify(() => _list = false);
     _keyTarget.requestFocus();
     await work;
-    if (!mounted ||
-        n != _action ||
-        !s.online ||
-        !SessionTarget(row).matches(s.current!.value))
+    if (!mounted || n != _action) return;
+    if (!s.online) {
+      if (opening && !s.selecting) _modify(() => _list = true);
       return;
+    }
+    if (!SessionTarget(row).matches(s.current!.value)) return;
     // Reopening the active row on a phone does not create a new binding.
     if (_list) _modify(() => _list = false);
     _visit(_Visit(target: s.activeTarget));

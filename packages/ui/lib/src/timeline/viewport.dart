@@ -121,6 +121,8 @@ class _ConversationState extends State<ConversationTimeline> {
   TimelineData get _data => widget.data;
   final _rows = _Rows(MarkdownCache());
   final _window = GlobalKey();
+  final _olderKey = GlobalKey();
+  bool _towardOlder = false, _atLoader = false;
   final _mountedRows = <String, _MountedState>{};
   final _expanded = <String, bool>{};
   final _pages = <String, int>{};
@@ -220,61 +222,6 @@ class _ConversationState extends State<ConversationTimeline> {
 
   // The host may notify listeners before its Future completes. Only inspect
   // the updated cursor after the corresponding frame has been laid out.
-  void _fetchAnchor(_RestorePages pages) {
-    if (pages.busy || _fetching || widget.loadingOlder || !_data.bindingReady)
-      return;
-    final cursor = _data.before.isNotEmpty
-        ? _data.before
-        : _data.history.firstOrNull?.id ?? '';
-    // A completed seek can schedule a frame before its parent publishes the
-    // new snapshot. Give that frame a chance to lay out, without reading twice.
-    if (_data.hasMore &&
-        !pages.failed &&
-        pages.visited.contains(cursor) &&
-        !pages.awaitingLayout) {
-      pages.awaitingLayout = true;
-      _schedule();
-      WidgetsBinding.instance.ensureVisualUpdate();
-      return;
-    }
-    if (!_data.hasMore ||
-        pages.failed ||
-        pages.visited.length >= _RestorePages.limit ||
-        !pages.visited.add(cursor)) {
-      _restorePages = null;
-      _bottom(immediate: true);
-      return;
-    }
-    pages.awaitingLayout = false;
-    pages.busy = true;
-    unawaited(_readAnchorPage(pages));
-  }
-
-  Future<void> _readAnchorPage(_RestorePages pages) async {
-    try {
-      final seek = widget.onSeekHistory;
-      final target = BigInt.tryParse(pages.position ?? '');
-      final before = BigInt.tryParse(_data.before);
-      if (seek != null &&
-          pages.visited.length == 1 &&
-          target != null &&
-          before != null &&
-          before - target > BigInt.from(50)) {
-        await seek(pages.position!);
-      } else {
-        await widget.onOlder();
-      }
-    } catch (_) {
-      pages.failed = true;
-    } finally {
-      if (mounted && _restorePages == pages) {
-        pages.busy = false;
-        _schedule();
-        WidgetsBinding.instance.ensureVisualUpdate();
-      }
-    }
-  }
-
   void _restore() {
     _stopFollowingMotion();
     _move(0);
@@ -312,6 +259,7 @@ class _ConversationState extends State<ConversationTimeline> {
     _selection.value = '';
     _turnRail = null;
     _fetching = _loadFailed = _searching = false;
+    _towardOlder = _atLoader = false;
     _query.clear();
     _matches.clear();
     _current = -1;
@@ -372,7 +320,12 @@ class _ConversationState extends State<ConversationTimeline> {
       final history =
           old.data.history != _data.history ||
           old.data.hasMore != _data.hasMore;
-      final originId = _rows[_origin].id;
+      if (old.data.before != _data.before || !_data.hasMore) {
+        _atLoader = false;
+        _loadFailed = false;
+      }
+      final origin = _rows[_origin];
+      final originId = origin.id;
       final canHold =
           !_following && _position?.isScrollingNotifier.value != true;
       if (history && canHold) _pending ??= _saved;
@@ -388,7 +341,12 @@ class _ConversationState extends State<ConversationTimeline> {
       }
       // Prepending a page only grows the reverse sliver. No sum of
       // estimated heights is used to adjust the reader's position.
-      final retained = _rows.byId[originId];
+      final head = history && old.data.hasMore
+          ? old.data.history.firstOrNull
+          : null;
+      final merged = head is TimelineGroup ? _joinLeadingGroup(head) : null;
+      final retained = _rows
+          .byId[merged != null && originId == head?.id ? merged : originId];
       if (retained == null && canHold) _pending ??= _saved;
       final resolved = _rows.byId[_pending?.id];
       if (history &&
@@ -405,8 +363,7 @@ class _ConversationState extends State<ConversationTimeline> {
         _seam++;
         _setOrigin(resolved);
         _publishBookmark = true;
-      } else if (retained != null &&
-          (retained == 0 || _fromEnd || _rows.length - retained > 20)) {
+      } else if (retained != null && originId != 'older') {
         _origin = retained;
       } else {
         _setOrigin(_rows.byId[_pending?.id] ?? _rows.length - 1);
@@ -434,8 +391,18 @@ class _ConversationState extends State<ConversationTimeline> {
     // Above the seam Flutter lays children out in reverse growth direction,
     // below it in normal order. A distant jump never builds intervening rows.
     final room = math.max(20, (_height / 25).ceil() + 2);
-    _origin = !explicitTarget && _rows.length < room * 2 ? 0 : index;
-    _fromEnd = _origin > 0 && _origin >= _rows.length ~/ 2;
+    // The loader is not a reading anchor. Keep it in the reverse sliver
+    // even for small pages so inserts grow above the existing conversation.
+    final short = !explicitTarget && _rows.length < room * 2;
+    final first = _data.hasMore && _rows.length > 1 ? 1 : 0;
+    // A partial group can grow upward when its preceding tools arrive.
+    // Keep the first complete row below it on the fixed side of the seam.
+    final boundary =
+        first == 1 && _rows.length > 2 && _rows[first].item is TimelineGroup
+        ? 2
+        : first;
+    _origin = short ? boundary : math.max(first, index);
+    _fromEnd = !short && _origin > 0 && _origin >= _rows.length ~/ 2;
   }
 
   ScrollPosition? get _position => widget.controller.positions.length == 1
@@ -476,9 +443,15 @@ class _ConversationState extends State<ConversationTimeline> {
       // A short located message can end above the reading line. Keep
       // that explicit target until the reader takes over scrolling.
       final row = element.widget.row;
+      if (row.id == 'older' || row.id == 'history-gap') continue;
       final chosen = !_following && row.id == _chosenRow;
-      if (chosen || distance < best) {
-        best = distance;
+      final partial =
+          _data.hasMore &&
+          row.item is TimelineGroup &&
+          identical(row.item, _data.history.firstOrNull);
+      final score = partial ? distance + p.viewportDimension : distance;
+      if (chosen || score < best) {
+        best = score;
         turn = row.turn;
         if (!_following) _saved = (id: row.id, top: rect.top);
         if (chosen) break;
@@ -634,12 +607,18 @@ class _ConversationState extends State<ConversationTimeline> {
       }
       if (passes >= 8) _pending = null;
       _capture();
+      _checkOlder();
     });
   }
 
   bool _scroll(ScrollNotification n) {
     if (n.depth != 0 || n.metrics.axis != Axis.vertical) return false;
     if (_programmatic) return false;
+    if (n is ScrollUpdateNotification) {
+      _towardOlder = (n.scrollDelta ?? 0) < 0;
+    } else if (n is OverscrollNotification) {
+      _towardOlder = n.overscroll < 0;
+    }
     if (n is ScrollStartNotification ||
         n is UserScrollNotification && n.direction != ScrollDirection.idle ||
         n is ScrollUpdateNotification && n.dragDetails != null) {
@@ -739,29 +718,6 @@ class _ConversationState extends State<ConversationTimeline> {
     });
   }
 
-  Future<void> _older() async {
-    if (_fetching ||
-        widget.loadingOlder ||
-        !_data.hasMore ||
-        _restorePages != null)
-      return;
-    _stopFollowingMotion();
-    final revision = _revision;
-    _following = false;
-    _capture();
-    setState(() {
-      _fetching = true;
-      _loadFailed = false;
-    });
-    try {
-      await widget.onOlder();
-    } catch (_) {
-      if (mounted && revision == _revision) _loadFailed = true;
-    } finally {
-      if (mounted && revision == _revision) setState(() => _fetching = false);
-    }
-  }
-
   Widget _sliver(bool before, double gutter, bool narrow, bool short) {
     int position(int i) => before ? _origin - 1 - i : _origin + i;
     return SliverList(
@@ -849,6 +805,9 @@ class _ConversationState extends State<ConversationTimeline> {
             key: ValueKey(_revision),
             controller: widget.controller,
             primary: false,
+            physics: _data.hasMore
+                ? const AlwaysScrollableScrollPhysics()
+                : null,
             center: ValueKey((false, _seam)),
             anchor: _fromEnd ? 1 : 0,
             scrollCacheExtent: const ScrollCacheExtent.pixels(220),
@@ -868,7 +827,7 @@ class _ConversationState extends State<ConversationTimeline> {
           key: ValueKey(_revision),
           onSelectionChanged: (s) => _selection.value = s?.plainText ?? '',
           contextMenuBuilder: _selectionMenu,
-          child: view,
+          child: Listener(onPointerSignal: _edgeWheel, child: view),
         ),
         _rail(width, height),
         _floating(),

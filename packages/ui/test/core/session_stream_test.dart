@@ -147,6 +147,27 @@ void main() {
     });
   }
 
+  testWidgets(
+    'a failed inline page can be retried without resetting the session',
+    (t) async {
+      await desk.run(t);
+      hub.handle = (r) {
+        if (r.action == 'history') throw const ClientFailure('timeout');
+        return null;
+      };
+      final before = session.current!.value['rows'];
+      await expectLater(session.older(reportFailure: true), fails('timeout'));
+      expect(session.loadingOlder, isFalse);
+      expect(session.message, isNull);
+      expect(session.current!.value['rows'], same(before));
+      hub.handle = (r) => r.action == 'history' ? _page('previous') : null;
+      await session.older(reportFailure: true);
+      expect(objects(session.current!.value['rows']).first['text'], 'previous');
+      expect(hub.count('history'), 2);
+      expect(hub.count('submit'), 0);
+    },
+  );
+
   testWidgets('a replacement baseline cannot change the peer process', (
     t,
   ) async {

@@ -3,7 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
-import 'package:rovewire_ui/src/app/session_pane.dart' show SessionHeader;
+import 'package:rovewire_ui/src/app/session_pane.dart'
+    show SessionHeader, OpeningSession;
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/composer/composer.dart';
 import 'package:rovewire_ui/src/design/material.dart' show Tooltip;
@@ -22,6 +23,7 @@ void main() {
     MemoryStore? prior,
     ClientPlatform platform = const ClientPlatform(),
     DesktopBar? desktopBar,
+    bool continuous = false,
   }) async {
     hub = Hub();
     prepare?.call(hub);
@@ -35,7 +37,13 @@ void main() {
     t.view.physicalSize = size;
     addTearDown(t.view.reset);
     await t.pumpWidget(RovewireApp(runtime: runtime, desktopBar: desktopBar));
-    await t.pumpAndSettle();
+    if (continuous) {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 480));
+      await t.pump();
+    } else {
+      await t.pumpAndSettle();
+    }
     expect(runtime.directory.online, true);
   }
 
@@ -136,7 +144,121 @@ void main() {
     await end(t);
   });
 
-  testWidgets('a switch commits the new title and body in a single frame', (
+  testWidgets(
+    'first open lays out the heading and input footprint without a binding',
+    (t) async {
+      await run(t);
+      final pending = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-a' ? pending.future : null;
+      await t.tap(find.text('在工作区中恢复草稿').first);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 320));
+      expect(find.byType(OpeningSession), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(OpeningSession),
+          matching: find.text('在工作区中恢复草稿'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(PendingComposer), findsOneWidget);
+      expect(find.byType(ConversationTimeline), findsNothing);
+      expect(find.byType(ConversationComposer), findsNothing);
+      expect(find.byTooltip('发送').hitTestable(), findsNothing);
+      expect(runtime.sessions.editor, isNull);
+      final box = t.getRect(find.byKey(const ValueKey('pending-composer')));
+      pending.complete({'session': hub.snapshots['binding-a']});
+      await t.pumpAndSettle();
+      final ready = t.getRect(find.byKey(const ValueKey('composer-box')));
+      expect(find.byType(OpeningSession), findsNothing);
+      expect(ready.left, closeTo(box.left, 1));
+      expect(ready.right, closeTo(box.right, 1));
+      expect(ready.bottom, closeTo(box.bottom, 1));
+      expect(ready.top, closeTo(box.top, 2));
+      expect(hub.count('submit'), 0);
+      await end(t);
+    },
+  );
+
+  for (final (locked, readOnly) in [
+    (false, true),
+    (true, true),
+    (true, false),
+  ]) {
+    testWidgets(
+      'narrow opening, external lock = $locked, read only = $readOnly',
+      (t) async {
+        await run(
+          t,
+          size: const Size(390, 844),
+          continuous: locked,
+          prepare: (hub) {
+            final row = hub.rows.first;
+            row['mode'] = readOnly ? 'read' : 'continue';
+            if (locked) row['occupancy'] = 'external_locked';
+            hub.snapshots['binding-a']!.addAll({
+              ...row,
+              if (readOnly) 'queueStatus': 'unknown',
+            });
+          },
+        );
+        final pending = Completer<Json>();
+        hub.handle = (r) => r.key == 'binding-a' ? pending.future : null;
+        await t.tap(find.text('在工作区中恢复草稿').first);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 480));
+        await t.pump();
+        final label = locked ? '外部占用 · 只读' : '只读会话';
+        expect(find.byType(OpeningSession), findsOneWidget);
+        expect(find.text(readOnly ? label : '外部占用'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('pending-composer')),
+          readOnly ? findsNothing : findsOneWidget,
+        );
+        expect(input(), findsNothing);
+        pending.complete({'session': hub.snapshots['binding-a']});
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 480));
+        await t.pump();
+        expect(find.byType(OpeningSession), findsNothing);
+        if (readOnly) {
+          expect(find.text(label), findsOneWidget);
+          expect(find.textContaining('排队消息暂不可用'), findsNothing);
+          expect(input(), findsNothing);
+        } else {
+          expect(find.text('这段对话正在外部应用里进行'), findsOneWidget);
+          expect(input(), findsOneWidget, reason: 'may draft, may not send');
+          expect(runtime.sessions.writable, isFalse);
+        }
+        expect(hub.count('submit'), 0);
+        await end(t);
+      },
+    );
+  }
+
+  testWidgets(
+    'back from a pending narrow pane keeps the list when the result arrives',
+    (t) async {
+      await run(t, size: const Size(390, 844));
+      final pending = Completer<Json>();
+      hub.handle = (r) => r.key == 'binding-a' ? pending.future : null;
+      await t.tap(find.text('在工作区中恢复草稿').first);
+      await t.pumpAndSettle();
+      expect(find.byType(OpeningSession), findsOneWidget);
+      await t.tap(find.byTooltip('返回会话列表'));
+      await t.pumpAndSettle();
+      pending.complete({'session': hub.snapshots['binding-a']});
+      await t.pumpAndSettle();
+      expect(find.byType(CatalogSidebar), findsOneWidget);
+      expect(find.byType(OpeningSession), findsNothing);
+      expect(find.byType(ConversationTimeline), findsNothing);
+      expect(runtime.sessions.current, isNull);
+      expect(hub.count('submit'), 0);
+      await end(t);
+    },
+  );
+
+  testWidgets('a slow switch retires the outgoing surface after the hand-off', (
     t,
   ) async {
     var barBuilds = 0;
@@ -171,7 +293,16 @@ void main() {
     expect(barBuilds, before);
     await t.pump(const Duration(milliseconds: 200));
     expect(find.text('正在切换会话…'), findsOneWidget);
-    expect(t.element(find.byType(ConversationTimeline)), same(timeline));
+    expect(find.byType(ConversationTimeline), findsNothing);
+    expect(find.byType(PendingComposer), findsOneWidget);
+    expect(find.text('来自 A'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(OpeningSession),
+        matching: find.text('独立的会话'),
+      ),
+      findsOneWidget,
+    );
     delayed.complete({'session': hub.snapshots['binding-b']});
     await t.pumpAndSettle();
     expect(runtime.sessions.current?.key, 'binding-b');
@@ -227,10 +358,9 @@ void main() {
           (w) => w is EditableText && w.focusNode.hasFocus,
         );
         expect(focused, findsOneWidget);
-        expect(
-          t.widget<EditableText>(input()).focusNode.canRequestFocus,
-          isFalse,
-        );
+        expect(input(), findsNothing);
+        expect(find.byType(PendingComposer), findsOneWidget);
+        expect(hub.count('submit'), 0);
         await t.enterText(focused, '在工作区中恢复草稿');
         await t.pumpAndSettle();
         await t.sendKeyEvent(LogicalKeyboardKey.enter);

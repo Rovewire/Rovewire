@@ -461,7 +461,9 @@ class _ComposerDockState extends State<ComposerDock> {
               ),
           ],
         ),
-      if (data.queueUnknown || data.queue.isNotEmpty || data.expiredCount > 0)
+      if ((!data.readOnly && data.queueUnknown) ||
+          data.queue.isNotEmpty ||
+          data.expiredCount > 0)
         QueueNotice(
           data: data,
           onUpdate: _updateQueue,
@@ -543,122 +545,241 @@ class _ComposerDockState extends State<ComposerDock> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      final t = context.rw;
-      final screen = MediaQuery.sizeOf(context);
-      final viewHeight =
-          screen.height - MediaQuery.viewInsetsOf(context).bottom;
-      final short = viewHeight <= 520;
-      final mobile = screen.width <= 780;
-      final width = box.hasBoundedWidth ? box.maxWidth : screen.width;
-      final gutter = width < 500
-          ? 16.0
-          : width < 680
-          ? 24.0
-          : 36.0;
-      final extent = short
-          ? 36.0
-          : mobile
-          ? 40.0
-          : 36.0;
-      final inset = short ? 5.0 : 8.0;
-      final bottom = math.max(
-        MediaQuery.paddingOf(context).bottom,
-        short
-            ? 5.0
+  Widget build(BuildContext context) => _dockFrame((context, layout) {
+    final t = context.rw;
+    final (
+      :width,
+      :height,
+      :gutter,
+      :extent,
+      :inset,
+      :mobile,
+      :short,
+      :viewHeight,
+    ) = layout;
+    final lineHeight =
+        MediaQuery.textScalerOf(
+          context,
+        ).scale(mobile ? math.max(16, t.bodySize) : t.bodySize) *
+        1.55;
+    final limit = short
+        ? math.min(88.0, viewHeight * .25 - 34)
+        : math.min(258.0, viewHeight * .24);
+    final lines = math.max(
+      2,
+      (math.min(limit, height - 115) / lineHeight).floor(),
+    );
+    final current = data.requests
+        .where((item) => item.identity == _selected)
+        .firstOrNull;
+    final cards = _cards(current);
+    final Widget dock;
+    if (current != null && _expanded) {
+      dock = _sheet(current);
+    } else {
+      final editor = data.readOnly
+          ? ReadOnlyStrip(locked: data.locked, extent: extent, inset: inset)
+          : ComposerEditor(
+              key: widget.editorKey,
+              owner: owner,
+              files: files,
+              short: short,
+              extent: extent,
+              inset: inset,
+              lines: lines,
+              margin: math.max(gutter, (width - t.readingWidth) / 2),
+              ready: _canWrite,
+              attaching: _attaching,
+              onAttach: _attach,
+              onStop: _cancelAction(),
+              send: _submit,
+              apply: _select,
+            );
+      dock = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (cards.isNotEmpty)
+            Flexible(
+              child: RwScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final card in cards)
+                      Padding(
+                        padding: EdgeInsets.only(bottom: short ? 4 : 8),
+                        child: card,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          if (height < 170 || height < 115 + 2 * lineHeight)
+            Flexible(flex: 3, child: RwScrollView(reverse: true, child: editor))
+          else
+            editor,
+        ],
+      );
+    }
+    return dock;
+  });
+}
+
+typedef _DockLayout = ({
+  double width,
+  double height,
+  double gutter,
+  double extent,
+  double inset,
+  bool mobile,
+  bool short,
+  double viewHeight,
+});
+
+Widget _dockFrame(Widget Function(BuildContext, _DockLayout) builder) =>
+    LayoutBuilder(
+      builder: (context, box) {
+        final t = context.rw;
+        final screen = MediaQuery.sizeOf(context);
+        final viewHeight =
+            screen.height - MediaQuery.viewInsetsOf(context).bottom;
+        final short = viewHeight <= 520;
+        final mobile = screen.width <= 780;
+        final width = box.hasBoundedWidth ? box.maxWidth : screen.width;
+        final gutter = width < 500
+            ? 16.0
+            : width < 680
+            ? 24.0
+            : 36.0;
+        final extent = short
+            ? 36.0
             : mobile
-            ? 12.0
-            : 18.0,
-      );
-      final top = short ? 2.0 : 4.0;
-      final available = math.max(0.0, box.maxHeight - top - bottom);
-      final height = math.min(
-        available,
-        math.max(130.0, viewHeight * (short ? .80 : .70)),
-      );
-      final lineHeight =
-          MediaQuery.textScalerOf(
-            context,
-          ).scale(mobile ? math.max(16, t.bodySize) : t.bodySize) *
-          1.55;
-      final limit = short
-          ? math.min(88.0, viewHeight * .25 - 34)
-          : math.min(258.0, viewHeight * .24);
-      final lines = math.max(
-        2,
-        (math.min(limit, height - 115) / lineHeight).floor(),
-      );
-      final current = data.requests
-          .where((item) => item.identity == _selected)
-          .firstOrNull;
-      final cards = _cards(current);
-      final Widget dock;
-      if (current != null && _expanded) {
-        dock = _sheet(current);
-      } else {
-        final editor = data.readOnly
-            ? ReadOnlyStrip(data, extent: extent, inset: inset)
-            : ComposerEditor(
-                key: widget.editorKey,
-                owner: owner,
-                files: files,
-                short: short,
-                extent: extent,
-                inset: inset,
-                lines: lines,
-                margin: math.max(gutter, (width - t.readingWidth) / 2),
-                ready: _canWrite,
-                attaching: _attaching,
-                onAttach: _attach,
-                onStop: _cancelAction(),
-                send: _submit,
-                apply: _select,
-              );
-        dock = Column(
+            ? 40.0
+            : 36.0;
+        final inset = short ? 5.0 : 8.0;
+        final bottom = math.max(
+          MediaQuery.paddingOf(context).bottom,
+          short
+              ? 5.0
+              : mobile
+              ? 12.0
+              : 18.0,
+        );
+        final top = short ? 2.0 : 4.0;
+        final available = math.max(0.0, box.maxHeight - top - bottom);
+        final height = math.min(
+          available,
+          math.max(130.0, viewHeight * (short ? .80 : .70)),
+        );
+        final dock = builder(context, (
+          width: width,
+          height: height,
+          gutter: gutter,
+          extent: extent,
+          inset: inset,
+          mobile: mobile,
+          short: short,
+          viewHeight: viewHeight,
+        ));
+        return Padding(
+          padding: EdgeInsets.fromLTRB(gutter, top, gutter, bottom),
+          child: Align(
+            heightFactor: 1,
+            alignment: Alignment.bottomCenter,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: t.readingWidth,
+                maxHeight: height,
+              ),
+              child: dock,
+            ),
+          ),
+        );
+      },
+    );
+
+/// The opening state has no draft, focus, command dispatcher or file grants.
+class PendingComposer extends StatelessWidget {
+  const PendingComposer({
+    super.key,
+    required this.readOnly,
+    required this.locked,
+  });
+  final bool readOnly, locked;
+  @override
+  Widget build(BuildContext context) => _dockFrame((context, layout) {
+    final extent = layout.extent, inset = layout.inset;
+    final mobile = layout.mobile, short = layout.short;
+    if (readOnly)
+      return ReadOnlyStrip(locked: locked, extent: extent, inset: inset);
+    final t = context.rw;
+    final size = mobile ? math.max(16.0, t.bodySize) : t.bodySize;
+    return ExcludeSemantics(
+      child: Container(
+        key: const ValueKey('pending-composer'),
+        decoration: composerSurface(context),
+        padding: EdgeInsets.fromLTRB(inset, short ? 6 : 12, inset, inset),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (cards.isNotEmpty)
-              Flexible(
-                child: RwScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final card in cards)
-                        Padding(
-                          padding: EdgeInsets.only(bottom: short ? 4 : 8),
-                          child: card,
-                        ),
-                    ],
+            Flexible(
+              child: Container(
+                constraints: BoxConstraints(
+                  minHeight: math.max(32, size * 1.8),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  heightFactor: 1,
+                  child: Text(
+                    locked ? '外部占用' : '输入消息',
+                    style: TextStyle(
+                      fontSize: size,
+                      color: t.muted,
+                      height: 1.55,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
-            if (height < 170 || height < 115 + 2 * lineHeight)
-              Flexible(
-                flex: 3,
-                child: RwScrollView(reverse: true, child: editor),
-              )
-            else
-              editor,
-          ],
-        );
-      }
-      return Padding(
-        padding: EdgeInsets.fromLTRB(gutter, top, gutter, bottom),
-        child: Align(
-          heightFactor: 1,
-          alignment: Alignment.bottomCenter,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: t.readingWidth,
-              maxHeight: height,
             ),
-            child: dock,
-          ),
+            SizedBox(height: short ? 3 : 8),
+            SizedBox(
+              height: extent,
+              child: Row(
+                children: [
+                  SizedBox.square(
+                    dimension: extent,
+                    child: Icon(
+                      LucideIcons.paperclip,
+                      color: t.muted,
+                      size: 17,
+                    ),
+                  ),
+                  const Spacer(),
+                  SizedBox.square(
+                    dimension: extent,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: t.l3,
+                      ),
+                      child: Icon(
+                        LucideIcons.arrowUp,
+                        color: t.muted,
+                        size: 19,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 }

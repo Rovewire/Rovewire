@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -568,6 +569,216 @@ void main() {
     expect(text('3 / 3'), findsOneWidget);
   });
 
+  for (final count in [8, 65]) {
+    testWidgets(
+      'visible loader grows above the same body on every frame ($count turns)',
+      (tester) async {
+        final pane = Pane();
+        final request = Completer<void>();
+        var reads = 0;
+        pane.load = () {
+          reads++;
+          return request.future;
+        };
+        final rows = transcript(count, from: 80);
+        await pane.show(tester, {...session(rows, more: true), 'next': '161'});
+        expect(reads, 0);
+        expect(pane.reader.locateMessage(ordinal: 1), isTrue);
+        await tester.pumpAndSettle();
+        expect(reads, 0, reason: 'cache and programmatic jumps do not fetch');
+        pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+        await tester.pump();
+        await tester.pump();
+        expect(reads, 1);
+        expect(text('正在加载更早历史…'), findsOneWidget);
+        final question = text('question-80');
+        final top = tester.getTopLeft(question).dy;
+        expect(top, inInclusiveRange(54, 190));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(reads, 1);
+        request.complete();
+        await pane.show(tester, {
+          ...session([...transcript(20, from: 60), ...rows], more: true),
+          'next': '121',
+        }, settle: false);
+        for (var frame = 0; frame < 6; frame++) {
+          expect(
+            tester.getTopLeft(question).dy,
+            closeTo(top, .6),
+            reason: 'frame $frame',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(reads, 1);
+        expect(pane.reader.readBookmark()['id'], isNot('older'));
+        expect(pane.reader.locateMessage(ordinal: 1), isTrue);
+        await tester.pumpAndSettle();
+        expect(reads, 1);
+        pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+        await tester.pumpAndSettle();
+        expect(
+          reads,
+          2,
+          reason:
+              'extent ${pane.scroll.position.extentBefore}, loader ${text('加载更早历史').evaluate().length}',
+        );
+      },
+    );
+  }
+
+  for (final expanded in [false, true]) {
+    testWidgets(
+      'a page joining the leading tool group keeps the text below still, expanded = $expanded',
+      (tester) async {
+        final pane = Pane();
+        final request = Completer<void>();
+        var reads = 0;
+        pane.load = () {
+          reads++;
+          return request.future;
+        };
+        final rows = [sample[2], sample[3], ...transcript(8, from: 4)];
+        await pane.show(tester, {...session(rows, more: true), 'next': '3'});
+        pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+        await tester.pump();
+        await tester.pump();
+        expect(reads, 1);
+        if (expanded) {
+          await tester.tap(text('1 次读取 · 1 条命令'));
+          await tester.pumpAndSettle();
+          expect(containsText('read src/position.ts'), findsOneWidget);
+        }
+        final question = text('question-4');
+        final top = tester.getTopLeft(question).dy;
+        request.complete();
+        await pane.show(tester, {
+          ...session([
+            {...sample[2], 'callId': 'previous-read', 'cursor': '2'},
+            ...rows,
+          ], more: true),
+          'next': '2',
+        }, settle: false);
+        for (var frame = 0; frame < 12; frame++) {
+          expect(
+            tester.getTopLeft(question).dy,
+            closeTo(top, .6),
+            reason: 'frame $frame',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        if (expanded) expect(containsText('node --test'), findsOneWidget);
+        expect(
+          reads,
+          1,
+          reason: 'a merged group is not a lost reading position',
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'scrolling back down while a page is in flight keeps the new reading position',
+    (tester) async {
+      final pane = Pane();
+      final request = Completer<void>();
+      var reads = 0;
+      pane.load = () {
+        reads++;
+        return request.future;
+      };
+      final rows = transcript(12, from: 20);
+      await pane.show(tester, {
+        ...session(rows, more: true),
+        'next': '41',
+      }, width: 390);
+      final scroll = pane.scroll;
+      scroll.jumpTo(scroll.position.minScrollExtent);
+      await tester.pump();
+      await tester.pump();
+      expect(reads, 1);
+      scroll.jumpTo(scroll.position.minScrollExtent + 240);
+      await tester.pumpAndSettle();
+      final body = text('question-22');
+      final top = tester.getTopLeft(body).dy;
+      expect(top, inInclusiveRange(50, 600));
+      request.complete();
+      await pane.show(
+        tester,
+        session([...transcript(20), ...rows]),
+        width: 390,
+        settle: false,
+      );
+      for (var frame = 0; frame < 6; frame++) {
+        expect(
+          tester.getTopLeft(body).dy,
+          closeTo(top, .6),
+          reason: 'frame $frame',
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(reads, 1);
+      expect(text('加载更早历史'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a new wheel gesture can advance a folded page with no extra height',
+    (tester) async {
+      final pane = Pane();
+      var reads = 0;
+      final first = Completer<void>(), second = Completer<void>();
+      pane.load = () => ++reads == 1 ? first.future : second.future;
+      final rows = [sample[2], sample[3], ...transcript(8, from: 4)];
+      await pane.show(tester, {...session(rows, more: true), 'next': '3'});
+      pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+      await tester.pump();
+      await tester.pump();
+      // SliverList refines its initial minimum after it lays out the button.
+      // Start at the measured edge so no wheel movement is left to consume.
+      pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+      await tester.pump();
+      expect(pane.scroll.position.extentBefore, 0);
+      final body = text('question-4');
+      final top = tester.getTopLeft(body).dy;
+      Future<void> wheel() async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: tester.getCenter(body),
+            scrollDelta: const Offset(0, -80),
+          ),
+        );
+        await tester.pump();
+      }
+
+      expect(reads, 1);
+      first.complete();
+      final later = [
+        {...sample[2], 'callId': 'previous-read', 'cursor': '2'},
+        ...rows,
+      ];
+      await pane.show(tester, {...session(later, more: true), 'next': '2'});
+      expect(tester.getTopLeft(body).dy, closeTo(top, .6));
+      expect(reads, 1, reason: 'idle layout never chains requests');
+      expect(pane.scroll.position.extentBefore, 0);
+      await wheel();
+      expect(tester.getTopLeft(body).dy, closeTo(top, .6));
+      await wheel();
+      expect(reads, 2, reason: 'a wheel at the boundary has no scroll delta');
+      second.complete();
+      await pane.show(tester, session([sample.first, ...later]), settle: false);
+      for (var frame = 0; frame < 6; frame++) {
+        expect(
+          tester.getTopLeft(body).dy,
+          closeTo(top, .6),
+          reason: 'frame $frame',
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(reads, 2);
+      expect(pane.scroll.position.extentBefore, greaterThan(0));
+    },
+  );
+
   testWidgets('loading older is single flight and failures remain retryable', (
     tester,
   ) async {
@@ -576,10 +787,11 @@ void main() {
     final request = Completer<void>();
     pane.load = () {
       reads++;
-      return request.future;
+      return reads == 1 ? request.future : Future<void>.value();
     };
-    await pane.show(tester, session(transcript(2), more: true));
-    await tester.tap(text('加载更早历史'));
+    await pane.show(tester, session(transcript(8), more: true));
+    pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+    await tester.pump();
     await tester.pump();
     expect(text('正在加载更早历史…'), findsOneWidget);
     request.completeError(StateError('private'));
@@ -587,5 +799,14 @@ void main() {
     expect(text('加载失败，重试'), findsOneWidget);
     expect(reads, 1);
     expect(containsText('private'), findsNothing);
+    pane.scroll.jumpTo(pane.scroll.position.minScrollExtent + 160);
+    await tester.pumpAndSettle();
+    pane.scroll.jumpTo(pane.scroll.position.minScrollExtent);
+    await tester.pumpAndSettle();
+    expect(reads, 1, reason: 'do not automatically retry a failed request');
+    await tester.tap(text('加载失败，重试'));
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(text('加载更早历史'), findsOneWidget);
   });
 }

@@ -24,7 +24,7 @@ class QueueNotice extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (data.queueUnknown)
+          if (!data.readOnly && data.queueUnknown)
             const ComposerMessage('排队消息暂不可用，草稿会保留。', warning: true),
           for (final row in data.queue)
             Row(
@@ -135,13 +135,13 @@ class NoticeCard extends StatelessWidget {
 }
 
 class ReadOnlyStrip extends StatelessWidget {
-  const ReadOnlyStrip(
-    this.data, {
+  const ReadOnlyStrip({
+    required this.locked,
     super.key,
     required this.extent,
     required this.inset,
   });
-  final ComposerData data;
+  final bool locked;
   final double extent, inset;
 
   @override
@@ -158,7 +158,7 @@ class ReadOnlyStrip extends StatelessWidget {
           const SizedBox(width: 7),
           Flexible(
             child: Text(
-              data.locked ? '外部占用 · 只读' : '只读会话',
+              locked ? '外部占用 · 只读' : '只读会话',
               style: TextStyle(fontSize: t.uiSize, color: t.secondary),
             ),
           ),

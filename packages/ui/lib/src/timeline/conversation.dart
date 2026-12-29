@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/rendering.dart' show RenderParagraph, ScrollDirection;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, LogicalKeyboardKey;
 import 'package:markdown/markdown.dart' as md;
 import '../core/drafts.dart' show readingBookmark;
 import '../core/json.dart';
@@ -19,6 +22,7 @@ part 'process.dart';
 part 'change_card.dart';
 part 'navigation.dart';
 part 'viewport.dart';
+part 'earlier_history.dart';
 
 /// One controller per conversation pane. Keep it across session switches.
 /// It owns only local reading positions and commands, never session data.

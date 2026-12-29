@@ -190,6 +190,7 @@ extension _Messages on _ConversationState {
           final loading = _fetching || config.loadingOlder;
           return Center(
             child: RwButton(
+              key: _olderKey,
               label: loading
                   ? '正在加载更早历史…'
                   : _loadFailed

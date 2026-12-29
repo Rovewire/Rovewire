@@ -21,18 +21,15 @@ part 'session_header.dart';
 part 'session_summary.dart';
 part 'outgoing.dart';
 
-/// The old header and transcript are one inert surface until the incoming
-/// binding is ready. Never copy a frame, a file or a draft to the new pane.
+/// Keep the outgoing pane inert for the short hand-off animation.
 class SessionSurface extends StatelessWidget {
   const SessionSurface({
     super.key,
     required this.holding,
-    this.progress,
     required this.revision,
     required this.child,
   });
   final bool holding;
-  final ValueNotifier<String?>? progress;
   final int revision;
   final Widget child;
 
@@ -40,101 +37,129 @@ class SessionSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.rw;
     final reduced = t.reducedMotion || MediaQuery.disableAnimationsOf(context);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ClipRect(
-          child: TweenAnimationBuilder<double>(
-            key: ValueKey(revision),
-            tween: Tween(
-              begin: reduced ? 0 : 1,
-              end: holding && !reduced ? -.65 : 0,
-            ),
-            duration: reduced
-                ? Duration.zero
-                : holding
-                ? t.fast
-                : t.panel,
-            curve: RwTokens.quickCurve,
-            builder: (context, amount, child) => Transform.translate(
-              offset: Offset(10 * amount, 0),
-              child: Opacity(opacity: 1 - .4 * amount.abs(), child: child),
-            ),
-            child: AbsorbPointer(
-              absorbing: holding,
-              child: ExcludeSemantics(
-                excluding: holding,
-                child: ExcludeFocus(
-                  excluding: holding,
-                  child: TickerMode(
-                    enabled: !holding,
-                    child: RepaintBoundary(child: child),
-                  ),
-                ),
+    return ClipRect(
+      child: TweenAnimationBuilder<double>(
+        key: ValueKey(revision),
+        tween: Tween(
+          begin: reduced ? 0 : 1,
+          end: holding && !reduced ? -.65 : 0,
+        ),
+        duration: reduced
+            ? Duration.zero
+            : holding
+            ? t.fast
+            : t.panel,
+        curve: RwTokens.quickCurve,
+        builder: (context, amount, child) => Transform.translate(
+          offset: Offset(10 * amount, 0),
+          child: Opacity(opacity: 1 - .4 * amount.abs(), child: child),
+        ),
+        child: AbsorbPointer(
+          absorbing: holding,
+          child: ExcludeSemantics(
+            excluding: holding,
+            child: ExcludeFocus(
+              excluding: holding,
+              child: TickerMode(
+                enabled: !holding,
+                child: RepaintBoundary(child: child),
               ),
             ),
-          ),
-        ),
-        if (holding)
-          Positioned(top: 55, left: 0, right: 0, child: _SwitchHint(progress)),
-      ],
-    );
-  }
-}
-
-class _SwitchHint extends StatefulWidget {
-  const _SwitchHint(this.progress);
-  final ValueNotifier<String?>? progress;
-  @override
-  State<_SwitchHint> createState() => _SwitchHintState();
-}
-
-class _SwitchHintState extends State<_SwitchHint> {
-  Timer? _delay;
-  bool _visible = false;
-  @override
-  void initState() {
-    super.initState();
-    _delay = Timer(
-      const Duration(milliseconds: 180),
-      () => setState(() => _visible = true),
-    );
-  }
-
-  @override
-  void dispose() {
-    _delay?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_visible) return const SizedBox.shrink();
-    final t = context.rw;
-    return Center(
-      child: Semantics(
-        liveRegion: true,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: t.l3,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: t.border),
-          ),
-          child: ListenableBuilder(
-            listenable: Listenable.merge([widget.progress]),
-            builder: (context, _) {
-              final cursor = widget.progress?.value;
-              return Text(
-                cursor == null ? '正在切换会话…' : '正在载入历史 · 已读取 $cursor 条',
-                style: TextStyle(fontSize: t.captionSize, color: t.secondary),
-              );
-            },
           ),
         ),
       ),
     );
   }
+}
+
+/// A directory selection has no editor, grants or live session yet. Render
+/// the layout now, and let the admitted snapshot install the actual editor.
+class OpeningSession extends StatelessWidget {
+  const OpeningSession({
+    super.key,
+    required this.runtime,
+    required this.compact,
+    required this.switching,
+    this.onBack,
+    this.backFocus,
+    required this.panelGroup,
+  });
+
+  final WorkbenchRuntime runtime;
+  final bool compact, switching;
+  final VoidCallback? onBack;
+  final FocusNode? backFocus;
+  final Object panelGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = runtime.sessions;
+    final dir = runtime.directory;
+    final target = s.openingTarget;
+    final trusted = target != null && dir.allowed(target);
+    final row = trusted ? dir.rowFor(target) : null;
+    final space = trusted ? dir.spaceFor(target) : null;
+    final agent = trusted ? runtime.catalog.value.agents[target.host] : null;
+    return Column(
+      children: [
+        _SessionHeaderLayout(
+          title: string(row?['title'], '新会话'),
+          agent: agent?.label ?? (trusted ? target.host : ''),
+          host: agent?.remote == true ? agent!.deviceName : '本机',
+          directory: string(space?['label'], string(space?['name'], '工作区')),
+          compact: compact,
+          navigation: _navigation(
+            context,
+            compact,
+            panelGroup,
+            backFocus,
+            onBack,
+          ),
+        ),
+        Expanded(
+          child: Center(
+            child: ValueListenableBuilder<String?>(
+              valueListenable: s.historyProgress,
+              builder: (context, cursor, _) => Text(
+                cursor == null
+                    ? (switching ? '正在切换会话…' : '正在打开会话…')
+                    : '正在载入历史 · 已读取 $cursor 条',
+                style: TextStyle(
+                  color: context.rw.secondary,
+                  fontSize: context.rw.uiSize,
+                ),
+              ),
+            ),
+          ),
+        ),
+        PendingComposer(
+          readOnly: trusted && !dir.allowed(target, write: true),
+          locked: row?['occupancy'] == 'external_locked',
+        ),
+      ],
+    );
+  }
+}
+
+Widget? _navigation(
+  BuildContext context,
+  bool compact,
+  Object panelGroup,
+  FocusNode? focus,
+  VoidCallback? onBack,
+) {
+  if (onBack == null) return null;
+  return TapRegion(
+    groupId: panelGroup,
+    child: RwIconButton(
+      icon: compact ? LucideIcons.chevronLeft : LucideIcons.panelLeft,
+      tooltip: compact ? '返回会话列表' : '展开侧栏',
+      focusNode: focus,
+      onPressed: onBack,
+      extent: compact && MediaQuery.sizeOf(context).width >= 360 ? 40 : 36,
+      size: 18,
+    ),
+  );
 }
 
 class SessionPane extends StatefulWidget {
@@ -531,21 +556,13 @@ class SessionPaneState extends State<SessionPane> {
           void dismiss() => _closeSummary(restoreFocus: true);
           // Keep the catalog reachable when a tool covers the chat header.
           final compact = widget.compact;
-          final navigation = widget.onBack == null
-              ? null
-              : TapRegion(
-                  groupId: widget.panelGroup,
-                  child: RwIconButton(
-                    icon: compact
-                        ? LucideIcons.chevronLeft
-                        : LucideIcons.panelLeft,
-                    tooltip: compact ? '返回会话列表' : '展开侧栏',
-                    focusNode: widget.backFocus,
-                    onPressed: widget.onBack,
-                    extent: compact && viewport.width >= 360 ? 40 : 36,
-                    size: 18,
-                  ),
-                );
+          final navigation = _navigation(
+            ctx,
+            compact,
+            widget.panelGroup,
+            widget.backFocus,
+            widget.onBack,
+          );
           final conversation = Column(
             children: [
               SessionHeader(
@@ -614,7 +631,7 @@ class SessionPaneState extends State<SessionPane> {
                                 controller: _scroll,
                                 timelineController: _reader,
                                 onBookmarkChanged: _savePosition,
-                                onOlder: s.older,
+                                onOlder: () => s.older(reportFailure: true),
                                 onSeekHistory: s.seekHistory,
                                 onContinueHistory: s.continueHistory,
                                 loadingOlder: s.loadingOlder,

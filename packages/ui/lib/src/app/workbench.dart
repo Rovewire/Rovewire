@@ -48,7 +48,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   WeakReference<FocusNode>? _detailsOrigin;
   final _sidebar = GlobalKey();
   final _panelGroup = Object();
-  final _opening = ValueNotifier(false);
+  final _opening = ValueNotifier<({int selection, bool holding})?>(null);
+  Timer? _handoff;
   bool _narrow = false,
       _list = true,
       _hidden = false,
@@ -117,7 +118,19 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   }
 
   void _selectionChanged() {
-    _opening.value = s.selecting;
+    final next = s.selecting ? s.selection : null;
+    if (_opening.value?.selection != next) {
+      _handoff?.cancel();
+      final hold = next != null && _pane.currentState?.canHold == true;
+      _opening.value = next == null ? null : (selection: next, holding: hold);
+      if (next != null && hold) {
+        _handoff = Timer(const Duration(milliseconds: 160), () {
+          if (mounted && s.selecting && s.selection == next) {
+            _opening.value = (selection: next, holding: false);
+          }
+        });
+      }
+    }
     if (s.current == null && !s.selecting && _lastSelection != 0) {
       setState(() => _lastSelection = 0);
       return;
@@ -143,6 +156,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     _expand.dispose();
     _collapse.dispose();
     s.removeListener(_selectionChanged);
+    _handoff?.cancel();
     _opening.dispose();
     super.dispose();
   }
@@ -437,11 +451,27 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   Widget _content(bool sidebar, double panelSpace) {
     final active = s.current;
     final showSidebar = (!sidebar && !desktop) || _narrow;
-    final holding = s.selecting && _pane.currentState?.canHold == true;
+    final holding =
+        s.selecting &&
+        _opening.value?.holding == true &&
+        _pane.currentState?.canHold == true;
+    if (s.selecting && !holding) {
+      return SessionSurface(
+        holding: false,
+        revision: s.selection,
+        child: OpeningSession(
+          runtime: runtime,
+          compact: _narrow,
+          switching: _lastSelection != 0,
+          onBack: showSidebar ? _backToList : null,
+          backFocus: _expand,
+          panelGroup: _panelGroup,
+        ),
+      );
+    }
     if (holding || active != null && s.online) {
       return SessionSurface(
         holding: holding,
-        progress: s.historyProgress,
         revision: _lastSelection,
         child: SessionPane(
           key: _pane,
@@ -483,25 +513,14 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             ),
           ),
         Expanded(
-          child: s.selecting
-              ? Center(
-                  child: ValueListenableBuilder<String?>(
-                    valueListenable: s.historyProgress,
-                    builder: (context, cursor, _) => Text(
-                      cursor == null ? '正在打开会话…' : '正在载入历史 · 已读取 $cursor 条',
-                      style: TextStyle(color: context.rw.secondary),
-                    ),
-                  ),
-                )
-              : StartPage(
-                  runtime: runtime,
-                  data: catalog,
-                  onBegin: _begin,
-                  onSettings: () => _openSettings(
-                    catalog.needsAgent ? 'agents' : 'workspaces',
-                  ),
-                  onDiagnostics: () => _inspect('overview'),
-                ),
+          child: StartPage(
+            runtime: runtime,
+            data: catalog,
+            onBegin: _begin,
+            onSettings: () =>
+                _openSettings(catalog.needsAgent ? 'agents' : 'workspaces'),
+            onDiagnostics: () => _inspect('overview'),
+          ),
         ),
       ],
     );
