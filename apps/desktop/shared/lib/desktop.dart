@@ -197,8 +197,15 @@ Future<void> runDesktop(WindowControls controls) async {
   prepareRovewire();
   final host = WindowChannel();
   await host.attach();
-  final runtime = WorkbenchRuntime(
-    channel: DesktopChannel(),
+  late final WorkbenchRuntime runtime;
+  runtime = WorkbenchRuntime(
+    channel: DesktopChannel(
+      onCompletion: () => unawaited(
+        host.notifyCompletion(
+          runtime.preferences.value['agentCompletionNotification'],
+        ),
+      ),
+    ),
     storage: DesktopProfile(Directory.current),
     platform: host.platform(),
   );

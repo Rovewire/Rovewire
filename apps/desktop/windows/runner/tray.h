@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -25,7 +26,9 @@ class Tray {
   bool Register();
   bool Recreate();
   void Remove();
-  void Explain();
+  bool NotifyCompletion(bool only_unfocused, bool locked) const;
+  std::optional<NOTIFYICONDATAW> CompletionNotice(
+      bool only_unfocused, bool locked, HWND foreground) const;
   Action Handle(WPARAM position, LPARAM event);
   static HMENU CreateMenu();
 

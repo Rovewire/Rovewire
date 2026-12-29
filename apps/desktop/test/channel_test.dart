@@ -24,6 +24,7 @@ class Host {
   final blocked = <int, Completer<Uint8List>>{};
   final reached = Completer<void>();
   bool hold = false;
+  String events = _hello;
   String response = '${_json}Content-Length: 11\r\n\r\n{"ok":true}';
   Future<Uint8List?> send(MethodCall call) async {
     final args = call.arguments as Map;
@@ -35,7 +36,7 @@ class Host {
     }
     if (call.method == 'begin') {
       requests.add(utf8.decode(args['bytes'] as Uint8List));
-      if (event) return utf8.encode('$_sse$_hello');
+      if (event) return utf8.encode('$_sse$events');
       if (!hold) return utf8.encode(response);
     } else if (!event) {
       return _end;
@@ -60,6 +61,46 @@ void main() {
   tearDown(() async {
     await channel.close();
     messenger.setMockMethodCallHandler(channel.transport, null);
+  });
+
+  test(
+    'only fresh completion IDs reach the desktop notification sink',
+    () async {
+      var count = 0;
+      await channel.close();
+      channel = DesktopChannel(onCompletion: () => count++);
+      const notice = 'event: turn.completed\ndata: {"id":"$_id"}\n\n';
+      const next = 'event: changed\ndata: {"binding_id":"session"}\n\n';
+      host.events =
+          _hello.replaceFirst(
+            '"revision":3',
+            '"revision":4,"capability":"host_session_v1_r4"',
+          ) +
+          notice +
+          notice +
+          notice.replaceAll(_id, 'bad') +
+          notice
+              .replaceAll('"id":', '"title":"hidden","id":')
+              .replaceAll('11111111', '22222222') +
+          next;
+      for (var i = 0; i < 2; i++) {
+        final stream = StreamIterator(channel.connect());
+        expect(await stream.moveNext(), true);
+        expect(stream.current.type, 'hello');
+        expect(await stream.moveNext(), true);
+        expect(stream.current.type, 'changed');
+        expect(count, 1);
+        await stream.cancel();
+      }
+    },
+  );
+
+  test('a mismatched capability cannot establish the desktop stream', () async {
+    host.events = _hello.replaceFirst(
+      '"revision":3',
+      '"revision":4,"capability":"host_session_v1_r3"',
+    );
+    await expectLater(channel.connect().first, throwsA(code('incompatible')));
   });
 
   test(

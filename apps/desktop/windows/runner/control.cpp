@@ -40,7 +40,7 @@ Map Window::State() {
                             IsIconic(owner_) ? "minimized" : "visible";
   const auto phase = stopping_ ? "stopping" : !pending_.empty() ? "deciding" :
                      ready_ ? "ready" : "starting";
-  List capabilities{Value("tray"),Value("overlay"),Value("pickFile"),
+  List capabilities{Value("tray"),Value("overlay"),Value("completionNotification"),Value("pickFile"),
                     Value("pickDirectory"),Value("saveFile"),Value("openLink")};
   return {
     {Value("v"),Value(1)}, {Value("epoch"),Value(epoch_)},{Value("seq"),Value(++seq_)},
@@ -89,10 +89,6 @@ void Window::Resolve(const Map* args, Result result) {
       return result->Error("tray_unavailable");
     }
     ShowWindow(owner_,SW_HIDE);
-    if (!showed_hint_) {
-      tray_.Explain();
-      showed_hint_=true;
-    }
   } else if (action=="minimize" && pending_=="window" &&
              tray_.state()==Tray::State::unavailable) {
     ShowWindow(owner_,SW_MINIMIZE);
@@ -123,6 +119,12 @@ void Window::Control(const Call& call, Result result) {
     return result->Success();
   }
   if (stopping_) return result->Error("busy");
+  if (method=="notifyCompletion") {
+    const auto mode = Text(args,"mode");
+    if (args->size()!=2 || (mode!="always" && mode!="unfocused"))
+      return result->Error("invalid_argument");
+    return result->Success(Value(tray_.NotifyCompletion(mode=="unfocused",locked_)));
+  }
   if (method=="captionAction") {
     if (args->size()!=2 || !frame_.Invoke(Text(args,"action")))
       return result->Error("invalid_argument");

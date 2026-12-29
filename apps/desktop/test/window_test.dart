@@ -34,6 +34,48 @@ void main() {
   );
 
   test(
+    'completion preferences apply while hidden without restoring the window',
+    () async {
+      final channel = WindowChannel();
+      const method = MethodChannel('rovewire/window.v1');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <Object?>[];
+      messenger.setMockMethodCallHandler(method, (call) async {
+        if (call.method == 'attach')
+          return {
+            'v': 1,
+            'seq': 1,
+            'epoch': 9,
+            'presentation': 'hidden',
+            'phase': 'ready',
+            'frame': {'geometry': 1},
+            'tray': 'registered',
+            'capabilities': ['completionNotification'],
+          };
+        expect(call.method, 'notifyCompletion');
+        calls.add(call.arguments);
+        if (calls.length == 2)
+          throw PlatformException(code: 'host_unavailable');
+        return true;
+      });
+      addTearDown(() {
+        channel.dispose();
+        messenger.setMockMethodCallHandler(method, null);
+      });
+      await channel.attach();
+      for (final mode in [null, 'never', 'always', 'unfocused', 'invalid']) {
+        await channel.notifyCompletion(mode);
+      }
+      expect(calls, [
+        for (final mode in ['unfocused', 'always', 'unfocused', 'unfocused'])
+          {'epoch': 9, 'mode': mode},
+      ]);
+      expect(channel.value!.presentation, 'hidden');
+    },
+  );
+
+  test(
     'a delayed response cannot roll back tray state or cross a reattach',
     () async {
       final channel = WindowChannel();

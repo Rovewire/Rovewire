@@ -50,14 +50,32 @@ void Tray::Remove() {
   state_ = State::absent;
 }
 
-void Tray::Explain() {
-  if (state_ != State::registered) return;
-  auto hint = icon_;
-  hint.uFlags = NIF_INFO | NIF_REALTIME;
-  hint.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-  wcscpy_s(hint.szInfoTitle, L"Rovewire");
-  wcscpy_s(hint.szInfo, L"仍在后台运行。单击托盘图标可恢复窗口，右键可打开设置或退出。");
-  Shell_NotifyIconW(NIM_MODIFY, &hint);
+bool Tray::NotifyCompletion(bool only_unfocused, bool locked) const {
+  auto notice = CompletionNotice(only_unfocused, locked, GetForegroundWindow());
+  return notice && Shell_NotifyIconW(NIM_MODIFY, &*notice) != FALSE;
+}
+
+std::optional<NOTIFYICONDATAW> Tray::CompletionNotice(
+    bool only_unfocused, bool locked, HWND foreground) const {
+  if (state_ != State::registered) return std::nullopt;
+  // Check the foreground at delivery, including owned dialogs, even if
+  // Flutter stopped producing frames while the window was minimized.
+  const HWND owner = icon_.hWnd;
+  if (only_unfocused && !locked && IsWindowVisible(owner) && !IsIconic(owner) &&
+      (foreground == owner || (foreground && GetAncestor(foreground, GA_ROOTOWNER) == owner))) {
+    return std::nullopt;
+  }
+  // Use the window's large Rovewire resource, independently of the small
+  // notification area icon. No session text is exposed on the lock screen.
+  auto notice = icon_;
+  notice.uFlags = NIF_INFO;
+  notice.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME;
+  notice.hBalloonIcon = reinterpret_cast<HICON>(
+      GetClassLongPtrW(icon_.hWnd, GCLP_HICON));
+  if (!notice.hBalloonIcon) notice.hBalloonIcon = icon_.hIcon;
+  wcscpy_s(notice.szInfoTitle, L"Rovewire");
+  wcscpy_s(notice.szInfo, L"Agent 已完成工作。");
+  return notice;
 }
 
 HMENU Tray::CreateMenu() {
@@ -85,6 +103,7 @@ Tray::Action Tray::Handle(WPARAM position, LPARAM event) {
   switch (LOWORD(event)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
+    case NIN_BALLOONUSERCLICK:
       return Action::open;
     case WM_CONTEXTMENU:
       break;

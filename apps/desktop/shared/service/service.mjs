@@ -52,6 +52,7 @@ function log(...args) {
 function gatewayError(error) {
   if (closing) return;
   state.ready = false;
+  hub.completions?.reset();
   state.startupFailed = true;
   state.gateway = {state:'error', protocol_revision:state.gateway.protocol_revision, error:code(error)};
   log('gateway', state.gateway.error);
@@ -291,6 +292,7 @@ function publishConnections(refresh=false) {
     for (const [host,ref] of Object.entries(refs)) {
       if (manager.live.get(host)?.host_ref===ref) continue;
       for (const [key,s] of hub.sessions) if (s.hostRef===ref) {
+        hub.completions?.forget(s);
         s.controller?.abort();
         hub.sessions.delete(key);
       }
@@ -308,6 +310,7 @@ function publishConnections(refresh=false) {
       mounts[host]=manager.grants().map(g=>({id:g.workspace_id,group:g.workspace_id,root:g.path}));
       targets[host]=mounts[host][0]?.id;
       for(const [key,s] of hub.sessions)if(s.host===host&&!mounts[host].some(m=>m.id===s.workspaceId)){
+        hub.completions?.forget(s);
         s.controller?.abort();
         hub.sessions.delete(key);
       }
@@ -653,8 +656,9 @@ const web = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
+        const local = () => sessionAction(hub,sessionKey,op,body);
         const result = remote ? await lan.request(op,sessionKey,body,client)
-          : await sessionAction(hub,sessionKey,op,body);
+          : hub.completions ? await hub.completions.local(sessionKey,op,body,local) : await local();
         return sendJson(res,200,result);
       }
     }
@@ -744,7 +748,10 @@ export async function serve(options = {}) {
         if (!closing) { process.exitCode = 1; void stop(); }
       });
       const binding = await desktop.ready(state.instance, stop);
-      if (!closing) windowData = attachWindow(web,binding);
+      if (!closing) {
+        hub.enableCompletionNotifications();
+        windowData = attachWindow(web,binding);
+      }
     }
     if (!closing) {
       process.once('SIGTERM', stop);

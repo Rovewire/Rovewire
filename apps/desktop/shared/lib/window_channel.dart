@@ -203,6 +203,25 @@ class WindowChannel extends ValueNotifier<WindowSnapshot?> {
 
   Future<void> refresh() async => _apply(await _invoke('getState'));
   Future<void> show() async => _apply(await _invoke('show'));
+  Future<void> notifyCompletion(Object? preference) async {
+    final state = value;
+    if (_closed ||
+        state == null ||
+        !state.capabilities.contains('completionNotification') ||
+        state.phase == 'stopping' ||
+        preference == 'never')
+      return;
+    try {
+      // The host samples foreground ownership when the shell receives the
+      // request, so a stale visibility event cannot change the decision.
+      await _invoke('notifyCompletion', {
+        'mode': preference == 'always' ? 'always' : 'unfocused',
+      });
+    } on WindowFailure {
+      // Shell availability must never change the result of an agent turn.
+    }
+  }
+
   Future<void> requestExit() async {
     final request = _close(await _invoke('requestExit'));
     if (!_closed) _events.add(Closing(request));

@@ -42,6 +42,6 @@ class Window {
   std::string pending_;
   IFileDialog* picker_ = nullptr;
   bool ready_ = false, attached_ = false, stopping_ = false, locked_ = false;
-  bool change_queued_ = false, showed_hint_ = false, focus_after_show_ = false;
+  bool change_queued_ = false, focus_after_show_ = false;
 };
 }  // namespace rovewire

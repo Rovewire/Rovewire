@@ -36,7 +36,13 @@ class _Lane {
 /// The private channel has no socket address or launch credentials. Pending
 /// operations belong to one subscription and cannot cross a reconnection.
 class DesktopChannel implements WorkbenchChannel {
-  DesktopChannel({this.transport = const MethodChannel('rovewire/data.v1')});
+  DesktopChannel({
+    this.transport = const MethodChannel('rovewire/data.v1'),
+    this.onCompletion,
+  });
+  final void Function()? onCompletion;
+  final _completions = <String>{};
+  static final _uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
   final MethodChannel transport;
   final _active = <int, _Lane>{};
   final _waiting = Queue<Completer<_Lane>>();
@@ -80,15 +86,26 @@ class DesktopChannel implements WorkbenchChannel {
           if (event.type == 'hello') {
             final id = string(event.data['id']);
             if (_client.isNotEmpty ||
-                event.data['revision'] != 3 ||
-                !RegExp(
-                  r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$',
-                ).hasMatch(id)) {
+                !ClientEvent.acceptsHello(event.data) ||
+                !_uuid.hasMatch(id)) {
               throw const ClientFailure('incompatible');
             }
             _client = id;
           } else if (_client.isEmpty) {
             throw const ClientFailure('invalid_response');
+          }
+          if (event.type == 'turn.completed') {
+            // A hint carries only a deduplication ID, never a transcript or
+            // a title. Consume it without waking the hidden workbench.
+            final id = string(event.data['id']);
+            if (event.data.length == 1 &&
+                _uuid.hasMatch(id) &&
+                _completions.add(id)) {
+              if (_completions.length > 128)
+                _completions.remove(_completions.first);
+              onCompletion?.call();
+            }
+            continue;
           }
           stream.add(event);
         }

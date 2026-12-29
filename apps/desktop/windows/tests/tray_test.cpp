@@ -50,15 +50,40 @@ int main() {
   HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, L"",
       WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, nullptr, nullptr, cls.hInstance, nullptr);
   CHECK(owner);
+  HWND dialog = CreateWindowExW(WS_EX_TOOLWINDOW, cls.lpszClassName, L"",
+      WS_POPUP, 0, 0, 1, 1, owner, nullptr, cls.hInstance, nullptr);
+  CHECK(dialog);
   {
     Tray tray(owner);
     CHECK(tray.state() == Tray::State::absent);
+    CHECK(!tray.NotifyCompletion(false, false));
     CHECK(tray.Handle(0, MAKELPARAM(NIN_SELECT, 1)) == Tray::Action::none);
     CHECK(tray.Register());
     CHECK(tray.Register());
     CHECK(tray.state() == Tray::State::registered);
+    const auto notice = tray.CompletionNotice(true, false, owner);
+    CHECK(notice && notice->hWnd == owner && notice->uFlags == NIF_INFO);
+    CHECK(notice->hBalloonIcon == cls.hIcon);
+    CHECK(notice->dwInfoFlags == (NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME));
+    CHECK(std::wcscmp(notice->szInfoTitle, L"Rovewire") == 0);
+    CHECK(std::wcscmp(notice->szInfo, L"Agent 已完成工作。") == 0);
+    // Exercise real HWND ownership without changing the user's focus or
+    // submitting test messages to the system notification center.
+    SetWindowPos(owner, nullptr, -32000, -32000, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(owner, SW_SHOWNOACTIVATE);
+    CHECK(!tray.CompletionNotice(true, false, owner));
+    CHECK(!tray.CompletionNotice(true, false, dialog));
+    CHECK(tray.CompletionNotice(false, false, owner));
+    CHECK(tray.CompletionNotice(true, true, owner));
+    CHECK(tray.CompletionNotice(true, false, GetDesktopWindow()));
+    ShowWindow(owner, SW_SHOWMINNOACTIVE);
+    CHECK(tray.CompletionNotice(true, false, owner));
+    ShowWindow(owner, SW_HIDE);
+    std::puts("PASS notification icon, privacy, focus, owned dialog, lock, minimize and hide");
     CHECK(tray.Handle(0, MAKELPARAM(NIN_SELECT, 1)) == Tray::Action::open);
     CHECK(tray.Handle(0, MAKELPARAM(NIN_KEYSELECT, 1)) == Tray::Action::open);
+    CHECK(tray.Handle(0, MAKELPARAM(NIN_BALLOONUSERCLICK, 1)) == Tray::Action::open);
+    CHECK(tray.Handle(0, MAKELPARAM(NIN_BALLOONUSERCLICK, 2)) == Tray::Action::none);
     CHECK(tray.Handle(0, MAKELPARAM(NIN_SELECT, 2)) == Tray::Action::none);
     CHECK(tray.IsRestart(RegisterWindowMessageW(L"TaskbarCreated")));
     NOTIFYICONDATAW icon{sizeof(icon), owner, 1};
@@ -74,6 +99,7 @@ int main() {
     CHECK(tray.state() == Tray::State::absent);
     CHECK(!IsWindowVisible(owner));
   }
+  CHECK(DestroyWindow(dialog));
   CHECK(DestroyWindow(owner));
   std::puts("PASS shell registration, duplicate show, click, keyboard, synthetic taskbar loss, removal");
   return 0;

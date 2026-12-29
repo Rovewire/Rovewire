@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { createGatewayScheduler } from './gateway-scheduler.mjs';
 import { sessionAction } from './session-api.mjs';
 import { SessionHub } from './session-hub.mjs';
@@ -19,7 +20,7 @@ const tick = async (t,ms) => {
   await new Promise(resolve => setImmediate(resolve));
 };
 
-function fixture(t, host = 'kimi') {
+function fixture(t, host = 'kimi', desktop = false) {
   const calls = [], notes = [];
   const io = {};
   const gateway = createGatewayScheduler(async (op,target,body,requestId) => {
@@ -40,10 +41,10 @@ function fixture(t, host = 'kimi') {
   e.state = {profile_epoch:'p1',capabilities:manifest,revision:'rev1',state:'idle',head:'head',
     occupancy:'detached_idle',controls:{source:'unknown'},pending_interactions_summary:{count:0,kinds:[]}};
   e.historyWindow = {view_id:'view',cut:'0',records:[]};
-  const tracker = createTurnCompletion({hub,notify:(...args) => notes.push(args)});
+  if (desktop) hub.enableCompletionNotifications();
+  const tracker = hub.completions ?? createTurnCompletion({hub,notify:(...args) => notes.push(args)});
   t.after(() => {tracker.close();gateway.close();});
-  const read = hub.read.bind(hub);
-  hub.read = async entry => { await read(entry); tracker.observe(entry); };
+  hub.completions = tracker;
   const record = (row,cursor) => ({version:1,view_id:'view',session_id:'session',event_id:'event-'+cursor,
     cursor,entity_revision:'1',occurred_at:'1750000000000',time_source:'host',...row});
   function publish(...rows) {
@@ -480,4 +481,36 @@ test('expired, revoked and closed work cannot wake the session or notify on a st
     assert.deepEqual(calls.map(c => c.op),reason === 'expired' ? [] : ['state.wait']);
     assert.deepEqual(notes,[]);
   }
+});
+
+test('confirmed work reaches the local desktop once per turn across a blocked event pipe', async t => {
+  const {e,hub,io,record} = fixture(t,'kimi',true);
+  t.after(() => hub.close());
+  const sent = [], remote = [];
+  const res = Object.assign(new EventEmitter(), {
+    write(line) { sent.push(line); return sent.length > 1; },
+    end() { this.emit('close'); },
+  });
+  hub.addObserver(data => remote.push(data));
+  hub.addSseClient(res);
+  let cut = 0;
+  io['state.read'] = () => e.state;
+  io['message.submit'] = (body,id) => ({receipt:message(id,'turn-'+id)});
+  for (const id of ['one','two']) {
+    const body = {mode:'start',requestId:id,text:'private message'};
+    io['sync.pull'] = () => {
+      const events = [record(turn('turn-'+id,'running'),String(++cut)), record(turn('turn-'+id),String(++cut))];
+      return {view_id:'view',has_more:false,latest_cursor:String(cut),events};
+    };
+    const reply = await hub.completions.local(e.key,'submit',body,() => sessionAction(hub,e.key,'submit',body));
+    assert.equal(reply.snapshot.cut,String(cut));
+    hub.completions.observe(e);
+  }
+  assert.equal(sent.length,1);
+  res.emit('drain');
+  const notes = sent.filter(s => s.startsWith('event: turn.completed\n'));
+  assert.equal(notes.length,2);
+  assert.notEqual(notes[0],notes[1]);
+  for (const notice of notes) assert.match(notice,/^event: turn\.completed\ndata: \{"id":"[0-9a-f-]{36}"\}\n\n$/);
+  assert.deepEqual(remote,[]);
 });

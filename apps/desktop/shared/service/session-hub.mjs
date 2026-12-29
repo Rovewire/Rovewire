@@ -1,4 +1,5 @@
 import { mergeLive } from './stream-state.mjs';
+import { createTurnCompletion } from './turn-completion.mjs';
 import { attachmentPolicy } from './transfer-policy.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
@@ -268,6 +269,15 @@ export class SessionHub {
     Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels, activity});
   }
 
+  enableCompletionNotifications() {
+    this.completions ??= createTurnCompletion({hub:this, notify:() => {
+      const event = {id:randomUUID()};
+      for (const client of this.clients.values()) {
+        if (client.res) this.event(client, 'turn.completed', event);
+      }
+    }});
+  }
+
   invalidateHost(hostRef) { this.#refreshHosts.add(hostRef); }
 
   async describe(hostRef) {
@@ -467,7 +477,10 @@ export class SessionHub {
       if (!known && retired && retired.key === key) this.sessions.set(key, retired);
       // A replayed receipt may predate a newer catalog title on this binding.
       entry = retry ? this.requireSession(key) : this.register(target, data.result);
-      if (!known) retired = undefined;
+      if (!known) {
+        if (retired) this.completions?.forget(retired);
+        retired = undefined;
+      }
     } finally {
       if (retired && !this.sessions.has(retired.key)) this.sessions.set(retired.key, retired);
     }
@@ -595,6 +608,7 @@ export class SessionHub {
   }
 
   #resetDirectories(e) {
+    this.completions?.forget(e);
     // A grant or history view can change while a read or selection is in
     // flight, even if the replacement has the same head and model IDs.
     e.directoryEpoch = (e.directoryEpoch ?? 0) + 1;
@@ -735,6 +749,7 @@ export class SessionHub {
     Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    this.completions?.observe(e);
     // Committed history and the receipt are usable before transient output.
     if (canStream && !e.live && !e.liveRead) void this.#loadLive(e).catch(() => {});
     // The effective setting comes from state.read. Fetch selectable options
@@ -1218,7 +1233,11 @@ export class SessionHub {
     // often crosses the high-water mark. Retain only the latest invalidation
     // of each type for this client's single active subscription until drain.
     if (client.deferred && name !== 'service.stopping') {
-      client.deferred.set(name,data);
+      // Independent turn ends have separate identities. Bound any backlog
+      // without displacing the latest catalog or session invalidation.
+      if (name === 'turn.completed' && client.deferred.size >= 128) return;
+      const key = name === 'turn.completed' ? data.id : name;
+      client.deferred.set(key,[name,data]);
       return;
     }
     if (res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n') ||
@@ -1227,7 +1246,7 @@ export class SessionHub {
     res.once('drain', () => {
       const pending = client.deferred;
       client.deferred = null;
-      for (const [type,payload] of pending) this.event(client,type,payload);
+      for (const [type,payload] of pending.values()) this.event(client,type,payload);
     });
   }
   broadcast(type) {
@@ -1356,6 +1375,7 @@ export class SessionHub {
     }
   }
   close() {
+    this.completions?.close();
     this.#projections = new WeakMap();
     for (const e of this.sessions.values()) e.controller?.abort();
     for (const c of this.clients.values()) {
