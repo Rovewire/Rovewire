@@ -531,78 +531,95 @@ class _TurnRailState extends State<_TurnRail> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _mark(BuildContext context, int i) {
     final t = context.rw;
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-      child: ListView.builder(
-        controller: scroll,
-        itemExtent: 17,
-        itemCount: widget.turns.length,
-        padding: EdgeInsets.zero,
-        itemBuilder: (context, i) {
-          final turn = widget.turns[i];
-          return ValueListenableBuilder(
-            valueListenable: widget.current,
-            builder: (context, current, _) {
-              final selected = i == current;
-              return Tooltip(
-                key: ValueKey(turn.id),
-                message: [
-                  turn.prompt,
-                  turn.reply,
-                ].where((s) => s.isNotEmpty).join('\n'),
-                constraints: const BoxConstraints(maxWidth: 300),
-                decoration: BoxDecoration(
-                  color: t.l3,
-                  border: Border.all(color: t.border2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                textStyle: TextStyle(
-                  color: t.text,
-                  fontSize: t.captionSize,
-                  height: 1.5,
-                ),
-                child: Semantics(
-                  label: '第 ${i + 1} 轮 · ${turn.prompt}',
-                  selected: selected,
-                  child: Focus(
-                    onFocusChange: (v) {
-                      if (mounted) setState(() => focused = v ? i : null);
-                    },
-                    canRequestFocus: false,
-                    child: RwAction(
-                      onPressed: () => widget.onPick(i),
-                      ripple: false,
-                      scale: false,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: FractionallySizedBox(
-                          widthFactor: selected
-                              ? 0.8
-                              : focused == i
-                              ? 0.65
-                              : 0.38,
-                          child: Container(
-                            height: 2.5,
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? t.text
-                                  : t.muted.withValues(alpha: .45),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+    final turn = widget.turns[i];
+    final selected = _ActiveTurn.selected(context, i);
+    return Tooltip(
+      key: ValueKey(turn.id),
+      message: [turn.prompt, turn.reply].where((s) => s.isNotEmpty).join('\n'),
+      constraints: const BoxConstraints(maxWidth: 300),
+      decoration: BoxDecoration(
+        color: t.l3,
+        border: Border.all(color: t.border2),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      textStyle: TextStyle(color: t.text, fontSize: t.captionSize, height: 1.5),
+      child: Semantics(
+        label: '第 ${i + 1} 轮 · ${turn.prompt}',
+        selected: selected,
+        child: Focus(
+          onFocusChange: (v) {
+            if (mounted) setState(() => focused = v ? i : null);
+          },
+          canRequestFocus: false,
+          child: RwAction(
+            onPressed: () => widget.onPick(i),
+            ripple: false,
+            scale: false,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FractionallySizedBox(
+                widthFactor: selected
+                    ? 0.8
+                    : focused == i
+                    ? 0.65
+                    : 0.38,
+                child: Container(
+                  height: 2.5,
+                  decoration: BoxDecoration(
+                    color: selected ? t.text : t.muted.withValues(alpha: .45),
+                    borderRadius: BorderRadius.circular(4),
                   ),
                 ),
-              );
-            },
-          );
-        },
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: widget.current,
+      builder: (_, current, child) =>
+          _ActiveTurn(index: current, child: child!),
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListView.builder(
+          controller: scroll,
+          itemExtent: 17,
+          // The marks share a narrow strip. Avoid a layer and an extra
+          // screen of prebuilt actions for each jump of the reading position.
+          addRepaintBoundaries: false,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(34),
+          itemCount: widget.turns.length,
+          padding: EdgeInsets.zero,
+          // The delegate's context is shared by the whole sliver.
+          itemBuilder: (_, i) =>
+              Builder(builder: (context) => _mark(context, i)),
+        ),
+      ),
+    );
+  }
+}
+
+/// Only the two marks that change selection need a new tooltip and button.
+class _ActiveTurn extends InheritedModel<int> {
+  const _ActiveTurn({required this.index, required super.child});
+
+  final int index;
+  static bool selected(BuildContext context, int i) =>
+      InheritedModel.inheritFrom<_ActiveTurn>(context, aspect: i)!.index == i;
+
+  @override
+  bool updateShouldNotify(_ActiveTurn oldWidget) => oldWidget.index != index;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _ActiveTurn oldWidget,
+    Set<int> dependencies,
+  ) => dependencies.contains(oldWidget.index) || dependencies.contains(index);
 }

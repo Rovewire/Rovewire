@@ -148,8 +148,10 @@ class ReadingDocument {
     );
   }
 
+  static bool isPlain(String text) => !_token.hasMatch(text);
+
   List<md.Node> inline(String text) {
-    if (!_token.hasMatch(text)) return [md.Text(text)];
+    if (isPlain(text)) return [md.Text(text)];
     return _markdown.parseInline(text);
   }
 }

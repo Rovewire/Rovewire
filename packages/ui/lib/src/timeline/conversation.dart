@@ -12,6 +12,7 @@ import '../core/drafts.dart' show readingBookmark;
 import '../core/json.dart';
 import '../design/components.dart';
 import 'changes.dart';
+import 'history_sliver.dart';
 import 'markdown.dart';
 import 'model.dart';
 

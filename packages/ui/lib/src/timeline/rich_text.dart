@@ -76,6 +76,10 @@ class _RichBlock extends StatelessWidget {
   );
 
   Iterable<InlineSpan> _plain(String text, RwTokens t) sync* {
+    if (!text.contains('/') && !text.contains('[')) {
+      yield* _highlight(text, query, t);
+      return;
+    }
     int from = 0;
     for (final m in inlineTargets.allMatches(text)) {
       final url = m[4]?.replaceFirst(RegExp(r'[.,;:!?。，；：！？]+$'), '');
@@ -151,6 +155,12 @@ class _RichBlock extends StatelessWidget {
   }
 
   Widget _body(String text, RwTokens t, TextStyle style, {bool caret = false}) {
+    if (!caret &&
+        query.isEmpty &&
+        block.inlineNodes == null &&
+        ReadingDocument.isPlain(text)) {
+      return Text(text, style: style);
+    }
     final span = TextSpan(
       style: style,
       children: _inline(block.inlineNodes ?? doc.inline(text), t).toList(),

@@ -192,6 +192,72 @@ Finder text(String s) => find.text(s, findRichText: true);
 Finder containsText(String s) => find.textContaining(s, findRichText: true);
 void main() {
   testWidgets(
+    'the turn rail updates only the old and new selection on scroll',
+    (tester) async {
+      final pane = Pane();
+      await pane.show(tester, session(transcript(22)));
+      Finder mark(int n) => find.byWidgetPredicate(
+        (w) =>
+            w is Semantics &&
+            w.properties.label?.startsWith('第 $n 轮 · ') == true,
+      );
+      Semantics state(int n) => tester.widget<Semantics>(mark(n));
+      expect(state(22).properties.selected, isTrue);
+      final untouched = state(1);
+      pane.scroll.jumpTo(pane.scroll.offset - 300);
+      await tester.pumpAndSettle();
+      expect(state(22).properties.selected, isFalse);
+      expect(state(1), same(untouched));
+      expect(
+        [
+          for (int i = 1; i <= 22; i++) state(i).properties.selected,
+        ].where((v) => v == true),
+        hasLength(1),
+      );
+      await tester.tap(mark(5));
+      await tester.pumpAndSettle();
+      expect(state(5).properties.selected, isTrue);
+      expect(text('question-4'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final reverse in [false, true]) {
+    testWidgets(
+      'a keyboard can open message actions without hovering ($reverse)',
+      (tester) async {
+        final pane = Pane();
+        await pane.show(
+          tester,
+          session([
+            {'kind': 'assistant', 'text': '键盘消息', 'cursor': '1'},
+          ]),
+          reduced: false,
+        );
+        expect(find.byTooltip('复制消息'), findsNothing);
+        expect(find.byTooltip('引用消息'), findsNothing);
+        if (reverse)
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        for (
+          var i = 0;
+          i < 6 && find.byTooltip('引用消息').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+        }
+        if (reverse) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        expect(find.byTooltip('引用消息'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(reverse ? pane.quotes : pane.copies, ['键盘消息']);
+        expect(reverse ? pane.copies : pane.quotes, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
     'flowing tool discloses only arguments until its own result arrives',
     (tester) async {
       final pane = Pane();

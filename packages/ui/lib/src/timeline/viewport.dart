@@ -720,7 +720,7 @@ class _ConversationState extends State<ConversationTimeline> {
 
   Widget _sliver(bool before, double gutter, bool narrow, bool short) {
     int position(int i) => before ? _origin - 1 - i : _origin + i;
-    return SliverList(
+    return HistorySliver(
       key: ValueKey((before, _seam)),
       delegate: SliverChildBuilderDelegate(
         (context, i) {
@@ -810,7 +810,12 @@ class _ConversationState extends State<ConversationTimeline> {
                 : null,
             center: ValueKey((false, _seam)),
             anchor: _fromEnd ? 1 : 0,
-            scrollCacheExtent: const ScrollCacheExtent.pixels(220),
+            // A scrollbar drag can cross dozens of screens per frame.
+            // Keep a few lines warm on each side of a long history instead
+            // of laying out two extra tool groups on every disjoint seek.
+            scrollCacheExtent: _rows.length >= HistorySliver.seekThreshold
+                ? const ScrollCacheExtent.pixels(72)
+                : const ScrollCacheExtent.pixels(220),
             slivers: [
               _sliver(true, gutter, narrow, short),
               _sliver(false, gutter, narrow, short),

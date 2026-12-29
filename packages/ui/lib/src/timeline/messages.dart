@@ -313,13 +313,40 @@ class _MessageActions extends StatefulWidget {
 }
 
 class _MessageActionsState extends State<_MessageActions> {
-  bool hover = false, focused = false;
+  bool hover = false, focused = false, mountedActions = false;
+  FocusNode? _copyFocus, _quoteFocus;
+
+  // The first Tab can reach a message before the pointer does. Transfer
+  // focus to the appropriate end of the toolbar as soon as it is built.
+  void _activate(bool value) {
+    if (!value || mountedActions) return;
+    final backwards = HardwareKeyboard.instance.isShiftPressed;
+    final node = FocusNode();
+    if (backwards || widget.onCopy == null) {
+      _quoteFocus = node;
+    } else {
+      _copyFocus = node;
+    }
+    setState(() => mountedActions = true);
+    node.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    _copyFocus?.dispose();
+    _quoteFocus?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.rw;
     final show = hover || focused;
     return MouseRegion(
-      onEnter: (_) => setState(() => hover = true),
+      onEnter: (_) => setState(() {
+        hover = true;
+        mountedActions = true;
+      }),
       onExit: (_) => setState(() => hover = false),
       child: Focus(
         canRequestFocus: false,
@@ -333,42 +360,53 @@ class _MessageActionsState extends State<_MessageActions> {
               top: 0,
               left: widget.user ? 0 : null,
               right: widget.user ? null : 0,
-              child: SelectionContainer.disabled(
-                child: IgnorePointer(
-                  ignoring: !show,
-                  child: AnimatedOpacity(
-                    key: ValueKey(t.reducedMotion),
-                    duration: t.fast,
-                    opacity: show ? 1 : 0,
-                    curve: RwTokens.quickCurve,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: t.l2,
-                        border: Border.all(color: t.border),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (widget.onCopy != null)
-                            _Copy(
-                              text: widget.text(),
-                              copy: (_) => widget.onCopy!(widget.text()),
-                              label: '复制消息',
+              child:
+                  !mountedActions && !MediaQuery.accessibleNavigationOf(context)
+                  ? Focus(
+                      onFocusChange: _activate,
+                      child: const SizedBox.square(dimension: 26),
+                    )
+                  : SelectionContainer.disabled(
+                      child: IgnorePointer(
+                        ignoring: !show,
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey(t.reducedMotion),
+                          duration: t.fast,
+                          tween: Tween(begin: 0, end: show ? 1 : 0),
+                          curve: RwTokens.quickCurve,
+                          builder: (_, opacity, child) =>
+                              Opacity(opacity: opacity, child: child),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: t.l2,
+                              border: Border.all(color: t.border),
+                              borderRadius: BorderRadius.circular(8),
                             ),
-                          RwIconButton(
-                            icon: LucideIcons.quote,
-                            tooltip: '引用消息',
-                            extent: 26,
-                            size: 14,
-                            onPressed: () => widget.onQuote(widget.text()),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (widget.onCopy != null)
+                                  _Copy(
+                                    text: widget.text(),
+                                    copy: (_) => widget.onCopy!(widget.text()),
+                                    label: '复制消息',
+                                    focusNode: _copyFocus,
+                                  ),
+                                RwIconButton(
+                                  icon: LucideIcons.quote,
+                                  tooltip: '引用消息',
+                                  focusNode: _quoteFocus,
+                                  extent: 26,
+                                  size: 14,
+                                  onPressed: () =>
+                                      widget.onQuote(widget.text()),
+                                ),
+                              ],
+                            ),
                           ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ),
             ),
           ],
         ),
@@ -382,9 +420,11 @@ class _Copy extends StatefulWidget {
     required this.text,
     required this.copy,
     required this.label,
+    this.focusNode,
     this.caption = false,
   });
   final String text, label;
+  final FocusNode? focusNode;
   final Future<void> Function(String) copy;
   final bool caption;
   @override
@@ -434,6 +474,7 @@ class _CopyState extends State<_Copy> {
       message: status.isEmpty ? widget.label : status,
       child: RwAction(
         onPressed: _copy,
+        focusNode: widget.focusNode,
         scale: false,
         ripple: false,
         child: Padding(
