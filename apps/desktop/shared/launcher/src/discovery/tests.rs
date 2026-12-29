@@ -905,6 +905,24 @@ fn qoder_rollback_keeps_the_stable_path_but_revalidates_its_identity() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn aliased_home_keeps_versioned_installations_recheckable() {
+    let f = Fixture::new();
+    let profile = f.path("profiles/active user");
+    fs::create_dir_all(&profile).unwrap();
+    std::os::unix::fs::symlink(&profile, f.path("~")).unwrap();
+    let kimi = f.path("~/.kimi-code/bin/kimi-2.10.2.exe");
+    let qoder = f.path("~/.qoder/bin/qodercli/qodercli.exe");
+    cli(&kimi);
+    cli(&qoder);
+    f.expect(&f.find("kimi-code", &[], None), "native", &kimi);
+    f.expect(&f.find("qoder", &[], None), "native", &qoder);
+    let other = f.path("downloads/kimi-2.10.2.exe");
+    cli(&other);
+    assert!(f.find("kimi-code", &[], Some(&other)).is_empty());
+}
+
 #[test]
 fn kimi_named_versions_are_scoped_to_the_installer() {
     let f = Fixture::new();

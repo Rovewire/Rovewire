@@ -28,6 +28,16 @@ impl Scope<'_> {
                     .is_some_and(|p| self.real(pinned) == Some(p)))
     }
 
+    // A profile can be reached through a junction or a Windows short path.
+    // Compare its resolved directory with the pinned parent, never resolve a
+    // different executable just to make the names match.
+    fn matches_install_dir(self, dir: &Path, pinned: &Path) -> bool {
+        self.matches_file(dir, pinned)
+            || self
+                .real(dir)
+                .is_some_and(|real| self.matches_file(&real, pinned))
+    }
+
     /// A junction may own the whole package, but not redirect its individual
     /// entries. The package and its contents must stay in the selected scope.
     fn owned_target(self, root: &Path, path: &Path) -> Option<PathBuf> {
@@ -233,7 +243,7 @@ fn qoder_entry<'a>(scope: Scope<'_>, picked: &'a Path, actual: &'a Path) -> Opti
         Some(home) if same(home, ".qoder-cn") => "qoderclicn",
         _ => return same(actual, name).then_some(actual),
     };
-    if !same(dir, command) || !scope.matches_file(dir, actual.parent()?) {
+    if !same(dir, command) || !scope.matches_install_dir(dir, actual.parent()?) {
         return None;
     }
     let stable = same(picked, &format!("{command}.exe"));
@@ -449,7 +459,9 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         let mut versions = Vec::new();
         if let Some(file) = self.manual {
             if relative == "kimi.exe"
-                && file.parent().is_some_and(|p| same_path(p, base))
+                && file
+                    .parent()
+                    .is_some_and(|p| self.scope.matches_install_dir(base, p))
                 && release_number(file, "kimi").is_some()
             {
                 self.native(rule, source, file);
@@ -457,7 +469,9 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             }
             if let Some(dir) = file.parent()
                 && self.scope.matches_file(file, &dir.join(relative))
-                && dir.parent().is_some_and(|p| same_path(p, base))
+                && dir
+                    .parent()
+                    .is_some_and(|p| self.scope.matches_install_dir(base, p))
             {
                 versions.push(dir.to_owned());
             } else {
