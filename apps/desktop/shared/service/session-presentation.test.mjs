@@ -25,6 +25,39 @@ const result = {kind:'tool.result',cursor:'3',payload:{availability:'available',
   tool:{...tool,phase:'end',status:'completed',arguments_state:'not_recorded',arguments:undefined,
     exit_code:0,output:'demo output'}}};
 
+test('nested dispatches retain start order and their own outcomes under a successful program', () => {
+  const event = (id, phase, status, name='read') => ({
+    kind:phase === 'end' ? 'tool.result' : 'tool.changed',
+    payload:{availability:'available',tool:{
+      call_id:id, name, status, phase, arguments_state:'available', arguments:id+'.txt',
+      ...(id !== 'root' && {parent_call_id:'root',root_call_id:'root'}),
+      ...(phase === 'end' && {output:'result-'+id}),
+    }},
+  });
+  const records = [event('root','start','running','run_code'),event('a','start','running'),
+    event('b','start','running'),event('b','end','failed'),event('a','end','completed'),
+    event('root','end','completed','run_code')];
+  for (const allowed of [true,false]) {
+    const [program,a,b,...rest] = renderHistoryRecords(records,allowed);
+    assert.equal(rest.length,0);
+    assert.deepEqual([program,a,b].map(r=>[r.callId,r.status]),
+      [['root','completed'],['a','completed'],['b','failed']]);
+    assert.equal(b.parentCallId,program.callId);
+    assert.equal(a.rootCallId,program.callId);
+    assert.equal(b.output,allowed ? 'result-b' : undefined);
+    assert.equal(a.arguments,allowed ? 'a.txt' : undefined);
+  }
+  const missing = {kind:'tool.result',payload:{availability:'not_recorded',tool:{
+    call_id:'a',name:'tool',arguments_state:'not_recorded',phase:'end',status:'unknown',
+  }}};
+  for (const pair of [[missing,records[1]],[records[1],missing]]) {
+    const [a] = renderHistoryRecords(pair);
+    assert.equal(a.status,'unknown');
+    assert.equal(a.parentCallId,'root');
+    assert.equal(a.phase,'end');
+  }
+});
+
 test('a Pi tool position is independent of the first observation of its arguments', () => {
   const message = {kind:'message.committed',cursor:'2',payload:{role:'assistant',blocks:[
     {kind:'text',text:'before'},

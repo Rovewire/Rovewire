@@ -2,6 +2,7 @@ part of 'conversation.dart';
 
 IconData _icon(String kind) => switch (kind) {
   'command' => LucideIcons.terminal,
+  'program' => LucideIcons.codeXml,
   'thinking' => LucideIcons.sparkles,
   'read' => LucideIcons.file,
   'search' => LucideIcons.search,
@@ -141,6 +142,21 @@ extension _Processes on _ConversationState {
       math.max<int>(0, (list.length - 1) ~/ 32),
     );
     final start = page * 32, end = math.min(start + 32, list.length);
+    // Scope nesting to this visible page. An older parent can be outside the
+    // loaded window or hidden by a filter. Keep orphaned results reachable.
+    final depths = <String, ({String root, int depth})>{};
+    double indent(TimelineStep step) {
+      if (step.executionId.isEmpty) return 0;
+      final parent = depths[step.parentId];
+      final nested = parent != null && step.rootId == parent.root;
+      final depth = nested ? math.min(parent.depth + 1, 3) : 0;
+      depths[step.executionId] = (
+        root: nested ? parent.root : step.executionId,
+        depth: depth,
+      );
+      return depth * 14.0;
+    }
+
     final contents = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -181,7 +197,10 @@ extension _Processes on _ConversationState {
         for (int i = start; i < end; i++)
           Padding(
             key: ValueKey(list[i].id),
-            padding: EdgeInsets.only(top: i == start ? 0 : 3),
+            padding: EdgeInsets.only(
+              left: indent(list[i]),
+              top: i == start ? 0 : 3,
+            ),
             child: _step(list[i], query),
           ),
       ],

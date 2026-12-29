@@ -81,6 +81,12 @@ _ToolIndex _indexTools(List<Json> tools) {
     final meta = <String, dynamic>{
       'callId': _first([tool['callId'], tool['call_id']]),
       'identity': id,
+      if (tool['turnId'] ?? tool['turn_id'] case final String turn)
+        'turnId': turn,
+      if (tool['attemptId'] ?? tool['attempt_id'] case final String attempt)
+        'attemptId': attempt,
+      if (tool['parentCallId'] != null) 'parentCallId': tool['parentCallId'],
+      if (tool['rootCallId'] != null) 'rootCallId': tool['rootCallId'],
       if (tool['revision'] != null) 'revision': tool['revision'],
       'name': string(tool['name']),
       'phase': string(tool['phase']),
@@ -140,6 +146,8 @@ Json _mergeTool(Json prior, Json row, {bool live = false}) {
       : row;
   return {
     ...result,
+    if (prior['parentCallId'] != null) 'parentCallId': prior['parentCallId'],
+    if (prior['rootCallId'] != null) 'rootCallId': prior['rootCallId'],
     if (prior['cursor'] != null) 'cursor': prior['cursor'],
     if (stale || after == null && before != null)
       'revision': prior['revision']

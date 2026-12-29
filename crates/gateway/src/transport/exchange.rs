@@ -209,7 +209,13 @@ fn restrict_tool_details(value: &mut Value) {
         tool.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "call_id" | "name" | "phase" | "status" | "duration_ms"
+                "call_id"
+                    | "parent_call_id"
+                    | "root_call_id"
+                    | "name"
+                    | "phase"
+                    | "status"
+                    | "duration_ms"
             )
         });
         tool.insert("arguments_state".into(), json!("restricted"));

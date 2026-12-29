@@ -45,7 +45,7 @@ fn summary() -> Value {
 fn tool() -> Value {
     json!({"block_id":"call","order":"0","revision":"1","kind":"tool_execution",
         "truncated":false,"availability":"available","detail_ref":"private-ref","text":"private-text",
-        "tool":{"call_id":"call","name":"read","phase":"end","status":"completed",
+        "tool":{"call_id":"call","parent_call_id":"parent","root_call_id":"program","name":"read","phase":"end","status":"completed",
         "arguments_state":"available","arguments":"private-args","output":"private-output"}})
 }
 
@@ -303,6 +303,10 @@ fn denied(data: &Value, code: &str) {
 
 fn redacted(data: &Value) {
     let text = data.to_string();
+    assert!(
+        text.contains(r#""parent_call_id":"parent""#)
+            && text.contains(r#""root_call_id":"program""#)
+    );
     assert!(
         text.contains("restricted") && !text.contains("private-"),
         "{data}"

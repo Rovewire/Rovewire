@@ -63,7 +63,7 @@
   "Delta": "{view_id,events:Event[],latest_cursor:D,has_more:B}",
   "Reset": "{resync_required:true,reason:external_append|history_reverted|cursor_expired,view_id,head,restart:\"history.page\"}",
   "Block": "{block_id,order:D,kind:text|reasoning|tool_call|tool_result|tool_execution,revision,availability:available|restricted|not_recorded,truncated:B,text?:S,tool?:Tool,detail_ref?:I}",
-  "Tool": "{call_id,name:S,phase:start|update|end,status:proposed|awaiting_approval|running|completed|failed|cancelled|unknown,arguments_state:available|restricted|not_recorded,arguments?:S,output?:S,duration_ms?:D,exit_code?:integer}",
+  "Tool": "{call_id,parent_call_id?,root_call_id?,name:S,phase:start|update|end,status:proposed|awaiting_approval|running|completed|failed|cancelled|unknown,arguments_state:available|restricted|not_recorded,arguments?:S,output?:S,duration_ms?:D,exit_code?:integer}",
   "Baseline": "{active:B,epoch:I|null,after:D,turn_id?,attempt_id?,blocks:Block[],pending_interactions_summary:Summary,pending_ids:I[],truncated:B,gaps:Gap[]}",
   "Frame": "{epoch,turn_id,attempt_id,index:D,through_index:D,revision,through_revision:I,kind:I,entity_id,payload:J,truncated:B}",
   "Live": "{epoch,frames:Frame[],next:D,has_more:B}",

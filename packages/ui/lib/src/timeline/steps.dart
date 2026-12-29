@@ -34,6 +34,7 @@ bool _terminal(Json row) =>
     row['phase'] == 'tool_execution_end';
 
 String _operation(String name) => switch (name.toLowerCase()) {
+  'run_code' || 'runcode' => 'program',
   'bash' ||
   'shell' ||
   'exec' ||
@@ -69,6 +70,9 @@ class _Arguments {
     return text;
   }
 
+  String get description => string(
+    object(parsed)['description'],
+  ).trim().replaceAll(RegExp(r'\s+'), ' ');
   String get command =>
       _first([object(parsed)['command'], object(parsed)['cmd']]).trim();
   String get path {
@@ -98,6 +102,9 @@ class TimelineStep {
     this.name,
     this.status, {
     this.callId = '',
+    this.executionId = '',
+    this.parentId = '',
+    this.rootId = '',
     this.durationMs,
     this.detail = '',
     this.output = '',
@@ -118,6 +125,9 @@ class TimelineStep {
       name,
       status,
       callId,
+      executionId,
+      parentId,
+      rootId,
       detail,
       output,
       errorText,
@@ -144,6 +154,10 @@ class TimelineStep {
   String get statusLabel => _labels[status] ?? '状态未知';
   String get summary {
     if (!tool) return name;
+    if (kind == 'program') {
+      final description = _args?.description ?? '';
+      return description.isEmpty ? '执行代码' : '执行代码 · $description';
+    }
     if (live && !flowing) return '$statusLabel · $name';
     if (!hasDetail) {
       final action =
@@ -251,6 +265,9 @@ TimelineStep _tool(Json row, String id, Json? progress, {bool live = false}) {
     name,
     status,
     callId: string(row['callId']),
+    executionId: toolId(row),
+    parentId: transcriptId(row, string(row['parentCallId'])),
+    rootId: transcriptId(row, string(row['rootCallId'])),
     args: args,
     tool: true,
     live: live,

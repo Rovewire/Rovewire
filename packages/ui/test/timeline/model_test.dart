@@ -7,6 +7,117 @@ TimelineData project(List<Json> rows, [Json extra = const {}]) =>
 
 void main() {
   test(
+    'programs keep separate child results and stop flowing on terminal records',
+    () {
+      const program = <String, dynamic>{
+        'kind': 'tool',
+        'callId': 'p',
+        'name': 'run_code',
+        'status': 'running',
+        'argumentsState': 'available',
+        'arguments': {'description': '核对两份记录', 'code': '...'},
+      };
+      const a = <String, dynamic>{
+        'kind': 'tool',
+        'callId': 'a',
+        'parentCallId': 'p',
+        'rootCallId': 'p',
+        'name': 'read',
+        'status': 'running',
+        'argumentsState': 'available',
+        'arguments': {'path': 'one.md'},
+      };
+      final b = {
+        ...a,
+        'callId': 'b',
+        'arguments': {'path': 'two.md'},
+      };
+      final rows = [program, a, b];
+      final active =
+          project(rows, {'running': true}).history.single as TimelineGroup;
+      expect(active.steps.map((s) => s.summary), [
+        '执行代码 · 核对两份记录',
+        'read · one.md',
+        'read · two.md',
+      ]);
+      expect(active.steps.every((s) => s.flowing && s.output.isEmpty), isTrue);
+      final done = project(
+        [
+          ...rows,
+          {...b, 'status': 'failed', 'output': 'missing'},
+          {...a, 'status': 'completed', 'output': 'first'},
+          {...program, 'status': 'completed', 'output': 'handled'},
+        ],
+        {
+          'liveTools': [
+            {'callId': 'p', 'status': 'proposed', 'name': 'run_code'},
+          ],
+        },
+      );
+      expect(done.live, isEmpty);
+      final group = done.history.single as TimelineGroup;
+      expect(group.summary, '1 次代码执行 · 2 次读取');
+      expect(group.steps.map((s) => s.output), ['handled', 'first', 'missing']);
+      expect(group.steps.map((s) => s.status), [
+        'completed',
+        'completed',
+        'failed',
+      ]);
+      expect(group.steps.last.parentId, group.steps.first.executionId);
+      expect(group.steps[1].rootId, group.steps.first.executionId);
+      expect(group.hasError, isTrue);
+      expect(group.steps.any((s) => s.flowing), isFalse);
+      final end = project(
+        [
+          a,
+          {
+            'kind': 'tool',
+            'callId': 'a',
+            'name': 'tool',
+            'phase': 'end',
+            'status': 'unknown',
+          },
+        ],
+        {
+          'liveTools': [
+            {'callId': 'a', 'name': 'read', 'status': 'running'},
+          ],
+        },
+      );
+      final step = (end.history.single as TimelineGroup).steps.single;
+      expect(step.status, 'unknown');
+      expect(step.flowing, isFalse);
+      expect(step.parentId, 'p');
+      expect(step.summary, 'read · one.md');
+    },
+  );
+
+  test('tool ancestry cannot link to a reused ID from a different attempt', () {
+    final group =
+        project([
+              {
+                'kind': 'tool',
+                'callId': 'root',
+                'attemptId': '1',
+                'name': 'run_code',
+                'status': 'completed',
+              },
+              {
+                'kind': 'tool',
+                'callId': 'child',
+                'attemptId': '2',
+                'name': 'read',
+                'status': 'cancelled',
+                'parentCallId': 'root',
+                'rootCallId': 'root',
+              },
+            ]).history.single
+            as TimelineGroup;
+    expect(group.steps.last.parentId, isNot(group.steps.first.executionId));
+    expect(group.steps.last.error, isFalse);
+    expect(group.steps.last.flowing, isFalse);
+  });
+  test(
     'late visibility changes update cached calls without restoring filtered details',
     () {
       final raw = <Json>[

@@ -60,6 +60,10 @@ function pendingSettings(previous, op, body) {
 
 const toolRow = (b, allowed) => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
+  ...(b.tool.parent_call_id && b.tool.root_call_id && {
+    parentCallId:b.tool.parent_call_id, rootCallId:b.tool.root_call_id,
+  }),
+  ...(b.tool.phase === 'end' && b.tool.status === 'unknown' && {phase:'end'}),
   argumentsState: allowed ? b.tool.arguments_state : 'restricted',
   arguments: allowed && b.tool.arguments_state === 'available' ? b.tool.arguments : undefined,
   output: allowed && b.availability === 'available' ? b.tool.output : undefined,
@@ -92,13 +96,19 @@ function mergeTool(prior, next) {
     prior.availability = next.availability = 'restricted';
     prior.restricted = next.restricted = true;
   }
-  const terminal = ['completed','failed','error','cancelled'].includes(prior.status);
-  if (terminal && !['completed','failed','error','cancelled'].includes(next.status)) {
+  // A terminal with no recorded result must also stop the running indicator.
+  const ended = row => row.phase === 'end' || ['completed','failed','error','cancelled'].includes(row.status);
+  const terminal = ended(prior);
+  if (terminal && !ended(next)) {
     if (!prior.arguments && next.arguments) {
       prior.arguments = next.arguments;
       prior.argumentsState = next.argumentsState;
     }
     if (prior.name === 'tool' && next.name) prior.name = next.name;
+    if (!prior.parentCallId && next.parentCallId) {
+      prior.parentCallId = next.parentCallId;
+      prior.rootCallId = next.rootCallId;
+    }
     return;
   }
   if (!next.name || next.name === 'tool') next.name = prior.name;

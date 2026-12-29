@@ -299,6 +299,7 @@ class TimelineGroup extends TimelineItem {
     for (final step in steps) {
       final label = switch (step.kind) {
         'thinking' => '段思考',
+        'program' => '次代码执行',
         'command' => '条命令',
         'read' => '次读取',
         'edit' => '次编辑',
