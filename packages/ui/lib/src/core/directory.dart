@@ -38,6 +38,14 @@ class DirectoryController extends ChangeNotifier {
   ValueChanged<String>? onChanged;
   bool get online => !_disposed && phase == ConnectionPhase.ready;
   bool get refreshing => _refreshing;
+  bool restoringAgent([String? host]) =>
+      objects(object(status['connections'])['installations']).any(
+        (row) =>
+            (host == null || row['agent'] == host) &&
+            row['selected'] == true &&
+            row['enabled'] == true &&
+            row['restoring'] == true,
+      );
   String get instance => string(status['instance']);
   List<Json> get sessions => objects(catalog['sessions']);
   List<Json> get workspaces => objects(catalog['workspaces']);

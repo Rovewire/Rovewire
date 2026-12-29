@@ -244,6 +244,14 @@ class SessionController extends ChangeNotifier {
     }
     if (!_valid(revision) || saved == null || saved.isEmpty) return;
     final target = SessionTarget(saved);
+    // Keep only the pointer through an incomplete local inventory. The
+    // content and editor stay detached until all normal grant checks pass.
+    if (!target.remote &&
+        directory.restoringAgent(target.host) &&
+        (!directory.allowed(target) || directory.rowFor(target) == null)) {
+      _restore = saved;
+      return;
+    }
     if (!directory.allowed(target)) {
       final host = object(object(directory.status['agents'])[target.host]);
       _restore =

@@ -863,7 +863,10 @@ test('a pending recovery inventory cannot block the next installation or overwri
     // The fixture simulates discovery and verification in memory.
     assert.ok(await Promise.race([second.promise,new Promise(resolve=>setImmediate(resolve))]));
     assert.deepEqual(scans,['hermes']);
+    const restoring=()=>manager.snapshot().installations.filter(i=>i.restoring).map(i=>i.agent);
+    assert.deepEqual(restoring(),['hermes','zcode']);
     await act('disable','hermes');
+    assert.deepEqual(restoring(),['zcode']);
   } finally {
     release.resolve();
     await recovering;
@@ -871,6 +874,7 @@ test('a pending recovery inventory cannot block the next installation or overwri
   assert.equal(manager.counts.has('hermes-1'),false);
   assert.equal(manager.connections.hermes.enabled,false);
   assert.deepEqual(scans,['hermes','zcode']);
+  assert.equal(manager.snapshot().installations.some(i=>i.restoring),false);
   assert.equal(manager.live.get('zcode').state,'connected');
 });
 

@@ -679,6 +679,58 @@ void main() {
     },
   );
 
+  for (final outcome in ['same', 'replaced', 'revoked', 'leave']) {
+    testWidgets(
+      'gateway recovery rechecks the saved installation and grants: $outcome',
+      (t) async {
+        final installation = <String, dynamic>{
+          'id': 'pi-original',
+          'agent': 'pi',
+          'selected': true,
+          'enabled': true,
+          'connected': true,
+        };
+        hub.status['connections'] = {
+          'installations': [installation],
+        };
+        await desk.run(t);
+        desk.edit('留在原会话的草稿');
+        final agents = hub.status['agents'];
+        final catalog = hub.fixture['catalog'];
+        hub.status['agents'] = <String, dynamic>{};
+        hub.fixture['catalog'] = {
+          'hosts': <String, dynamic>{},
+          'sessions': [],
+          'workspaces': [],
+        };
+        installation.addAll({'restoring': true, 'connected': false});
+        hub.emit('status.changed', hub.status);
+        await t.pump();
+        expect(s.current, isNull);
+        expect(s.editor, isNull);
+        expect(s.message, isNull);
+        if (outcome == 'leave') s.leave();
+        if (outcome == 'replaced') installation['id'] = 'pi-replacement';
+        installation.remove('restoring');
+        if (outcome != 'revoked') {
+          installation['connected'] = true;
+          hub.status['agents'] = agents;
+          hub.fixture['catalog'] = catalog;
+        }
+        hub.emit('status.changed', hub.status);
+        await t.pump();
+        if (outcome == 'same') {
+          expect(s.current?.target.key, 'binding-a');
+          expect(s.editor?.text, '留在原会话的草稿');
+        } else {
+          expect(s.current, isNull);
+          expect(s.editor, isNull);
+        }
+        expect(hub.count('submit'), 0);
+        expect(hub.requests.where((r) => r.endpoint == Endpoint.bind), isEmpty);
+      },
+    );
+  }
   testWidgets(
     'a disconnected host loses read and edit immediately; reconnect rechecks the catalog',
     (t) async {

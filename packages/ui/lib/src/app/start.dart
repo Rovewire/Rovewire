@@ -85,7 +85,8 @@ class _StartPageState extends State<StartPage> {
                 mount['canCreate'] == true &&
                 SessionTarget(mount).trustedBy(d.status));
     final error = d.problem;
-    final waiting = !d.online && error == null;
+    final restoring = d.restoringAgent();
+    final waiting = (!d.online || restoring) && error == null;
     final hostSetup = data.requiresHostSetup;
     return LayoutBuilder(
       builder: (ctx, box) {
@@ -216,7 +217,9 @@ class _StartPageState extends State<StartPage> {
                       ] else ...[
                         Text(
                           error ??
-                              (waiting
+                              (restoring
+                                  ? '正在恢复 Agent 连接…'
+                                  : waiting
                                   ? '正在连接本机服务…'
                                   : hostSetup
                                   ? '请在服务端配置 Agent，再刷新会话目录。'

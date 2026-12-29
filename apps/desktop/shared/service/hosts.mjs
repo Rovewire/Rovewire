@@ -304,6 +304,8 @@ export class ManagedConnections {
         return {id:r.installation_id, agent:r.agent_id, label:r.label, path:r.display_path,
           version:r.version, ignored:r.ignored, missing:r.presence!=='present',
           selected:selected?.installation_id===r.installation_id,
+          ...(this.recovering && selected?.enabled && selected.installation_id===r.installation_id &&
+            {restoring:true}),
           enabled:selected?.enabled===true && selected.installation_id===r.installation_id,
           connected:active?.installation_id===r.installation_id && active.state==='connected',
           counts:this.counts.get(r.installation_id),
@@ -455,9 +457,14 @@ export class ManagedConnections {
         });
       }
     } finally {
-      this.recovering=false;
-      this.scheduleMonitor();
-      await Promise.all([scans,manifests]);
+      // The last registration can precede its first readable catalog. Do not
+      // let an intermediate empty page look like a revoked installation.
+      try { await Promise.all([scans,manifests]); }
+      finally {
+        this.recovering=false;
+        this.scheduleMonitor();
+        this.changed();
+      }
     }
   }
   scheduleMonitor() {
