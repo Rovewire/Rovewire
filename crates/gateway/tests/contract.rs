@@ -532,7 +532,12 @@ async fn r4_correlates_invalid_exchanges_and_rejects_mixed_revisions_before_disp
 
 #[tokio::test]
 async fn default_dialer_talks_to_an_r3_only_server_and_checks_selected_reply_revision() {
+    // Match the dialer's loopback-only transport. A wildcard endpoint can
+    // advertise only LAN addresses on Windows, leaving no usable route.
     let server = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
         .alpns(vec![ALPN.to_vec()])
         .relay_mode(RelayMode::Disabled)
         .bind()
@@ -558,8 +563,12 @@ async fn default_dialer_talks_to_an_r3_only_server_and_checks_selected_reply_rev
         tx.finish().unwrap();
         conn
     };
-    let (peer, conn) = tokio::join!(handle.dial(server.addr()), legacy);
+    let (peer, conn) = tokio::join!(
+        handle.dial(server.addr()),
+        tokio::time::timeout(DEADLINE, legacy)
+    );
     let peer = peer.unwrap();
+    let conn = conn.expect("R3 server did not complete the handshake");
     assert_eq!(peer.session_revision(), 3);
     for revision in [3, 4] {
         let request = serde_json::from_value(json!({"revision":peer.session_revision(),
@@ -576,7 +585,11 @@ async fn default_dialer_talks_to_an_r3_only_server_and_checks_selected_reply_rev
             send_frame(&mut tx, &reply).await;
             tx.finish().unwrap();
         };
-        let (reply, ()) = tokio::join!(peer.exchange(request), respond);
+        let (reply, sent) = tokio::join!(
+            peer.exchange(request),
+            tokio::time::timeout(DEADLINE, respond)
+        );
+        sent.expect("R3 server did not receive and answer the exchange");
         if revision == 3 {
             assert_eq!(reply.unwrap().unwrap()["revision"], 3);
         } else {
