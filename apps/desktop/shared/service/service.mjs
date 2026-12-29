@@ -19,7 +19,7 @@ import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} f
 import { openOwner } from './desktop-ipc.mjs';
 import { layout, runtimeNode } from './layout.mjs';
 import { toNamespacedPath } from 'node:path';
-import { requestValidator } from './request-validation.mjs';
+import { requestValidator, sessionRevision, sessionReply } from './request-validation.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { createWorkspaceAccess } from './workspace-access.mjs';
@@ -53,7 +53,7 @@ function gatewayError(error) {
   if (closing) return;
   state.ready = false;
   state.startupFailed = true;
-  state.gateway = {state:'error', protocol_revision:3, error:code(error)};
+  state.gateway = {state:'error', protocol_revision:state.gateway.protocol_revision, error:code(error)};
   log('gateway', state.gateway.error);
   lan?.publish();
   hub.broadcast('status');
@@ -65,8 +65,13 @@ const loading = new Set(['session.create','session.bind','session.resume','sessi
   'session.rename','model.select','reasoning.select','permission.select','mode.select',
   'message.submit','queue.update','command.invoke','context.compact',
   'sync.snapshot','sync.pull','state.read','history.page']);
-const hostExchange = request => transport.hostExchange(request,
-  loading.has(request.op) ? {timeoutMs:115000} : undefined);
+async function hostExchange(request, clientRevision) {
+  const link = transport, revision = state.gateway.protocol_revision;
+  const reply = await link.hostExchange(request,
+    loading.has(request.op) ? {timeoutMs:115000} : undefined);
+  if (link !== transport) throw Object.assign(Error('Gateway changed'), {code:'outcome_unknown',effect:'unknown'});
+  return sessionReply(request, reply, revision, clientRevision);
+}
 
 const scheduler = createGatewayScheduler(dispatch);
 const {call} = scheduler;
@@ -111,7 +116,7 @@ function startLan(options) {
       exchange:(input,verify)=>{
         if (!validRequest?.(input)) throw lanError('invalid_request');
         const {method,revision,...request} = input;
-        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request); },input.body);
+        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request, revision); },input.body);
       },
     });
     lan.pairing.start();
@@ -207,7 +212,7 @@ async function start(prepared) {
   const api = await bridge();
   if (closing) return;
   const { GatewayTransport } = api;
-  validRequest = requestValidator(api, development);
+  const validLegacy = requestValidator(api, development);
   async function connect(attached) {
     const link = new GatewayTransport({
       gatewayCommand: gateway,
@@ -229,7 +234,10 @@ async function start(prepared) {
     });
     transport=link;
     const hello = await link.connect();
-    if (!hello.capabilities.includes('host_session_v1_r3')) throw Object.assign(Error(),{code:'incompatible_gateway'});
+    state.gateway.protocol_revision = sessionRevision(hello, api);
+    validRequest = input => input?.revision === 4
+      ? state.gateway.protocol_revision === 4 && api.validR4Request(input)
+      : validLegacy(input);
     await hub.describe();
   }
   await connect(false);
@@ -270,7 +278,7 @@ async function start(prepared) {
     for (const h of pending) await check(h);
   }));
   if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
-  state.gateway = {state:'ready', protocol_revision:3};
+  state.gateway = {state:'ready', protocol_revision:state.gateway.protocol_revision};
   state.ready = true;
   lan?.publish();
   hub.broadcast('status');
@@ -573,7 +581,7 @@ const web = http.createServer(async (req, res) => {
         const exchange = () => scheduler.run(x.op, () => {
           // A binding or a workspace grant may have changed during admission.
           requireTarget();
-          return hostExchange(request);
+          return hostExchange(request, revision);
         }, x.body);
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();

@@ -70,16 +70,21 @@ export async function historyPage(call, target, range = {}) {
   return result;
 }
 
-export async function readHistoryWindow(entry, call) {
+export async function readHistoryWindow(entry, call, invalidate) {
   const page = entry.historyWindow;
   const view = page?.view_id ?? page?.records?.at(-1)?.view_id;
   if (view && cursor(page.cut) && entry.features.has('sync.pull')) {
     try {
       const delta = await call('sync.pull', entry.target, { view_id: view, after: page.cut, limit: LIMIT });
+      // Forget a revoked cut before a replacement read can stall or fail.
+      // A large or incomplete delta alone does not invalidate the view.
+      if (delta.reset_required || (delta.view_id && delta.view_id !== view)) invalidate?.();
+      else if (delta.resync_required) invalidate?.('resync');
       const updated = append(page, delta, view, entry.target.session_id);
       if (updated) return updated;
     } catch (error) {
-      if (!['cursor_expired', 'history_reverted', 'stale_cursor', 'unsupported_capability', 'payload_too_large'].includes(error.code)) throw error;
+      if (['cursor_expired','history_reverted','stale_cursor'].includes(error.code)) invalidate?.();
+      else if (!['unsupported_capability','payload_too_large'].includes(error.code)) throw error;
     }
   }
   return historyPage(call, entry.target);

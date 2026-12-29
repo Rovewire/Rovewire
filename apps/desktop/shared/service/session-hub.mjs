@@ -309,6 +309,7 @@ export class SessionHub {
     // Process ownership, private launch data and raw verification responses
     // never enter the status, event stream or device inventory.
     const {instance, ready, gateway, connections, model, lan} = this.state;
+    const revision = gateway?.protocol_revision === 4 ? 4 : 3;
     const hosts = {};
     const targets = this.getTargets?.() ?? {};
     for (const [host, hostRef] of Object.entries(this.refs)) {
@@ -327,7 +328,7 @@ export class SessionHub {
       connections, lan:lan?.error ? {error:lan.error} : undefined,
       agents:hosts, hosts, environment:'本机 · ' + process.platform,
       failures:(this.failures ?? []).map(({host_ref,code})=>({host_ref,code})),
-      method:'host_exchange', revision:3, capability:'host_session_v1_r3',
+      method:'host_exchange', revision, capability:'host_session_v1_r' + revision,
     };
   }
 
@@ -625,8 +626,48 @@ export class SessionHub {
     }
   }
 
+  #invalidateView(e) {
+    this.#projections.delete(e.historyWindow);
+    e.historyWindow = {records:[],cut:'0'};
+    e.live = e.liveRead = null;
+    this.#resetDirectories(e);
+    e.generation = (e.generation ?? 0) + 1;
+    for (const client of this.clients.values()) if (client.key === e.key) {
+      client.frame = false;
+      client.window = null;
+    }
+  }
+
+  #denyRead(e, error) {
+    if (error.code !== 'grant_denied' && error.code !== 'stale_binding') return;
+    if (this.sessions.get(e.key) !== e) return;
+    this.#invalidateView(e);
+    // Also retire controls, plan, model and queued text. A new grant may
+    // reuse the same binding ID, but must never reuse this entry.
+    this.sessions.delete(e.key);
+    e.controller?.abort();
+    e.state = null;
+    e.running = false;
+    this.hint(e);
+  }
+
   async read(e) {
-    const state = await this.call('state.read', e.target);
+    const mode = e.mode;
+    let epoch = e.directoryEpoch;
+    const current = () => e.directoryEpoch === epoch && mode === e.mode;
+    const read = async (...args) => {
+      if (!current()) fail('stale_revision');
+      try {
+        const data = await this.call(...args);
+        if (!current()) fail('stale_revision');
+        return data;
+      } catch (error) {
+        if (!current()) fail('stale_revision');
+        this.#denyRead(e,error);
+        throw error;
+      }
+    };
+    const state = await read('state.read', e.target);
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
@@ -634,22 +675,38 @@ export class SessionHub {
       this.#refreshHosts.add(e.hostRef);
       // An empty sync delta cannot revoke the previous page. Drop it before
       // awaiting the new grant's read, including when that read fails.
-      e.historyWindow = {records:[], cut:'0'};
-      e.live = e.liveRead = null;
-      this.#resetDirectories(e);
+      this.#invalidateView(e);
+      epoch = e.directoryEpoch;
     }
     const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
-    const historyWindow = await readHistoryWindow({...e, features}, this.call);
-    if (historyWindow.resync_required) fail('stale_cursor');
+    // A resync can replace only the replay cursor. Defer user choices until
+    // the same view, grant and head are confirmed. Never restore old data.
+    let deferred;
+    const historyWindow = await readHistoryWindow({...e, features}, read, reason => {
+      if (!current()) fail('stale_revision');
+      const view = e.historyWindow?.view_id, intent = e.intent;
+      this.#invalidateView(e);
+      epoch = e.directoryEpoch;
+      if (reason === 'resync' && view && intent)
+        deferred = {view, intent, epoch:e.directoryEpoch, mode:e.mode};
+    });
+    if (!current()) fail('stale_revision');
+    if (historyWindow.resync_required) {
+      this.#invalidateView(e);
+      fail('stale_cursor');
+    }
     const canStream = running && features.has('live.baseline');
     const changedAttempt = state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
       state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
     // Read-only observers may have no attempt IDs. In that case never carry
     // uncommitted output across a state change without a new baseline.
     const viewChanged = e.historyWindow != null && historyWindow.view_id !== e.historyWindow.view_id;
-    if (viewChanged) this.#resetDirectories(e);
+    if (viewChanged && e.historyWindow.view_id != null) this.#resetDirectories(e);
     if (!canStream || viewChanged || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
       e.live = e.liveRead = null;
+    if (deferred && !e.intent && deferred.mode === e.mode && deferred.epoch === e.directoryEpoch &&
+        deferred.view === historyWindow.view_id && deferred.intent.head === state.head &&
+        deferred.intent.epoch === state.profile_epoch) e.intent = deferred.intent;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
@@ -693,9 +750,22 @@ export class SessionHub {
     const e = this.requireSession(key);
     const view_id = e.historyWindow?.view_id ?? fail('session_busy');
     const epoch = e.state?.profile_epoch;
-    const page = await historyPage(this.call, e.target, {before, through, view_id});
-    if (this.sessions.get(key) !== e || page.view_id !== view_id || view_id !== e.historyWindow?.view_id ||
-        epoch !== e.state?.profile_epoch) fail('stale_cursor');
+    const {mode, directoryEpoch} = e;
+    const current = () => this.sessions.get(key) === e && view_id === e.historyWindow?.view_id &&
+      epoch === e.state?.profile_epoch && directoryEpoch === e.directoryEpoch && mode === e.mode;
+    let page;
+    try { page = await historyPage(this.call, e.target, {before, through, view_id}); }
+    catch (error) {
+      if (!current()) fail('stale_cursor');
+      this.#denyRead(e,error);
+      throw error;
+    }
+    if (!current()) fail('stale_cursor');
+    if (page.resync_required || page.view_id !== view_id) {
+      this.#invalidateView(e);
+      this.hint(e);
+      fail('stale_cursor');
+    }
     return {rows:renderHistoryRecords(page.records, e.mode === 'continue'), cut:page.cut, hasMore:page.has_more, next:page.next};
   }
 
@@ -903,6 +973,9 @@ export class SessionHub {
       e.generation++;
       if (e.features.has('live.pull')) e.wake?.abort();
       this.hint(e);
+    } catch (error) {
+      if (e.liveRead === request) this.#denyRead(e,error);
+      throw error;
     } finally {
       if (e.liveRead === request) e.liveRead = null;
     }
@@ -1266,8 +1339,11 @@ export class SessionHub {
           backoff = 150;
           continue;
         }
-      } catch {
-        if (!signal.aborted && base === e.live) e.live = null;
+      } catch (error) {
+        if (!signal.aborted && base === e.live) {
+          this.#denyRead(e,error);
+          e.live = null;
+        }
       }
       if (lastActivity !== e.lastActivity) {
         lastActivity = e.lastActivity;

@@ -219,19 +219,20 @@ test('view reset invalidates live baseline, in-flight reads and pending controls
 
 test('grant rotation discards the previous page even when view, cut and session match', async () => {
   const e = activeEntry(), pending = Promise.withResolvers(), held = Promise.withResolvers();
+  const replacing = Promise.withResolvers();
   const calls = [];
   const hub = new SessionHub({call:async (op,target,body) => {
     calls.push(op);
     if (op === 'state.read') return {...e.state, state:'idle', profile_epoch:'2', controls:{},
       capabilities:{...e.state.capabilities, profile_epoch:'2'}};
     if (op === 'history.page' && body.before) return held.promise;
-    if (op === 'history.page') return pending.promise;
+    if (op === 'history.page') { replacing.resolve(); return pending.promise; }
     assert.fail(op);
   }});
   hub.sessions.set(e.key,e);
   const older = hub.historyOlder(e.key, {before:'2',through:'3'});
   const reading = hub.read(e);
-  await Promise.resolve();
+  await replacing.promise;
   assert.ok(!JSON.stringify(hub.snapshot(e)).includes('demo'));
   pending.resolve({records:[],view_id:'old',cut:'3'});
   await reading;
@@ -239,6 +240,75 @@ test('grant rotation discards the previous page even when view, cut and session 
   await assert.rejects(older, {code:'stale_cursor'});
   assert.deepEqual(calls,['history.page','state.read','history.page']);
   assert.ok(!JSON.stringify(hub.snapshot(e)).includes('demo'));
+});
+
+test('reset fences old live state and late pages before replacement, even if its view id is reused', async () => {
+  for (const signal of ['reset_required','resync_required','history_reverted','stale_cursor','changed_view']) {
+    const e = activeEntry();
+    e.generation = 4;
+    e.liveRead = {};
+    const early = Promise.withResolvers(), next = Promise.withResolvers(), pending = Promise.withResolvers();
+    const hub = new SessionHub({call:async (op, _, body) => {
+      if (op === 'state.read') return e.state;
+      if (op === 'sync.pull') {
+        if (signal === 'changed_view') return {view_id:'incoming',events:[],has_more:false,latest_cursor:'3'};
+        if (signal.endsWith('_required')) return {[signal]:true};
+        throw Object.assign(Error(signal),{code:signal});
+      }
+      if (op === 'history.page' && body.before) return early.promise;
+      if (op === 'history.page') {
+        pending.resolve();
+        return next.promise;
+      }
+      if (op === 'live.baseline') return {active:false};
+      assert.fail(op);
+    }});
+    hub.sessions.set(e.key,e);
+    const older = hub.historyOlder(e.key,{before:'2',through:'3'});
+    const refresh = hub.read(e);
+    await pending.promise;
+    const during = hub.snapshot(e);
+    next.resolve({records:[],cut:'3',view_id:'old'});
+    await refresh;
+    early.resolve({records:[call],cut:'3',view_id:'old'});
+    const delayed = await older.catch(error=>error.code);
+    assert.deepEqual(during.rows,[],signal);
+    assert.deepEqual(during.drafts,[],signal);
+    assert.deepEqual(during.pending,[],signal);
+    assert.deepEqual(during.liveTools,[],signal);
+    assert.equal(delayed,'stale_cursor',signal);
+    assert.ok(during.generation > 4);
+  }
+});
+
+test('revoked subscriptions discard previous values, while transient transport loss retains committed history', async () => {
+  for (const code of ['grant_denied','stale_binding','gateway_unavailable']) {
+    const e = activeEntry();
+    e.generation=3;
+    const hub = new SessionHub({call:async () => {throw Object.assign(Error(code),{code})}});
+    hub.sessions.set(e.key,e);
+    await assert.rejects(hub.syncSession(e), {code});
+    if (code === 'gateway_unavailable') {
+      assert.match(JSON.stringify(hub.snapshot(e).rows),/demo/);
+      continue;
+    }
+    assert.throws(() => hub.requireSession(e.key),{code:'stale_binding'});
+    assert.throws(() => hub.snapshot(e));
+    assert.doesNotMatch(JSON.stringify(e),/demo|old draft/);
+    assert.equal(e.claim,null);
+    assert.deepEqual(e.pending,[]);
+    assert.ok(e.generation > 3);
+  }
+});
+
+test('a delayed writer page must not be accepted under a new access mode', async () => {
+  const e = activeEntry(), fresh = Promise.withResolvers();
+  const hub = new SessionHub({call:async () => fresh.promise});
+  hub.sessions.set(e.key,e);
+  const old=hub.historyOlder(e.key,{before:'2',through:'3'});
+  e.mode='read';
+  fresh.resolve({records:[call],cut:'3',view_id:'old'});
+  await assert.rejects(old,{code:'stale_cursor'});
 });
 
 test('a view reset discards cached changes and rejects late summaries and diffs', async () => {
@@ -466,4 +536,67 @@ test('tool calls retain allowed input when results only supply status and error 
   assert.equal(rows[1].output,'FS_IO_ERROR');
   assert.equal(rows[2].restricted,true);
   assert.ok(!JSON.stringify(rows).includes('private'));
+});
+
+test('denial of a live pull retires the binding and any private queue instead of repeating the poll', async () => {
+  const e = activeEntry();
+  e.state.queue = {items:[{content:[{text:'previous private item'}]}]};
+  const controller = e.controller = new AbortController();
+  e.features.add('live.pull');
+  let attempts = 0, hints = 0;
+  const hub = new SessionHub({call:async op => {
+    if (++attempts > 1) controller.abort();
+    throw Object.assign(Error(op),{code:'grant_denied'});
+  }});
+  hub.hint = () => hints++;
+  hub.sessions.set(e.key,e);
+  await hub.watch(e, controller.signal);
+  assert.equal(attempts,1);
+  assert.equal(hints,1);
+  assert.throws(() => hub.requireSession(e.key),{code:'stale_binding'});
+  assert.throws(() => hub.snapshot(e));
+  assert.doesNotMatch(JSON.stringify(e),/previous private item|old draft|demo.txt/);
+});
+
+test('a withdrawn earlier page prevents an in-flight head from republishing the old view', async () => {
+  for (const signal of ['resync_required','grant_denied','stale_binding']) {
+    const e = activeEntry(), waiting = Promise.withResolvers(), ready = Promise.withResolvers();
+    const hub = new SessionHub({call:async (op,_,body) => {
+      if (op === 'state.read') return e.state;
+      if (op === 'sync.pull') { ready.resolve(); return waiting.promise; }
+      if (op === 'history.page' && body.before) {
+        if (signal === 'resync_required') return {resync_required:true, view_id:'next'};
+        throw Object.assign(Error(signal),{code:signal});
+      }
+      throw Error(op);
+    }});
+    hub.sessions.set(e.key,e);
+    const flight = hub.syncSession(e);
+    await ready.promise;
+    await assert.rejects(hub.historyOlder(e.key,{before:'2',through:'3'}),
+      {code:signal === 'resync_required' ? 'stale_cursor' : signal});
+    waiting.resolve({events:[],has_more:false,latest_cursor:'3',view_id:'old'});
+    await assert.rejects(flight,/stale/);
+    assert.deepEqual(e.historyWindow.records,[]);
+  }
+});
+
+test('a delayed live baseline cannot survive an authorization failure', async () => {
+  const e = activeEntry(), denied = Promise.withResolvers();
+  e.live = null;
+  const hub = new SessionHub({call:async op => {
+    if (op === 'state.read') return e.state;
+    if (op === 'sync.pull') return {events:[],has_more:false,latest_cursor:'3',view_id:'old'};
+    if (op === 'live.baseline') return denied.promise;
+    throw Error(op);
+  }});
+  const hint = Promise.withResolvers();
+  hub.hint = hint.resolve;
+  hub.sessions.set(e.key,e);
+  await hub.syncSession(e);
+  assert.ok(e.liveRead);
+  denied.reject(Object.assign(Error(),{code:'grant_denied'}));
+  await new Promise(setImmediate);
+  assert.equal(hub.sessions.has(e.key),false);
+  assert.equal(await hint.promise,e);
 });
