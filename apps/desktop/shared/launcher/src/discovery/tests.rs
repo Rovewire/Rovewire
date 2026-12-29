@@ -949,7 +949,8 @@ fn local_ansi_shortcut_without_id_list_uses_the_path_suffix() {
 #[test]
 fn automatic_shortcuts_cannot_authorize_network_installs() {
     let local_drive = |path: &Path| path.starts_with(r"C:\");
-    let automatic = Scope::Automatic(&local_drive);
+    let batch = paths::Batch::new(&local_drive);
+    let automatic = Scope::Automatic(&batch);
     for target in [
         r"\\files\tools\ZCode.exe",
         r"\\wsl.localhost\Ubuntu\opt\ZCode.exe",
@@ -1176,9 +1177,10 @@ fn picked_native_and_js_entries_revalidate_on_local_or_unc_temp() {
     let native = dirs[1].join("copilot.exe");
     cli(&native);
     let automatic = |drive: &dyn Fn(&Path) -> bool| {
+        let batch = paths::Batch::new(drive);
         let mut scanner = Scanner {
             platform: &f,
-            scope: Scope::Automatic(drive),
+            scope: Scope::Automatic(&batch),
             location: &location,
             found: BTreeMap::new(),
             manual: None,

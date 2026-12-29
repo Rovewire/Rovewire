@@ -4,9 +4,68 @@ use super::{DesktopPlatform, same};
 use std::path::{Path, PathBuf};
 use std::{fs, io::Read};
 
+// Per automatic scan only. A directory observation is a hint for rejecting
+// missing candidates, never permission to resolve a link or open a file.
+pub(super) struct Batch<'a> {
+    local_drive: &'a dyn Fn(&Path) -> bool,
+    #[cfg(any(windows, test))]
+    prefixes: std::cell::RefCell<std::collections::HashMap<std::ffi::OsString, bool>>,
+}
+
+impl<'a> Batch<'a> {
+    pub(super) fn new(local_drive: &'a dyn Fn(&Path) -> bool) -> Self {
+        Self {
+            local_drive,
+            #[cfg(any(windows, test))]
+            prefixes: Default::default(),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn may_exist(&self, parts: &[&Path]) -> bool {
+        let mut prefixes = self.prefixes.borrow_mut();
+        for part in parts.iter().rev() {
+            // Do not fold case or normalize separators. Case-sensitive
+            // directories can have distinct entries on the same volume.
+            let key = part.as_os_str();
+            if let Some(&present) = prefixes.get(key) {
+                if !present {
+                    return false;
+                }
+                continue;
+            }
+            let present = match fs::symlink_metadata(part) {
+                Ok(info) if info.is_dir() && !reparse(&info) => true,
+                Ok(_) => return true, // Leaf or link: run the full walk.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(_) => return false,
+            };
+            // Bound storage for deep or very long paths without limiting discovery.
+            if prefixes.len() < 2048 && key.len() <= 4096 {
+                prefixes.insert(key.to_owned(), present);
+            }
+            if !present {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(windows)]
+fn reparse(info: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    info.file_attributes() & 0x400 != 0
+}
+
+#[cfg(all(test, not(windows)))]
+fn reparse(info: &fs::Metadata) -> bool {
+    info.is_symlink()
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
-    Automatic(&'a dyn Fn(&Path) -> bool),
+    Automatic(&'a Batch<'a>),
     // A picked or remembered drive path may deliberately use a mapped drive.
     Local,
     Share(&'a str),
@@ -152,7 +211,7 @@ impl<'a> Scope<'a> {
     pub(super) fn allows(self, path: &Path) -> bool {
         match self {
             // This also guards reparse targets before check_links follows them.
-            Self::Automatic(local_drive) => local(path) && local_drive(path),
+            Self::Automatic(batch) => local(path) && (batch.local_drive)(path),
             Self::Local => local(path),
             Self::Share(root) => path
                 .to_str()
@@ -204,14 +263,17 @@ impl<'a> Scope<'a> {
     // link first could already open an unselected remote share.
     #[cfg(windows)]
     fn check_links(self, path: &Path, remaining: &mut usize) -> Option<()> {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
         let parts: Vec<_> = path
             .ancestors()
             .take_while(|p| p.file_name().is_some())
             .collect();
+        if let Self::Automatic(batch) = self
+            && !batch.may_exist(&parts)
+        {
+            return None;
+        }
         for part in parts.into_iter().rev() {
-            if fs::symlink_metadata(part).ok()?.file_attributes() & REPARSE_POINT == 0 {
+            if !reparse(&fs::symlink_metadata(part).ok()?) {
                 continue;
             }
             *remaining = remaining.checked_sub(1)?;
@@ -275,6 +337,57 @@ impl<'a> Scope<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe(batch: &Batch<'_>, root: &Path, path: &Path) -> bool {
+        let parts: Vec<_> = path.ancestors().take_while(|p| *p != root).collect();
+        batch.may_exist(&parts)
+    }
+
+    #[test]
+    fn missing_prefix_is_shared_only_inside_one_automatic_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let prefix = root
+            .join("工具".repeat(30))
+            .join("b".repeat(110))
+            .join("c".repeat(110));
+        fs::create_dir_all(&prefix).unwrap();
+        let modules = prefix.join("node_modules");
+        let first = modules.join("first/package.json");
+        let next = modules.join("second/package.json");
+        let batch = Batch::new(&|_| true);
+        assert!(!probe(&batch, root, &first));
+        let count = batch.prefixes.borrow().len();
+        assert!(!probe(&batch, root, &next));
+        assert_eq!(batch.prefixes.borrow().len(), count);
+        assert!(!batch.prefixes.borrow().contains_key(next.as_os_str()));
+        fs::create_dir_all(next.parent().unwrap()).unwrap();
+        fs::write(&next, "{}").unwrap();
+        let fresh = Batch::new(&|_| true);
+        assert!(probe(&fresh, root, &next));
+        assert!(!fresh.prefixes.borrow().contains_key(next.as_os_str()));
+        fs::remove_file(&next).unwrap();
+        assert!(!probe(&fresh, root, &next));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probes_preserve_case_and_stop_at_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let batch = Batch::new(&|_| true);
+        assert!(!probe(&batch, root, &root.join("tools/copilot.exe")));
+        let dir = root.join("Tools");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("copilot.exe"), "fixture").unwrap();
+        assert!(probe(&batch, root, &dir.join("copilot.exe")));
+
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        // A link must go through the normal scoped walk, even for a missing child.
+        assert!(probe(&batch, root, &link.join("missing.exe")));
+        assert!(!batch.prefixes.borrow().contains_key(link.as_os_str()));
+    }
 
     #[test]
     fn only_explicit_ordinary_unc_paths_grant_a_single_share() {
@@ -364,7 +477,8 @@ mod tests {
             assert!(local(path));
             path.starts_with(r"C:\")
         };
-        let automatic = Scope::Automatic(&local_drive);
+        let batch = Batch::new(&local_drive);
+        let automatic = Scope::Automatic(&batch);
         assert!(automatic.allows(link));
         assert!(!automatic.allows(mapped));
         assert!(!automatic.allows(Path::new("z:/apps/copilot.exe")));

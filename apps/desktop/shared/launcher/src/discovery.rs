@@ -388,6 +388,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
 pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value> {
     let mut dirs = Vec::new();
     let local_drive;
+    let batch;
     let scope = if let Some(file) = manual {
         let Some(scope) = Scope::selected(file).filter(|s| s.is_file(file)) else {
             return Vec::new();
@@ -395,7 +396,8 @@ pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value
         scope
     } else {
         local_drive = platform.discovery_drive_filter();
-        let scope = Scope::Automatic(&local_drive);
+        batch = paths::Batch::new(&local_drive);
+        let scope = Scope::Automatic(&batch);
         dirs.push(expand("${APPDATA}/npm"));
         dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         dirs.retain(|p| scope.allows(p));
