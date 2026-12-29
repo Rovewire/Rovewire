@@ -7,6 +7,9 @@ import { lanError } from './lan-trust.mjs';
 
 export class LanDesktop {
   #clients = new Map();
+  // A cut and a before cursor can survive a same-length rewrite. Pin the
+  // view actually sent to each reader, including across transient link loss.
+  #historyViews = new WeakMap();
   #instance = randomUUID();
   #revision;
   #linkEpoch = 0;
@@ -55,6 +58,7 @@ export class LanDesktop {
     const revision = JSON.stringify([peer?.association,peer?.workspaces]);
     if (revision !== this.#revision) {
       this.#revision = revision;
+      this.#historyViews = new WeakMap();
       this.#clear('grant_denied');
       this.#published = null;
       if (!this.index.peer) this.#clients.clear();
@@ -91,7 +95,10 @@ export class LanDesktop {
       if (this.index.ready) this.channel.reset('grant_denied');
       const previous = this.index.instance;
       this.index.inventory(frame.agents,frame.instance);
-      if (previous && this.index.instance !== previous) this.#clients.clear();
+      if (previous && this.index.instance !== previous) {
+        this.#clients.clear();
+        this.#historyViews = new WeakMap();
+      }
       this.index.prune();
       this.hub.broadcast('status');
       for (const client of this.#clients.values()) this.#watch(client,true).catch(()=>{});
@@ -205,15 +212,27 @@ export class LanDesktop {
       if (epoch !== this.#linkEpoch) throw lanError('grant_denied');
       body = {...body,files};
     }
+    const reader = this.hub.clients.get(clientId) ?? this;
+    const view = () => this.#historyViews.get(reader)?.get(binding);
+    if (op === 'history') body = {...body,viewId:view() ?? null};
     const requestId = body.requestId;
     try {
       const data = await this.channel.request(op,{key,body,stream});
+      if (op === 'history' && (!body.viewId || body.viewId !== view())) throw lanError('stale_cursor');
       if (op === 'exchange') return {...data,request_id:body.request_id};
       for (const field of ['snapshot','session']) {
         if (!data[field]) continue;
         const row = this.index.project(data[field]);
         if (!row.key || row.key !== row.bindingId ||
             (binding && op !== 'fork' && row.key !== binding)) throw lanError('grant_denied');
+        if (typeof row.viewId === 'string' && row.viewId.length <= 256) {
+          const views = this.#historyViews.get(reader) ?? new Map();
+          // Match the session hub's bounded set of open bindings.
+          views.delete(row.key);
+          if (views.size >= 16) views.delete(views.keys().next().value);
+          views.set(row.key,row.viewId);
+          this.#historyViews.set(reader,views);
+        }
         data[field] = row;
       }
       return data;

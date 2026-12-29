@@ -108,6 +108,25 @@ test('host constrains every request, denies unshared bindings, and rechecks the 
   assert.equal(f.receipts.size,0);
 });
 
+test('history checks the advertised view before reading and accepts legacy requests without a view',async()=>{
+  const f = fixture();
+  const pairing = {connected:true,peer:{role:'host',association:randomUUID(),workspaces:[]}};
+  const host = new LanHost({...f.options,pairing});
+  pairing.peer.workspaces = host.choices().filter(w=>w.name === 'work');
+  const entry = f.hub.sessions.get(key);
+  entry.historyWindow = {view_id:'current'};
+  let reads = 0;
+  f.hub.historyOlder = async()=>{ reads++; return {rows:[],hasMore:false}; };
+  const page = body=>host.handle('history',{key,body},new AbortController().signal);
+  const range = {before:'5',through:'10'};
+  for (const viewId of [null,'old',42]) {
+    await assert.rejects(page({...range,viewId}),{code:'stale_cursor'});
+  }
+  assert.equal(reads,0);
+  assert.deepEqual(await page({...range,viewId:'current'}),await page(range));
+  assert.equal(reads,2);
+});
+
 test('disconnect turns an unanswered write into an unknown outcome, never replayed on the new link',async()=>{
   const sent = [];
   const channel = new LanChannel({pairing:{connected:true,peer:{role:'controller'},send:x=>sent.push(x)}});

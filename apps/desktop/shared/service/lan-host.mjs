@@ -221,6 +221,10 @@ export class LanHost {
         const session = op === 'create' ? await this.hub.createSession(input) : await this.hub.bindSession(input);
         return {status:'ok',session};
       }
+      // Older controllers do not send a view. New controllers send null
+      // until they have read a snapshot under the current grant.
+      if (op === 'history' && body.viewId !== undefined &&
+          (!body.viewId || body.viewId !== entry.historyWindow?.view_id)) throw lanError('stale_cursor');
       if (reads.has(op)) return sessionRead(this.hub,key,op,body,client);
       if (op === 'workspace') return this.workspaceAccess.request({
         key,clientId:client,body,signal:AbortSignal.any([signal,AbortSignal.timeout(12_000)]),
