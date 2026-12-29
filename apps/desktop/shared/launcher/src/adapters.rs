@@ -53,6 +53,7 @@ fn select_asset<'a>(
         .ok_or("not_installed")
 }
 
+#[derive(PartialEq, Eq)]
 struct Asset<'a> {
     sha: &'a str,
     size: usize,
@@ -293,6 +294,163 @@ fn signed_selection(file: &Path) -> Result<Value> {
     Ok(json!({"selected":true,"index":{"payload":payload,"signature":signature}}))
 }
 
+const BUNDLE_PREFIX: &str = "resources/adapters/";
+const INDEX_ERROR: &str = "invalid_index";
+
+// The build manifest records which files shipped, including the exact
+// signed envelope. It cannot authorize an ID, a release or a ZIP digest.
+fn bundle_inventory(directory: &Path, catalog: &Value, build: &Value) -> Result<()> {
+    let version = catalog["catalog_version"].as_str().ok_or(BAD)?;
+    let lock: Value = serde_json::from_str(include_str!("../../adapter-assets.lock.json")).unwrap();
+    if catalog["schema_version"] != 1
+        || catalog["protocol_revision"] != 3
+        || build["version"] != version
+        || lock["tag"] != format!("v{version}")
+        || build["adapter_sha"] != lock["commit"]
+        || build["adapter_sha256"] != lock["sha256"]
+        || build["r3_contract_sha256"] != lock["r3_contract_sha256"]
+    {
+        return Err(BAD);
+    }
+    let pins = build["files"].as_object().ok_or(BAD)?;
+    let mut expected = BTreeMap::new();
+    for (id, adapter) in catalog["adapters"].as_object().ok_or(BAD)? {
+        let asset = asset_for(catalog, id, None)?;
+        let artifacts = adapter["artifacts"].as_array().ok_or(BAD)?;
+        let artifact = &artifacts[0];
+        let pin = pins.get(&format!("{BUNDLE_PREFIX}{id}.zip")).ok_or(BAD)?;
+        if artifacts.len() != 1
+            || artifact["os"] != "windows"
+            || artifact["arch"] != "x64"
+            || artifact["runtime_env"] != "native"
+            || artifact["format"] != "zip"
+            || artifact["entry"] != "launch.mjs"
+            || artifact["url"] != update_url(id, version)?
+            || pin["bytes"] != asset.size
+            || pin["sha256"] != asset.sha
+        {
+            return Err(BAD);
+        }
+        expected.insert(format!("{id}.zip"), asset.size as u64);
+    }
+    let index = &build["files"]["resources/adapters/index.json"];
+    let size = index["bytes"]
+        .as_u64()
+        .filter(|n| (1..=65_536).contains(n))
+        .ok_or(INDEX_ERROR)?;
+    expected.insert("index.json".into(), size);
+    if pins
+        .keys()
+        .filter(|name| name.starts_with(BUNDLE_PREFIX))
+        .count()
+        != expected.len()
+    {
+        return Err(BAD);
+    }
+    // Check names and sizes only. Hash and parse just the requested archive.
+    for entry in fs::read_dir(directory).map_err(|_| IO)? {
+        let entry = entry.map_err(|_| IO)?;
+        let name = entry.file_name().into_string().map_err(|_| BAD)?;
+        let size = expected.remove(&name).ok_or(BAD)?;
+        let meta = entry.metadata().map_err(|_| IO)?;
+        if !regular(&meta, false) || meta.len() != size {
+            return Err(if name == "index.json" {
+                INDEX_ERROR
+            } else {
+                BAD
+            });
+        }
+    }
+    if expected.contains_key("index.json") {
+        return Err(INDEX_ERROR);
+    }
+    if !expected.is_empty() {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+// Probe through the launcher's own layout, then bind installation to the
+// same bytes the authenticated service checked with its embedded Ed25519 key.
+pub(crate) fn acquire_bundled(
+    platform: &impl DesktopPlatform,
+    resources: &Path,
+    data: &Path,
+    params: &Value,
+    install: bool,
+) -> Result<Value> {
+    let agent = params["agent_id"].as_str().ok_or("unknown_agent")?;
+    if !known_agent(agent) {
+        return Err("unknown_agent");
+    }
+    if params["bundled"] != true
+        || params.as_object().ok_or(BAD)?.keys().any(|k| {
+            !matches!(k.as_str(), "agent_id" | "bundled")
+                && !(install && matches!(k.as_str(), "asset" | "index_sha256"))
+        })
+    {
+        return Err("invalid_request");
+    }
+    let root = CacheEntry::open(resources.to_owned(), true, None)?.ok_or(BAD)?;
+    let directory = CacheEntry::open(root.path.join("adapters"), true, None)?;
+    let build = CacheEntry::resource(root.path.join("build.json"), 1_048_576)?
+        .map(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|_| BAD))
+        .transpose()?;
+    let Some(directory) = directory else {
+        if install
+            || build.as_ref().is_some_and(|manifest| {
+                manifest["files"]
+                    .as_object()
+                    .is_none_or(|files| files.keys().any(|name| name.starts_with(BUNDLE_PREFIX)))
+            })
+        {
+            return Err(BAD);
+        }
+        return Ok(json!({"bundled":false}));
+    };
+    let build = build.ok_or(BAD)?;
+    let frozen = include_str!("../rules/catalog.json").replace("\r\n", "\n");
+    let catalog: Value = serde_json::from_str(&frozen).unwrap();
+    let catalog_pin = &build["files"]["resources/catalog.json"];
+    if catalog_pin["bytes"] != frozen.len()
+        || catalog_pin["sha256"] != platform.sha256(frozen.as_bytes()).map_err(|_| IO)?
+        || CacheEntry::resource(root.path.join("catalog.json"), frozen.len())?.as_deref()
+            != Some(frozen.as_bytes())
+    {
+        return Err(BAD);
+    }
+    let (id, _) = catalog["adapters"]
+        .as_object()
+        .ok_or(BAD)?
+        .get_key_value(agent)
+        .ok_or(BAD)?;
+    bundle_inventory(&directory.path, &catalog, &build)?;
+    let index = CacheEntry::resource(directory.path.join("index.json"), 65_536)
+        .map_err(|_| INDEX_ERROR)?
+        .ok_or(INDEX_ERROR)?;
+    let digest = platform.sha256(&index).map_err(|_| IO)?;
+    let pin = &build["files"]["resources/adapters/index.json"];
+    if pin["sha256"] != digest || pin["bytes"] != index.len() {
+        return Err(INDEX_ERROR);
+    }
+    if !install {
+        let raw = std::str::from_utf8(&index).map_err(|_| INDEX_ERROR)?;
+        return Ok(json!({"bundled":true,"index":raw}));
+    }
+    if params["index_sha256"] != digest {
+        return Err(INDEX_ERROR);
+    }
+    let asset = asset_for(&catalog, id, None)?;
+    let selected = &params["asset"];
+    check_asset_fields(selected)?;
+    if asset_for(&catalog, id, Some(selected))? != asset {
+        return Err(BAD);
+    }
+    let bytes =
+        CacheEntry::resource(directory.path.join(format!("{id}.zip")), asset.size)?.ok_or(BAD)?;
+    publish(platform, &cache_root(data)?, id, &asset, &bytes, true)
+}
+
 fn matches_tree(root: &Path, dir: &Path, expected: &mut BTreeMap<&str, &[u8]>) -> Option<()> {
     for e in fs::read_dir(dir).ok()? {
         let e = e.ok()?;
@@ -370,15 +528,9 @@ pub fn acquire_selected(
     let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
     let asset = asset_for(&catalog, agent, selected)?;
     let Asset { sha, size, version } = asset;
-    let base = data.join("adapters");
-    fs::create_dir_all(&base).map_err(|_| IO)?;
-    if base.canonicalize().map_err(|_| IO)?.parent() != Some(&data.canonicalize().map_err(|_| IO)?)
-    {
-        return Err(IO);
-    }
-    let dest = base.join(sha);
-    let archive = dest.join("package.zip");
+    let base = cache_root(data)?;
     let bytes = if !install {
+        let archive = base.join(sha).join("package.zip");
         if !archive.is_file() {
             return Err("not_installed");
         }
@@ -413,8 +565,33 @@ pub fn acquire_selected(
             })?;
         bytes
     };
-    let mut files = verified_files(platform, agent, &asset, &bytes)?;
-    files.insert("package.zip", &bytes);
+    publish(platform, &base, agent, &asset, &bytes, install)
+}
+
+fn cache_root(data: &Path) -> Result<PathBuf> {
+    let base = data.join("adapters");
+    fs::create_dir_all(&base).map_err(|_| IO)?;
+    if !plain(&fs::symlink_metadata(&base).map_err(|_| IO)?, true)
+        || base.canonicalize().map_err(|_| IO)?.parent()
+            != Some(&data.canonicalize().map_err(|_| IO)?)
+    {
+        return Err(IO);
+    }
+    Ok(base)
+}
+
+fn publish(
+    platform: &impl DesktopPlatform,
+    base: &Path,
+    agent: &str,
+    asset: &Asset<'_>,
+    bytes: &[u8],
+    install: bool,
+) -> Result<Value> {
+    let Asset { sha, version, .. } = *asset;
+    let dest = base.join(sha);
+    let mut files = verified_files(platform, agent, asset, bytes)?;
+    files.insert("package.zip", bytes);
     let _access = CACHE_ACCESS.read().map_err(|_| IO)?;
     let response = json!({"adapter":dest.join("launch.mjs"),"adapter_version":version});
     if dest.is_dir()
@@ -428,7 +605,7 @@ pub fn acquire_selected(
     if !install {
         return Err(BAD);
     }
-    let stage = tempfile::tempdir_in(&base).map_err(|_| IO)?;
+    let stage = tempfile::tempdir_in(base).map_err(|_| IO)?;
     for (name, content) in files {
         let file = stage.path().join(name);
         fs::create_dir_all(file.parent().unwrap()).map_err(|_| IO)?;
@@ -461,6 +638,10 @@ struct CacheEntry {
 }
 
 fn plain(meta: &fs::Metadata, directory: bool) -> bool {
+    regular(meta, directory) && (directory || meta.permissions().readonly())
+}
+
+fn regular(meta: &fs::Metadata, directory: bool) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -472,7 +653,7 @@ fn plain(meta: &fs::Metadata, directory: bool) -> bool {
     if directory {
         meta.is_dir()
     } else {
-        meta.is_file() && meta.permissions().readonly()
+        meta.is_file()
     }
 }
 
@@ -482,12 +663,45 @@ impl CacheEntry {
         directory: bool,
         operation: Option<CacheFileOp>,
     ) -> Result<Option<Self>> {
+        Self::open_checked(path, directory, operation, plain)
+    }
+
+    // Installer files may be writable. Keep the stricter read-only and
+    // native handle checks for removal of published cache entries.
+    fn resource(path: PathBuf, limit: usize) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = Self::open_checked(path, false, None, regular)? else {
+            return Ok(None);
+        };
+        let size = entry.initial.len();
+        if size == 0 || size > limit as u64 {
+            return Err(BAD);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if entry.initial.nlink() != 1 {
+                return Err(BAD);
+            }
+        }
+        let bytes = read_limit(&entry.file, size as usize)?;
+        if bytes.len() as u64 != size {
+            return Err(BAD);
+        }
+        Ok(Some(bytes))
+    }
+
+    fn open_checked(
+        path: PathBuf,
+        directory: bool,
+        operation: Option<CacheFileOp>,
+        valid: fn(&fs::Metadata, bool) -> bool,
+    ) -> Result<Option<Self>> {
         let before = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(IO),
         };
-        if !plain(&before, directory) {
+        if !valid(&before, directory) {
             return Err(BAD);
         }
         let mut options = fs::File::options();
@@ -508,13 +722,15 @@ impl CacheEntry {
                 options
                     .access_mode(GENERIC_READ | DELETE)
                     .share_mode(SHARE_READ);
-            } else {
+            } else if directory {
                 options.share_mode(SHARE_READ | SHARE_WRITE);
+            } else {
+                options.share_mode(SHARE_READ);
             }
         }
         let file = options.open(&path).map_err(|_| IO)?;
         let meta = file.metadata().map_err(|_| IO)?;
-        if !plain(&meta, directory) {
+        if !valid(&meta, directory) {
             return Err(BAD);
         }
         #[cfg(unix)]
@@ -568,20 +784,25 @@ fn removal_asset<'a>(catalog: &'a Value, params: &'a Value) -> Result<(&'a str, 
     let agent = params["agent_id"].as_str().ok_or("unknown_agent")?;
     let selected = request.get("asset");
     if let Some(value) = selected {
-        let fields = value.as_object().ok_or(BAD)?;
-        if fields
-            .keys()
-            .any(|k| !matches!(k.as_str(), "version" | "sha256" | "size_bytes" | "notes"))
-            || fields.get("notes").is_some_and(|notes| !notes.is_string())
-        {
-            return Err(BAD);
-        }
+        check_asset_fields(value)?;
     }
     let asset = asset_for(catalog, agent, selected)?;
     if asset.sha.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(BAD);
     }
     Ok((agent, asset))
+}
+
+fn check_asset_fields(value: &Value) -> Result<()> {
+    let fields = value.as_object().ok_or(BAD)?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "version" | "sha256" | "size_bytes" | "notes"))
+        || fields.get("notes").is_some_and(|notes| !notes.is_string())
+    {
+        return Err(BAD);
+    }
+    Ok(())
 }
 
 fn valid_cache_name(name: &str) -> bool {

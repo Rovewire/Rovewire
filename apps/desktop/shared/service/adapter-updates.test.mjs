@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {AdapterUpdates, decodeIndex, rank, validVersion} from './adapter-updates.mjs';
 import {readFileSync} from 'node:fs';
 const catalog=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8'));
@@ -161,6 +161,53 @@ test('latest signed release is cleared on offline or invalid version responses',
     await updates.install('all');
   }
   assert.deepEqual(calls,[]);
+});
+
+function pairedAssets() {
+  return Object.fromEntries(Object.entries(catalog.adapters).map(([id,{artifacts:[pin]}])=>[
+    id,{version:builtin,notes:'Paired release',size_bytes:pin.size_bytes,sha256:pin.sha256},
+  ]));
+}
+
+test('the packaged receipt covers every frozen pin and binds the exact envelope bytes',()=>{
+  const {m,calls}=setup();
+  const updates=new AdapterUpdates(m,new Set(all),keys,()=>assert.fail('unexpected network access'));
+  const assets=pairedAssets();
+  const index=signedIndex(assets)+'\n';
+  const probe={bundled:true,index};
+  assert.equal(updates.bundledInstall('pi',{bundled:false}),undefined);
+  for (const [id,asset] of Object.entries(assets)) {
+    const selection=updates.bundledInstall(id,probe,asset);
+    assert.deepEqual(selection,{asset,receipt:JSON.parse(index),
+      index_sha256:createHash('sha256').update(index).digest('hex')});
+    assert.deepEqual(updates.decodeReceipt(id,selection.receipt).asset,asset);
+  }
+  assert.deepEqual(calls,[]);
+  assert.equal(updates.installed.size,0);
+  assert.equal(updates.catalog,undefined);
+});
+
+test('a bad packaged probe or an unpaired signed entry cannot select a local release',()=>{
+  const {m}=setup();
+  const updates=new AdapterUpdates(m,new Set(all),keys);
+  const assets=pairedAssets(), index=signedIndex(assets);
+  const bad=probe=>assert.throws(()=>updates.bundledInstall('pi',probe),{code:'invalid_index'});
+  for (const probe of [undefined,{}, {bundled:false,index}, {bundled:true}, {bundled:true,index:{}},
+    {bundled:true,index:'{'}, {bundled:true,index:index+' '.repeat(65536)},
+    {bundled:true,index:index.replace('Paired','Edited')},
+    {bundled:true,index:JSON.stringify({...JSON.parse(index),url:'other'})}]) bad(probe);
+  const {dsh,...partial}=assets;
+  for (const entries of [partial,{...assets,other:dsh},
+    ...[{version:'0.0.0.0.0.1'},{version:asset.version},{size_bytes:dsh.size_bytes+1},
+      {sha256:'0'.repeat(64)},{url:'other'},{notes:''}].map(change=>({...assets,dsh:{...dsh,...change}}))]) {
+    bad({bundled:true,index:signedIndex(entries)});
+  }
+  const probe={bundled:true,index};
+  for (const selected of [asset,{...assets.pi,size_bytes:1},{...assets.pi,sha256:'a'.repeat(64)}])
+    assert.throws(()=>updates.bundledInstall('pi',probe,selected),{code:'invalid_index'});
+  assert.throws(()=>updates.bundledInstall('../pi',probe),{code:'invalid_index'});
+  updates.keys=[];
+  bad(probe);
 });
 
 test('first installs share an in-flight signed offer without requiring an installed adapter',async()=>{

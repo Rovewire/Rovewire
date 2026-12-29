@@ -698,10 +698,22 @@ export class ManagedConnections {
     if (selected && !version) throw problem('invalid_package');
     const repair=!recovering && !exited && updates.needsReceipt(agent);
     const params={agent_id:agent};
-    let first,asset;
-    if (!selected && !offline && !recovering && updates.keys.length) {
-      try { first=await updates.firstInstall(agent); }
-      catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
+    const bundled=async()=>{
+      const probe=await updates.runLimited(()=>this.desktop.invoke('adapter.verify',
+        {agent_id:agent,bundled:true},{signal}),signal);
+      if (signal.aborted) throw problem('cancelled');
+      return updates.bundledInstall(agent,probe,params.asset);
+    };
+    let first,asset,bundle;
+    if (!selected && !offline && !recovering) {
+      // A background update check may still be waiting for the network.
+      // Only a launcher reporting no packaged release can use that offer.
+      bundle=await bundled();
+      if (bundle) first=bundle;
+      else if (updates.keys.length) {
+        try { first=await updates.firstInstall(agent); }
+        catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
+      }
     } else if (repair) {
       if (!offline) first=await updates.repairReceipt(agent);
     } else {
@@ -710,14 +722,16 @@ export class ManagedConnections {
     }
     if (signal.aborted) throw problem('cancelled');
     if (first) params.asset=first.asset;
-    if (!offline) {
+    if (!offline && !bundle) {
       try {
         asset=await updates.runLimited(()=>this.desktop.invoke('adapter.verify',params,{signal}),signal);
       } catch (e) {
-        // Online repair requires a signed release pin. A bundled rollback
-        // without one can still be restored from its exact offline archive.
-        if (recovering || params.asset?.version.split('.').length!==6 ||
-            !['not_installed','invalid_package'].includes(e.code)) throw e;
+        if (recovering || !['not_installed','invalid_package'].includes(e.code)) throw e;
+        // A damaged cache can be repaired locally only at the same pin.
+        // Never substitute the frozen ZIP for a newer or historical release.
+        if (updates.isBuiltin(agent,version)) bundle=await bundled();
+        if (bundle) params.asset=bundle.asset;
+        else if (params.asset?.version.split('.').length!==6) throw e;
       }
     }
     if (!asset) {
@@ -730,8 +744,9 @@ export class ManagedConnections {
         else if (picked?.index && !params.asset) first=updates.offlineInstall(agent,picked.index,version);
         if (first) params.asset=first.asset;
       }
-      phase(offline?'offline':'download');
-      asset=await updates.runLimited(()=>this.desktop.invoke('adapter.install',{...params,offline},{
+      phase(offline||bundle?'offline':'download');
+      const install=bundle ? {...params,bundled:true,index_sha256:bundle.index_sha256} : {...params,offline};
+      asset=await updates.runLimited(()=>this.desktop.invoke('adapter.install',install,{
         signal,progress:({received,total})=>{
           const percent=Math.floor(received*100/total);
           if (job.percent===percent) return;

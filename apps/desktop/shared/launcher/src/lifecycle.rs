@@ -114,6 +114,7 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
                     let path = if import { offline.remove(&agent) } else { None };
                     let send = send.clone();
                     let data = layout.data().to_owned();
+                    let resources = layout.resources();
                     std::thread::spawn(move || {
                         let mut selection = None;
                         let result =
@@ -139,6 +140,18 @@ pub fn run_with_removal<P: DesktopPlatform + 'static>(
                                         }
                                         "adapter.install" if import && path.is_none() => {
                                             Err("picker_required")
+                                        }
+                                        "adapter.install" | "adapter.verify"
+                                            if params.get("bundled").is_some()
+                                                || params.get("index_sha256").is_some() =>
+                                        {
+                                            crate::adapters::acquire_bundled(
+                                                &platform,
+                                                &resources,
+                                                &data,
+                                                &params,
+                                                method == "adapter.install",
+                                            )
                                         }
                                         "adapter.install" | "adapter.verify" => {
                                             crate::adapters::acquire_selected(

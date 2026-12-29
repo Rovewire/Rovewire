@@ -1,5 +1,5 @@
-import { createPublicKey, verify } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { lstatSync, readFileSync } from 'node:fs';
 
 const trusted = []; // Replaced only during portable assembly.
 const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json';
@@ -9,12 +9,16 @@ function builtinCatalog() {
   if (builtinCache) return builtinCache;
   // Portable assembly copies the launcher's frozen catalog into resources.
   // A signed index can contain more agents at that very same version.
-  for (const relative of ['../resources/catalog.json', '../launcher/rules/catalog.json']) {
+  for (const directory of ['../resources', '../launcher/rules']) {
     try {
-      const {catalog_version:version,adapters}=JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
+      if (!lstatSync(new URL(directory,import.meta.url)).isDirectory()) continue;
+      const file=new URL(directory+'/catalog.json',import.meta.url);
+      const stat=lstatSync(file);
+      if (!stat.isFile() || stat.size>65536) continue;
+      const {catalog_version:version,adapters}=JSON.parse(readFileSync(file,'utf8'));
       if (typeof version !== 'string' || !validVersion.test(version)) continue;
       const ids=Object.keys(adapters??{}).filter(id=>adapters[id]?.artifacts?.[0]);
-      return (builtinCache={version,ids});
+      return (builtinCache={version,ids,adapters});
     } catch { /* Try the next known catalog location. */ }
   }
   return (builtinCache={version:'0.0.1',ids:[]});
@@ -30,13 +34,18 @@ export const rank = version => {
 const invalid = () => { throw Error('invalid_index'); };
 const failure = code => Object.assign(Error(code),{code});
 
-export function decodeIndex(envelope, keys, known) {
+function verifiedIndex(envelope, keys) {
   if (!envelope || typeof envelope!=='object') invalid();
   const {payload,signature}=envelope;
   if (typeof payload!=='string' || typeof signature!=='string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
       !keys.some(pem=>verify(null,Buffer.from(payload),createPublicKey(pem),Buffer.from(signature,'base64')))) invalid();
-  const {format,adapters}=JSON.parse(payload);
+  const index=JSON.parse(payload);
+  const {format,adapters}=index;
   if (format!=='rovewire-windows-x64-r3-v1'||!adapters||typeof adapters!=='object'||Array.isArray(adapters)) invalid();
+  return index;
+}
+
+function assetsFor(adapters,known) {
   const result=new Map();
   for (const id of known) {
     if (!Object.hasOwn(adapters,id)) continue;
@@ -48,6 +57,10 @@ export function decodeIndex(envelope, keys, known) {
     result.set(id,{version,notes,size_bytes,sha256});
   }
   return result;
+}
+
+export function decodeIndex(envelope, keys, known) {
+  return assetsFor(verifiedIndex(envelope,keys).adapters,known);
 }
 
 async function downloadIndex(version) {
@@ -122,13 +135,13 @@ export class AdapterUpdates {
     // pair is written, even a null previous entry supersedes the old file.
     return Object.hasOwn(record,'current') ? record : {current:record,previous:read('running')};
   }
-  #isBuiltin(id,version) {
+  isBuiltin(id,version) {
     return this.#bundled.has(id) && version===this.builtinVersion;
   }
   decodeReceipt(id,receipt) {
     try {
       if (!receipt || receipt.removed===true) return;
-      if (Object.keys(receipt).length===1 && this.#isBuiltin(id,receipt.builtin))
+      if (Object.keys(receipt).length===1 && this.isBuiltin(id,receipt.builtin))
         return {receipt,version:receipt.builtin};
       const asset=decodeIndex(receipt,this.keys,this.known).get(id);
       if (asset) return {receipt:{payload:receipt.payload,signature:receipt.signature},version:asset.version,asset};
@@ -138,7 +151,7 @@ export class AdapterUpdates {
     if (!version) invalid();
     if (this.installed.get(id)?.version===version) return this.installed.get(id);
     if (this.prior.get(id)?.version===version) return this.prior.get(id)?.asset;
-    if (!this.#isBuiltin(id,version)) invalid();
+    if (!this.isBuiltin(id,version)) invalid();
   }
   get builtinVersion() { return builtinCatalog().version; }
   current(id) {
@@ -149,7 +162,7 @@ export class AdapterUpdates {
     return typeof version==='string' && validVersion.test(version) ? version : undefined;
   }
   needsReceipt(id) {
-    return !!this.manager.connections[id] && !this.installed.has(id) && !this.#isBuiltin(id,this.current(id));
+    return !!this.manager.connections[id] && !this.installed.has(id) && !this.isBuiltin(id,this.current(id));
   }
   selectedAsset(id) {
     if (!this.manager.connections[id]) return;
@@ -166,7 +179,7 @@ export class AdapterUpdates {
     const add=asset=>targets.set(asset?.sha256??'builtin',asset);
     if (this.installed.has(id)) add(this.installed.get(id));
     if (this.prior.has(id)) add(this.prior.get(id).asset);
-    if (this.#isBuiltin(id,version)) add(undefined);
+    if (this.isBuiltin(id,version)) add(undefined);
     const verified=[...targets.values()].some(a=>(a?.version??this.builtinVersion)===version);
     try { this.forget(id); }
     catch { return {cache:'retained',removed:0}; }
@@ -190,14 +203,14 @@ export class AdapterUpdates {
     this.manager.save('update-'+id,{current:null,previous:null});
   }
   select(id,{asset,receipt}) {
-    if (!asset && !this.#isBuiltin(id,receipt?.builtin)) throw failure('invalid_package');
+    if (!asset && !this.isBuiltin(id,receipt?.builtin)) throw failure('invalid_package');
     const active=this.manager.connections[id]?.adapter_version;
     let previous=this.prior.get(id);
     // Keep the last committed release across any number of staged updates.
     // Switching back after a failed launch must still verify its original ZIP.
     if (active && active===this.current(id)) {
       const selection=this.decodeReceipt(id,this.readReceipts(id).current) ??
-        (this.#isBuiltin(id,active) ? {version:active,receipt:{builtin:active}} : undefined);
+        (this.isBuiltin(id,active) ? {version:active,receipt:{builtin:active}} : undefined);
       if (this.installed.has(id) && (selection?.version!==active ||
           selection.asset?.sha256!==this.installed.get(id)?.sha256)) throw failure('invalid_package');
       if (selection?.version===active) previous=selection;
@@ -249,6 +262,36 @@ export class AdapterUpdates {
     try { receipt=JSON.parse(raw); }
     catch { throw failure('invalid_index'); }
     return this.offlineInstall(id,receipt,version);
+  }
+  // A packaged index describes the entire paired release. A later online
+  // update may instead be a partial offer or add a supported agent.
+  bundledInstall(id,probe,selected) {
+    if (probe?.bundled===false && Object.keys(probe).length===1) return;
+    try {
+      const raw=probe?.index;
+      if (probe?.bundled!==true || Object.keys(probe).length!==2 ||
+          typeof raw!=='string' || Buffer.byteLength(raw)>65536 ||
+          !this.known.has(id) || !this.#bundled.has(id)) invalid();
+      const receipt=JSON.parse(raw);
+      const index=verifiedIndex(receipt,this.keys);
+      const {version,ids,adapters}=builtinCatalog();
+      if (Object.keys(receipt).length!==2 || Object.keys(index).length!==2 ||
+          version.split('.').length!==6 || Object.keys(index.adapters).length!==ids.length) invalid();
+      const signed=assetsFor(index.adapters,ids);
+      if (signed.size!==ids.length || !signed.has(id)) invalid();
+      for (const [name,asset] of signed) {
+        const artifacts=adapters[name].artifacts;
+        const pin=artifacts[0];
+        if (!Array.isArray(artifacts) || artifacts.length!==1 || pin.os!=='windows' || pin.arch!=='x64' ||
+            pin.runtime_env!=='native' || pin.format!=='zip' || pin.entry!=='launch.mjs' ||
+            Object.keys(index.adapters[name]).length!==4 || asset.version!==version ||
+            asset.sha256!==pin.sha256 || asset.size_bytes!==pin.size_bytes) invalid();
+      }
+      const asset=signed.get(id);
+      if (selected && (selected.version!==version || selected.sha256!==asset.sha256 ||
+          selected.size_bytes!==asset.size_bytes)) invalid();
+      return {asset,receipt,index_sha256:createHash('sha256').update(raw).digest('hex')};
+    } catch { throw failure('invalid_index'); }
   }
   async firstInstall(id) {
     if (!this.keys.length) invalid();

@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod bundled;
+
 fn hello(session: &Session) -> Frame {
     Frame::Hello {
         protocol: PROTOCOL.into(),
@@ -160,6 +162,7 @@ struct Mock {
     primary: bool,
     events: RefCell<VecDeque<Option<Frame>>>,
     fail_open: Cell<bool>,
+    digests: RefCell<Vec<(Vec<u8>, String)>>,
 }
 impl Mock {
     fn new() -> Self {
@@ -176,6 +179,7 @@ impl Mock {
             primary: true,
             events: RefCell::default(),
             fail_open: Cell::default(),
+            digests: RefCell::default(),
         };
         let layout = mock.layout();
         for path in [
@@ -241,6 +245,16 @@ impl DesktopPlatform for Mock {
     }
     type Guard = ();
     type Service = Service;
+    fn sha256(&self, bytes: &[u8]) -> io::Result<String> {
+        self.trace.calls.borrow_mut().push("hash".into());
+        Ok(self
+            .digests
+            .borrow()
+            .iter()
+            .find(|(data, _)| data == bytes)
+            .map(|(_, digest)| digest.clone())
+            .unwrap_or_else(|| "0".repeat(64)))
+    }
     fn user_data_dir(&self) -> io::Result<PathBuf> {
         Ok(self.data.clone())
     }
