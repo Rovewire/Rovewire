@@ -738,6 +738,83 @@ void main() {
       expect(s.editor!.text, '待发送');
     },
   );
+  for (final change in [
+    'requested',
+    'different',
+    'second switch',
+    'epoch',
+    'view',
+    'read only',
+    'unconfirmed',
+    'wrong receipt',
+    'only admitted',
+    'locked',
+  ]) {
+    testWidgets('permission refresh before acknowledgement: $change', (
+      t,
+    ) async {
+      const key = 'binding-a';
+      final first = hub.snapshots[key]!..['permissions'] = {'current': 'ask'};
+      await desk.run(t);
+      final confirmed = {
+        ...first,
+        'generation': 2,
+        'permissions': {'current': 'full'},
+      };
+      hub.handle = (r) async {
+        if (r.action != 'permissions') return null;
+        if (change == 'second switch') {
+          hub.snapshots[key] = {
+            ...first,
+            'generation': 2,
+            'permissions': {'current': 'alternate'},
+          };
+          await s.sync();
+        }
+        hub.snapshots[key] = {
+          ...confirmed,
+          'generation': 3,
+          'title': 'Updated by subscription',
+          if (change == 'different') 'permissions': {'current': 'limited'},
+          if (change == 'epoch') 'epoch': '2',
+          if (change == 'view') 'viewId': 'view-b',
+          if (change == 'read only') 'mode': 'read',
+          if (change == 'locked') 'occupancy': 'external_locked',
+        };
+        await s.sync();
+        expect(s.current!.generation, 3);
+        return {
+          ...hub.accepted(r),
+          'snapshot': change == 'unconfirmed' ? first : confirmed,
+          'result': {
+            'receipt': {
+              'receipt_id': change == 'wrong receipt'
+                  ? rotated
+                  : r.body['requestId'],
+              'state': change == 'only admitted' ? 'accepted' : 'completed',
+              'effect': change == 'only admitted' ? 'admitted' : 'applied',
+            },
+          },
+        };
+      };
+      final write = s.action('permissions', {
+        'action': 'select',
+        'id': 'full',
+        'scope': 'session',
+        'confirm': true,
+      }, version: s.selection);
+      if (change == 'requested') {
+        await write;
+        expect(s.pending, false);
+        expect(s.current!.title, 'Updated by subscription');
+      } else {
+        await expectLater(write, fails('outcome_unknown'));
+        expect(s.pending, true);
+      }
+      expect(hub.count('permissions'), 1);
+    });
+  }
+
   testWidgets(
     'lost acknowledgement outlives restart, only the original identifier is checked',
     (t) async {

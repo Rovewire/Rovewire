@@ -230,13 +230,16 @@ class SessionSnapshot {
     return strings(value['features']).contains(operation);
   }
 
-  bool sameView(Json next) =>
+  bool sameContext(Json next) =>
       target.sameBinding(next) &&
       next['viewId'] == value['viewId'] &&
       next['epoch'] == value['epoch'] &&
-      object(next['permissions'])['current'] ==
-          object(value['permissions'])['current'] &&
       next['mode'] == value['mode'];
+
+  bool sameView(Json next) =>
+      sameContext(next) &&
+      object(next['permissions'])['current'] ==
+          object(value['permissions'])['current'];
 
   bool _olderStream(Json next) {
     final before = object(value['live']), after = object(next['live']);

@@ -249,6 +249,9 @@ extension SessionActions on SessionController {
           !entry.matchesView(channelKey, current!)) {
         throw const ClientFailure('stale_revision');
       }
+      final preset = op == 'permissions' && payload['action'] == 'select'
+          ? string(payload['id'])
+          : '';
       dispatched = true;
       final result = await api.action(s.key, op, {
         ...payload,
@@ -269,9 +272,24 @@ extension SessionActions on SessionController {
       }
       try {
         final confirmed = SessionSnapshot(snapshot);
+        // The subscription can publish our new preset before the write
+        // returns. Settle this one receipt, without applying its older view.
+        final observedSelection =
+            preset.isNotEmpty &&
+            _valid(version) &&
+            writable &&
+            _viewRevision == view + 1 &&
+            outcome == Outcome.accepted &&
+            object(object(result['result'])['receipt'])['effect'] ==
+                'applied' &&
+            s.sameContext(snapshot) &&
+            object(s.value['permissions'])['current'] != preset &&
+            object(snapshot['permissions'])['current'] == preset &&
+            current!.sameView(snapshot);
         if (!entry.matchesView(channelKey, confirmed) ||
             _valid(version) &&
-                (!currentView() || !entry.matchesView(channelKey, current!))) {
+                (!currentView() && !observedSelection ||
+                    !entry.matchesView(channelKey, current!))) {
           throw const ClientFailure('outcome_unknown', unknown: true);
         }
         await _settle(draft, entry, outcome, confirmed);
