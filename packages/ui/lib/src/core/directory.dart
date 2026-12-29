@@ -126,7 +126,7 @@ class DirectoryController extends ChangeNotifier {
   void _event(int link, ClientEvent event) {
     switch (event.type) {
       case 'hello':
-        if (event.data['revision'] != 3 || string(event.data['id']).isEmpty) {
+        if (!ClientEvent.acceptsHello(event.data)) {
           return _disconnect(link, const ClientFailure('incompatible'));
         }
         _handshake?.cancel();

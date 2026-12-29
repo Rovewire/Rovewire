@@ -115,10 +115,24 @@ class ClientRequest {
   }
 }
 
+bool _sessionRevision(Json data, {bool hello = false}) {
+  final revision = data['revision'];
+  if (revision is! int || (revision != 3 && revision != 4)) return false;
+  return (hello && !data.containsKey('capability')) ||
+      data['capability'] == 'host_session_v1_r$revision';
+}
+
 class ClientEvent {
   const ClientEvent(this.type, [this.data = const {}]);
   final String type;
   final Json data;
+
+  // Older streams announce only a client ID and revision. A full status
+  // read still validates the capability before any binding may be used.
+  static bool acceptsHello(Json data) =>
+      string(data['id']).trim().isNotEmpty &&
+      (!data.containsKey('method') || data['method'] == 'host_exchange') &&
+      _sessionRevision(data, hello: true);
 }
 
 abstract interface class WorkbenchChannel {
@@ -229,10 +243,10 @@ class ClientApi {
 
   Future<Json> status() async {
     final json = await call(ClientRequest(Endpoint.status));
+    // The host session and the client resource envelope negotiate separately.
     if (json['method'] != 'host_exchange' ||
-        json['revision'] != 3 ||
-        json['capability'] != 'host_session_v1_r3' ||
-        string(json['instance']).isEmpty) {
+        !_sessionRevision(json) ||
+        string(json['instance']).trim().isEmpty) {
       throw const ClientFailure('incompatible');
     }
     return json;

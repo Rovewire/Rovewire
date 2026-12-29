@@ -75,9 +75,7 @@ class BrowserChannel implements WorkbenchChannel {
                 ? const <String, dynamic>{}
                 : object(jsonDecode(value));
             if (type == 'hello') {
-              if (_client.isNotEmpty ||
-                  payload['revision'] != 3 ||
-                  string(payload['id']).isEmpty) {
+              if (_client.isNotEmpty || !ClientEvent.acceptsHello(payload)) {
                 return fail(const ClientFailure('incompatible'));
               }
               _client = string(payload['id']);
