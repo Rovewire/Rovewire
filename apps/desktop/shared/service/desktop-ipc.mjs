@@ -142,7 +142,7 @@ const failure = code => Object.assign(Error(code),{code});
 
 // The bridge handles public exchanges. Only this private pair of pipes can
 // mutate managed hosts. A lost frame invalidates the entire owner connection.
-export async function openOwner(gateway, config, cwd, env, lost, {spawnChild = spawn, startupSignal} = {}) {
+export async function openOwner(gateway, config, cwd, env, lost, {spawnChild = spawn, startupSignal, attach} = {}) {
   if (startupSignal?.aborted) throw failure('cancelled');
   const child = spawnChild(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
   let buffer = Buffer.alloc(0), serial = 0, ready = false, closed = false;
@@ -270,12 +270,20 @@ export async function openOwner(gateway, config, cwd, env, lost, {spawnChild = s
   startupSignal?.addEventListener('abort',cancelStartup,{once:true});
   try {
     if (startupSignal?.aborted) throw failure('cancelled');
-    await exchange();
+    if (!Number.isSafeInteger(child.pid) || child.pid <= 0) throw failure('gateway_unavailable');
+    // Node keeps the authenticated control pipe. The data bridge may bind
+    // concurrently but must attach to this child, never an existing owner.
+    const handshake = exchange().then(() => {
+      if (closed) throw failure('gateway_unavailable');
+      ready = true;
+    });
+    // Normalize synchronous attachment failures before either task can reject.
+    const connect = async () => attach?.(child.pid);
+    await Promise.all([handshake, connect()]);
     if (closed) throw failure('gateway_unavailable');
-    ready = true;
   } catch (error) {
     const released = stop(false);
-    if (startupSignal?.aborted) await released;
+    if (startupSignal?.aborted || attach) await released;
     throw error;
   } finally {
     startupSignal?.removeEventListener('abort',cancelStartup);

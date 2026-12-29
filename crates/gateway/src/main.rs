@@ -33,7 +33,7 @@ Usage:
   rovewire-gateway start  [--config PATH]   Start the Gateway
   rovewire-gateway status [--config PATH]   Report the running instance; never starts one
   rovewire-gateway stop   [--config PATH]   Ask the running instance to shut down
-  rovewire-gateway bridge [--config PATH] [--attach-only] [--print-identity]
+  rovewire-gateway bridge [--config PATH] [--attach-only [--owner-pid PID]] [--print-identity]
                                             stdio attach proxy for a bundled plugin
   rovewire-gateway --help                   Show this help
 
@@ -139,6 +139,7 @@ enum Command {
         config: Option<PathBuf>,
         print_identity: bool,
         attach_only: bool,
+        owner_pid: Option<u32>,
     },
     Help,
 }
@@ -155,6 +156,7 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
     let mut owned = false;
     let mut print_identity = false;
     let mut attach_only = false;
+    let mut owner_pid = None;
     let subcommand = match first.as_str() {
         "start" => Some("start"),
         "status" => Some("status"),
@@ -192,6 +194,15 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
                 print_identity = true;
                 index += 1;
             }
+            "--owner-pid" if subcommand == Some("bridge") && owner_pid.is_none() => {
+                let pid = args
+                    .get(index + 1)
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|pid| *pid != 0)
+                    .ok_or("expected a positive Gateway PID")?;
+                owner_pid = Some(pid);
+                index += 2;
+            }
             "--attach-only" if subcommand == Some("bridge") => {
                 attach_only = true;
                 index += 1;
@@ -199,6 +210,9 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
             "--help" | "-h" => return Ok(Command::Help),
             value => return Err(format!("unexpected argument {value:?}; use --help")),
         }
+    }
+    if owner_pid.is_some() && (!attach_only || print_identity) {
+        return Err("--owner-pid requires --attach-only without --print-identity".into());
     }
     Ok(match subcommand {
         Some("start") => Command::Start {
@@ -211,6 +225,7 @@ fn parse_command(args: Vec<std::ffi::OsString>) -> Result<Command, String> {
             config,
             print_identity,
             attach_only,
+            owner_pid,
         },
         None => Command::Start { config, owned },
         _ => unreachable!(),
@@ -320,7 +335,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config,
             print_identity,
             attach_only,
-        } => run_bridge(config, print_identity, attach_only).await,
+            owner_pid,
+        } => run_bridge(config, print_identity, attach_only, owner_pid).await,
     }
 }
 
@@ -333,6 +349,7 @@ async fn run_bridge(
     config: Option<PathBuf>,
     print_identity: bool,
     attach_only: bool,
+    owner_pid: Option<u32>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = match resolve_config_path(config) {
         Ok(path) => path,
@@ -347,6 +364,7 @@ async fn run_bridge(
         data_dir,
         print_identity,
         attach_only,
+        owner_pid,
     })
     .await
     .map_err(|error| -> Box<dyn std::error::Error> { error })?;

@@ -179,6 +179,11 @@ async function desktop(t, mode = 'missing', managed = false) {
   const endpoint = randomBytes(32).toString('hex'), ticket = randomBytes(32).toString('hex');
   const window = windowLanes(resources,data,endpoint,ticket);
   send({type:'result',id:'1',result:{instance,revision:3,endpoint,ticket}});
+  if (managed) {
+    const discovery = await read();
+    assert.deepEqual(discovery,{type:'request',id:'2',method:'discovery.scan',params:{entries:[]}});
+    send({type:'result',id:'2',result:[]});
+  }
   const {request,status} = await window;
   assert.equal(status.instance,instance);
   assert.equal(status.workbench,undefined);
@@ -189,9 +194,10 @@ async function desktop(t, mode = 'missing', managed = false) {
   async function shutdown() {
     const id = randomBytes(32).toString('hex');
     send({type:'stop',id});
-    assert.deepEqual(await read(),{type:'request',method:'service.shutdown',id:'2',params:{id}});
+    const shutdownFrame = await read();
+    assert.deepEqual(shutdownFrame,{type:'request',method:'service.shutdown',id:managed?'3':'2',params:{id}});
     assert.equal(existsSync(join(data,'gateway/gateway.lock')),false);
-    send({type:'result',id:'2',result:{}});
+    send({type:'result',id:shutdownFrame.id,result:{}});
     assert.deepEqual(await exited,[0,null]);
     logs += readFileSync(join(data,'logs/service.log'),'utf8');
     for (const secret of [token,ticket,id]) assert.ok(!logs.includes(secret));
@@ -237,6 +243,8 @@ test('desktop discovery uses the same managed Gateway from onboarding through sh
   const {status,data,request,shutdown,servicePid} = await desktop(t,'real',true);
   assert.equal(status.gateway.state,'ready');
   assert.equal(status.connections.showOnboarding,true);
+  const scan = await request('/api/connections',{action:'scan'});
+  assert.deepEqual(scan.connections.installations,[]);
   const lock = join(data,'gateway/gateway.lock');
   const first = readFileSync(lock);
   const {pid} = JSON.parse(first);

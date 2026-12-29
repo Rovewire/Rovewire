@@ -27,6 +27,33 @@ const [major,minor,patch]=builtinVersion.split('.').map(Number);
 const newerVersion=[major,minor,patch+1,26,1225,1].join('.');
 test.after(()=>rmSync(root,{recursive:true,force:true}));
 
+test('first onboarding overlaps discovery once and a manual scan always fetches fresh rows',async()=>{
+  const dir = scratch('rw-new-');
+  try {
+    mkdirSync(join(dir,'config'));
+    const calls=[];
+    const desktop={async invoke(method,params){
+      calls.push([method,params]);
+      return [{installation_id:'i'+calls.length,agent_id:'dsh',presence:'present'}];
+    }};
+    const manager = new ManagedConnections({dir,desktop,changed:()=>{}});
+    manager.primeOnboarding();
+    manager.primeOnboarding();
+    assert.deepEqual(calls,[['discovery.scan',{entries:[]}]]);
+    assert.equal(manager.rows.length,0);
+    assert.equal(existsSync(join(dir,'config/installations.json')),false);
+    await manager.action({action:'scan'});
+    assert.equal(manager.rows[0].installation_id,'i1');
+    assert.equal(calls.length,1);
+    await manager.action({action:'scan'});
+    assert.equal(calls.length,2);
+    assert.equal(manager.rows[0].presence,'missing');
+    assert.equal(manager.rows[1].installation_id,'i2');
+    manager.primeOnboarding();
+    assert.equal(calls.length,2);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
 test('single selection, scoped hot grants, failed B, busy cancellation and crash recovery',async()=>{
   const rows=['a','b','c'].map(id=>({installation_id:id,agent_id:id==='c'?'pi':'dsh',
     entry_path:process.execPath,kind:'native',presence:'present'}));

@@ -312,13 +312,25 @@ export class ManagedConnections {
       }),
     };
   }
+  // Overlap the first automatic scan with Gateway startup. No rows are
+  // persisted or exposed until the onboarding pane requests its first scan.
+  primeOnboarding() {
+    if (this.rows.length || this.initialScan || !this.snapshot().showOnboarding) return;
+    this.initialScan = this.discover(false).catch(() => undefined);
+  }
+  async discover(manual) {
+    const entries = this.rows.filter(r=>r.manual).map(r=>r.entry_path);
+    return this.desktop.invoke(manual?'picker.installation':'discovery.scan',{entries});
+  }
   async scan(manual=false) {
     if (this.scanning) throw problem('session_busy');
     this.scanning = true;
     this.changed();
     try {
-      const entries = this.rows.filter(r=>r.manual).map(r=>r.entry_path);
-      const found = await this.desktop.invoke(manual?'picker.installation':'discovery.scan',{entries});
+      const initial = this.initialScan;
+      this.initialScan = undefined;
+      // A failed prefetch is retried by the ordinary visible action.
+      const found = (!manual && initial ? await initial : undefined) ?? await this.discover(manual);
       if (manual && !found.length) throw problem('invalid_host_binary');
       const byId = new Map(this.rows.map(r=>[r.installation_id,r]));
       if (!manual) for (const r of this.rows) r.presence='missing';
@@ -340,6 +352,7 @@ export class ManagedConnections {
     if (action==='update') return this.updates.install(id);
     if (action==='scan'||action==='add') return this.scan(action==='add');
     if (action==='later') {
+      this.initialScan=undefined;
       saveSettings({...settings(),onboarding_completed:true});
       return this.changed();
     }

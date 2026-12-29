@@ -215,11 +215,11 @@ async function start(prepared) {
   if (closing) return;
   const { GatewayTransport } = api;
   const validLegacy = requestValidator(api, development);
-  async function connect(attached) {
+  async function connect(ownerPid) {
     const link = new GatewayTransport({
       gatewayCommand: gateway,
       cwd: gatewayDir,
-      gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
+      gatewayArgs: ['bridge', '--config', config, ...(ownerPid?['--attach-only','--owner-pid',String(ownerPid)]:[])],
       identity,
       env: {
         // Both owned and attached bridges support tagged replies. A slow
@@ -243,27 +243,27 @@ async function start(prepared) {
     await hub.describe();
   }
   if (!desktop?.invoke) {
-    await connect(false);
+    await connect();
   } else {
+    const candidate=new ManagedConnections({dir:root,desktop,identity,hub,
+      command:(input,signal)=>owner.command(input,signal),
+      changed:publishConnections,
+    });
+    candidate.primeOnboarding();
     // The desktop owns the control channel from the first handshake. A
     // bridge-owned Gateway cannot be promoted without dropping the link.
     const env={...process.env,HOME:layout.nativeHome,USERPROFILE:layout.nativeHome};
-    owner=await openOwner(gateway,config,gatewayDir,env,()=>{
-      gatewayError({code:'gateway_unavailable'});
-    },{startupSignal:shutdown.signal});
     try {
-      if (closing) return;
-      await connect(true);
+      owner=await openOwner(gateway,config,gatewayDir,env,()=>{
+        gatewayError({code:'gateway_unavailable'});
+      },{startupSignal:shutdown.signal,attach:connect});
     } catch (error) {
+      shutdown.abort();
       await transport?.close().catch(()=>{});
-      await owner.close().catch(()=>{});
       throw error;
     }
     if (closing || state.startupFailed) return;
-    manager=new ManagedConnections({dir:root,desktop,identity,hub,
-      command:owner.command,
-      changed:publishConnections,
-    });
+    manager=candidate;
     hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
     void manager.updates.refresh();
     restoringHosts = true;
