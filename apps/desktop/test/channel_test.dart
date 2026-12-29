@@ -208,6 +208,58 @@ void main() {
   );
 
   test(
+    'desktop journal misses never hide a pending write or a restart',
+    () async {
+      final root = await Directory.systemTemp.createTemp('rw-journal-');
+      addTearDown(() => root.delete(recursive: true));
+      final profile = DesktopProfile(root);
+      for (final key in ['pending-abc', 'outgoing-abc']) {
+        expect(await profile.read(key), isNull);
+        expect(await profile.read(key), isNull);
+        await profile.write(key, '{"n":1}');
+        expect(await profile.read(key), '{"n":1}');
+        await profile.write(key, null);
+        expect(await profile.read(key), isNull);
+        final pendingRead = profile.read('pending-$key');
+        await profile.write('pending-$key', '{"n":2}');
+        await pendingRead;
+        expect(await profile.read('pending-$key'), '{"n":2}');
+        expect(await DesktopProfile(root).read('pending-$key'), '{"n":2}');
+        await profile.write(key, '{"n":3}');
+        expect(await DesktopProfile(root).read(key), '{"n":3}');
+      }
+    },
+  );
+
+  test(
+    'nested desktop profiles keep Unicode and long paths across a restart',
+    () async {
+      final root = await Directory.systemTemp.createTemp('rw-path-');
+      addTearDown(() => root.delete(recursive: true));
+      final native = Platform.isWindows && !root.path.startsWith(r'\\')
+          ? r'\\?\' + root.path
+          : root.path;
+      final deep = Directory(
+        [
+          native,
+          for (var i = 0; i < 18; i++) '工作区 #$i 文件与消息 100%',
+        ].join(Platform.pathSeparator),
+      );
+      expect(deep.path.length, greaterThan(320));
+      await deep.create(recursive: true);
+      final profile = DesktopProfile(deep);
+      const key = 'pending-long-workspace';
+      expect(await profile.read(key), isNull);
+      await profile.write(key, '{"n":1}');
+      await profile.write(key, '{"n":2}');
+      final reopened = DesktopProfile(deep);
+      expect(await reopened.read(key), '{"n":2}');
+      await reopened.write(key, null);
+      expect(await DesktopProfile(deep).read(key), isNull);
+    },
+  );
+
+  test(
     'profile roundtrip, replacement, deletion and link boundaries',
     () async {
       final root = await Directory.systemTemp.createTemp('rw-record-');

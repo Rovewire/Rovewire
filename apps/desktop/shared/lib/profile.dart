@@ -11,15 +11,21 @@ class DesktopProfile implements ClientStorage {
   static final _key = RegExp(r'^[a-z][a-z0-9-]{0,100}$');
   static const _limit = 16 * 1024 * 1024;
 
-  Future<File> _file(String key) async {
+  // A desktop profile has one writer for the lifetime of its launcher.
+  // Remember only absent journal files for recent sessions, never their
+  // contents. A restart must read the disk again to recover pending writes.
+  final _missing = <String>{};
+  int _revision = 0;
+
+  Future<(File, bool)> _file(String key) async {
     if (!_key.hasMatch(key)) throw const ClientFailure('storage');
     final dir = Directory.fromUri(_root.uri.resolve('workbench/'));
-    if (await FileSystemEntity.type(dir.path, followLinks: false) ==
-        FileSystemEntityType.notFound) {
+    var dirType = await FileSystemEntity.type(dir.path, followLinks: false);
+    if (dirType == FileSystemEntityType.notFound) {
       await dir.create();
+      dirType = await FileSystemEntity.type(dir.path, followLinks: false);
     }
-    if (await FileSystemEntity.type(dir.path, followLinks: false) !=
-        FileSystemEntityType.directory) {
+    if (dirType != FileSystemEntityType.directory) {
       throw const ClientFailure('storage');
     }
     final file = File.fromUri(dir.uri.resolve('rw-$key.json'));
@@ -28,22 +34,43 @@ class DesktopProfile implements ClientStorage {
         kind != FileSystemEntityType.file) {
       throw const ClientFailure('storage');
     }
-    return file;
+    return (file, kind == FileSystemEntityType.file);
   }
 
   @override
   Future<String?> read(String key) async {
-    final file = await _file(key);
-    if (!await file.exists()) return null;
+    if (_missing.contains(key)) return null;
+    final version = _revision;
+    final (file, exists) = await _file(key);
+    if (!exists) {
+      if (version == _revision &&
+          (key.startsWith('pending-') || key.startsWith('outgoing-'))) {
+        _missing.add(key);
+        if (_missing.length > 32) _missing.remove(_missing.first);
+      }
+      return null;
+    }
     if (await file.length() > _limit) throw const ClientFailure('storage');
     return file.readAsString();
   }
 
   @override
   Future<void> write(String key, String? value) async {
-    final file = await _file(key);
+    _missing.remove(key);
+    _revision++;
+    try {
+      await _write(key, value);
+    } finally {
+      // A read started during the replace may have seen the old file.
+      _revision++;
+      _missing.remove(key);
+    }
+  }
+
+  Future<void> _write(String key, String? value) async {
+    final (file, exists) = await _file(key);
     if (value == null) {
-      if (await file.exists()) await file.delete();
+      if (exists) await file.delete();
       return;
     }
     final bytes = utf8.encode(value);
